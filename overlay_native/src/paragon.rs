@@ -1795,34 +1795,40 @@ fn draw_board(
     result: &mut ParagonView,
 ) {
     let pitch = alignment.pitch();
-    for cell in &plan.board.selected {
+    draw_selected(frame, field, plan.board, m, alignment, &mut result.marks, |c, r, x, y| {
+        let (side, active, next) = states.iter().enumerate().find_map(|(side, state)| {
+            let ConnectionState::Pending(active) = state else { return None };
+            if gate_cell(side) != (c, r) { return None; }
+            Some((side, *active, plans[plan.neighbors[side]?].board))
+        })?;
+        result.portals.push(Portal { target: next.id.clone(), side, x, y, pitch });
+        let name = &build.paragon_boards[&next.id].name;
+        if active {
+            result.instruction.get_or_insert_with(|| format!("关口已解锁，可接入「{name}」"));
+        }
+        Some(name.clone())
+    });
+}
+
+fn draw_selected(
+    frame: &Frame<'_>, field: Field, board: &ParagonBoard, m: &Match<'_>,
+    alignment: &Alignment, marks: &mut Vec<Mark>,
+    mut gate_label: impl FnMut(i32, i32, f32, f32) -> Option<String>,
+) {
+    let pitch = alignment.pitch();
+    for cell in &board.selected {
         if cell.iter().any(|&v| v as usize >= SIDE) {
             continue;
         }
-        let (r, c) = rotate(cell[0] as usize, cell[1] as usize, plan.board.rotation);
+        let (r, c) = rotate(cell[0] as usize, cell[1] as usize, board.rotation);
         let (x, y) = alignment.point(m.x + c as i32, m.y + r as i32);
         if !field.covers(x, y, frame) {
             continue;
         }
         let (kind, label) = match m.board.cells[r * SIDE + c] {
-            GATE => {
-                let connection = states.iter().enumerate().find_map(|(side, state)| {
-                    let ConnectionState::Pending(active) = state else { return None };
-                    if gate_cell(side) != (c as i32, r as i32) { return None; }
-                    Some((side, *active, plans[plan.neighbors[side]?].board))
-                });
-                let label = connection.map(|(side, active, next)| {
-                    result.portals.push(Portal { target: next.id.clone(), side, x, y, pitch });
-                    let name = &build.paragon_boards[&next.id].name;
-                    if active {
-                        result.instruction.get_or_insert_with(|| format!("关口已解锁，可接入「{name}」"));
-                    }
-                    name.clone()
-                });
-                (MarkKind::Gate, label)
-            }
+            GATE => (MarkKind::Gate, gate_label(c as i32, r as i32, x, y)),
             SOCKET => {
-                let label = plan.board.glyphs.iter().find(|glyph| glyph.cell == *cell).map(|glyph| {
+                let label = board.glyphs.iter().find(|glyph| glyph.cell == *cell).map(|glyph| {
                     glyph.rank.map_or_else(|| glyph.name.clone(), |rank| format!("{} Lv.{rank}", glyph.name))
                 });
                 (MarkKind::Glyph, label)
@@ -1832,7 +1838,7 @@ fn draw_board(
         if !frame.shows_rim(x, y, pitch, kind == MarkKind::Gate, field) {
             continue;
         }
-        result.marks.push(Mark { x: x + 0.5, y: y + 0.5, pitch, kind, label });
+        marks.push(Mark { x: x + 0.5, y: y + 0.5, pitch, kind, label });
     }
 }
 

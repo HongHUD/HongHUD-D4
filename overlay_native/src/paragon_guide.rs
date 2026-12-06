@@ -1,5 +1,5 @@
 use super::{
-    gate_cell, models_for, BuildData, BuildVariant, Field, Frame, Gate, Grid, ParagonTracking,
+    draw_selected, gate_cell, match_board, models_for, Alignment, BuildData, BuildVariant, Field, Frame, Gate, Grid, Match, ParagonTracking,
     ParagonView, Portal, RectI, Rotated, SIDE, SIDES,
 };
 use crate::native_ocr::OcrWorker;
@@ -189,6 +189,7 @@ enum Modal {
     Picker {
         name: RectI,
         preview: RectI,
+        controller: bool,
     },
     Preview {
         rotate: RectI,
@@ -237,11 +238,26 @@ fn modal(frame: &Frame<'_>, field: Field) -> Option<Modal> {
         >= 5;
     let picker_preview = w - h * 0.376;
     let picker_close = w - h * 0.238;
-    if light_header && red(picker_preview, h * 0.872) >= 7 && red(picker_close, h * 0.872) >= 7 {
-        return Some(Modal::Picker {
-            name: area(picker_title, h * 0.368, h * 0.35, h * 0.057),
-            preview: button(picker_preview, h * 0.872),
-        });
+    if light_header {
+        // Controller prompts have small colored Y and B badges instead of button backgrounds.
+        let badge = |offset: f32, yellow: bool| {
+            [-0.004, 0.0, 0.004].into_iter().flat_map(|dx| {
+                [-0.004, 0.0, 0.004].into_iter().map(move |dy| (dx, dy))
+            }).filter(|(dx, dy)| {
+                let (r, g, b) = frame.rgb((w - h * (offset + dx)) as usize, (h * (0.875 + dy)) as usize);
+                if yellow { r > 135.0 && g > 95.0 && g - b > 50.0 }
+                else { r > 130.0 && r - g.max(b) > 70.0 }
+            }).count() >= 5
+        };
+        let controller = badge(0.377, true) && badge(0.281, false);
+        if controller || (red(picker_preview, h * 0.872) >= 7 && red(picker_close, h * 0.872) >= 7) {
+            return Some(Modal::Picker {
+                name: area(picker_title, h * 0.368, h * 0.35, h * 0.057),
+                preview: if controller { area(w - h * 0.356, h * 0.875, h * 0.074, h * 0.031) }
+                         else { button(picker_preview, h * 0.872) },
+                controller,
+            });
+        }
     }
     if !field.full {
         return None;
@@ -278,6 +294,41 @@ fn modal(frame: &Frame<'_>, field: Field) -> Option<Modal> {
     }
 }
 
+// The controller centers the selected gate on screen. Identify the board behind
+// that gate with the picker panel excluded from the lattice samples.
+fn controller_portal(frame: &Frame<'_>, mut field: Field, build: &BuildData, variant: &BuildVariant) -> Option<Portal> {
+    let (cx, cy) = (frame.width as f32 * 0.5, frame.height as f32 * 0.5);
+    field.clip.w = (frame.width as f32 - frame.height as f32 * 0.60) as i32 - field.clip.x;
+    if field.clip.w <= 0 || !field.covers(cx, cy, frame) { return None; }
+    let mut grid = frame.grid(field)?;
+    let col = ((cx - grid.x) / grid.pitch).round() as i32;
+    let row = ((cy - grid.y) / grid.pitch).round() as i32;
+    let (x, y) = grid.point(col, row);
+    if (x - cx).hypot(y - cy) > grid.pitch * 0.4 { return None; }
+    // The menu dims the node interiors; their circular rims remain visible.
+    for i in 0..grid.cells.len() {
+        let (x, y) = grid.point((i % grid.cols) as i32, (i / grid.cols) as i32);
+        if let Some(cell) = &mut grid.cells[i] {
+            if frame.shows_rim(x, y, grid.pitch, false, field) {
+                cell.presence = 1.0;
+            }
+        }
+    }
+    let models = models_for(build);
+    let mut candidates = variant.paragon.iter().filter_map(|child| {
+        let link = child.connection.as_ref()?;
+        let side = SIDES.iter().position(|direction| *direction == link.direction)?;
+        let (gx, gy) = gate_cell(side);
+        let parent = variant.paragon.iter().find(|b| b.id == link.parent)?;
+        let found = match_board(&grid, &models, col - gx, row - gy)?;
+        (found.board.id == parent.id && found.board.rotation == parent.rotation).then(|| Portal {
+            target: child.id.clone(), side, x, y, pitch: grid.pitch,
+        })
+    });
+    let portal = candidates.next()?;
+    candidates.next().is_none().then_some(portal)
+}
+
 fn border(
     frame: &Frame<'_>,
     field: Field,
@@ -311,12 +362,9 @@ fn border(
     visible >= 7 && pale * 3 >= visible * 2
 }
 
-fn preview_model<'a>(
-    frame: &Frame<'_>,
-    models: &'a [Rotated<'a>],
-) -> Option<(&'a Rotated<'a>, f32, f32, f32)> {
+fn preview_field(frame: &Frame<'_>) -> Field {
     let h = frame.height as f32;
-    let field = Field {
+    Field {
         full: false,
         clip: RectI {
             x: (h * 0.01) as i32,
@@ -324,7 +372,15 @@ fn preview_model<'a>(
             w: frame.width as i32 - (h * 0.02) as i32,
             h: (h * 0.87) as i32,
         },
-    };
+    }
+}
+
+fn preview_model<'a>(
+    frame: &Frame<'_>,
+    models: &'a [Rotated<'a>],
+) -> Option<(&'a Rotated<'a>, f32, f32, f32)> {
+    let h = frame.height as f32;
+    let field = preview_field(frame);
     let pitch = h * 0.03132;
     let centered = (
         frame.width as f32 * 0.5 - pitch * 10.0,
@@ -380,11 +436,6 @@ fn preview_model<'a>(
         compare(&grid, &[(0, 0)])
     };
     let (x, y) = centered;
-    if white_frame(x, y, pitch) {
-        if let Some(board) = sample_board(x, y, pitch) {
-            return Some(board);
-        }
-    }
     // The preview can be panned by a few cells while keeping its original
     // zoom. Fit the pale frame itself before relying on the node periodicity.
     let find_edge = |vertical: bool, expected: f32, along: f32| {
@@ -442,6 +493,11 @@ fn preview_model<'a>(
             if let Some(board) = sample_board(left + pitch * 0.5, top + pitch * 0.5, pitch) {
                 return Some(board);
             }
+        }
+    }
+    if white_frame(x, y, pitch) {
+        if let Some(board) = sample_board(x, y, pitch) {
+            return Some(board);
         }
     }
     let grid = frame.grid(field)?;
@@ -518,6 +574,7 @@ pub struct ParagonGuide {
     modal_open: bool,
     missing_since: Option<Instant>,
     portals_seen: Option<Instant>,
+    next_controller_scan: Option<Instant>,
     preview_control: Option<RectI>,
 }
 
@@ -534,6 +591,7 @@ impl ParagonGuide {
             modal_open: false,
             missing_since: None,
             portals_seen: None,
+            next_controller_scan: None,
             preview_control: None,
         }
     }
@@ -551,6 +609,7 @@ impl ParagonGuide {
         self.modal_open = false;
         self.missing_since = None;
         self.portals_seen = None;
+        self.next_controller_scan = None;
         self.preview_control = None;
     }
 
@@ -663,7 +722,7 @@ impl ParagonGuide {
         if !self.modal_open {
             self.tracking.clear();
             self.modal_open = true;
-            if matches!(mode, Modal::Picker { .. }) {
+            if let Modal::Picker { controller: false, .. } = mode {
                 let source = |(x, y): (f32, f32)| {
                     self.last_portals
                         .iter()
@@ -671,6 +730,12 @@ impl ParagonGuide {
                 };
                 self.source = source(cursor).or_else(|| source(self.last_cursor)).cloned();
             }
+        }
+        if matches!(mode, Modal::Picker { controller: true, .. }) && self.source.is_none()
+            && self.next_controller_scan.is_none_or(|time| Instant::now() >= time)
+        {
+            self.source = controller_portal(frame, field, build, variant);
+            self.next_controller_scan = Some(Instant::now() + Duration::from_millis(250));
         }
         self.preview_control = match mode {
             Modal::Picker { preview, .. } => Some(preview),
@@ -686,6 +751,7 @@ impl ParagonGuide {
             Modal::Picker {
                 name: title,
                 preview,
+                controller,
             } => {
                 let Some(target) = target else {
                     result.instruction = Some("从配装高亮的关口打开选盘".into());
@@ -699,7 +765,8 @@ impl ParagonGuide {
                     .is_some_and(|text| title_matches(text, name));
                 if matches {
                     result.controls.extend([title, preview]);
-                    result.instruction = Some(format!("已选中「{name}」，点击预览"));
+                    result.instruction = Some(if controller { format!("已选中「{name}」，按 Y 预览") }
+                        else { format!("已选中「{name}」，点击预览") });
                 } else {
                     result.instruction = Some(format!("切换面板，选择「{name}」"));
                 }
@@ -728,6 +795,16 @@ impl ParagonGuide {
                     return result;
                 };
                 let name = &build.paragon_boards[&target.id].name;
+                let turns = (target.rotation + 4 - model.rotation) % 4;
+                if turns == 0 {
+                    let preview_field = preview_field(frame);
+                    result.clip = preview_field.clip;
+                    let alignment = Alignment { x, y, step_x: pitch, step_y: pitch };
+                    let matched = Match { x: 0, y: 0, board: model, score: 0.0 };
+                    draw_selected(frame, preview_field, target, &matched, &alignment, &mut result.marks,
+                        |_, _, _, _| None);
+                    result.hover_rect = hover_card(frame, cursor);
+                }
                 let Some(link) = &target.connection else {
                     return result;
                 };
@@ -745,7 +822,6 @@ impl ParagonGuide {
                     result.instruction = Some(format!("「{name}」已识别，等待确认预览接门"));
                     return result;
                 }
-                let turns = (target.rotation + 4 - model.rotation) % 4;
                 if turns > 0 {
                     result.controls.push(rotate);
                     result.instruction = Some(format!("「{name}」再点 {turns} 次「旋转面板」"));
@@ -782,6 +858,83 @@ impl ParagonGuide {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controller_picker_requires_both_action_badges_and_the_panel_header() {
+        let (w, h) = (1280usize, 720usize);
+        let mut pixels = vec![0; w * h * 4];
+        let panel = w as f32 - h as f32 * 0.306;
+        let picker = |pixels: &[u8]| {
+            let frame = Frame { pixels, width: w, height: h };
+            ParagonGuide::modal_field(&frame).and_then(|field| modal(&frame, field))
+        };
+        for (x, y, half_width, color) in [
+            (panel, h as f32 * 0.113, 170, [200, 200, 200]),
+            (w as f32 - h as f32 * 0.377, h as f32 * 0.875, 5, [63, 188, 237]),
+            (w as f32 - h as f32 * 0.281, h as f32 * 0.875, 5, [55, 48, 224]),
+        ] {
+            assert!(picker(&pixels).is_none());
+            for row in y as usize - 5..=y as usize + 5 {
+                for col in x as usize - half_width..=x as usize + half_width {
+                    let i = (row * w + col) * 4;
+                    pixels[i..i + 3].copy_from_slice(&color);
+                }
+            }
+        }
+        assert!(matches!(picker(&pixels), Some(Modal::Picker { controller: true, .. })));
+    }
+
+    // Replay a matching controller picker and fully visible, correctly rotated preview.
+    // Supply the session selection.json, both screenshots and the packaged OCR runtime.
+    #[test]
+    #[ignore = "requires D4_PARAGON_SELECTION, D4_PARAGON_PICKER and D4_PARAGON_PREVIEW captures and onnxruntime.dll next to the test executable"]
+    fn replay_controller_picker_and_preview() {
+        let path = |key| PathBuf::from(std::env::var_os(key).unwrap());
+        let selection: crate::desktop_session::Selection = serde_json::from_slice(
+            &std::fs::read(path("D4_PARAGON_SELECTION")).unwrap()
+        ).unwrap();
+        let build = &selection.build;
+        let variant = &build.variants[selection.variant];
+        let data = Path::new("../data");
+        let _equipment_worker = OcrWorker::start(&data.join("assets/ocr")).unwrap();
+        let mut guide = ParagonGuide::new(data);
+        for capture in ["D4_PARAGON_PICKER", "D4_PARAGON_PREVIEW"] {
+            let mut img = image::open(path(capture)).unwrap().to_rgba8();
+            for p in img.pixels_mut() { p.0.swap(0, 2); }
+            let frame = Frame { pixels: img.as_raw(), width: img.width() as usize, height: img.height() as usize };
+            let class = crate::character_class::ClassFrame::new(frame.pixels, frame.width, frame.height).unwrap();
+            let Some(super::super::CharacterTab::Paragon(field)) = crate::page(&frame, class)
+                else { panic!("expected paragon tab in {capture}"); };
+            let update = |g: &mut ParagonGuide, v: &BuildVariant| g.update(&frame, field, build, v, true, (0.0, 0.0), false);
+            let mut view = update(&mut guide, variant);
+            match modal(&frame, field).unwrap() {
+                Modal::Picker { name, preview, controller } => {
+                    assert!(controller);
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while guide.needs_update() && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(15));
+                        view = update(&mut guide, variant);
+                    }
+                    assert_eq!(view.controls, [name, preview]);
+                }
+                Modal::Preview { rotate, .. } => {
+                    let id = &guide.source.as_ref().expect("picker gate").target;
+                    let index = variant.paragon.iter().position(|b| &b.id == id).unwrap();
+                    assert_eq!(view.visible_marks(frame.width as i32, frame.height as i32).count(),
+                        variant.paragon[index].selected.len());
+                    // The guide nodes are also available when entering the preview directly.
+                    guide.clear();
+                    let direct = update(&mut guide, variant);
+                    assert!(direct.marks == view.marks);
+                    let mut turned = variant.clone();
+                    turned.paragon[index].rotation = (turned.paragon[index].rotation + 1) % 4;
+                    let wrong = update(&mut guide, &turned);
+                    assert!(wrong.marks.is_empty());
+                    assert_eq!(wrong.controls, [rotate]);
+                }
+            }
+        }
+    }
 
     #[test]
     fn tooltip_requires_two_matching_rails_and_a_flat_panel() {
