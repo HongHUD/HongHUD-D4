@@ -22,6 +22,12 @@ v0.0.1 Windows x64 验收版，供测试暗黑核公开配装导入，以及游�
 
 装备模型与字典来自 PaddlePaddle PP-OCRv6 tiny，许可证随模型提供。游戏界面图标和配装数据来自暗黑核公开资源。
 
+## 协作与发布流程
+
+1. **禁止直接向 `main` 推送日常改动**：所有功能开发、缺陷修复与文档更新均需从最新 `main` 切出独立分支（例如 `feat/...`、`fix/...`、`docs/...`）。
+2. **通过 PR + Squash 合入主线**：推送分支后向 `main` 发起 Pull Request，确认构建与单元测试（`cargo test --manifest-path overlay_native/Cargo.toml`）通过后，统一使用 **Squash and merge** 合并到 `main`，保持主线提交历史清晰线性。
+3. **CI 自动发布**：合并到 `main` 后，通过推送版本标签（例如 `git tag v0.0.2 && git push origin v0.0.2`）触发 GitHub Actions 自动编译打包并发布到 GitHub Releases。
+
 ## 工作原理与许可证
 
 - **工作原理**：本工具仅通过 Windows 画面捕获识别界面，装备词条 OCR 在本机离线执行，仅在导入暗黑核公开配装时联网；不读取游戏内存，不注入游戏进程，不模拟键鼠操作。账号规则与判定权归游戏运营方所有。

@@ -194,6 +194,26 @@ mod tests {
     }
 
     #[test]
+    fn controller_inventory_and_stash_enter_equipment_and_locate_cards() {
+        for (jpg, expect_equipment, expect_stash) in [
+            (include_bytes!("../tests/fixtures/controller-inventory.jpg").as_slice(), true, false),
+            (include_bytes!("../tests/fixtures/controller-stash.jpg").as_slice(), false, true),
+        ] {
+            let mut image = image::load_from_memory(jpg).unwrap().into_rgba8();
+            for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+            let (w, h) = (image.width() as usize, image.height() as usize);
+            let frame = paragon::Frame { pixels: image.as_raw(), width: w, height: h };
+            let class = ClassFrame::new(frame.pixels, w, h).unwrap();
+            assert_eq!(class.equipment_visible(), expect_equipment);
+            assert_eq!(class.stash_visible(), expect_stash);
+            assert!(matches!(page(&frame, class), Some(CharacterTab::Equipment)));
+            let mut locator = affix_card::CardLocator::default();
+            let cards = locator.find::<true>(frame.pixels, (w, h), 0).expect("should locate controller tooltip cards");
+            assert!(cards.equipped.is_some(), "should locate both comparison cards in controller mode");
+        }
+    }
+
+    #[test]
     fn draw_position_is_checked_on_a_pause_or_release() {
         let now = Instant::now();
         let mut drag = DragSettle::default();
