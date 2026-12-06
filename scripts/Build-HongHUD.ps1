@@ -28,7 +28,8 @@ foreach ($project in 'desktop_native','overlay_native') {
 }
 Copy-Item "$root/desktop_native/target/release/HongHUD-D4.exe" $stage
 Copy-Item "$root/overlay_native/target/release/HongHUD-Overlay.exe" "$bin/HongHUD-Overlay.exe"
-$meta = (& cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-gnu --manifest-path "$root/desktop_native/Cargo.toml") | ConvertFrom-Json
+$hostTarget = ((& rustc -vV) | Select-String '^host:').ToString().Split(' ')[1].Trim()
+$meta = (& cargo metadata --locked --format-version 1 --filter-platform $hostTarget --manifest-path "$root/desktop_native/Cargo.toml") | ConvertFrom-Json
 if ($LASTEXITCODE) { throw 'Cargo metadata failed' }
 $loader = $meta.packages | Where-Object name -eq 'webview2-com-sys' | Select-Object -First 1
 Copy-Item (Join-Path (Split-Path $loader.manifest_path) 'x64/WebView2Loader.dll') $stage

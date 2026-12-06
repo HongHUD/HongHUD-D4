@@ -1,0 +1,71 @@
+name: Release HongHUD-D4
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version tag (e.g. v0.0.1)'
+        required: true
+        default: 'v0.0.1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC developer environment (for rc.exe)
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust builds (desktop_native)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop_native
+
+      - name: Cache Rust builds (overlay_native)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: overlay_native
+
+      - name: Resolve release version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.version }}" } else { "${{ github.ref_name }}" }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build lightweight Windows x64 package
+        shell: pwsh
+        run: ./scripts/Build-HongHUD.ps1 -Version "${{ steps.ver.outputs.version }}"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "HongHUD-D4 ${{ steps.ver.outputs.version }} (Windows x64)"
+          generate_release_notes: true
+          body: |
+            **HongHUD · 洪哥暗黑4助手 ${{ steps.ver.outputs.version }}**（Windows x64 轻量版，由 GitHub Actions 自动构建）
+
+            ### 使用说明
+            - 完整解压 ZIP 后双击 `HongHUD-D4.exe`（默认使用 Windows 系统自带 WebView2 运行时）。
+            - 支持暗黑核公开配装导入，以及游戏内技能树、巅峰盘和装备词条实时高亮。
+            - 快捷键：`Alt` 切换同部位目标，`F8` 展开对照，`F9` 显示/隐藏标记。
+            - 仅通过 Windows 画面捕获与本机离线 OCR 工作，不读取游戏内存、不注入进程。
+
+            ### English Summary
+            - Built automatically from public source via GitHub Actions (lightweight Windows x64 package using built-in Windows WebView2).
+            - Licensed under PolyForm Noncommercial License 1.0.0 (see `LICENSE` and `NOTICE.md`).
+          files: |
+            dist/HongHUD-D4-${{ steps.ver.outputs.version }}-test-windows-x64.zip
+            dist/HongHUD-D4-${{ steps.ver.outputs.version }}-test-windows-x64.zip.sha256
