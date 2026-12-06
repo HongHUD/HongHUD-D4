@@ -12,14 +12,31 @@ on:
         default: 'v0.0.1'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve release version
+        id: ver
+        shell: pwsh
+        env:
+          MANUAL_VERSION: ${{ inputs.version }}
+        run: |
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Sign releases only from commits on main.' }
+          $v = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:MANUAL_VERSION } else { $env:GITHUB_REF_NAME }
+          if ($v -cnotmatch '\Av[0-9][A-Za-z0-9._+-]*\z') { throw 'Expected a version such as v0.0.2.' }
+          "version=$v" >> $env:GITHUB_OUTPUT
 
       - name: Setup MSVC developer environment (for rc.exe)
         uses: ilammy/msvc-dev-cmd@v1
@@ -37,25 +54,82 @@ jobs:
         with:
           workspaces: overlay_native
 
-      - name: Resolve release version
-        id: ver
+      - name: Stage lightweight Windows x64 package
+        id: stage
         shell: pwsh
         run: |
-          $v = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.version }}" } else { "${{ github.ref_name }}" }
-          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          ./scripts/Build-HongHUD.ps1 -StageOnly
+          "path=$(Get-Content -LiteralPath dist/last-build.txt)" >> $env:GITHUB_OUTPUT
 
-      - name: Build lightweight Windows x64 package
-        shell: pwsh
-        run: ./scripts/Build-HongHUD.ps1 -Version "${{ steps.ver.outputs.version }}"
-
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Transfer staged files to the signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: "HongHUD-D4 ${{ steps.ver.outputs.version }} (Windows x64)"
+          name: unsigned-stage
+          path: ${{ steps.stage.outputs.path }}
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  sign-windows:
+    needs: build-windows
+    runs-on: windows-latest
+    environment: windows-signing
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-stage
+          path: stage
+      - name: Install DigiCert signing tools
+        uses: digicert/code-signing-software-trust-action@fae23a455ba4bde62b64fd7cb2f81ade788f5a95 # v1.2.1
+        with:
+          simple-signing-mode: 'true'
+          use-github-caching-service: 'false'
+      - name: Sign and verify both HongHUD executables
+        shell: pwsh
+        env:
+          SM_HOST: ${{ vars.SM_HOST }}
+          SM_KEYPAIR_ALIAS: ${{ vars.SM_KEYPAIR_ALIAS }}
+          SM_CERT_SHA256: ${{ vars.SM_CERT_SHA256 }}
+          SM_API_KEY: ${{ secrets.SM_API_KEY }}
+          SM_CLIENT_CERT_FILE_B64: ${{ secrets.SM_CLIENT_CERT_FILE_B64 }}
+          SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
+        run: ./scripts/Sign-HongHUD.ps1 -Stage ./stage
+      - name: Package verified files and generate SHA-256
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.build-windows.outputs.version }}
+        run: |
+          $dist = New-Item -ItemType Directory -Force dist
+          ./scripts/Compress-HongHUD.ps1 -Stage (Resolve-Path stage) -Zip "$dist/HongHUD-D4-$env:VERSION-test-windows-x64.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-windows-x64
+          path: dist/*.zip*
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [build-windows, sign-windows]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-windows-x64
+          path: dist
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          name: "HongHUD-D4 ${{ github.ref_name }} (Windows x64)"
+          fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
-            **HongHUD · 洪哥暗黑4助手 ${{ steps.ver.outputs.version }}**（Windows x64 轻量版，由 GitHub Actions 自动构建）
+            **HongHUD · 洪哥暗黑4助手 ${{ github.ref_name }}**（Windows x64 轻量版，由 GitHub Actions 自动构建）
 
             ### 使用说明
             - 完整解压 ZIP 后双击 `HongHUD-D4.exe`（默认使用 Windows 系统自带 WebView2 运行时）。
@@ -67,5 +141,5 @@ jobs:
             - Built automatically from public source via GitHub Actions (lightweight Windows x64 package using built-in Windows WebView2).
             - Licensed under PolyForm Noncommercial License 1.0.0 (see `LICENSE` and `NOTICE.md`).
           files: |
-            dist/HongHUD-D4-${{ steps.ver.outputs.version }}-test-windows-x64.zip
-            dist/HongHUD-D4-${{ steps.ver.outputs.version }}-test-windows-x64.zip.sha256
+            dist/HongHUD-D4-${{ github.ref_name }}-test-windows-x64.zip
+            dist/HongHUD-D4-${{ github.ref_name }}-test-windows-x64.zip.sha256
