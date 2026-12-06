@@ -16,6 +16,31 @@ v0.0.1 Windows x64 验收版，供测试暗黑核公开配装导入，以及游�
 
 ## 构建与复测
 
+### Microsoft Store 发行包
+
+在 [Microsoft Store 开发者中心](https://storedeveloper.microsoft.com/) 注册个人账号，在 Partner Center 创建 MSIX 应用并保留名称。在仓库的 Actions variables 中设置以下四项，再手动运行 **Build Microsoft Store MSIX**。
+
+| 变量 | Partner Center 中的值 |
+| --- | --- |
+| `STORE_IDENTITY_NAME` | Product identity 中的 Package/Identity/Name |
+| `STORE_PUBLISHER` | Package/Identity/Publisher，含完整的 `CN=…` |
+| `STORE_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
+| `STORE_DISPLAY_NAME` | 已保留的应用显示名称 |
+
+下载工作流产物 `store-msix-x64` 并解压，将其中的 `.msix` 上传到提交页面的 **Packages**，应用价格选择 **Free**。商店认证通过后由微软签包。包内包含 PolyForm Noncommercial 许可证和第三方声明。提交时可在认证说明中解释 `runFullTrust` 的用途：主程序启动随包附带的桌面悬浮层，捕获游戏画面，在本机进行 OCR 并显示高亮。
+
+本地构建需要 Windows x64、PowerShell 7.4 或更高版本，以及 Windows SDK 的 `MakeAppx.exe`。在开发者命令行中运行：
+
+```powershell
+./scripts/Build-HongHUD.ps1 -StageOnly
+$stage = Get-Content dist/last-build.txt
+./scripts/Build-StoreMsix.ps1 -Stage $stage -Preview
+```
+
+预览包使用临时标识，用于检查布局。正式包将 `-Preview` 替换为 `-IdentityName`、`-Publisher`、`-PublisherDisplayName` 和 `-DisplayName` 四个参数及上述实际值。可用 `-MakeAppx` 指定 SDK 工具路径，用 `-Version` 指定递增的四段式版本号，最后一段为 0。产物位于 `dist/store/`。
+
+### Windows ZIP 发行包
+
 在 Windows x64 开发环境配置 Rust 工具链、对应链接器及 Windows 资源编译器（GNU 使用 windres，MSVC 使用 rc.exe）、PowerShell 7（或 Windows PowerShell 5.1）和 Microsoft VC 运行库后，从仓库根目录运行 `./scripts/Build-HongHUD.ps1`。脚本按 Cargo 锁文件构建程序，校验上游运行时归档，默认生成轻量包 `dist/HongHUD-D4-v0.0.1-test-windows-x64.zip`（使用系统 WebView2）和 SHA-256 文件；如需内嵌固定版本 WebView2，运行 `./scripts/Build-HongHUD.ps1 -Offline` 生成 `dist/HongHUD-D4-v0.0.1-test-windows-x64-offline.zip`（可通过 `-Version` 指定版本号）。
 
 装备模型与字典来自 PaddlePaddle PP-OCRv6 tiny，许可证随模型提供。游戏界面图标和配装数据来自暗黑核公开资源。
