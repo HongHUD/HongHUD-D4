@@ -1,0 +1,470 @@
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CharacterClass {
+    Barbarian,
+    Druid,
+    Necromancer,
+    Rogue,
+    Sorcerer,
+    Spiritborn,
+    Paladin,
+    Warlock,
+}
+
+impl CharacterClass {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Barbarian => "Barbarian",
+            Self::Druid => "Druid",
+            Self::Necromancer => "Necromancer",
+            Self::Rogue => "Rogue",
+            Self::Sorcerer => "Sorcerer",
+            Self::Spiritborn => "Spiritborn",
+            Self::Paladin => "Paladin",
+            Self::Warlock => "Warlock",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ClassTracker {
+    confirmed: Option<CharacterClass>,
+    candidate: Option<CharacterClass>,
+    next_sample: Option<Instant>,
+}
+
+impl ClassTracker {
+    pub(crate) fn confirmed(&self) -> Option<CharacterClass> {
+        self.confirmed
+    }
+
+    pub(crate) fn update(&mut self, frame: ClassFrame<'_>, now: Instant) {
+        if self.next_sample.is_some_and(|next| now < next) {
+            return;
+        }
+        self.next_sample = Some(now + Duration::from_millis(100));
+        let sample = if frame.character_selection() {
+            self.confirmed = None;
+            None
+        } else if let Some(class) = frame.weapon_class() {
+            // The equipment slot layout is static and survives an empty orb.
+            self.confirmed = Some(class);
+            None
+        } else if !frame.equipment_visible() {
+            frame
+                .hud_center()
+                .and_then(|center| frame.resource_class(center))
+        } else {
+            None
+        };
+        if let Some(class) = sample {
+            if self.candidate == Some(class) {
+                self.confirmed = Some(class);
+            } else if self.confirmed != Some(class) {
+                self.confirmed = None;
+            }
+        }
+        self.candidate = sample;
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ClassFrame<'a> {
+    pixels: &'a [u8],
+    width: usize,
+    height: usize,
+    scale: f32,
+}
+
+impl<'a> ClassFrame<'a> {
+    pub(crate) fn new(pixels: &'a [u8], width: usize, height: usize) -> Option<Self> {
+        if width < 320 || height < 240 || pixels.len() != width * height * 4 {
+            return None;
+        }
+        Some(Self {
+            pixels,
+            width,
+            height,
+            scale: height as f32 / 1152.0,
+        })
+    }
+
+    fn rgb(self, x: f32, y: f32) -> [i16; 3] {
+        let x = (x * self.scale).round() as i32;
+        let y = (y * self.scale).round() as i32;
+        if x < 0 || x as usize >= self.width || y < 0 || y as usize >= self.height {
+            return [0; 3];
+        }
+        let i = (y as usize * self.width + x as usize) * 4;
+        [
+            self.pixels[i + 2].into(),
+            self.pixels[i + 1].into(),
+            self.pixels[i].into(),
+        ]
+    }
+
+    fn luma(self, x: f32, y: f32) -> i16 {
+        let [r, g, b] = self.rgb(x, y);
+        (3 * r + 6 * g + b) / 10
+    }
+
+    pub(crate) fn character_selection(self) -> bool {
+        let right = self.width as f32 / self.scale;
+        let red_panel = |x, y, spacing, required| {
+            (-2..=2)
+                .filter(|&offset| {
+                    let [r, g, b] = self.rgb(x + offset as f32 * spacing, y);
+                    r >= 95 && r - g >= 45 && r - b >= 40
+                })
+                .count()
+                >= required
+        };
+        red_panel(right / 2.0 - 104.0, 18.0, 19.0, 4)
+            && red_panel(310.0, 454.0, 75.0, 3)
+            && red_panel(right - 257.0, 1010.0, 64.0, 4)
+    }
+
+    pub(crate) fn equipment_visible(self) -> bool {
+        // The bag header and its red sort circle are below the paper doll.
+        // Their locations are shared by both character-tab arrangements.
+        let right = self.width as f32 / self.scale;
+        let red = |x, y| {
+            let [r, g, b] = self.rgb(x, y);
+            r >= 93 && r - g >= 38 && r - b >= 45
+        };
+        let red_sort = [741.0, 746.0, 751.0]
+            .into_iter()
+            .flat_map(|y| [-10.0, -6.0, 0.0, 6.0, 10.0].map(|x| (x, y)))
+            .filter(|&(x, y)| red(right - 711.0 + x, y))
+            .count();
+        let tab_is_red = [214.0, 274.0].into_iter().any(|x| {
+            [21.0, 26.0, 31.0]
+                .into_iter()
+                .filter(|&y| red(right - x - 14.0, y) && red(right - x + 14.0, y))
+                .count()
+                >= 2
+        });
+        // A side-by-side comparison can cover the sort control while the
+        // selected bag category and the character tab are still exposed.
+        let category = [731.0, 740.0, 747.0].into_iter().filter(|&y| {
+            [-18.0, 18.0].into_iter().all(|dx| {
+                let [r, g, b] = self.rgb(right - 280.0 + dx, y);
+                r >= 65 && r - g >= 45 && r - b >= 45
+            })
+        }).count() >= 2;
+        (red_sort >= 6 || category) && tab_is_red
+    }
+
+    /// The stash has no character tabs. When a comparison covers the chest
+    /// header, the bag's sort button and selected category remain visible.
+    pub(crate) fn stash_visible(self) -> bool {
+        let right = self.width as f32 / self.scale;
+        let red = |x, y| {
+            let [r, g, b] = self.rgb(x, y);
+            r >= 54 && r - g > 38 && r - b > 38
+        };
+        let red_edges = |x: f32, y: f32, spread: f32| {
+            [-6.0, 0.0, 6.0].into_iter()
+                .filter(|dy| red(x - spread, y + dy) && red(x + spread, y + dy))
+                .count() >= 2
+        };
+        let bag = red_edges(right - 715.0, 739.0, 10.0)
+            && red_edges(right - 280.0, 739.0, 20.0);
+        let chest = red_edges(90.0, 253.0, 10.0)
+            && (0..7).any(|i| red_edges(175.0 + 66.0 * i as f32, 181.0, 23.0));
+        bag || chest
+    }
+
+    pub(crate) fn weapon_class(self) -> Option<CharacterClass> {
+        if !self.equipment_visible() {
+            return None;
+        }
+        let right = self.width as f32 / self.scale;
+        let slot = |inset, top, bottom| {
+            // Match the straight top and bottom rims, independent of whether
+            // the slot is empty or has an item of any rarity.
+            let rail = |y| {
+                (-4..=4).any(|dy| {
+                    let y = y + dy as f32;
+                    let votes = (-5..=5)
+                        .filter(|&n| {
+                            let x = right - inset + n as f32 * 4.0;
+                            (self.luma(x, y + 2.0) - self.luma(x, y - 2.0)).abs() >= 11
+                        })
+                        .count();
+                    votes >= 9
+                })
+            };
+            rail(top) && rail(bottom)
+        };
+        let left = slot(451.0, 590.0, 699.0);
+        if left
+            && slot(298.0, 595.0, 689.0)
+            && slot(230.0, 595.0, 689.0)
+            && slot(68.0, 590.0, 699.0)
+        {
+            Some(CharacterClass::Barbarian)
+        } else if left && slot(134.0, 595.0, 689.0) && slot(68.0, 595.0, 689.0) {
+            Some(CharacterClass::Rogue)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn hud_center(self) -> Option<f32> {
+        let right = self.width as f32 / self.scale;
+        let has_bar = |center: f32| {
+            if !(458.0..=right - 457.0).contains(&center) {
+                return false;
+            }
+            // The top metal rail contrasts with the row immediately below
+            // across all six action slots. Require the red life globe too.
+            let rail = (-2..=2).any(|offset| {
+                let y = 1027.0 + offset as f32;
+                [
+                    -178.0, -158.0, -128.0, -92.0, -65.0, -32.0, 3.0, 34.0, 61.0, 95.0, 126.0,
+                    160.0, 184.0,
+                ]
+                .into_iter()
+                .filter(|dx| self.luma(center + dx, y) - self.luma(center + dx, y + 3.0) >= 16)
+                .count()
+                    >= 8
+            });
+            rail && [-27.0, 0.0, 27.0].into_iter().any(|dx| {
+                [0.0, 28.0, 47.0].into_iter().any(|dy| {
+                    let [r, g, b] = self.rgb(center - 375.0 + dx, 1057.0 + dy);
+                    r >= 38 && r - g >= 26 && r - b >= 24
+                })
+            })
+        };
+        let center = right / 2.0;
+        if has_bar(center) {
+            return Some(center);
+        }
+        // The alternate HUD alignment anchors the same bar at the left.
+        (460..=560)
+            .step_by(2)
+            .map(|x| x as f32)
+            .find(|&x| has_bar(x) && self.resource_rim(x))
+    }
+
+    pub(crate) fn centered_hud_visible(self) -> bool {
+        let center = self.width as f32 / self.scale / 2.0;
+        self.resource_rim(center) && self.hud_center() == Some(center)
+    }
+
+    pub(crate) fn character_panel_visible(self) -> bool {
+        // On wider windows the right-side panel can leave both globes visible.
+        // Its red close button has a bright cross between the two red edges.
+        let x = self.width as f32 / self.scale - 21.0;
+        let [r, g, b] = self.rgb(x, 80.0);
+        r >= 130
+            && g >= 115
+            && b >= 95
+            && [70.0, 74.0, 90.0]
+                .into_iter()
+                .filter(|&y| {
+                    [-10.0, 10.0].into_iter().all(|dx| {
+                        let [r, g, b] = self.rgb(x + dx, y);
+                        r >= 85 && r - g >= 35 && r - b >= 35
+                    })
+                })
+                .count()
+                >= 2
+    }
+
+    fn resource_rim(self, center: f32) -> bool {
+        let x = center + 372.0;
+        let rim = [(0.0, -80.0), (51.0, -59.0), (50.0, 59.0), (0.0, 80.0)]
+            .into_iter()
+            .filter(|&(dx, dy)| {
+                (-2..=2).any(|offset| {
+                    [-1.0, 0.0, 1.0].into_iter().any(|vertical| {
+                        let [r, g, b] = self.rgb(x + dx + offset as f32, 1057.0 + dy + vertical);
+                        g - r >= 7 && b - r >= 9 && (30..=94).contains(&b)
+                    })
+                })
+            })
+            .count();
+        rim >= 3
+    }
+
+    fn resource_class(self, center: f32) -> Option<CharacterClass> {
+        if !self.resource_rim(center) {
+            return None;
+        }
+        let x = center + 372.0;
+        let mut left = ResourceColors::default();
+        let mut right = ResourceColors::default();
+        for dy in (-60i32..=68).step_by(4) {
+            for dx in (-64i32..=64).step_by(4) {
+                if dx * dx + dy * dy > 69 * 69 || dx.abs() < 12 {
+                    continue;
+                }
+                let rgb = self.rgb(x + dx as f32, 1057.0 + dy as f32);
+                (if dx < 0 { &mut left } else { &mut right }).count(rgb);
+            }
+        }
+        classify_resource(left, right)
+    }
+}
+
+#[derive(Default)]
+struct ResourceColors {
+    total: usize,
+    magenta: usize,
+    purple: usize,
+    blue: usize,
+    teal: usize,
+    green: usize,
+    silver: usize,
+    gold: usize,
+    amber: usize,
+}
+
+impl ResourceColors {
+    fn count(&mut self, [r, g, b]: [i16; 3]) {
+        self.total += 1;
+        let value = r.max(g).max(b);
+        let chroma = value - r.min(g).min(b);
+        if value < 36 || chroma < 10 {
+            return;
+        }
+        let saturation = f32::from(chroma) / f32::from(value);
+        let other = |difference| 60.0 * f32::from(difference) / f32::from(chroma);
+        let hue = if value == r {
+            other(g - b).rem_euclid(360.0)
+        } else if value == g {
+            120.0 + other(b - r)
+        } else {
+            240.0 + other(r - g)
+        };
+        match hue {
+            306.0..=349.0 if saturation > 0.55 => self.magenta += 1,
+            254.0..=301.0 if saturation > 0.28 => self.purple += 1,
+            202.0..254.0 if saturation > 0.58 => self.blue += 1,
+            168.0..201.0 if saturation > 0.44 => self.teal += 1,
+            77.0..163.0 if saturation > 0.15 => self.green += 1,
+            23.0..48.0 if saturation > 0.29 && value >= 60 => self.gold += 1,
+            0.0..23.0 if saturation > 0.67 => self.amber += 1,
+            170.0..240.0 if value >= 52 && saturation < 0.52 => self.silver += 1,
+            _ => {}
+        }
+    }
+}
+
+fn classify_resource(left: ResourceColors, right: ResourceColors) -> Option<CharacterClass> {
+    use CharacterClass::*;
+    let total = left.total + right.total;
+    if left.magenta * 6 >= left.total && right.magenta * 10 < right.total {
+        return Some(Warlock);
+    }
+    // Color is counted across the orb rather than at its animated highlight.
+    // An unfilled orb has no valid color vote.
+    [
+        (Paladin, left.gold + right.gold, 29),
+        (Barbarian, left.amber + right.amber, 4),
+        (Rogue, 2 * left.purple.min(right.purple), 32),
+        (Sorcerer, 2 * left.blue.min(right.blue), 31),
+        (Necromancer, left.teal + right.teal, 40),
+        (Druid, left.green + right.green, 22),
+        (Spiritborn, left.silver + right.silver, 41),
+    ]
+    .into_iter()
+    .filter(|&(_, count, minimum)| count * 100 >= total * minimum)
+    .max_by_key(|&(_, count, _)| count)
+    .map(|(class, _, _)| class)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use CharacterClass::*;
+
+    fn colors(rgb: [i16; 3]) -> ResourceColors {
+        let mut colors = ResourceColors::default();
+        for _ in 0..20 {
+            colors.count(rgb);
+        }
+        colors
+    }
+
+    #[test]
+    fn classifies_resource_palettes_and_leaves_an_empty_orb_unknown() {
+        for (rgb, class) in [
+            ([150, 62, 9], Barbarian),
+            ([130, 194, 132], Druid),
+            ([28, 99, 111], Necromancer),
+            ([71, 42, 121], Rogue),
+            ([23, 72, 174], Sorcerer),
+            ([70, 85, 96], Spiritborn),
+            ([174, 132, 79], Paladin),
+        ] {
+            assert_eq!(classify_resource(colors(rgb), colors(rgb)), Some(class));
+        }
+        let empty = [18, 23, 27];
+        let violet = [62, 42, 113];
+        assert_eq!(classify_resource(colors(empty), colors(empty)), None);
+        assert_eq!(classify_resource(colors(empty), colors(violet)), None);
+        assert_eq!(
+            classify_resource(colors([165, 10, 102]), colors(violet)),
+            Some(Warlock)
+        );
+    }
+
+    fn paint(frame: &mut [u8], x: usize, y: usize, [r, g, b]: [u8; 3]) {
+        let i = (y * 2048 + x) * 4;
+        frame[i..i + 4].copy_from_slice(&[b, g, r, 255]);
+    }
+
+    #[test]
+    fn equipment_confirms_without_an_orb_and_the_lobby_clears_confirmation() {
+        let mut gear = vec![0; 2048 * 1152 * 4];
+        let red = [140, 15, 15];
+        for y in [741, 746, 751] {
+            for x in [1327, 1331, 1337, 1343, 1347] {
+                paint(&mut gear, x, y, red);
+            }
+        }
+        for y in [21, 26, 31] {
+            for x in [1760, 1788] {
+                paint(&mut gear, x, y, red);
+            }
+        }
+        for (x, top, bottom) in [
+            (1597, 590, 699),
+            (1750, 595, 689),
+            (1818, 595, 689),
+            (1980, 590, 699),
+        ] {
+            for y in [top, bottom] {
+                for column in x - 21..=x + 21 {
+                    paint(&mut gear, column, y - 2, [75; 3]);
+                }
+            }
+        }
+        let hidden = vec![0; gear.len()];
+        let mut lobby = vec![0; gear.len()];
+        for (x, y, spacing) in [(920, 18, 19), (310, 454, 75), (1791, 1010, 64)] {
+            for offset in -2..=2 {
+                paint(&mut lobby, (x + offset * spacing) as usize, y, red);
+            }
+        }
+        let now = Instant::now();
+        let mut tracker = ClassTracker::default();
+        for (i, (pixels, expected)) in [
+            (&gear, Some(Barbarian)),
+            (&hidden, Some(Barbarian)),
+            (&lobby, None),
+            (&hidden, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = ClassFrame::new(pixels, 2048, 1152).unwrap();
+            tracker.update(frame, now + Duration::from_millis(i as u64 * 120));
+            assert_eq!(tracker.confirmed(), expected);
+        }
+    }
+}

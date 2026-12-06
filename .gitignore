@@ -1,0 +1,8 @@
+# Build & release outputs
+dist/
+overlay_native/target/
+desktop_native/target/
+
+# Local debug & runtime artifacts
+data/debug_*.jpg
+*.log

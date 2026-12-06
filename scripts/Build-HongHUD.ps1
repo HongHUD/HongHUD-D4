@@ -1,0 +1,98 @@
+﻿param(
+    [string]$Cache = (Join-Path ([IO.Path]::GetTempPath()) 'honghud-native-spike'),
+    [string]$Version = 'v0.0.1',
+    [switch]$StageOnly,
+    [switch]$Offline
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$root = (Resolve-Path "$PSScriptRoot/..").Path
+$dist = Join-Path $root 'dist'
+$stage = Join-Path $dist ('stage-' + [guid]::NewGuid().ToString('N'))
+$bin = Join-Path $stage 'bin'
+$licenses = Join-Path $stage 'licenses'
+foreach ($dir in $Cache,$bin,$licenses) { [void](New-Item -ItemType Directory -Force $dir) }
+function Get-Archive($name,$url,$hash) {
+    $path = Join-Path $Cache $name
+    if (!(Test-Path -LiteralPath $path)) {
+        & curl.exe -fsSL --retry 2 --max-time 600 $url -o "$path.pending"
+        if ($LASTEXITCODE) { throw "Download failed: $name" }
+        Move-Item -LiteralPath "$path.pending" -Destination $path -Force
+    }
+    if ((Get-FileHash -LiteralPath $path).Hash -ne $hash) { throw "Archive checksum mismatch: $name" }
+    $path
+}
+foreach ($project in 'desktop_native','overlay_native') {
+    & cargo build --release --locked --manifest-path "$root/$project/Cargo.toml"
+    if ($LASTEXITCODE) { throw "Build failed: $project" }
+}
+Copy-Item "$root/desktop_native/target/release/HongHUD-D4.exe" $stage
+Copy-Item "$root/overlay_native/target/release/HongHUD-Overlay.exe" "$bin/HongHUD-Overlay.exe"
+$meta = (& cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-gnu --manifest-path "$root/desktop_native/Cargo.toml") | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Cargo metadata failed' }
+$loader = $meta.packages | Where-Object name -eq 'webview2-com-sys' | Select-Object -First 1
+Copy-Item (Join-Path (Split-Path $loader.manifest_path) 'x64/WebView2Loader.dll') $stage
+if ($Offline) {
+    $ver='158.0.4370.61'
+    $cab=Get-Archive 'webview-fixed.cab' "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/fb04cb1e-4719-4b6d-adbd-c0733f160944/Microsoft.WebView2.FixedVersionRuntime.$ver.x64.cab" '46F5D06FA2D0709513F0E92DF5ECE1D95ACD22B2748BB17385BD35E8B0514567'
+    $extract=Join-Path $Cache ('extract-'+[guid]::NewGuid().ToString('N'))
+    [void](New-Item -ItemType Directory $extract)
+    & expand.exe '-F:*' $cab $extract | Out-Null
+    if ($LASTEXITCODE) { throw 'Fixed runtime extraction failed' }
+    $source=(Resolve-Path "$extract/Microsoft.WebView2.FixedVersionRuntime.$ver.x64").Path
+    if ((Split-Path $source) -ne (Resolve-Path $extract).Path) { throw 'Unexpected runtime path' }
+    Move-Item -LiteralPath $source -Destination "$stage/WebView2"
+}
+$ort=Get-Archive 'ort-1.32.0.nupkg' 'https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/microsoft.ml.onnxruntime.1.32.0.nupkg' 'A9150BC2992CBBB6722070DA9910E1FFA989A8BFC67BDD5BB8E745CA755641DB'
+$pkg=[IO.Compression.ZipFile]::OpenRead($ort)
+try {
+    foreach($file in 'onnxruntime.dll','onnxruntime_providers_shared.dll') {
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($pkg.GetEntry("runtimes/win-x64/native/$file"),"$bin/$file")
+    }
+    foreach($file in 'LICENSE','ThirdPartyNotices.txt') {
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($pkg.GetEntry($file),"$licenses/onnxruntime-$file")
+    }
+} finally {$pkg.Dispose()}
+foreach($name in 'msvcp140','msvcp140_1','vcruntime140','vcruntime140_1') {
+    $crt = Join-Path ([Environment]::SystemDirectory) "$name.dll"
+    if ((Get-AuthenticodeSignature $crt).Status -ne 'Valid') { throw "Missing signed Microsoft VC runtime: $name" }
+    Copy-Item $crt $bin
+}
+$assets=New-Item -ItemType Directory -Force "$stage/data/assets"
+Copy-Item "$root/data/build_25BM.json" "$stage/data"
+Copy-Item "$root/data/assets/ocr" $assets -Recurse
+Copy-Item "$root/data/assets/hub_*.webp" $assets
+$icons=Get-Content "$root/desktop_native/src/catalog.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+$hubCache=New-Item -ItemType Directory -Force "$Cache/hub-images"
+foreach($id in ($icons.icons.PSObject.Properties | ForEach-Object Value | Sort-Object -Unique)) {
+    $bundled=Join-Path "$root/data/assets" "$id.webp"
+    if(Test-Path -LiteralPath $bundled){Copy-Item $bundled $assets;continue}
+    $path=Join-Path $hubCache "$id.webp"
+    if (!(Test-Path $path)) {
+        curl.exe -fsSL --retry 2 --max-time 25 "https://cloudstorage.d2core.com/data_img/d4/ui/skill/$id.webp" -o "$path.pending"
+        if ($LASTEXITCODE) {throw "Cannot fetch class icon $id"}
+        Move-Item -LiteralPath "$path.pending" -Destination $path -Force
+    }
+    $header=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($path),0,12)
+    if (!$header.StartsWith('RIFF') -or !$header.EndsWith('WEBP')) {throw "Invalid WebP $id"}
+    Copy-Item $path $assets
+}
+[void](New-Item -ItemType Directory -Force "$stage/brand")
+Copy-Item "$root/brand/honghud-preview.png" "$stage/brand"
+Copy-Item "$root/LICENSE" $stage
+Copy-Item "$root/NOTICE.md" $stage
+Copy-Item "$root/README.md" "$stage/使用说明.md"
+Copy-Item "$root/Start-HongHUD-D4.bat" $stage
+[IO.File]::WriteAllText("$dist/last-build.txt",$stage)
+Get-ChildItem -LiteralPath $dist -Directory -Filter 'stage-*' -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -ne $stage } |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+if($StageOnly){Write-Output $stage;return}
+$zipName = if ($Offline) { "HongHUD-D4-$Version-test-windows-x64-offline.zip" } else { "HongHUD-D4-$Version-test-windows-x64.zip" }
+$zip=Join-Path $dist $zipName
+$tempZip="$stage.zip"
+[IO.Compression.ZipFile]::CreateFromDirectory($stage,$tempZip,[IO.Compression.CompressionLevel]::Optimal,$false)
+Move-Item -LiteralPath $tempZip -Destination $zip -Force
+$hash=(Get-FileHash $zip -Algorithm SHA256).Hash
+[IO.File]::WriteAllText("$zip.sha256","$hash  $([IO.Path]::GetFileName($zip))" + [Environment]::NewLine)
+Write-Output $zip

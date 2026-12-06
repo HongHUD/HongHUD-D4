@@ -1,0 +1,1603 @@
+use crate::affix_card::CardLocator;
+use crate::build_data::GearAffixes;
+use crate::matcher::RectI;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use crate::native_ocr::OcrWorker;
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const LOCATE_WHILE_TRACKING: Duration = Duration::from_millis(100);
+const VERIFY_TEXT: Duration = Duration::from_millis(32);
+const MAX_OPENING_WAIT: Duration = Duration::from_millis(85);
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AffixStyle {
+    Edge,
+    #[default]
+    Wash,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AffixIssue {
+    OcrUnavailable,
+    ReadFailed,
+    Incomplete,
+    NoTarget,
+
+    NoTooltip,
+}
+
+impl AffixIssue {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::OcrUnavailable => "装备词条不可用：PP-OCRv6 启动失败。请确认模型文件存在和 onnxruntime.dll 完整，再重启悬浮层。",
+            Self::ReadFailed => "装备提示框读取失败，请移开鼠标后重新悬停。",
+            Self::Incomplete => "装备词条读取不完整，请让提示框完整显示后重新悬停。",
+            Self::NoTarget => "当前变体没有此部位的装备对照，请检查所选变体。",
+
+            Self::NoTooltip => "未识别到装备提示框，请在背包或仓库里悬停装备并让提示框完整显示。",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AffixView {
+    pub slot: String,
+    pub title: String,
+    pub rows: Vec<RectI>,
+    pub weapon_type: Option<WeaponTypeCheck>,
+    pub missing: Vec<String>,
+    pub unresolved: usize,
+    pub total: usize,
+    pub card: RectI,
+    target_index: usize,
+    pub choices: Vec<usize>,
+    kind_rect: RectI,
+    complete: bool,
+    header: RectI,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WeaponTypeCheck {
+    pub actual: &'static str,
+    pub expected: &'static str,
+}
+
+impl WeaponTypeCheck {
+    pub fn matched(&self) -> bool {
+        self.actual == self.expected
+    }
+}
+
+impl AffixView {
+    pub fn missing_is_known(&self) -> bool {
+        self.complete
+    }
+
+    pub fn tooltip_header(&self) -> RectI {
+        self.header
+    }
+
+    fn translate(&mut self, offset: (i32, i32)) {
+        self.card = translated(self.card, offset);
+        self.header = translated(self.header, offset);
+        for row in &mut self.rows {
+            *row = translated(*row, offset);
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Line {
+    text: String,
+    rect: RectI,
+    number_x: Option<i32>,
+}
+
+struct ScanJob {
+    card: usize,
+    generation: u64,
+    crop: RectI,
+    height: usize,
+    pixels: Vec<u8>,
+    targets: Vec<GearAffixes>,
+    timing: Option<ScanDispatch>,
+}
+
+struct ScanDispatch {
+    scan: u64,
+    hover_started: Option<Instant>,
+    queued_at: Instant,
+    copy_ms: f64,
+}
+
+struct ScanReply {
+    card: usize,
+    generation: u64,
+    outcome: ScanOutcome,
+    timing: Option<(Instant, serde_json::Value)>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct AffixFrameTiming {
+    pub started_ms: f64,
+    pub scan_work_ms: f64,
+    pub locate_ms: Option<f64>,
+    pub located: Option<[i32; 4]>,
+    pub equipped: Option<[i32; 4]>,
+    pub candidate_since_ms: Option<f64>,
+    pub stable: Option<bool>,
+    pub ready: Option<&'static str>,
+}
+
+struct ScanResult {
+    stamp: TextStamp,
+    views: Vec<AffixView>,
+    issue: Option<AffixIssue>,
+}
+
+type ScanOutcome = Result<Option<ScanResult>, AffixIssue>;
+
+pub struct AffixScanner {
+    request: SyncSender<ScanJob>,
+    response: Receiver<ScanReply>,
+    unavailable: Arc<OnceLock<AffixIssue>>,
+    in_flight: bool,
+    locator: CardLocator,
+    next_locate: Instant,
+    next_verify: Instant,
+    cards: [CardTrack; 2],
+    scans_started: u64,
+    trace: bool,
+    scan_trace: Option<serde_json::Value>,
+    frame_timing: Option<AffixFrameTiming>,
+}
+
+impl AffixScanner {
+    pub fn new(data_dir: &Path, trace: bool) -> Self {
+        let (request, jobs) = mpsc::sync_channel::<ScanJob>(1);
+        let (results, response) = mpsc::channel();
+        let unavailable = Arc::new(OnceLock::new());
+        let worker_unavailable = Arc::clone(&unavailable);
+        let assets = data_dir.join("assets/ocr");
+        thread::spawn(move || {
+            let mut engine = None;
+            for job in jobs {
+                let started = job.timing.as_ref().map(|_| Instant::now());
+                let worker = match &mut engine {
+                    Some(worker) => worker,
+                    None => match OcrWorker::start(&assets) {
+                        Ok(worker) => engine.insert(worker),
+                        Err(_) => {
+                            let _ = worker_unavailable.set(AffixIssue::OcrUnavailable);
+                            break;
+                        }
+                    },
+                };
+                let opened = started.map(|_| Instant::now());
+
+                let mut worker_timing = None;
+                let result = worker.read_crop(job.crop, job.height, &job.pixels).map(|mut response| {
+                    if let Some(response) = response.as_mut() {
+                        worker_timing = response.timing.take();
+                    }
+                    finish_scan(&job, response)
+                });
+                let outcome = match result {
+                    Ok(outcome) => outcome,
+                    Err(_) => {
+                        // Retry model initialization on the next scan.
+                        engine = None;
+                        Err(AffixIssue::ReadFailed)
+                    }
+                };
+                let finished = opened.map(|_| Instant::now());
+                let timing = job.timing.as_ref().zip(started).zip(opened).zip(finished)
+                    .map(|(((dispatch, started), opened), finished)| {
+                        let elapsed = |span: Duration| span.as_secs_f64() * 1000.0;
+                        let trace = serde_json::json!({
+                            "event":"scan_done", "scan":dispatch.scan, "card":job.card,
+                            "ready_ms":dispatch.hover_started.map(|start| elapsed(finished - start)),
+                            "copy_ms":dispatch.copy_ms, "queue_ms":elapsed(started - dispatch.queued_at),
+                            "startup_ms":elapsed(opened - started), "read_and_match_ms":elapsed(finished - opened),
+                            "ocr":worker_timing,
+                            "result":match &outcome {
+                                Ok(Some(result)) if !result.views.is_empty() => "view",
+                                Ok(Some(_)) => "header_only",
+                                Ok(None) => "no_tooltip",
+                                Err(_) => "error",
+                            },
+                            "rows":match &outcome {
+                                Ok(Some(result)) => result.views.first().map(|view| {
+                                    view.rows.iter().map(|r| [r.x, r.y]).collect::<Vec<_>>()
+                                }),
+                                _ => None,
+                            },
+                            "crop":[job.crop.x, job.crop.y, job.crop.w, job.crop.h],
+                        });
+                        (finished, trace)
+                    });
+                if results
+                    .send(ScanReply {
+                        card: job.card,
+                        generation: job.generation,
+                        outcome,
+                        timing,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            request,
+            response,
+            unavailable,
+            in_flight: false,
+            locator: CardLocator::default(),
+            next_locate: Instant::now(),
+            next_verify: Instant::now(),
+            cards: Default::default(),
+            scans_started: 0,
+            trace,
+            scan_trace: None,
+            frame_timing: None,
+        }
+    }
+
+    pub fn issue(&self) -> Option<AffixIssue> {
+        self.unavailable.get().copied().or(self.cards[0].issue)
+    }
+
+    pub fn views(&self) -> [Option<&AffixView>; 2] {
+        let hovered = self.cards[0].active();
+        let equipped = &self.cards[1];
+        let same_slot = hovered.and_then(|h| equipped.views.iter().find(|v| v.target_index == h.target_index));
+        [hovered, same_slot.or_else(|| equipped.active())]
+    }
+
+    pub fn cycle_comparison(&mut self) -> bool {
+        let index = usize::from(self.cards[0].active().is_none());
+        let track = &mut self.cards[index];
+        if track.views.len() < 2 { return false; }
+        track.selected = (track.selected + 1) % track.views.len();
+        true
+    }
+
+    pub fn clear(&mut self) -> bool {
+        let [hovered, equipped] = &mut self.cards;
+        hovered.clear() | equipped.clear()
+    }
+
+    pub fn take_scan_trace(&mut self) -> Option<serde_json::Value> {
+        self.scan_trace.take()
+    }
+
+    pub(crate) fn take_frame_timing(&mut self) -> Option<AffixFrameTiming> {
+        self.frame_timing.take()
+    }
+
+    pub fn scans_started(&self) -> u64 {
+        self.scans_started
+    }
+
+    pub fn update(
+        &mut self,
+        frame: &[u8],
+        size: (usize, usize),
+        targets: &[GearAffixes],
+        equipment_tab: bool,
+        cursor_x: i32,
+        new_frame: bool,
+        trace_hover: Option<Instant>,
+    ) -> bool {
+        if targets.is_empty() || self.unavailable.get().is_some() {
+            return self.clear();
+        }
+        let now = Instant::now();
+        self.frame_timing = trace_hover.filter(|_| new_frame).map(|hover| AffixFrameTiming {
+            started_ms: now.saturating_duration_since(hover).as_secs_f64() * 1000.0,
+            scan_work_ms: 0.0,
+            locate_ms: None,
+            located: None,
+            equipped: None,
+            candidate_since_ms: None,
+            stable: None,
+            ready: None,
+        });
+        let mut changed = new_frame && self.observe_frame(frame, size, equipment_tab, cursor_x, now);
+        if let Some(timing) = &mut self.frame_timing {
+            timing.scan_work_ms = now.elapsed().as_secs_f64() * 1000.0;
+            if let (Some(opening), Some(hover)) = (&self.cards[0].opening, trace_hover) {
+                timing.candidate_since_ms =
+                    Some(opening.first_seen.saturating_duration_since(hover).as_secs_f64() * 1000.0);
+                timing.stable = Some(opening.stable);
+            }
+        }
+        if self.in_flight {
+            match self.response.try_recv() {
+                Ok(ScanReply { card, generation, outcome, timing }) => {
+                    self.in_flight = false;
+                    let track = &mut self.cards[card];
+                    let current = generation == track.generation;
+                    let applied = current && track.apply_scan(outcome, frame, size, now);
+                    changed |= applied;
+                    self.scan_trace = timing.map(|(finished, mut trace)| {
+                        trace["result_delivery_ms"] =
+                            serde_json::json!(finished.elapsed().as_secs_f64() * 1000.0);
+                        trace["current_generation"] = serde_json::json!(current);
+                        trace["changed"] = serde_json::json!(applied);
+                        trace
+                    });
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.in_flight = false;
+                    let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
+                    return self.clear() || changed;
+                }
+            }
+        }
+        if !new_frame || self.in_flight {
+            return changed;
+        }
+        let Some((card_index, generation, card)) = self.cards.iter_mut().enumerate()
+            .filter(|(_, track)| track.missed_frames == 0)
+            .filter_map(|(index, track)| {
+                let card = track.opening.as_mut().filter(|card| card.can_scan(now))?;
+                Some((index, track.generation, card))
+            })
+            .min_by_key(|(_, _, card)| card.attempts)
+        else {
+            return changed;
+        };
+        let crop = card.bounds;
+        let copy_started = self.trace.then(Instant::now);
+        let (width, height) = size;
+        let mut pixels = Vec::with_capacity((crop.w * crop.h * 4) as usize);
+        for y in crop.y as usize..(crop.y + crop.h) as usize {
+            let start = (y * width + crop.x as usize) * 4;
+            pixels.extend_from_slice(&frame[start..start + crop.w as usize * 4]);
+        }
+        match self.request.try_send(ScanJob {
+            card: card_index,
+            generation,
+            crop,
+            height,
+            pixels,
+            targets: targets.to_vec(),
+            timing: copy_started.map(|started| ScanDispatch {
+                scan: self.scans_started + 1,
+                hover_started: trace_hover,
+                queued_at: Instant::now(),
+                copy_ms: started.elapsed().as_secs_f64() * 1000.0,
+            }),
+        }) {
+            Ok(()) => {
+                self.in_flight = true;
+                self.scans_started += 1;
+                card.attempts += 1;
+                card.submitted = Some(card.sample.clone());
+                if let Some(timing) = &mut self.frame_timing {
+                    timing.ready = Some(if card.stable { "stable" } else { "deadline" });
+                }
+            }
+            Err(mpsc::TrySendError::Full(_)) => {}
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
+                changed |= self.clear();
+            }
+        }
+        changed
+    }
+
+    fn observe_frame(
+        &mut self,
+        frame: &[u8],
+        size: (usize, usize),
+        equipment_tab: bool,
+        cursor_x: i32,
+        now: Instant,
+    ) -> bool {
+        let locate_due = now >= self.next_locate;
+        let tracking = self.cards.iter().any(|track| track.cached.is_some());
+        if tracking && !locate_due && now < self.next_verify {
+            return false;
+        }
+        let verified = self.cards.each_ref().map(|track| track.cached.as_ref().is_some_and(|card| {
+            card.stamp.matches(frame, size, card.offset)
+        }));
+        if tracking && !locate_due && self.cards.iter().zip(verified).all(|(track, verified)| {
+            track.opening.is_none() && (track.cached.is_none() || verified)
+        }) {
+            self.next_verify = now + VERIFY_TEXT;
+            for (track, verified) in self.cards.iter_mut().zip(verified) {
+                if verified {
+                    track.missed_frames = 0;
+                }
+            }
+            return false;
+        }
+        if !tracking && self.cards.iter().all(|track| track.opening.is_none())
+            && !equipment_tab && !locate_due
+        {
+            return false;
+        }
+
+        let locate_start = self.frame_timing.as_ref().map(|_| Instant::now());
+        let found = self.locator.find::<false>(frame, size, cursor_x);
+        let mut bounds = found.map_or([None, None], |cards| [Some(cards.hovered), cards.equipped]);
+        if let [Some(only), None] = bounds {
+            if verified[1] && self.cards[1].cached.as_ref().is_some_and(|card| {
+                card.stamp.inside(only, card.offset)
+            }) {
+                // A weak hovered border can leave the equipped card as the
+                // only detection. Keep that card in its existing track.
+                bounds = [None, Some(only)];
+            }
+        }
+        if let (Some(timing), Some(started)) = (&mut self.frame_timing, locate_start) {
+            timing.locate_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+            [timing.located, timing.equipped] = bounds.map(|rect| rect.map(|r| [r.x, r.y, r.w, r.h]));
+        }
+        let mut changed = false;
+        for ((track, bounds), verified) in self.cards.iter_mut().zip(bounds).zip(verified) {
+            changed |= track.observe(frame, size, bounds, verified, now);
+        }
+        self.next_locate = now + if self.cards.iter().all(|track| {
+            track.opening.is_none() && (track.cached.is_none() || track.missed_frames == 0)
+        }) && self.cards.iter().any(|track| track.cached.is_some()) {
+            LOCATE_WHILE_TRACKING
+        } else {
+            Duration::from_millis(34)
+        };
+        self.next_verify = now + VERIFY_TEXT;
+        changed
+    }
+}
+
+#[derive(Default)]
+struct CardTrack {
+    generation: u64,
+    missed_frames: u8,
+    opening: Option<OpeningCard>,
+    cached: Option<CachedCard>,
+    issue: Option<AffixIssue>,
+    views: Vec<AffixView>,
+    selected: usize,
+}
+
+impl CardTrack {
+    fn active(&self) -> Option<&AffixView> { self.views.get(self.selected) }
+
+    fn discard_views(&mut self) -> bool {
+        self.selected = 0;
+        let changed = !self.views.is_empty();
+        self.views.clear();
+        changed
+    }
+    fn clear(&mut self) -> bool {
+        if self.opening.take().is_some() || self.cached.take().is_some() {
+            self.generation = self.generation.wrapping_add(1);
+        }
+        self.cached = None;
+        self.missed_frames = 0;
+        let had_issue = self.issue.take().is_some();
+        self.discard_views() || had_issue
+    }
+
+    fn observe(
+        &mut self,
+        frame: &[u8],
+        size: (usize, usize),
+        bounds: Option<RectI>,
+        text_at_last_position: bool,
+        now: Instant,
+    ) -> bool {
+        let Some(bounds) = bounds else {
+            if text_at_last_position {
+                self.missed_frames = 0;
+                return false;
+            }
+            if self.opening.is_none() && self.cached.is_none() {
+                return false;
+            }
+            self.missed_frames = self.missed_frames.saturating_add(1);
+            return self.missed_frames >= 2 && self.clear();
+        };
+        self.missed_frames = 0;
+
+        if let Some(cached) = &mut self.cached {
+            let offset = if text_at_last_position && cached.stamp.inside(bounds, cached.offset) {
+                Some(cached.offset)
+            } else {
+                cached.stamp.align(frame, size, bounds, cached.offset)
+            };
+            if let Some(offset) = offset {
+                self.opening = None;
+                if cached.complete || bounds.y + bounds.h <= cached.bounds.y + cached.bounds.h + 40 {
+                    cached.bounds = bounds;
+                } else {
+                    return self.clear();
+                }
+                let moved = (offset.0 - cached.offset.0, offset.1 - cached.offset.1);
+                cached.offset = offset;
+                if moved != (0, 0) {
+                    for view in &mut self.views { view.translate(moved); }
+                    return !self.views.is_empty();
+                }
+                return false;
+            }
+        }
+
+        let opening = match self.opening.as_mut() {
+            Some(opening) if opening.keeps_track(bounds, size.1) => {
+                opening.observe(frame, size, bounds, now);
+                opening
+            }
+            _ => {
+                self.generation = self.generation.wrapping_add(1);
+                self.opening.insert(OpeningCard::new(frame, size, bounds, now))
+            }
+        };
+        if !opening.confirmed(now) {
+            return false;
+        }
+        if self.cached.take().is_none() {
+            return false;
+        }
+        let was_showing_issue = self.issue.take().is_some();
+        self.discard_views() || was_showing_issue
+    }
+
+    fn apply_scan(
+        &mut self,
+        outcome: ScanOutcome,
+        frame: &[u8],
+        size: (usize, usize),
+        now: Instant,
+    ) -> bool {
+        let Some(opening) = &mut self.opening else {
+            return false;
+        };
+        opening.retry_at = now + Duration::from_millis(24);
+        if self.missed_frames > 0 {
+            return false;
+        }
+        let (issue, result) = match outcome {
+            Ok(Some(result)) => (result.issue, Some(result)),
+            Ok(None) => (Some(AffixIssue::ReadFailed), None),
+            Err(issue) => (Some(issue), None),
+        };
+        if let Some(mut result) = result {
+            let Some(offset) = result.stamp.align(frame, size, opening.bounds, (0, 0)) else {
+                // The model read a frame that has since changed. Rearm only when
+                // the opening samples also recorded a change.
+                opening.retry_on_change = true;
+                return false;
+            };
+            if matches!(issue, Some(AffixIssue::ReadFailed | AffixIssue::Incomplete))
+                && opening.attempts < 2
+            {
+                return false;
+            }
+            for view in &mut result.views { view.translate(offset); }
+            self.cached = Some(CachedCard {
+                stamp: result.stamp,
+                bounds: opening.bounds,
+                offset,
+                complete: issue != Some(AffixIssue::Incomplete),
+            });
+            self.opening = None;
+            self.selected = 0;
+            self.views = result.views;
+        } else if opening.attempts < 2 {
+            return false;
+        } else {
+            opening.retry_on_change = true;
+        }
+        let changed = !self.views.is_empty() || self.issue != issue;
+        self.issue = issue;
+        changed
+    }
+}
+
+struct CachedCard {
+    stamp: TextStamp,
+    bounds: RectI,
+    offset: (i32, i32),
+    complete: bool,
+}
+
+struct OpeningCard {
+    anchor: RectI,
+    bounds: RectI,
+    first_seen: Instant,
+    sample: OpeningEdges,
+    submitted: Option<OpeningEdges>,
+    stable: bool,
+    attempts: u8,
+    retry_at: Instant,
+    retry_on_change: bool,
+}
+
+impl OpeningCard {
+    fn new(frame: &[u8], size: (usize, usize), bounds: RectI, now: Instant) -> Self {
+        Self {
+            anchor: bounds,
+            bounds,
+            first_seen: now,
+            sample: OpeningEdges::sample(frame, size, bounds),
+            submitted: None,
+            stable: false,
+            attempts: 0,
+            retry_at: now,
+            retry_on_change: false,
+        }
+    }
+
+    fn observe(&mut self, frame: &[u8], size: (usize, usize), bounds: RectI, now: Instant) {
+        let sample = OpeningEdges::sample(frame, size, self.anchor);
+        self.stable = sample.similar(&self.sample, 9) && self.confirmed(now);
+        if self.stable && self.retry_on_change
+            && self.submitted.as_ref().is_some_and(|old| !sample.similar(old, 15))
+        {
+            self.attempts = 0;
+            self.retry_on_change = false;
+        }
+        self.bounds = bounds;
+        self.sample = sample;
+    }
+
+    fn keeps_track(&self, bounds: RectI, height: usize) -> bool {
+        if nearby(self.anchor, bounds, height) {
+            return true;
+        }
+        // The locator can alternate between a full rail and a shorter,
+        // overlapping segment when the top part is translucent.
+        let previous = self.bounds;
+        let band = (height as i32 / 32).max(8);
+        let bottom = bounds.y + bounds.h;
+        let previous_bottom = previous.y + previous.h;
+        let overlap = bottom.min(previous_bottom) - bounds.y.max(previous.y);
+        (bounds.x - previous.x).abs() <= band
+            && (bounds.w - previous.w).abs() <= band
+            && (bottom - previous_bottom).abs() <= band
+            && overlap * 4 >= bounds.h.min(previous.h) * 3
+    }
+
+    fn confirmed(&self, now: Instant) -> bool {
+        now - self.first_seen >= Duration::from_millis(14)
+    }
+
+    fn can_scan(&self, now: Instant) -> bool {
+        self.attempts < 2 && now >= self.retry_at
+            && (self.stable || now - self.first_seen >= MAX_OPENING_WAIT)
+    }
+}
+
+#[derive(Clone)]
+struct OpeningEdges(Vec<u8>);
+
+impl OpeningEdges {
+    fn sample(frame: &[u8], (width, height): (usize, usize), card: RectI) -> Self {
+        let step = (height as i32 / 288).max(1);
+        let radius = (step / 2).max(1);
+        let left = (card.x + card.w / 10).max(radius);
+        let right = (card.x + 2 * card.w / 3).min(width as i32 - radius);
+        let top = (card.y + card.h / 10).max(radius);
+        let bottom = (card.y + 4 * card.h / 5).min(height as i32 - radius);
+        let mut edges = Vec::new();
+        for y in (top..bottom).step_by(step as usize) {
+            for x in (left..right).step_by(step as usize) {
+                edges.push(text_edge(frame, width, x, y, radius).saturating_sub(24));
+            }
+        }
+        Self(edges)
+    }
+
+    fn similar(&self, previous: &Self, tolerance: u32) -> bool {
+        let (strength, difference) = self.0.iter().zip(&previous.0)
+            .fold((0u32, 0u32), |(strength, difference), (&a, &b)| {
+                (strength + u32::from(a.max(b)), difference + u32::from(a.abs_diff(b)))
+            });
+        strength > 0 && difference * 100 <= strength * tolerance
+    }
+}
+
+fn nearby(a: RectI, b: RectI, height: usize) -> bool {
+    (a.x - b.x).abs() <= (height as i32 / 32).max(8)
+        && (a.y - b.y).abs() <= (height as i32 / 15).max(16)
+}
+
+fn translated(rect: RectI, (dx, dy): (i32, i32)) -> RectI {
+    RectI { x: rect.x + dx, y: rect.y + dy, ..rect }
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct OcrLine {
+    pub(crate) text: String,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) w: i32,
+    pub(crate) h: i32,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct OcrResponse {
+    pub(crate) lines: Vec<OcrLine>,
+    pub(crate) timing: Option<serde_json::Value>,
+}
+
+fn finish_scan(job: &ScanJob, response: Option<OcrResponse>) -> ScanOutcome {
+    let OcrResponse { lines, .. } = response.ok_or(AffixIssue::ReadFailed)?;
+    let lines: Vec<Line> = lines
+        .into_iter()
+        .map(|row| Line {
+            number_x: row
+                .text
+                .contains(|c: char| c.is_ascii_digit())
+                .then_some(job.crop.x + row.x),
+            text: row.text,
+            rect: RectI {
+                x: job.crop.x + row.x,
+                y: job.crop.y + row.y,
+                w: row.w,
+                h: row.h,
+            },
+        })
+        .collect();
+    let (header, views, issue) = match match_tooltip(&lines, &job.targets, job.height) {
+        Ok(Some(first)) => {
+            let mut views = Vec::with_capacity(first.choices.len());
+            for &index in &first.choices {
+                let target = &job.targets[index];
+                let mut view = first.clone();
+                view.target_index = index;
+                view.total = target.labels.len() + target.unresolved;
+                view.unresolved = target.unresolved;
+                if first.choices.len() > 1 {
+                    view.slot = format!("{} · {}", target.slot, target.name);
+                    view.rows.clear();
+                    if let Some(check) = &mut view.weapon_type {
+                        check.expected = weapon_type(&target.slot).unwrap().0;
+                        if check.matched() { view.rows.push(mark_row(first.header.x, first.kind_rect, job.height)); }
+                    }
+                }
+                views.push(match_rows(view, target, &lines, job.height));
+            }
+            let issue = views.iter().any(|v| !v.complete && !job.targets[v.target_index].labels.is_empty())
+                .then_some(AffixIssue::Incomplete);
+            (first.header, views, issue)
+        }
+        Ok(None) => return Ok(None),
+        Err((issue, header)) => (header, Vec::new(), Some(issue)),
+    };
+    let stamp = TextStamp::new(job, header, &lines);
+    Ok(Some(ScanResult { stamp, views, issue }))
+}
+
+pub(crate) fn tooltip_crop(width: usize, height: usize, cursor: (i32, i32)) -> Option<RectI> {
+    let (x, y) = cursor;
+    let w = width as i32;
+    if !(0..w).contains(&x) || !(0..height as i32).contains(&y) {
+        return None;
+    }
+    // Trace both possible tooltip columns on the card side of the slot.
+    let span = height as i32;
+    let (left, right) = if x < w / 2 {
+        (x, (x + span).min(w))
+    } else {
+        ((x - span).max(0), x)
+    };
+    Some(RectI {
+        x: left,
+        y: 0,
+        w: right - left,
+        h: height as i32,
+    })
+}
+
+struct ContentStamp(Vec<[u8; 16]>);
+
+struct TextStamp {
+    source: RectI,
+    regions: Vec<(RectI, ContentStamp)>,
+}
+
+impl TextStamp {
+    fn new(job: &ScanJob, header: RectI, lines: &[Line]) -> Self {
+        let scale = |n: f32| (n * job.height as f32 / 1152.0).round() as i32;
+        let bottom = tooltip_end(lines, header, job.height).unwrap_or(header.y + scale(430.0));
+        // Mythic particles move behind both the name and rarity text. Verify
+        // these cards from the item power down through the affix rows.
+        let mythic = lines.iter().any(|line| {
+            line.rect.y == header.y && line.text.contains("神话")
+        });
+        let anchor = if mythic {
+            lines.iter().find(|line| {
+                line.rect.y > header.y
+                    && line.rect.y + line.rect.h == header.y + header.h
+                    && line.rect.x == header.x
+            }).map_or(header, |power| power.rect)
+        } else {
+            header
+        };
+        let mut regions = Vec::new();
+        for line in lines {
+            let rect = line.rect;
+            if rect.y < header.y - scale(68.0)
+                || rect.y > bottom
+                || rect.x < header.x - scale(9.0)
+                || rect.x > header.x + scale(80.0)
+                || line.text.chars().filter(|c| c.is_alphanumeric()).take(2).count() < 2
+                || (mythic && rect.y < anchor.y)
+            {
+                continue;
+            }
+            let x = (rect.x - scale(3.0)).max(job.crop.x + 4);
+            let y = (rect.y - scale(3.0)).max(job.crop.y + 4);
+            let right_limit = job.crop.x + job.crop.w - 4;
+            let right = (rect.x + rect.w + scale(4.0)).min(right_limit);
+            let bottom = (rect.y + rect.h + scale(3.0)).min(job.crop.y + job.crop.h - 4);
+            if right > x && bottom > y {
+                regions.push(RectI { x, y, w: right - x, h: bottom - y });
+            }
+        }
+        // The type and item-power lines are the best anchors when a card moves.
+        regions.sort_by_key(|region| (region.y - header.y).abs());
+        let regions: Vec<_> = regions.into_iter().chain(std::iter::once(anchor))
+            .map(|region| {
+                let local = translated(region, (-job.crop.x, -job.crop.y));
+                (region, content_stamp(&job.pixels, job.crop.w as usize, job.crop.h as usize, local, job.height))
+            })
+            .filter(|(_, stamp)| !stamp.0.is_empty())
+            .collect();
+        Self { source: job.crop, regions }
+    }
+
+    fn matches(&self, frame: &[u8], (width, height): (usize, usize), offset: (i32, i32)) -> bool {
+        !self.regions.is_empty() && self.regions.iter().all(|&(region, ref stamp)| {
+            let region = translated(region, offset);
+            stamp.matches(text_blocks(frame, width, height, region, height))
+        })
+    }
+
+    fn inside(&self, bounds: RectI, offset: (i32, i32)) -> bool {
+        self.regions.first().is_some_and(|(header, _)| {
+            let line = translated(*header, offset);
+            line.x >= bounds.x - 8 && line.x <= bounds.x + bounds.w / 4
+                && line.y >= bounds.y - 16 && line.y + line.h <= bounds.y + bounds.h + 16
+        })
+    }
+
+    fn align(
+        &self,
+        frame: &[u8],
+        size: (usize, usize),
+        bounds: RectI,
+        known: (i32, i32),
+    ) -> Option<(i32, i32)> {
+        if self.inside(bounds, known) && self.matches(frame, size, known) {
+            return Some(known);
+        }
+        let expected = (bounds.x - self.source.x, bounds.y - self.source.y);
+        if (expected.0 - known.0).abs().max((expected.1 - known.1).abs()) < 3 {
+            for y in known.1 - 2..=known.1 + 2 {
+                for x in known.0 - 2..=known.0 + 2 {
+                    if (x, y) != known && self.matches(frame, size, (x, y)) {
+                        return Some((x, y));
+                    }
+                }
+            }
+            return None;
+        }
+        // Locator coordinates are quantized by the downsampling grid and the
+        // detectable part of the border can vary with the scene behind it.
+        let x_slack = (size.1 as i32 / 115).max(3);
+        let y_slack = (size.1 as i32 / 48).max(4);
+        (0..=y_slack).flat_map(|y| [expected.1 + y, expected.1 - y]).find_map(|y| {
+            (0..=x_slack).flat_map(|x| [expected.0 + x, expected.0 - x])
+                .find_map(|x| self.matches(frame, size, (x, y)).then_some((x, y)))
+        })
+    }
+}
+
+impl ContentStamp {
+    fn matches(&self, mut current: impl Iterator<Item = [u8; 16]>) -> bool {
+        self.0.iter().all(|old| {
+            current.next().is_some_and(|new| {
+                old.iter().zip(new)
+                    .map(|(a, b)| u32::from(a.abs_diff(b))).sum::<u32>() <= 16 * 12
+            })
+        }) && current.next().is_none()
+    }
+}
+
+fn content_stamp(
+    frame: &[u8],
+    width: usize,
+    height: usize,
+    rect: RectI,
+    screen_height: usize,
+) -> ContentStamp {
+    ContentStamp(text_blocks(frame, width, height, rect, screen_height).collect())
+}
+
+fn text_blocks(
+    frame: &[u8],
+    width: usize,
+    height: usize,
+    rect: RectI,
+    screen_height: usize,
+) -> impl Iterator<Item = [u8; 16]> + '_ {
+    // Compare small groups of text edges. The broad glows behind rare text
+    // should not invalidate the result, but a change to one digit should.
+    let step = ((screen_height as f32 / 575.0).round() as i32).max(1);
+    let left = rect.x.max(step);
+    let right = (rect.x + rect.w).min(width as i32 - step);
+    let top = rect.y.max(step);
+    let bottom = (rect.y + rect.h).min(height as i32 - step);
+    (top..bottom - 3 * step).step_by((4 * step) as usize).flat_map(move |y| {
+        (left..right - 3 * step).step_by((4 * step) as usize).map(move |x| {
+            std::array::from_fn(|i| {
+                let x = x + step * (i as i32 % 4);
+                let y = y + step * (i as i32 / 4);
+                text_edge(frame, width, x, y, step)
+            })
+        })
+    })
+}
+
+fn text_edge(frame: &[u8], width: usize, x: i32, y: i32, step: i32) -> u8 {
+    let gray = |x: i32, y: i32| {
+        let i = (y as usize * width + x as usize) * 4;
+        let (b, g, r) = (
+            u16::from(frame[i]),
+            u16::from(frame[i + 1]),
+            u16::from(frame[i + 2]),
+        );
+        (r * 3 + g * 6 + b) / 10
+    };
+    let neighbors = gray(x - step, y) + gray(x + step, y) + gray(x, y - step) + gray(x, y + step);
+    gray(x, y).saturating_sub(neighbors / 4) as u8
+}
+
+fn letters(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphabetic()).collect()
+}
+
+fn label(text: &str) -> String {
+    let text = text
+        .split(['[', '［', '【', '(', '（'])
+        .next()
+        .unwrap_or("");
+    letters(text.trim_start_matches(|c: char| {
+        c.is_ascii_digit() || !c.is_alphabetic() || matches!(c, 'x' | 'X' | '乙' | '厶')
+    }))
+}
+
+#[derive(PartialEq, Eq)]
+enum WeaponSlot {
+    OffHand,
+    TwoHandedBlunt,
+    TwoHandedBlade,
+    TwoHandedStaff,
+    Ranged,
+    OneHanded,
+}
+
+fn weapon_type(kind: &str) -> Option<(&'static str, WeaponSlot)> {
+    use WeaponSlot::*;
+
+    let kind = ["传奇", "暗金", "稀有", "魔法", "普通", "神话", "先祖"]
+        .iter()
+        .find_map(|rarity| kind.split_once(rarity).map(|(_, item_type)| item_type))
+        .unwrap_or(kind);
+    Some(match kind.strip_prefix("单手").unwrap_or(kind) {
+        "聚能器" | "法器" => ("聚能器", OffHand),
+        "盾牌" | "盾" => ("盾牌", OffHand),
+        "图腾" => ("图腾", OffHand),
+        "双手钉锤" | "双手锤" => ("双手钉锤", TwoHandedBlunt),
+        "双手剑" => ("双手剑", TwoHandedBlade),
+        "双手斧" => ("双手斧", TwoHandedBlade),
+        "双手镰刀" => ("双手镰刀", TwoHandedBlade),
+        "长柄武器" => ("长柄武器", TwoHandedBlade),
+        "剑刃戟" => ("剑刃戟", TwoHandedBlade),
+        "法杖" | "杖" => ("法杖", TwoHandedStaff),
+        "长杖" => ("长杖", TwoHandedStaff),
+        "弓" => ("弓", Ranged),
+        "弩" => ("弩", Ranged),
+        "剑" => ("剑", OneHanded),
+        "斧" => ("斧", OneHanded),
+        "锤" | "钉锤" => ("钉锤", OneHanded),
+        "匕首" => ("匕首", OneHanded),
+        "镰刀" => ("镰刀", OneHanded),
+        "连枷" => ("连枷", OneHanded),
+        "魔杖" => ("魔杖", OneHanded),
+        _ => return None,
+    })
+}
+
+fn weapon_slot(kind: &str) -> Option<WeaponSlot> {
+    weapon_type(kind).map(|(_, slot)| slot)
+}
+
+fn matches_slot(kind: &str, slot: &str) -> bool {
+    if let Some(weapon) = weapon_slot(slot) {
+        return weapon_slot(kind) == Some(weapon);
+    }
+    match slot {
+        "戒指一" | "戒指二" => kind.ends_with("戒指"),
+        _ => kind.ends_with(slot),
+    }
+}
+
+fn target_choices(kind: &str, title: &str, targets: &[GearAffixes]) -> Result<Vec<usize>, AffixIssue> {
+    let use_title = weapon_slot(kind).is_none()
+        && !targets
+            .iter()
+            .any(|target| matches_slot(kind, &target.slot));
+    let candidates = targets.iter().enumerate().filter(|(_, target)| {
+        if use_title {
+            weapon_slot(&target.slot).is_none() && matches_slot(title, &target.slot)
+        } else {
+            matches_slot(kind, &target.slot)
+        }
+    });
+    let mut indices: Vec<_> = candidates.map(|(i, _)| i).collect();
+    if indices.is_empty() { return Err(AffixIssue::NoTarget); }
+    if let Some(preferred) = indices.iter().position(|&i| title == letters(&targets[i].name)) {
+        indices.rotate_left(preferred);
+    }
+    Ok(indices)
+}
+
+fn match_tooltip(
+    lines: &[Line],
+    targets: &[GearAffixes],
+    height: usize,
+) -> Result<Option<AffixView>, (AffixIssue, RectI)> {
+    let scale = height as f32 / 1152.0;
+    let scaled = |n: f32| (n * scale).round() as i32;
+    let mut powers = lines.iter().filter(|power| {
+        let text = letters(&power.text);
+        (text.contains("物品强度") || text.contains("物品度")) && power.number_x.is_some()
+    });
+    let Some(first_power) = powers.clone().next() else {
+        return Ok(None);
+    };
+    let (power, kind) = powers
+        .find_map(|power| {
+            let kind = lines.iter().rev().find(|line| {
+                let delta = power.rect.y - line.rect.y;
+                let text = letters(&line.text);
+                // OCR can drop the first word of a weapon's rarity, shifting its
+                // measured left edge, while the weapon type itself is intact.
+                let max_inset = if weapon_slot(&text).is_some() {
+                    38.0
+                } else {
+                    18.0
+                };
+                delta > 0
+                    && delta < scaled(37.0)
+                    && (power.rect.x - line.rect.x).abs() < scaled(max_inset)
+                    && ["先祖", "传奇", "暗金", "神话", "稀有", "魔法", "普通"]
+                        .iter()
+                        .any(|rarity| text.contains(rarity))
+            })?;
+            Some((power, kind))
+        })
+        .ok_or((AffixIssue::ReadFailed, first_power.rect))?;
+    let header = RectI {
+        x: power.rect.x,
+        y: kind.rect.y,
+        w: scaled(130.0),
+        h: (power.rect.y + power.rect.h) - kind.rect.y,
+    };
+    let title = lines
+        .iter()
+        .rev()
+        .find(|line| {
+            let delta = kind.rect.y - line.rect.y;
+            // Long names and greater-affix icons can take a second title line.
+            delta > 0
+                && delta < scaled(88.0)
+                && (line.rect.x - power.rect.x).abs() < scaled(48.0)
+                && line.text.chars().any(char::is_alphabetic)
+        })
+        .ok_or((AffixIssue::ReadFailed, header))?;
+    let kind_text = letters(kind.text.split(['(', '（']).next().unwrap_or_default());
+    let title_text = letters(&title.text);
+    let choices = target_choices(&kind_text, &title_text, targets).map_err(|issue| (issue, header))?;
+    let target_index = choices[0];
+    let target = &targets[target_index];
+
+    let left = power.rect.x;
+    let weapon_type = weapon_type(&kind_text)
+        .zip(weapon_type(&target.slot))
+        .map(|((actual, _), (expected, _))| WeaponTypeCheck { actual, expected });
+    let mut rows = Vec::new();
+    if weapon_type.as_ref().is_some_and(WeaponTypeCheck::matched) {
+        rows.push(mark_row(left, kind.rect, height));
+    }
+    Ok(Some(AffixView {
+        slot: weapon_type
+            .as_ref()
+            .map_or_else(|| target.slot.clone(), |check| check.expected.into()),
+        title: title.text.replace(' ', ""),
+        rows,
+        weapon_type,
+        missing: Vec::new(),
+        total: target.labels.len() + target.unresolved,
+        unresolved: target.unresolved,
+        target_index,
+        choices,
+        kind_rect: kind.rect,
+        complete: false,
+        card: RectI {
+            x: (left - scaled(710.0)).max(scaled(12.0)),
+            y: title.rect.y,
+            w: scaled(256.0),
+            h: 0,
+        },
+        header,
+    }))
+}
+
+fn mark_row(left: i32, text: RectI, height: usize) -> RectI {
+    let scaled = |n: f32| (n * height as f32 / 1152.0).round() as i32;
+    RectI {
+        x: left - scaled(1.0),
+        y: text.y - scaled(2.0),
+        w: scaled(366.0),
+        h: text.h + scaled(4.0),
+    }
+}
+
+fn tooltip_end(lines: &[Line], header: RectI, height: usize) -> Option<i32> {
+    let right = header.x + (height as f32 * 0.34) as i32;
+    lines.iter().find_map(|line| {
+        let text = letters(&line.text);
+        (line.rect.y > header.y + header.h
+            && line.rect.x >= header.x - 8
+            && line.rect.x <= right
+            && [
+                "装备时损失属性",
+                "需要等级",
+                "出售价格",
+                "耐久度",
+                "空插槽",
+                "账号绑定",
+            ]
+            .iter()
+            .any(|marker| text.contains(marker)))
+        .then_some(line.rect.y)
+    })
+}
+
+fn match_rows(
+    mut view: AffixView,
+    target: &GearAffixes,
+    lines: &[Line],
+    height: usize,
+) -> AffixView {
+    let end = tooltip_end(lines, view.header, height);
+    let scaled = |n: f32| (n * height as f32 / 1152.0).round() as i32;
+    let left = view.header.x;
+    let start = view.header.y + view.header.h;
+    let stop = end.unwrap_or(start + scaled(360.0));
+    let mut found = vec![false; target.labels.len()];
+    for line in lines {
+        if line.rect.y < start || line.rect.y >= stop || (line.rect.x - left).abs() > scaled(58.0) {
+            continue;
+        }
+        let mut raw = line
+            .text
+            .trim_start_matches(|c: char| !c.is_alphanumeric() && c != '×' && c != '+');
+        if !raw.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | 'x' | 'X' | '×')) {
+            // The affix icon can be recognized as a letter or a Chinese
+            // character directly before the value (for example "I。+6,565").
+            if let Some(plus) = raw.char_indices().take(3).find_map(|(index, ch)| {
+                (ch == '+' && raw[index + 1..].starts_with(|c: char| c.is_ascii_digit()))
+                    .then_some(index)
+            }) {
+                raw = &raw[plus..];
+            }
+        }
+        if !raw.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | 'x' | 'X' | '×')) {
+            continue;
+        }
+        let explicit = raw.starts_with(['+', 'x', 'X', '×'])
+            || raw
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ' ' | '%'))
+                .any(|c| c == '%');
+        if !explicit
+            && line
+                .number_x
+                .is_none_or(|x| x < left + scaled(15.0) || x > left + scaled(53.0))
+        {
+            continue;
+        }
+        let candidate = label(raw);
+        if let Some(index) = target
+            .labels
+            .iter()
+            .position(|name| letters(name) == candidate)
+        {
+            if found[index] {
+                continue;
+            }
+            found[index] = true;
+            view.rows.push(mark_row(left, line.rect, height));
+        }
+    }
+    view.missing = target
+        .labels
+        .iter()
+        .zip(found)
+        .filter_map(|(name, present)| (!present).then(|| name.clone()))
+        .collect();
+    view.complete = end.is_some();
+    view
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(slot: &str, name: &str, labels: &[&str]) -> GearAffixes {
+        GearAffixes {
+            slot: slot.into(),
+            name: name.into(),
+            labels: labels.iter().map(|label| (*label).into()).collect(),
+            unresolved: 0,
+        }
+    }
+
+    #[test]
+    fn matches_single_hand_and_focus_targets_by_equipment_slot() {
+        let targets = [
+            target("锤", "威势威能", &["点意力"]),
+            target("法器", "无底暗渊之威能", &["全伤害增倍"]),
+        ];
+        assert_eq!(target_choices("暗金剑", "挽歌", &targets), Ok(vec![0]));
+        assert_eq!(
+            target_choices("先祖神话暗金聚能器", "炼狱邪胎", &targets),
+            Ok(vec![1])
+        );
+        assert_eq!(
+            target_choices("礻且申话暗金聚能器", "炼狱邪胎", &targets),
+            Ok(vec![1])
+        );
+        assert_eq!(target_choices("先祖神话聚能器", "炼狱邪胎", &targets), Ok(vec![1]));
+        assert_eq!(target_choices("先祖传奇魔杖", "某魔杖", &targets), Ok(vec![0]));
+        assert_eq!(
+            target_choices("先祖传奇双手钉锤", "某双手锤", &targets),
+            Err(AffixIssue::NoTarget)
+        );
+    }
+
+    #[test]
+    fn keeps_equivalent_weapon_slots_separate() {
+        let mut targets = [
+            target("剑", "左剑", &["生命上限"]),
+            target("剑", "右剑", &["点意力"]),
+        ];
+        assert_eq!(
+            target_choices("暗金剑", "未装备剑", &targets),
+            Ok(vec![0, 1])
+        );
+        assert_eq!(target_choices("暗金剑", "右剑", &targets), Ok(vec![1, 0]));
+        targets[1].name = targets[0].name.clone();
+        assert_eq!(
+            target_choices("暗金剑", "左剑", &targets),
+            Ok(vec![0, 1])
+        );
+    }
+
+    #[test]
+    fn cycles_cached_ring_rows_on_both_cards_without_a_new_scan() {
+        let job = ScanJob {
+            card: 0, generation: 0, crop: RectI { x: 0, y: 0, w: 350, h: 210 },
+            height: 1152, pixels: vec![32; 350 * 210 * 4], timing: None,
+            targets: vec![target("戒指一", "左戒", &["力量"]), target("戒指二", "右戒", &["生命上限"])],
+        };
+        let lines = [("测试戒指", 10), ("先祖传奇戒指", 42), ("900 物品强度", 70),
+            ("+20力量", 100), ("+30生命上限", 125), ("需要等级", 155)]
+            .map(|(text, y)| OcrLine { text: text.into(), x: 24, y, w: 112, h: 18 }).into_iter().collect();
+        let result = finish_scan(&job, Some(OcrResponse { lines, timing: None })).unwrap().unwrap();
+        let mut scanner = AffixScanner::new(Path::new("."), false);
+        scanner.cards[1].views = result.views.clone();
+        scanner.cards[1].views.reverse();
+        scanner.cards[0].views = result.views;
+        for expected in [0, 1, 0] {
+            for view in scanner.views().into_iter().flatten() {
+                assert_eq!(view.target_index, expected);
+                assert_eq!(view.rows[0].y, [98, 123][expected]);
+            }
+            assert!(scanner.cycle_comparison());
+        }
+        scanner.clear();
+        assert!(!scanner.cycle_comparison());
+        assert_eq!(scanner.scans_started(), 0);
+    }
+
+    #[test]
+    fn reports_an_issue_only_when_there_is_equipment_tooltip_evidence() {
+        let lines =
+            [("试炼戒指", 10), ("先祖传奇戒指", 42), ("850 物品强度", 70)].map(|(text, y)| Line {
+                text: text.into(),
+                rect: RectI {
+                    x: 100,
+                    y,
+                    w: 140,
+                    h: 20,
+                },
+                number_x: (y == 70).then_some(100),
+            });
+        let targets = [
+            target("戒指一", "左戒指", &[]),
+            target("戒指二", "右戒指", &[]),
+        ];
+        assert!(matches!(
+            match_tooltip(&lines[..1], &targets, 1152),
+            Ok(None)
+        ));
+        assert!(matches!(
+            match_tooltip(&lines[2..], &targets, 1152),
+            Err((AffixIssue::ReadFailed, _))
+        ));
+        assert_eq!(match_tooltip(&lines, &targets, 1152).unwrap().unwrap().choices, vec![0, 1]);
+        assert!(matches!(
+            match_tooltip(&lines, &[], 1152),
+            Err((AffixIssue::NoTarget, _))
+        ));
+    }
+
+    #[test]
+    fn marks_matching_weapon_type_even_without_ordinary_affixes() {
+        let samples = [
+            ("食尸鬼军团", 10),
+            ("★", 42),
+            ("稀有双手钉锤", 80),
+            ("850 物品强度", 108),
+        ];
+        let lines = samples.map(|(text, y)| Line {
+            text: text.into(),
+            rect: RectI {
+                x: 100,
+                y,
+                w: 140,
+                h: 20,
+            },
+            number_x: (y == 108).then_some(100),
+        });
+        let targets = [target("双手锤", "威势威能", &[])];
+        let view = match_tooltip(&lines, &targets, 1152).unwrap().unwrap();
+        let view = match_rows(view, &targets[0], &lines, 1152);
+        assert_eq!(view.title, "食尸鬼军团");
+        assert_eq!(view.slot, "双手钉锤");
+        assert!(view.weapon_type.unwrap().matched());
+        assert_eq!(view.total, 0);
+        assert_eq!(view.rows, [mark_row(100, lines[2].rect, 1152)]);
+    }
+
+    #[test]
+    fn different_weapon_type_still_matches_ordinary_affixes_in_the_same_slot() {
+        let samples = [
+            ("挽歌", 10, 100, None),
+            ("暗金剑", 42, 100, None),
+            ("850 物品强度", 70, 100, Some(100)),
+            ("+177 点意力", 105, 125, Some(125)),
+        ];
+        let lines = samples.map(|(text, y, x, number_x)| Line {
+            text: text.into(),
+            rect: RectI {
+                x,
+                y,
+                w: 140,
+                h: 20,
+            },
+            number_x,
+        });
+        let targets = [target("锤", "威势威能", &["点意力"])];
+        let view = match_tooltip(&lines, &targets, 1152).unwrap().unwrap();
+        let view = match_rows(view, &targets[0], &lines, 1152);
+        let check = view.weapon_type.unwrap();
+        assert_eq!((check.expected, check.actual), ("钉锤", "剑"));
+        assert!(!check.matched());
+        assert_eq!(view.rows, [mark_row(100, lines[3].rect, 1152)]);
+    }
+
+    #[test]
+    fn opening_uses_fresh_stable_text_and_caps_attempts() {
+        let bounds = RectI { x: 0, y: 0, w: 80, h: 100 };
+        let size = (80, 100);
+        let since = Instant::now();
+        let mut frame = vec![30; size.0 * size.1 * 4];
+        let mut card = OpeningCard::new(&frame, size, bounds, since);
+        assert!(!card.can_scan(since));
+        for y in [22, 38, 54] {
+            for x in (10..44).step_by(3) {
+                frame[(y * size.0 + x) * 4..][..3].fill(235);
+            }
+        }
+        let seen = since + Duration::from_millis(16);
+        card.observe(&frame, size, bounds, seen);
+        assert!(!card.can_scan(seen));
+        let stable = since + Duration::from_millis(32);
+        card.observe(&frame, size, bounds, stable);
+        assert!(card.can_scan(stable));
+        card.attempts = 2;
+        assert!(!card.can_scan(stable + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn opening_keeps_a_verified_card_when_the_upper_rail_fragments() {
+        let bounds = RectI { x: 1395, y: 285, w: 540, h: 896 };
+        let now = Instant::now();
+        let opening = OpeningCard {
+            anchor: bounds,
+            bounds,
+            first_seen: now,
+            sample: OpeningEdges(Vec::new()),
+            submitted: None,
+            stable: false,
+            attempts: 1,
+            retry_at: now,
+            retry_on_change: false,
+        };
+        assert!(opening.keeps_track(RectI { y: 386, h: 795, ..bounds }, 1440));
+        assert!(!opening.keeps_track(translated(bounds, (0, 240)), 1440));
+        assert!(!opening.keeps_track(translated(bounds, (68, 101)), 1440));
+    }
+
+    #[test]
+    fn card_text_tracks_translation_and_ignores_changes_outside_the_rows() {
+        let size = (280, 140);
+        let region = RectI { x: 28, y: 30, w: 76, h: 34 };
+        let bounds = RectI { x: 16, y: 16, w: 130, h: 82 };
+        let paint = |frame: &mut [u8], (dx, dy): (i32, i32)| {
+            for y in 40..58 {
+                for x in [36, 37, 40, 41, 44, 45, 72, 73] {
+                    frame[((y + dy) as usize * size.0 + (x + dx) as usize) * 4..][..3].fill(255);
+                }
+            }
+        };
+        let mut original = vec![40; size.0 * size.1 * 4];
+        paint(&mut original, (0, 0));
+        let stamp = TextStamp {
+            source: bounds,
+            regions: vec![(region, content_stamp(&original, size.0, size.1, region, size.1))],
+        };
+        original[(85 * size.0 + 12) * 4..].fill(210);
+        assert_eq!(stamp.align(&original, size, bounds, (0, 0)), Some((0, 0)));
+
+        let mut moved = vec![40; size.0 * size.1 * 4];
+        paint(&mut moved, (96, 18));
+        let approximate = translated(bounds, (97, 20));
+        assert_eq!(stamp.align(&moved, size, approximate, (0, 0)), Some((96, 18)));
+        for y in 58..76 {
+            moved[(y * size.0 + 132) * 4..][..8].fill(40);
+        }
+        assert_eq!(stamp.align(&moved, size, approximate, (0, 0)), None);
+    }
+
+    #[test]
+    fn content_stamp_keeps_stable_tooltips_and_invalidates_a_changed_number() {
+        let rect = RectI {
+            x: 4,
+            y: 4,
+            w: 60,
+            h: 36,
+        };
+        let original = vec![60; 70 * 44 * 4];
+        let mut lit = vec![75; original.len()];
+        let stamp = content_stamp(&original, 70, 44, rect, 1152);
+        assert!(stamp.matches(text_blocks(&lit, 70, 44, rect, 1152)));
+        for y in 16..24 {
+            for x in [16, 17, 20, 21] {
+                let i = (y * 70 + x) * 4;
+                lit[i..i + 3].fill(255);
+            }
+        }
+        assert!(!stamp.matches(text_blocks(&lit, 70, 44, rect, 1152)));
+    }
+
+    #[test]
+    fn mythic_heading_particles_do_not_clear_verified_affixes() {
+        let size = (230, 1152);
+        let crop = RectI { x: 0, y: 0, w: 230, h: 130 };
+        let header = RectI { x: 22, y: 30, w: 130, h: 42 };
+        let lines = [
+            Line {
+                text: "泰瑞尔之力".into(),
+                rect: RectI { x: 22, y: 6, w: 140, h: 20 },
+                number_x: None,
+            },
+            Line {
+                text: "先祖神话暗金胸甲".into(),
+                rect: RectI { x: 22, y: 30, w: 177, h: 20 },
+                number_x: None,
+            },
+            Line {
+                text: "900物品强度".into(),
+                rect: RectI { x: 22, y: 54, w: 130, h: 18 },
+                number_x: Some(22),
+            },
+            Line {
+                text: "+300生命上限".into(),
+                rect: RectI { x: 42, y: 86, w: 128, h: 20 },
+                number_x: Some(42),
+            },
+        ];
+        let job = ScanJob {
+            card: 0,
+            generation: 0,
+            crop,
+            height: 1152,
+            pixels: vec![60; crop.w as usize * crop.h as usize * 4],
+            targets: vec![],
+            timing: None,
+        };
+        let stamp = TextStamp::new(&job, header, &lines);
+        let mut frame = job.pixels;
+        frame.resize(size.0 * size.1 * 4, 60);
+        let paint = |frame: &mut [u8], x, y| {
+            for row in y..y + 8 {
+                let i = (row * size.0 + x) * 4;
+                frame[i..i + 8].fill(255);
+            }
+        };
+        paint(&mut frame, 132, 14);
+        paint(&mut frame, 132, 36);
+        assert!(stamp.matches(&frame, size, (0, 0)));
+        paint(&mut frame, 48, 92);
+        assert!(!stamp.matches(&frame, size, (0, 0)));
+    }
+
+    #[test]
+    fn ignores_base_stats_and_comparison_losses() {
+        let rows = [
+            ("护甲", 0, None),
+            ("先祖传奇胸甲", 25, None),
+            ("900 物品强度", 53, Some(100)),
+            ("2,805 护甲值 (+10.4% 坚韧)", 100, Some(100)),
+            ("I。+101 点意力 [100-121]", 130, Some(126)),
+            ("小+4 愤怒回复 [3-4]", 155, Some(126)),
+            ("装备时损失属性:", 180, None),
+            ("+1,500 生命上限", 205, Some(126)),
+        ];
+        let lines = rows.map(|(text, y, number_x)| Line {
+            text: text.into(),
+            rect: RectI {
+                x: number_x.unwrap_or(100),
+                y,
+                w: 150,
+                h: 20,
+            },
+            number_x,
+        });
+        let target = GearAffixes {
+            slot: "胸甲".into(),
+            name: "任意".into(),
+            labels: ["点意力", "愤怒回复", "生命上限", "护甲值"]
+                .map(String::from)
+                .into(),
+            unresolved: 0,
+        };
+        let targets = [target];
+        let view = match_tooltip(&lines, &targets, 1152).unwrap().unwrap();
+        let result = match_rows(view, &targets[0], &lines, 1152);
+        assert_eq!(result.rows.len(), 2);
+        assert_eq!(result.missing, ["生命上限", "护甲值"]);
+        assert!(result.missing_is_known());
+    }
+}

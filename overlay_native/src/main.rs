@@ -1,0 +1,748 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod native_ocr;
+mod affix;
+mod affix_card;
+mod affix_trace;
+mod build_data;
+mod capture;
+mod character_class;
+mod desktop_session;
+mod icon_rim;
+mod matcher;
+mod motion;
+mod overlay;
+mod paragon;
+mod paragon_surface;
+mod rim_dump;
+
+use build_data::BuildData;
+use capture::{
+    get_foreground_diablo, get_mouse_state, primary_screen_size, CaptureStatus, ScreenCapturer,
+    WindowTarget,
+};
+use character_class::{ClassFrame, ClassTracker};
+use desktop_session::{DesktopSession, DesktopStatus, Selection};
+use matcher::{MatchResult, SkillTreeMatcher};
+use overlay::{Direct2DOverlay, OverlayEvent};
+use paragon::CharacterTab;
+use rim_dump::RimDumper;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_SINGLETHREADED};
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum WorkMode {
+    #[default]
+    Idle,
+    Equipment,
+    Skills,
+    Paragon,
+}
+
+fn page(frame: &paragon::Frame<'_>, class: ClassFrame<'_>) -> Option<CharacterTab> {
+    if class.character_selection() {
+        return None;
+    }
+    if class.equipment_visible() || class.stash_visible() {
+        return Some(CharacterTab::Equipment);
+    }
+    if class.centered_hud_visible() && !class.character_panel_visible() {
+        return None;
+    }
+    // A board attachment dialog can cover the normal tab strip.
+    if let Some(field) = paragon::ParagonGuide::modal_field(frame) {
+        return Some(CharacterTab::Paragon(field));
+    }
+    frame.character_tab()
+}
+
+fn find_data_dir() -> PathBuf {
+    let candidates = [PathBuf::from("data"), PathBuf::from("../data")];
+    for c in candidates {
+        if c.join("build_25BM.json").exists() {
+            return c;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for rel in ["data", "../data", "../../data", "../../../data"] {
+                let p = dir.join(rel);
+                if p.join("build_25BM.json").exists() {
+                    return p;
+                }
+            }
+        }
+    }
+    PathBuf::from("data")
+}
+
+fn working_set_mb() -> f64 {
+    unsafe {
+        let mut pmc = PROCESS_MEMORY_COUNTERS::default();
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        if GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb).is_ok() {
+            return pmc.WorkingSetSize as f64 / (1024.0 * 1024.0);
+        }
+        0.0
+    }
+}
+
+fn run_verify(data_dir: &Path, img_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let build = BuildData::load(&data_dir.join("build_25BM.json"))?;
+    let mut matcher = SkillTreeMatcher::new(&data_dir.join("assets"))?;
+    let cases = [
+        ("1.未打开(城镇)", "media_1796233912404_54975d1a.jpg"),
+        ("2.背包侧边栏", "media_1796233890953_336f1091.jpg"),
+        ("3.全屏中等", "media_1796233938940_7e1c7622.jpg"),
+        ("4.全屏最大缩放", "media_1796233998824_1411367d.jpg"),
+    ];
+
+    println!(
+        "=== Rust Native Matcher Verification (bd={}, {} variants) ===",
+        build.bd,
+        build.variants.len()
+    );
+    for (label, fname) in cases {
+        let img = image::open(img_dir.join(fname))?.to_rgba8();
+        let (w1, h1) = (img.width() as usize, img.height() as usize);
+        let mut bgra1 = vec![0u8; w1 * h1 * 4];
+        for (i, p) in img.pixels().enumerate() {
+            bgra1[i * 4] = p[2];
+            bgra1[i * 4 + 1] = p[1];
+            bgra1[i * 4 + 2] = p[0];
+            bgra1[i * 4 + 3] = 255;
+        }
+        matcher.reset();
+        let r1 = matcher.match_bgra(&bgra1, w1, h1);
+        let r1_fast = matcher.match_bgra(&bgra1, w1, h1);
+        println!(
+            "{} (1024px) -> locked={}, view={:?}, mode={:?}, scale={:.4}, score={}, cold={:.2}ms, static={:.2}ms",
+            label, r1.locked, r1.view, r1.mode, r1.scale, r1.score, r1.elapsed_ms, r1_fast.elapsed_ms
+        );
+
+        // Upscale to 2560x1440 to benchmark 2K native screen performance
+        let img2k =
+            image::imageops::resize(&img, 2560, 1440, image::imageops::FilterType::Triangle);
+        let mut bgra2 = vec![0u8; 2560 * 1440 * 4];
+        for (i, p) in img2k.pixels().enumerate() {
+            bgra2[i * 4] = p[2];
+            bgra2[i * 4 + 1] = p[1];
+            bgra2[i * 4 + 2] = p[0];
+            bgra2[i * 4 + 3] = 255;
+        }
+        matcher.reset();
+        let r2 = matcher.match_bgra(&bgra2, 2560, 1440);
+        // Simulate 1-frame drag shift (+6px) to benchmark FastTrack
+        let mut bgra2_shift = vec![0u8; 2560 * 1440 * 4];
+        for y in 0..1440 {
+            let row = y * 2560 * 4;
+            bgra2_shift[row + 24..row + 2560 * 4].copy_from_slice(&bgra2[row..row + 2560 * 4 - 24]);
+        }
+        let r2_track = matcher.match_bgra(&bgra2_shift, 2560, 1440);
+        println!(
+            "{} (2560px) -> locked={}, view={:?}, mode={:?}, scale={:.4}, score={}, cold={:.2}ms, track={:.2}ms ({:?})",
+            label, r2.locked, r2.view, r2.mode, r2.scale, r2.score, r2.elapsed_ms, r2_track.elapsed_ms, r2_track.mode
+        );
+    }
+    println!("Process Working Set RAM: {:.2} MB", working_set_mb());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warehouse_controls_select_equipment_and_town_returns_to_idle() {
+        // Only the stash and bag controls are retained from these two 1440p captures.
+        for (png, warehouse) in [
+            (include_bytes!("../tests/fixtures/warehouse-stash.png").as_slice(), true),
+            (include_bytes!("../tests/fixtures/warehouse-town.png").as_slice(), false),
+        ] {
+            let mut image = image::load_from_memory(png).unwrap().into_rgba8();
+            for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+            let (width, height) = (image.width() as usize, image.height() as usize);
+            let frame = paragon::Frame { pixels: image.as_raw(), width, height };
+            let class = ClassFrame::new(frame.pixels, width, height).unwrap();
+            assert_eq!(class.stash_visible(), warehouse);
+            let selected = page(&frame, class);
+            if warehouse {
+                assert!(matches!(selected, Some(CharacterTab::Equipment)));
+            } else {
+                assert!(selected.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn ring_card_covering_the_sort_button_stays_on_equipment() {
+        let bytes = include_bytes!("../tests/fixtures/ring-compare-tabs.png");
+        let mut image = image::load_from_memory(bytes).unwrap().into_rgba8();
+        for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+        let (w, h) = (image.width() as usize, image.height() as usize);
+        let frame = paragon::Frame { pixels: image.as_raw(), width: w, height: h };
+        let class = ClassFrame::new(frame.pixels, w, h).unwrap();
+        assert!(matches!(page(&frame, class), Some(CharacterTab::Equipment)));
+    }
+
+    #[test]
+    fn draw_position_is_checked_on_a_pause_or_release() {
+        let now = Instant::now();
+        let mut drag = DragSettle::default();
+        drag.update((20, 30), true, now);
+        assert!(!drag.ready(now + Duration::from_secs(1)));
+
+        drag.update((100, 120), true, now + Duration::from_millis(10));
+        assert!(!drag.ready(now + Duration::from_millis(50)));
+        assert!(drag.ready(now + Duration::from_millis(75)));
+
+        drag.update((102, 124), false, now + Duration::from_millis(80));
+        assert!(!drag.ready(now + Duration::from_millis(119)));
+        assert!(drag.ready(now + Duration::from_millis(120)));
+    }
+}
+
+fn markers_moved(old: MatchResult, new: MatchResult, width: usize, height: usize) -> bool {
+    if old.locked != new.locked || old.view != new.view || old.clip_rect != new.clip_rect {
+        return true;
+    }
+    if !new.locked {
+        return false;
+    }
+
+    let ratio = new.scale / old.scale;
+    let dx = new.tx - old.tx * ratio;
+    let dy = new.ty - old.ty * ratio;
+    let right = dx + (ratio - 1.0) * width as f32;
+    let bottom = dy + (ratio - 1.0) * height as f32;
+    dx.abs().max(dy.abs()).max(right.abs()).max(bottom.abs()) >= 0.65
+}
+
+#[derive(Default)]
+struct DragSettle {
+    cursor: Option<(i32, i32)>,
+    pressed: bool,
+    check_at: Option<Instant>,
+}
+
+impl DragSettle {
+    fn update(&mut self, cursor: (i32, i32), pressed: bool, now: Instant) {
+        if self.pressed && self.cursor != Some(cursor) {
+            self.check_at = Some(now + Duration::from_millis(65));
+        }
+        if self.pressed && !pressed && self.check_at.is_some() {
+            self.check_at = Some(now + Duration::from_millis(40));
+        }
+        self.cursor = Some(cursor);
+        self.pressed = pressed;
+    }
+
+    fn ready(&self, now: Instant) -> bool {
+        self.check_at.is_some_and(|deadline| now >= deadline)
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+    }
+
+    let args: Vec<String> = std::env::args().collect();
+    let data_dir = find_data_dir();
+    let assets = data_dir.join("assets");
+
+    if let Some(pos) = args.iter().position(|a| a == "--verify") {
+        unsafe {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+        let img_dir = args
+            .get(pos + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        return run_verify(&data_dir, &img_dir);
+    }
+
+    let force_gdi = args.iter().any(|a| a == "--gdi");
+    let mut build = BuildData::load(&data_dir.join("build_25BM.json"))?;
+    let mut matcher = SkillTreeMatcher::for_build(&assets, &assets, &build)?;
+    let mut capturer = ScreenCapturer::new(force_gdi);
+    let (sw, sh) = primary_screen_size();
+    let variant_names: Vec<String> = build.variants.iter().map(|v| v.name.clone()).collect();
+    let desktop_dir = args
+        .iter()
+        .position(|arg| arg == "--desktop")
+        .and_then(|pos| args.get(pos + 1))
+        .map(PathBuf::from);
+    let hub_dir = desktop_dir
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|path| path.join("hubs"))
+        .unwrap_or_else(|| assets.clone());
+    let mut desktop = desktop_dir.map(DesktopSession::new);
+    let mut rim_dumper = args
+        .iter()
+        .position(|arg| arg == "--rim-dump")
+        .and_then(|pos| args.get(pos + 1))
+        .map(PathBuf::from)
+        // The desktop panel starts the engine itself, so it cannot pass a flag.
+        .or_else(|| std::env::var_os("D4_RIM_DUMP").map(PathBuf::from))
+        .and_then(|dir| RimDumper::new(&dir).ok());
+    let mut overlay = Direct2DOverlay::new(sw as i32, sh as i32, variant_names)?;
+
+    let log_msg = format!(
+        "Started OK | backend={} | screen={}x{} | RAM={:.1}MB\n",
+        capturer.backend_name,
+        sw,
+        sh,
+        working_set_mb()
+    );
+    if desktop.is_none() {
+        let _ = std::fs::write("honghud-overlay.log", &log_msg);
+    }
+
+    let mut frame_bgra = Vec::new();
+    let mut current = MatchResult::idle(0.0);
+    let mut presented: Option<(WindowTarget, MatchResult)> = None;
+    let mut presented_affix_issue = None;
+    let mut active_target: Option<WindowTarget> = None;
+    let mut need_redraw = false;
+    let mut last_hud_tick = Instant::now();
+    let mut next_scan = Instant::now();
+    let mut was_dragging = false;
+    let mut drag_settle = DragSettle::default();
+    let mut frame_ready = false;
+    let mut selection_key = String::from("builtin");
+    let mut revision = 0;
+    let mut selection_error = None;
+    let mut paragon_view = None;
+    let mut class_tracker = ClassTracker::default();
+    let mut class_window = None;
+    let mut mode = WorkMode::Idle;
+    let mut affix_trace = affix_trace::AffixTrace::open();
+    let mut paragon_guide = paragon::ParagonGuide::new(&data_dir);
+    let mut affix_scanner = affix::AffixScanner::new(&data_dir, affix_trace.is_some());
+    let mut traced_scans = 0;
+    let mut affix_help_until = None;
+
+    loop {
+        if let Some(Selection {
+            revision: next,
+            build_key,
+            build: selected,
+            variant,
+            visible,
+            affix_style,
+        }) = desktop.as_mut().and_then(DesktopSession::poll)
+        {
+            revision = next;
+            selection_error = None;
+            if selection_key != build_key {
+                paragon_guide.clear();
+                let updated = selected
+                    .validate()
+                    .map_err(|e| e.to_owned())
+                    .and_then(|()| {
+                        SkillTreeMatcher::for_build(&assets, &hub_dir, &selected)
+                            .map_err(|e| e.to_string())
+                    });
+                match updated {
+                    Ok(next_matcher) => {
+                        matcher = next_matcher;
+                        build = selected;
+                        selection_key = build_key.clone();
+                        overlay
+                            .set_variants(build.variants.iter().map(|v| v.name.clone()).collect());
+                        active_target = None;
+                        capturer.detach();
+                        overlay.set_window_active(false);
+                        current = MatchResult::idle(0.0);
+                    }
+                    Err(error) => {
+                        selection_error = Some(error);
+                        overlay.visible = false;
+                        need_redraw = true;
+                    }
+                }
+            }
+            if selection_key == build_key {
+                if overlay.variant_idx != variant {
+                    paragon_guide.clear();
+                }
+                overlay.variant_idx = variant.min(build.variants.len() - 1);
+                overlay.visible = visible;
+                overlay.affix_style = affix_style;
+                overlay.affix_details = false;
+                affix_scanner.clear();
+                affix_help_until = None;
+                need_redraw = true;
+            }
+        }
+
+        if desktop.as_ref().is_some_and(|d| d.stopping) { break; }
+        let prior_variant = overlay.variant_idx;
+        let cards = affix_scanner.views();
+        let primary = cards[0].or(cards[1]);
+        let event = overlay.poll_events(primary.is_some(), primary.is_some_and(|v| v.choices.len() > 1));
+        match event {
+            OverlayEvent::Quit => break,
+            OverlayEvent::Changed | OverlayEvent::AffixHelp => need_redraw = true,
+            OverlayEvent::CycleComparison => need_redraw |= affix_scanner.cycle_comparison(),
+            OverlayEvent::None => {}
+        }
+        if prior_variant != overlay.variant_idx {
+            paragon_guide.clear();
+            affix_scanner.clear();
+            affix_help_until = None;
+            overlay.affix_details = false;
+        }
+        let variant = &build.variants[overlay.variant_idx];
+        let has_affix_targets = !variant.gear_affixes.is_empty();
+        if (variant.unmatched != 0 || variant.nodes.is_empty())
+            && variant.paragon.is_empty()
+            && variant.gear_affixes.is_empty()
+        {
+            overlay.visible = false;
+        }
+
+        let Some(target) = get_foreground_diablo() else {
+            if active_target.take().is_some() {
+                overlay.set_window_active(false);
+                capturer.detach();
+                matcher.reset();
+                current = MatchResult::idle(0.0);
+                presented = None;
+                was_dragging = false;
+                drag_settle = DragSettle::default();
+                frame_ready = false;
+                paragon_view = None;
+                paragon_guide.clear();
+                mode = WorkMode::Idle;
+                affix_scanner.clear();
+                affix_help_until = None;
+                overlay.affix_details = false;
+            }
+            if let Some(desktop) = &mut desktop {
+                desktop.publish(DesktopStatus {
+                    revision,
+                    bd: build.bd.clone(),
+                    variant: overlay.variant_idx,
+                    visible: overlay.visible,
+                    state: "waiting_game",
+                    error: selection_error.clone(),
+                    game_class: None,
+                    affix_issue: affix_scanner.issue().filter(|_| has_affix_targets)
+                        .map(affix::AffixIssue::message),
+                });
+            }
+            thread::sleep(Duration::from_millis(60));
+            continue;
+        };
+
+        if active_target.is_none_or(|old| {
+            (old.hwnd, old.width, old.height) != (target.hwnd, target.width, target.height)
+        }) {
+            overlay.set_window_active(false);
+            matcher.reset();
+            current = MatchResult::idle(0.0);
+            presented = None;
+            next_scan = Instant::now();
+            was_dragging = false;
+            drag_settle = DragSettle::default();
+            frame_ready = false;
+            paragon_view = None;
+            paragon_guide.clear();
+            mode = WorkMode::Idle;
+            affix_scanner.clear();
+            affix_help_until = None;
+            overlay.affix_details = false;
+        }
+        if class_window != Some(target.hwnd) {
+            class_window = Some(target.hwnd);
+            class_tracker = ClassTracker::default();
+        }
+        active_target = Some(target);
+        capturer.attach_window(target);
+
+        let grab_start = affix_trace.as_ref().map(|_| Instant::now());
+        let status = capturer.grab(&mut frame_bgra);
+        let grab_timing = grab_start.map(|start| (start, Instant::now()));
+        let (x, y, pressed) = get_mouse_state();
+        drag_settle.update((x, y), pressed, Instant::now());
+        let cursor = ((x - target.left) as f32, (y - target.top) as f32);
+        let dimensions_match = (target.width, target.height) == (capturer.width, capturer.height);
+        let new_frame = matches!(status, CaptureStatus::NewFrame) && dimensions_match;
+        if new_frame {
+            frame_ready = true;
+        }
+        let class_frame = ClassFrame::new(&frame_bgra, target.width, target.height);
+        let previous_class = class_tracker.confirmed();
+        if let Some(frame) = class_frame.filter(|_| new_frame) {
+            class_tracker.update(frame, Instant::now());
+        }
+        let game_class = class_tracker.confirmed();
+        let class_confirmed = game_class.is_some_and(|class| class.id() == build.class_name);
+        let wrong_class = game_class.is_some() && !class_confirmed;
+        need_redraw |= game_class != previous_class;
+        if wrong_class && current.locked {
+            matcher.reset();
+            current = MatchResult::idle(0.0);
+        }
+        let mut paragon_redraw = false;
+        let usable = frame_ready && dimensions_match && !matches!(status, CaptureStatus::Error);
+        if new_frame || need_redraw || !usable || (mode == WorkMode::Paragon && paragon_guide.needs_update())
+            || drag_settle.ready(Instant::now())
+        {
+            let frame = paragon::Frame {
+                pixels: &frame_bgra,
+                width: target.width,
+                height: target.height,
+            };
+            let active = usable && overlay.visible && !wrong_class;
+            let tab = class_frame.filter(|_| active).and_then(|class| page(&frame, class));
+            let skill_view = match tab {
+                Some(CharacterTab::Skills(view)) => Some(view),
+                _ => None,
+            };
+            if matcher.set_skill_view(skill_view, class_confirmed && skill_view.is_some()) {
+                current = MatchResult::idle(0.0);
+                next_scan = Instant::now();
+                need_redraw = true;
+            }
+            let next_mode = match tab {
+                Some(CharacterTab::Equipment) => WorkMode::Equipment,
+                Some(CharacterTab::Skills(_)) => WorkMode::Skills,
+                Some(CharacterTab::Paragon(_)) => WorkMode::Paragon,
+                None if active && mode == WorkMode::Paragon
+                    && !class_frame.is_some_and(|class| class.centered_hud_visible())
+                    && paragon_guide.fading(cursor) => WorkMode::Paragon,
+                None => WorkMode::Idle,
+            };
+            if mode != next_mode {
+                matcher.reset();
+                current = MatchResult::idle(0.0);
+                next_scan = Instant::now();
+                was_dragging = false;
+                drag_settle = DragSettle::default();
+                paragon_view = None;
+                paragon_guide.clear();
+                affix_scanner.clear();
+                affix_help_until = None;
+                overlay.affix_details = false;
+                // Remove the old layer before a synchronous acquisition on the new page.
+                if mode != WorkMode::Idle {
+                    overlay.render(&build, &current, target, None, None, [None; 2], None, game_class);
+                }
+                mode = next_mode;
+                need_redraw = true;
+            }
+            if mode == WorkMode::Paragon {
+                paragon_guide.set_composited(overlay.composited_board());
+                let next = match tab {
+                    Some(CharacterTab::Paragon(field)) => Some(paragon_guide.update(
+                        &frame, field, &build, variant, class_confirmed, cursor, pressed,
+                    )),
+                    _ => None,
+                };
+                paragon_redraw = next != paragon_view;
+                paragon_view = next;
+            }
+        }
+        let scanning_affixes = mode == WorkMode::Equipment && has_affix_targets;
+        let had_affix = affix_scanner.views().iter().any(Option::is_some);
+        let trace_hover = affix_trace.as_mut().and_then(|trace| {
+            trace.observe_pointer(cursor, (target.width, target.height), scanning_affixes)
+        });
+        let affix_changed = if scanning_affixes {
+            affix_scanner.update(
+                &frame_bgra, (target.width, target.height), &variant.gear_affixes,
+                true, cursor.0 as i32, new_frame, trace_hover,
+            )
+        } else {
+            false
+        };
+        if let Some(trace) = affix_trace.as_mut() {
+            trace.capture(
+                &frame_bgra, (target.width, target.height),
+                cursor, grab_timing.filter(|_| new_frame),
+                affix_scanner.take_frame_timing(),
+            );
+            if had_affix && affix_scanner.views().iter().all(Option::is_none) {
+                trace.write(serde_json::json!({"event":"hidden"}));
+            }
+            let scans = affix_scanner.scans_started();
+            if traced_scans != scans {
+                traced_scans = scans;
+                trace.dispatch(scans, Instant::now());
+            }
+            if let Some(completion) = affix_scanner.take_scan_trace() {
+                trace.write(completion);
+            }
+        }
+        let affix_views = affix_scanner.views();
+        let affix_view = affix_views[0].or(affix_views[1]);
+        if affix_views[0].is_none() {
+            overlay.affix_details = false;
+        }
+        if !scanning_affixes || affix_view.is_some() {
+            affix_help_until = None;
+        } else if matches!(event, OverlayEvent::AffixHelp) {
+            affix_help_until = Some(Instant::now() + Duration::from_secs(4));
+        }
+        let affix_issue = affix_scanner.issue().or_else(|| {
+            affix_help_until
+                .filter(|&until| Instant::now() < until)
+                .map(|_| affix::AffixIssue::NoTooltip)
+        }).filter(|_| has_affix_targets);
+        if new_frame && mode == WorkMode::Skills {
+            let tracked = matcher.track_bgra(
+                &frame_bgra,
+                target.width,
+                target.height,
+                cursor,
+                pressed || was_dragging || drag_settle.check_at.is_some(),
+            );
+            was_dragging = pressed;
+            if let Some(matched) = tracked {
+                current = matched;
+                next_scan = Instant::now();
+            } else {
+                if current.locked {
+                    current = MatchResult::idle(0.0);
+                    if overlay.render(&build, &current, target, None, None, [None; 2], affix_issue, game_class) {
+                        presented = Some((target, current));
+                        presented_affix_issue = affix_issue;
+                        last_hud_tick = Instant::now();
+                    }
+                }
+                let following_drag =
+                    matcher.has_reference() && (pressed || drag_settle.check_at.is_some());
+                if !following_drag && Instant::now() >= next_scan {
+                    current =
+                        matcher.acquire_bgra(&frame_bgra, target.width, target.height, cursor);
+                    next_scan = Instant::now() + Duration::from_millis(120);
+                }
+            }
+        } else if !dimensions_match || matches!(status, CaptureStatus::Error) {
+            matcher.reset();
+            current = MatchResult::idle(0.0);
+            next_scan = Instant::now();
+            frame_ready = false;
+        }
+
+        // Capture may report no new frame once the canvas stops. Verify the last image
+        // on mouse idle/release as well, so a wrong relative pose cannot remain frozen.
+        if mode != WorkMode::Skills {
+            drag_settle.check_at = None;
+        } else if frame_ready && drag_settle.ready(Instant::now()) {
+            drag_settle.check_at = None;
+            if let Some(aligned) =
+                matcher.reanchor_after_drag(&frame_bgra, target.width, target.height, cursor)
+            {
+                current = aligned;
+            } else if !pressed && !current.locked && Instant::now() >= next_scan {
+                current = matcher.acquire_bgra(&frame_bgra, target.width, target.height, cursor);
+                next_scan = Instant::now() + Duration::from_millis(120);
+            }
+        }
+        // The bezel search needs the exact frame the pose was solved on.
+        let overlay_frame: Option<&[u8]> = if frame_ready && dimensions_match {
+            Some(&frame_bgra)
+        } else {
+            None
+        };
+
+        let changed = presented.is_none_or(|(pos, previous)| {
+            pos != target || markers_moved(previous, current, target.width, target.height)
+        });
+        let hud_due = current.locked && last_hud_tick.elapsed() >= Duration::from_millis(250);
+        // Refresh the held layer at submission, including ticks between game captures.
+        if let Some(view) = paragon_view.as_mut().filter(|_| usable && overlay.visible) {
+            let (x, y, down) = if pressed { get_mouse_state() } else { (x, y, false) };
+            let latest = ((x - target.left) as f32, (y - target.top) as f32);
+            paragon_redraw |= paragon_guide.refresh_display(view, latest, down);
+        }
+        let draw_start = affix_trace.as_ref().map(|_| Instant::now());
+        if (need_redraw || changed || hud_due || paragon_redraw || affix_changed
+            || presented_affix_issue != affix_issue)
+            && overlay.render(
+                &build, &current, target, overlay_frame, paragon_view.as_ref(),
+                affix_views, affix_issue, game_class,
+            )
+        {
+            presented = Some((target, current));
+            presented_affix_issue = affix_issue;
+            need_redraw = false;
+            last_hud_tick = Instant::now();
+            if let (true, Some(trace), Some(view), Some(draw_start)) = (
+                affix_changed, affix_trace.as_mut(), affix_view, draw_start,
+            ) {
+                trace.present(traced_scans, view, draw_start, last_hud_tick, working_set_mb());
+            }
+            if let (Some(dumper), Some(pixels)) = (rim_dumper.as_mut(), overlay_frame) {
+                dumper.maybe_dump(
+                    pixels,
+                    target.width,
+                    target.height,
+                    &current,
+                    &overlay.rim_records,
+                    Duration::from_millis(1500),
+                );
+            }
+        }
+        if let Some(desktop) = &mut desktop {
+            let state = if wrong_class {
+                "class_mismatch"
+            } else if let Some(view) = &paragon_view {
+                if view.needs_class_confirmation {
+                    "waiting_paragon_class"
+                } else if view.visible_marks(target.width as i32, target.height as i32).next().is_none() {
+                    "waiting_paragon"
+                } else {
+                    "paragon_locked"
+                }
+            } else if affix_view.is_some() {
+                "affixes"
+            } else if current.locked {
+                "locked"
+            } else if matches!(status, CaptureStatus::Error) {
+                "capture_error"
+            } else {
+                match mode {
+                    WorkMode::Idle => "idle",
+                    WorkMode::Equipment => "waiting_equipment",
+                    WorkMode::Skills => "waiting_tree",
+                    WorkMode::Paragon => "waiting_paragon",
+                }
+            };
+            desktop.publish(DesktopStatus {
+                revision,
+                bd: build.bd.clone(),
+                variant: overlay.variant_idx,
+                visible: overlay.visible,
+                state,
+                error: selection_error.clone(),
+                game_class: game_class.map(|class| class.id()),
+                affix_issue: affix_issue.map(affix::AffixIssue::message),
+            });
+        }
+        let wait = match status {
+            CaptureStatus::Error => 30,
+            _ if mode == WorkMode::Idle => 32,
+            CaptureStatus::Unchanged => 3,
+            CaptureStatus::NewFrame if current.locked || paragon_view.is_some() => 1,
+            CaptureStatus::NewFrame => 8,
+        };
+        thread::sleep(Duration::from_millis(wait));
+    }
+
+    Ok(())
+}

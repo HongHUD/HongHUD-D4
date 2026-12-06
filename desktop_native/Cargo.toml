@@ -1,0 +1,23 @@
+[package]
+name = "honghud-desktop"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "HongHUD-D4"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[dependencies]
+base64 = "0.23.1"
+tao = "0.38"
+wry = "0.58"
+serde_json = "1"
+url = "2"

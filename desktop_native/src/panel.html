@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>HongHUD · 洪哥暗黑4助手</title>
+<style>/* PANEL_CSS */</style>
+</head>
+<body>
+<header class="brandbar">
+  <div class="brand"><img class="app-icon" src="data:image/svg+xml;base64,__BRAND_ICON__" alt=""><div><img class="wordmark" src="data:image/svg+xml;base64,__WORDMARK__" alt="HongHUD"><small>洪哥暗黑4助手</small></div></div>
+  <div class="brand-side"><span id="highlight" hidden><kbd>F9</kbd> <span id="visibility">高亮状态待确认</span></span><span class="version">v0.0.1 测试版</span></div>
+</header>
+<main>
+  <section class="hero" aria-labelledby="headline">
+    <div class="hero-copy"><span id="source">暗黑核配装</span><h1 id="headline">导入你的配装</h1><p id="byline">输入公开攻略的编号或分享链接，即可在游戏中查看目标高亮。</p></div>
+    <div id="active" class="variant-bar" hidden>
+      <div class="variant-select"><label for="variants">当前方案</label><select id="variants"></select></div>
+      <button id="replace" class="secondary" aria-expanded="false" aria-controls="importer">更换配装</button>
+    </div>
+  </section>
+  <section id="importer" class="surface">
+    <form id="form">
+      <label for="entry">暗黑核编号或分享链接</label>
+      <div class="entry-row"><input id="entry" placeholder="例如 25BM" maxlength="512" required autocomplete="off" spellcheck="false" aria-describedby="feedback"><button id="go" class="primary">导入配装</button></div>
+      <p id="feedback" role="status">支持暗黑核公开配装，首次导入需要联网。</p>
+    </form>
+  </section>
+  <section id="offer" class="surface" aria-labelledby="offer-title" hidden>
+    <div class="section-heading"><h2 id="offer-title" tabindex="-1"></h2><button class="quiet" id="offer-back">返回</button></div>
+    <p id="offer-note"></p><div id="offer-options"></div>
+  </section>
+  <section id="welcome" class="surface">
+    <h2>游戏内高亮</h2>
+    <dl class="guide"><div><dt>装备</dt><dd>悬停背包或仓库装备，查看目标词条。</dd></div><div><dt>技能树</dt><dd>打开技能页，查看攻略选用的节点。</dd></div><div><dt>巅峰盘</dt><dd>打开盘面，查看节点、雕文与接门。</dd></div></dl>
+  </section>
+  <section id="library" hidden aria-label="浏览当前攻略">
+    <div class="tabs" role="tablist" aria-label="攻略内容">
+      <button role="tab" id="tab-gear" data-page="gear" aria-controls="reader"><span aria-hidden="true">◇</span>装备 <small></small></button>
+      <button role="tab" id="tab-skills" data-page="skills" aria-controls="reader"><span aria-hidden="true">✧</span>技能树 <small></small></button>
+      <button role="tab" id="tab-boards" data-page="boards" aria-controls="reader"><span aria-hidden="true">⬡</span>巅峰盘 <small></small></button>
+    </div>
+    <div id="reader" role="tabpanel" aria-labelledby="tab-gear">
+      <div class="section-heading"><h2 id="list-title"></h2><span id="context-hint"></span></div>
+      <div class="gear-grid"><div id="slots"></div><div id="detail-host"></div></div>
+      <p id="empty" class="surface" hidden></p>
+    </div>
+  </section>
+</main>
+<footer aria-label="识别状态">
+  <div class="state" id="state" data-tone="neutral"><span class="caption">当前</span><span class="lamp" aria-hidden="true"></span><span id="engine" role="status">等待导入配装</span><button id="recover" class="quiet" hidden>重新启动</button></div>
+  <div id="history" hidden><span class="caption">上次游戏内识别</span><span id="last-match">等待首次游戏内识别</span></div>
+</footer>
+<script>/* PANEL_JS */</script>
+</body>
+</html>

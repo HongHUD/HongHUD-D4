@@ -1,0 +1,1157 @@
+{
+  "bd": "25BM",
+  "title": "【文台L】野蛮人《旋风斩》《狂乱》《双重横扫》",
+  "class": "Barbarian",
+  "canvas": {
+    "width": 2560,
+    "height": 5120
+  },
+  "variants": [
+    {
+      "name": "1.开荒《旋风斩》",
+      "totalPoints": 83,
+      "nodes": [
+        {
+          "id": 487,
+          "name": "突刺打击",
+          "kind": "skill",
+          "points": 1,
+          "maxRanks": 15,
+          "x": 1094.8,
+          "y": 1083.8
+        },
+        {
+          "id": 417,
+          "name": "突刺打击",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 859.3,
+          "y": 1105.5
+        },
+        {
+          "id": 653,
+          "name": "突刺打击",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 977.1,
+          "y": 934.5
+        },
+        {
+          "id": 655,
+          "name": "突刺打击",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 988.2,
+          "y": 1148.2
+        },
+        {
+          "id": 396,
+          "name": "旋风斩",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1201.2,
+          "y": 1660.9
+        },
+        {
+          "id": 398,
+          "name": "旋风斩",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1436.2,
+          "y": 1639.7
+        },
+        {
+          "id": 660,
+          "name": "旋风斩",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1307.8,
+          "y": 1811.4
+        },
+        {
+          "id": 663,
+          "name": "旋风斩",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1275.5,
+          "y": 1597.2
+        },
+        {
+          "id": 484,
+          "name": "集结呐喊",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1842.3,
+          "y": 2024.8
+        },
+        {
+          "id": 407,
+          "name": "集结呐喊",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2077.6,
+          "y": 1917.9
+        },
+        {
+          "id": 734,
+          "name": "集结呐喊",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1960.6,
+          "y": 1874.7
+        },
+        {
+          "id": 737,
+          "name": "集结呐喊",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2002.9,
+          "y": 2089.3
+        },
+        {
+          "id": 482,
+          "name": "挑战怒吼",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1586.1,
+          "y": 2355.6
+        },
+        {
+          "id": 742,
+          "name": "挑战怒吼",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1821.4,
+          "y": 2526.6
+        },
+        {
+          "id": 745,
+          "name": "挑战怒吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1692.3,
+          "y": 2570.4
+        },
+        {
+          "id": 748,
+          "name": "挑战怒吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1714.6,
+          "y": 2355.7
+        },
+        {
+          "id": 474,
+          "name": "战吼",
+          "kind": "skill",
+          "points": 4,
+          "maxRanks": 15,
+          "x": 924.1,
+          "y": 2409.9
+        },
+        {
+          "id": 399,
+          "name": "战吼",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 687.9,
+          "y": 2302.1
+        },
+        {
+          "id": 703,
+          "name": "战吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 805.5,
+          "y": 2259.7
+        },
+        {
+          "id": 705,
+          "name": "战吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 762.9,
+          "y": 2473.7
+        },
+        {
+          "id": 471,
+          "name": "狂战士之怒",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1457.5,
+          "y": 4013.2
+        },
+        {
+          "id": 466,
+          "name": "狂战士之怒",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1692.6,
+          "y": 3949.0
+        },
+        {
+          "id": 797,
+          "name": "狂战士之怒",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1564.8,
+          "y": 4162.6
+        },
+        {
+          "id": 798,
+          "name": "狂战士之怒",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1575.8,
+          "y": 3863.3
+        }
+      ]
+    },
+    {
+      "name": "2.中期《旋风斩》",
+      "totalPoints": 83,
+      "nodes": [
+        {
+          "id": 396,
+          "name": "旋风斩",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1201.2,
+          "y": 1660.9
+        },
+        {
+          "id": 471,
+          "name": "狂战士之怒",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1457.5,
+          "y": 4013.2
+        },
+        {
+          "id": 474,
+          "name": "战吼",
+          "kind": "skill",
+          "points": 4,
+          "maxRanks": 15,
+          "x": 924.1,
+          "y": 2409.9
+        },
+        {
+          "id": 482,
+          "name": "挑战怒吼",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1586.1,
+          "y": 2355.6
+        },
+        {
+          "id": 484,
+          "name": "集结呐喊",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1842.3,
+          "y": 2024.8
+        },
+        {
+          "id": 485,
+          "name": "钢铁之肤",
+          "kind": "skill",
+          "points": 1,
+          "maxRanks": 15,
+          "x": 1842.2,
+          "y": 2238.2
+        },
+        {
+          "id": 398,
+          "name": "旋风斩",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1436.2,
+          "y": 1639.7
+        },
+        {
+          "id": 399,
+          "name": "战吼",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 687.9,
+          "y": 2302.1
+        },
+        {
+          "id": 407,
+          "name": "集结呐喊",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2077.6,
+          "y": 1917.9
+        },
+        {
+          "id": 422,
+          "name": "钢铁之肤",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2077.3,
+          "y": 2217.0
+        },
+        {
+          "id": 434,
+          "name": "挑战怒吼",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1821.4,
+          "y": 2398.6
+        },
+        {
+          "id": 466,
+          "name": "狂战士之怒",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1692.6,
+          "y": 3949.0
+        },
+        {
+          "id": 660,
+          "name": "旋风斩",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1307.8,
+          "y": 1811.4
+        },
+        {
+          "id": 662,
+          "name": "旋风斩",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1329.7,
+          "y": 1597.5
+        },
+        {
+          "id": 703,
+          "name": "战吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 805.5,
+          "y": 2259.7
+        },
+        {
+          "id": 706,
+          "name": "战吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 816.8,
+          "y": 2473.6
+        },
+        {
+          "id": 735,
+          "name": "集结呐喊",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1906.2,
+          "y": 1874.1
+        },
+        {
+          "id": 737,
+          "name": "集结呐喊",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2002.9,
+          "y": 2089.3
+        },
+        {
+          "id": 739,
+          "name": "钢铁之肤",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1971.3,
+          "y": 2174.2
+        },
+        {
+          "id": 740,
+          "name": "钢铁之肤",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1949.2,
+          "y": 2387.6
+        },
+        {
+          "id": 745,
+          "name": "挑战怒吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1692.3,
+          "y": 2570.4
+        },
+        {
+          "id": 747,
+          "name": "挑战怒吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1660.6,
+          "y": 2356.2
+        },
+        {
+          "id": 796,
+          "name": "狂战士之怒",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1618.0,
+          "y": 4162.0
+        },
+        {
+          "id": 798,
+          "name": "狂战士之怒",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1575.8,
+          "y": 3863.3
+        }
+      ]
+    },
+    {
+      "name": "3.中期《狂乱》",
+      "totalPoints": 83,
+      "nodes": [
+        {
+          "id": 483,
+          "name": "狂乱",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1362.0,
+          "y": 892.4
+        },
+        {
+          "id": 396,
+          "name": "旋风斩",
+          "kind": "skill",
+          "points": 1,
+          "maxRanks": 15,
+          "x": 1201.2,
+          "y": 1660.9
+        },
+        {
+          "id": 471,
+          "name": "狂战士之怒",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1457.5,
+          "y": 4013.2
+        },
+        {
+          "id": 474,
+          "name": "战吼",
+          "kind": "skill",
+          "points": 5,
+          "maxRanks": 15,
+          "x": 924.1,
+          "y": 2409.9
+        },
+        {
+          "id": 482,
+          "name": "挑战怒吼",
+          "kind": "skill",
+          "points": 10,
+          "maxRanks": 15,
+          "x": 1586.1,
+          "y": 2355.6
+        },
+        {
+          "id": 484,
+          "name": "集结呐喊",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1842.3,
+          "y": 2024.8
+        },
+        {
+          "id": 485,
+          "name": "钢铁之肤",
+          "kind": "skill",
+          "points": 1,
+          "maxRanks": 15,
+          "x": 1842.2,
+          "y": 2238.2
+        },
+        {
+          "id": 399,
+          "name": "战吼",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 687.9,
+          "y": 2302.1
+        },
+        {
+          "id": 407,
+          "name": "集结呐喊",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2077.6,
+          "y": 1917.9
+        },
+        {
+          "id": 422,
+          "name": "钢铁之肤",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2077.3,
+          "y": 2217.0
+        },
+        {
+          "id": 423,
+          "name": "狂乱",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1404.8,
+          "y": 613.5
+        },
+        {
+          "id": 434,
+          "name": "挑战怒吼",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1821.4,
+          "y": 2398.6
+        },
+        {
+          "id": 466,
+          "name": "狂战士之怒",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1692.6,
+          "y": 3949.0
+        },
+        {
+          "id": 664,
+          "name": "旋风斩",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1436.4,
+          "y": 1768.6
+        },
+        {
+          "id": 628,
+          "name": "狂乱",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1510.7,
+          "y": 785.0
+        },
+        {
+          "id": 629,
+          "name": "狂乱",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1297.5,
+          "y": 762.9
+        },
+        {
+          "id": 659,
+          "name": "旋风斩",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1361.6,
+          "y": 1811.4
+        },
+        {
+          "id": 663,
+          "name": "旋风斩",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1275.5,
+          "y": 1597.2
+        },
+        {
+          "id": 703,
+          "name": "战吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 805.5,
+          "y": 2259.7
+        },
+        {
+          "id": 706,
+          "name": "战吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 816.8,
+          "y": 2473.6
+        },
+        {
+          "id": 735,
+          "name": "集结呐喊",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1906.2,
+          "y": 1874.1
+        },
+        {
+          "id": 737,
+          "name": "集结呐喊",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2002.9,
+          "y": 2089.3
+        },
+        {
+          "id": 739,
+          "name": "钢铁之肤",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1971.3,
+          "y": 2174.2
+        },
+        {
+          "id": 740,
+          "name": "钢铁之肤",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1949.2,
+          "y": 2387.6
+        },
+        {
+          "id": 745,
+          "name": "挑战怒吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1692.3,
+          "y": 2570.4
+        },
+        {
+          "id": 747,
+          "name": "挑战怒吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1660.6,
+          "y": 2356.2
+        },
+        {
+          "id": 797,
+          "name": "狂战士之怒",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1564.8,
+          "y": 4162.6
+        },
+        {
+          "id": 799,
+          "name": "狂战士之怒",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1521.9,
+          "y": 3863.1
+        }
+      ]
+    },
+    {
+      "name": "4.中期《双重横扫》",
+      "totalPoints": 83,
+      "nodes": [
+        {
+          "id": 490,
+          "name": "双重横扫",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 753.4,
+          "y": 1661.0
+        },
+        {
+          "id": 471,
+          "name": "狂战士之怒",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1457.5,
+          "y": 4013.2
+        },
+        {
+          "id": 474,
+          "name": "战吼",
+          "kind": "skill",
+          "points": 4,
+          "maxRanks": 15,
+          "x": 924.1,
+          "y": 2409.9
+        },
+        {
+          "id": 482,
+          "name": "挑战怒吼",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1586.1,
+          "y": 2355.6
+        },
+        {
+          "id": 484,
+          "name": "集结呐喊",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1842.3,
+          "y": 2024.8
+        },
+        {
+          "id": 485,
+          "name": "钢铁之肤",
+          "kind": "skill",
+          "points": 1,
+          "maxRanks": 15,
+          "x": 1842.2,
+          "y": 2238.2
+        },
+        {
+          "id": 399,
+          "name": "战吼",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 687.9,
+          "y": 2302.1
+        },
+        {
+          "id": 407,
+          "name": "集结呐喊",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2077.6,
+          "y": 1917.9
+        },
+        {
+          "id": 422,
+          "name": "钢铁之肤",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2077.3,
+          "y": 2217.0
+        },
+        {
+          "id": 426,
+          "name": "双重横扫",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 517.5,
+          "y": 1639.5
+        },
+        {
+          "id": 434,
+          "name": "挑战怒吼",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1821.4,
+          "y": 2398.6
+        },
+        {
+          "id": 793,
+          "name": "狂战士之怒",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1692.8,
+          "y": 4076.8
+        },
+        {
+          "id": 683,
+          "name": "双重横扫",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 623.7,
+          "y": 1596.8
+        },
+        {
+          "id": 685,
+          "name": "双重横扫",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 592.5,
+          "y": 1810.7
+        },
+        {
+          "id": 703,
+          "name": "战吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 805.5,
+          "y": 2259.7
+        },
+        {
+          "id": 705,
+          "name": "战吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 762.9,
+          "y": 2473.7
+        },
+        {
+          "id": 735,
+          "name": "集结呐喊",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1906.2,
+          "y": 1874.1
+        },
+        {
+          "id": 737,
+          "name": "集结呐喊",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2002.9,
+          "y": 2089.3
+        },
+        {
+          "id": 739,
+          "name": "钢铁之肤",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1971.3,
+          "y": 2174.2
+        },
+        {
+          "id": 740,
+          "name": "钢铁之肤",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1949.2,
+          "y": 2387.6
+        },
+        {
+          "id": 745,
+          "name": "挑战怒吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1692.3,
+          "y": 2570.4
+        },
+        {
+          "id": 747,
+          "name": "挑战怒吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1660.6,
+          "y": 2356.2
+        },
+        {
+          "id": 796,
+          "name": "狂战士之怒",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1618.0,
+          "y": 4162.0
+        },
+        {
+          "id": 798,
+          "name": "狂战士之怒",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1575.8,
+          "y": 3863.3
+        }
+      ]
+    },
+    {
+      "name": "5.终局《旋风斩》测试版",
+      "totalPoints": 83,
+      "nodes": [
+        {
+          "id": 396,
+          "name": "旋风斩",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1201.2,
+          "y": 1660.9
+        },
+        {
+          "id": 471,
+          "name": "狂战士之怒",
+          "kind": "skill",
+          "points": 15,
+          "maxRanks": 15,
+          "x": 1457.5,
+          "y": 4013.2
+        },
+        {
+          "id": 474,
+          "name": "战吼",
+          "kind": "skill",
+          "points": 14,
+          "maxRanks": 15,
+          "x": 924.1,
+          "y": 2409.9
+        },
+        {
+          "id": 482,
+          "name": "挑战怒吼",
+          "kind": "skill",
+          "points": 10,
+          "maxRanks": 15,
+          "x": 1586.1,
+          "y": 2355.6
+        },
+        {
+          "id": 484,
+          "name": "集结呐喊",
+          "kind": "skill",
+          "points": 10,
+          "maxRanks": 15,
+          "x": 1842.3,
+          "y": 2024.8
+        },
+        {
+          "id": 485,
+          "name": "钢铁之肤",
+          "kind": "skill",
+          "points": 1,
+          "maxRanks": 15,
+          "x": 1842.2,
+          "y": 2238.2
+        },
+        {
+          "id": 398,
+          "name": "旋风斩",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1436.2,
+          "y": 1639.7
+        },
+        {
+          "id": 399,
+          "name": "战吼",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 687.9,
+          "y": 2302.1
+        },
+        {
+          "id": 407,
+          "name": "集结呐喊",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2077.6,
+          "y": 1917.9
+        },
+        {
+          "id": 422,
+          "name": "钢铁之肤",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2077.3,
+          "y": 2217.0
+        },
+        {
+          "id": 742,
+          "name": "挑战怒吼",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1821.4,
+          "y": 2526.6
+        },
+        {
+          "id": 793,
+          "name": "狂战士之怒",
+          "kind": "major",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1692.8,
+          "y": 4076.8
+        },
+        {
+          "id": 660,
+          "name": "旋风斩",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1307.8,
+          "y": 1811.4
+        },
+        {
+          "id": 662,
+          "name": "旋风斩",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1329.7,
+          "y": 1597.5
+        },
+        {
+          "id": 703,
+          "name": "战吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 805.5,
+          "y": 2259.7
+        },
+        {
+          "id": 706,
+          "name": "战吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 816.8,
+          "y": 2473.6
+        },
+        {
+          "id": 735,
+          "name": "集结呐喊",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1906.2,
+          "y": 1874.1
+        },
+        {
+          "id": 737,
+          "name": "集结呐喊",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 2002.9,
+          "y": 2089.3
+        },
+        {
+          "id": 739,
+          "name": "钢铁之肤",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1971.3,
+          "y": 2174.2
+        },
+        {
+          "id": 740,
+          "name": "钢铁之肤",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1949.2,
+          "y": 2387.6
+        },
+        {
+          "id": 745,
+          "name": "挑战怒吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1692.3,
+          "y": 2570.4
+        },
+        {
+          "id": 747,
+          "name": "挑战怒吼",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1660.6,
+          "y": 2356.2
+        },
+        {
+          "id": 796,
+          "name": "狂战士之怒",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1618.0,
+          "y": 4162.0
+        },
+        {
+          "id": 798,
+          "name": "狂战士之怒",
+          "kind": "minor",
+          "points": 1,
+          "maxRanks": 1,
+          "x": 1575.8,
+          "y": 3863.3
+        }
+      ]
+    }
+  ]
+}
