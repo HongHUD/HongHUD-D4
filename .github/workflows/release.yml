@@ -74,8 +74,13 @@ jobs:
         shell: pwsh
         run: |
           $stage = Get-Content -LiteralPath dist/last-build.txt
-          $deps = New-Item -ItemType Directory -Force overlay_native/target/debug/deps
-          Copy-Item "$stage/bin/onnxruntime*.dll" $deps
+          $messages = cargo test --locked --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay --no-run --message-format=json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $testExe = $messages | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
+            Select-Object -ExpandProperty executable -Last 1
+          if (!$testExe -or !(Test-Path -LiteralPath $testExe -PathType Leaf)) { throw 'Missing overlay test executable' }
+          Copy-Item "$stage/bin/onnxruntime*.dll" (Split-Path -Parent $testExe)
           cargo test --locked --manifest-path overlay_native/Cargo.toml
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path overlay_native/Cargo.toml both_25cq_screens_highlight_matching_affixes -- --ignored
