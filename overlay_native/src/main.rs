@@ -51,7 +51,7 @@ fn page(frame: &paragon::Frame<'_>, class: ClassFrame<'_>) -> Option<CharacterTa
     if class.character_selection() {
         return None;
     }
-    if class.equipment_visible() || class.stash_visible() {
+    if class.equipment_visible() || class.stash_visible() || class.gear_column_visible() {
         return Some(CharacterTab::Equipment);
     }
     if class.centered_hud_visible() && !class.character_panel_visible() {
@@ -67,7 +67,7 @@ fn page(frame: &paragon::Frame<'_>, class: ClassFrame<'_>) -> Option<CharacterTa
 fn find_data_dir() -> PathBuf {
     let candidates = [PathBuf::from("data"), PathBuf::from("../data")];
     for c in candidates {
-        if c.join("build_25BM.json").exists() {
+        if c.join("assets/ocr").is_dir() {
             return c;
         }
     }
@@ -75,7 +75,7 @@ fn find_data_dir() -> PathBuf {
         if let Some(dir) = exe.parent() {
             for rel in ["data", "../data", "../../data", "../../../data"] {
                 let p = dir.join(rel);
-                if p.join("build_25BM.json").exists() {
+                if p.join("assets/ocr").is_dir() {
                     return p;
                 }
             }
@@ -157,6 +157,9 @@ fn run_verify(data_dir: &Path, img_dir: &Path) -> Result<(), Box<dyn std::error:
 }
 
 #[cfg(test)]
+mod equipment_replay;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -210,6 +213,31 @@ mod tests {
             let mut locator = affix_card::CardLocator::default();
             let cards = locator.find::<true>(frame.pixels, (w, h), 0).expect("should locate controller tooltip cards");
             assert!(cards.equipped.is_some(), "should locate both comparison cards in controller mode");
+        }
+    }
+
+    #[test]
+    fn either_equipment_column_alone_can_enable_scanning() {
+        for bytes in [
+            include_bytes!("../tests/fixtures/controller-inventory.jpg").as_slice(),
+            include_bytes!("../tests/fixtures/controller-stash.jpg").as_slice(),
+        ] {
+            let mut image = image::load_from_memory(bytes).unwrap().into_rgba8();
+            for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+            let (w, h) = (image.width() as usize, image.height() as usize);
+            // Blank everything except one column, including the red page controls.
+            for (near, far) in [(0.30, 0.49), (0.0, 0.12)] {
+                let mut pixels = vec![0; w * h * 4];
+                for y in h / 16..h * 2 / 3 {
+                    let start = (y * w + w - (h as f32 * far) as usize) * 4;
+                    let end = (y * w + w - (h as f32 * near) as usize) * 4;
+                    pixels[start..end].copy_from_slice(&image.as_raw()[start..end]);
+                }
+                let class = ClassFrame::new(&pixels, w, h).unwrap();
+                assert!(class.gear_column_visible());
+                let frame = paragon::Frame { pixels: &pixels, width: w, height: h };
+                assert!(matches!(page(&frame, class), Some(CharacterTab::Equipment)));
+            }
         }
     }
 
@@ -292,11 +320,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let force_gdi = args.iter().any(|a| a == "--gdi");
-    let mut build = BuildData::load(&data_dir.join("build_25BM.json"))?;
-    let mut matcher = SkillTreeMatcher::for_build(&assets, &assets, &build)?;
-    let mut capturer = ScreenCapturer::new(force_gdi);
-    let (sw, sh) = primary_screen_size();
-    let variant_names: Vec<String> = build.variants.iter().map(|v| v.name.clone()).collect();
     let desktop_dir = args
         .iter()
         .position(|arg| arg == "--desktop")
@@ -308,6 +331,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|path| path.join("hubs"))
         .unwrap_or_else(|| assets.clone());
     let mut desktop = desktop_dir.map(DesktopSession::new);
+    // The desktop writes its selection before spawning the overlay.
+    let (mut build, mut selection_key, mut revision, initial_variant, visible, style) =
+        if let Some(session) = desktop.as_mut() {
+            let selected = session.poll().ok_or("无法读取桌面端选择的配装")?;
+            selected.build.validate()?;
+            (selected.build, selected.build_key, selected.revision, selected.variant,
+             selected.visible, selected.affix_style)
+        } else {
+            // Standalone developer runs can use the repository sample.
+            (BuildData::load(&data_dir.join("build_25BM.json"))?, String::from("builtin"),
+             0, 0, true, affix::AffixStyle::default())
+        };
+    let mut matcher = SkillTreeMatcher::for_build(&assets, &hub_dir, &build)?;
+    let mut capturer = ScreenCapturer::new(force_gdi);
+    let (sw, sh) = primary_screen_size();
+    let variant_names = build.variants.iter().map(|v| v.name.clone()).collect();
     let mut rim_dumper = args
         .iter()
         .position(|arg| arg == "--rim-dump")
@@ -317,6 +356,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .or_else(|| std::env::var_os("D4_RIM_DUMP").map(PathBuf::from))
         .and_then(|dir| RimDumper::new(&dir).ok());
     let mut overlay = Direct2DOverlay::new(sw as i32, sh as i32, variant_names)?;
+    overlay.variant_idx = initial_variant.min(build.variants.len() - 1);
+    overlay.visible = visible;
+    overlay.affix_style = style;
 
     let log_msg = format!(
         "Started OK | backend={} | screen={}x{} | RAM={:.1}MB\n",
@@ -340,8 +382,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut was_dragging = false;
     let mut drag_settle = DragSettle::default();
     let mut frame_ready = false;
-    let mut selection_key = String::from("builtin");
-    let mut revision = 0;
     let mut selection_error = None;
     let mut paragon_view = None;
     let mut class_tracker = ClassTracker::default();

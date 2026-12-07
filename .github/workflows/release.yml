@@ -9,7 +9,7 @@ on:
       version:
         description: 'Release version tag (e.g. v0.0.2)'
         required: true
-        default: 'v0.0.2'
+        default: 'v0.0.3'
 
 permissions:
   contents: read
@@ -69,6 +69,16 @@ jobs:
         env:
           ARTIFACT: ${{ steps.ver.outputs.artifact }}
           VERSION: ${{ steps.ver.outputs.version }}
+
+      - name: Verify equipment screenshots with the packaged OCR runtime
+        shell: pwsh
+        run: |
+          $stage = Get-Content -LiteralPath dist/last-build.txt
+          $deps = New-Item -ItemType Directory -Force overlay_native/target/debug/deps
+          Copy-Item "$stage/bin/onnxruntime*.dll" $deps
+          cargo test --locked --manifest-path overlay_native/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path overlay_native/Cargo.toml both_25cq_screens_highlight_matching_affixes -- --ignored
 
       - name: Upload Windows build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

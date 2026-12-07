@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Cache = (Join-Path ([IO.Path]::GetTempPath()) 'honghud-native-spike'),
-    [string]$Version = 'v0.0.2',
+    [string]$Version = 'v0.0.3',
     [switch]$StageOnly,
     [switch]$Offline
 )
@@ -60,7 +60,6 @@ foreach($name in 'msvcp140','msvcp140_1','vcruntime140','vcruntime140_1') {
     Copy-Item $crt $bin
 }
 $assets=New-Item -ItemType Directory -Force "$stage/data/assets"
-Copy-Item "$root/data/build_25BM.json" "$stage/data"
 Copy-Item "$root/data/assets/ocr" $assets -Recurse
 Copy-Item "$root/data/assets/hub_*.webp" $assets
 $icons=Get-Content "$root/desktop_native/src/catalog.json" -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -82,12 +81,9 @@ foreach($id in ($icons.icons.PSObject.Properties | ForEach-Object Value | Sort-O
 Copy-Item "$root/brand/honghud-preview.png" "$stage/brand"
 Copy-Item "$root/LICENSE" $stage
 Copy-Item "$root/NOTICE.md" $stage
-Copy-Item "$root/README.md" "$stage/使用说明.md"
+Copy-Item "$root/docs/player-guide.md" "$stage/使用说明.md"
 Copy-Item "$root/Start-HongHUD-D4.bat" $stage
 [IO.File]::WriteAllText("$dist/last-build.txt",$stage)
-Get-ChildItem -LiteralPath $dist -Directory -Filter 'stage-*' -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -ne $stage } |
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 if($StageOnly){Write-Output $stage;return}
 $zipName = if ($Offline) { "HongHUD-D4-$Version-test-windows-x64-offline.zip" } else { "HongHUD-D4-$Version-test-windows-x64.zip" }
 $zip=Join-Path $dist $zipName
