@@ -1,0 +1,96 @@
+use super::*;
+use build_data::GearAffixes;
+
+const CASES: [(&str, &str, &str); 2] = [
+    ("25cq-pants.png", "汹涌风暴骨织裙甲", "裤子"),
+    ("25cq-helm.png", "路西昂之冠", "头盔"),
+];
+
+fn screenshot(file: &str) -> image::RgbaImage {
+    let mut image = image::open(Path::new("tests/fixtures").join(file))
+        .unwrap()
+        .into_rgba8();
+    for pixel in image.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    image
+}
+
+#[test]
+fn both_25cq_screens_enter_equipment_and_locate_the_tooltip() {
+    for (file, _, _) in CASES {
+        let image = screenshot(file);
+        let (w, h) = (image.width() as usize, image.height() as usize);
+        let pixels = image.as_raw();
+        let frame = paragon::Frame {
+            pixels,
+            width: w,
+            height: h,
+        };
+        let class = ClassFrame::new(pixels, w, h).unwrap();
+        assert!(
+            matches!(page(&frame, class), Some(CharacterTab::Equipment)),
+            "{file}"
+        );
+        let cards = affix_card::CardLocator::default()
+            .find::<false>(pixels, (w, h), 1930)
+            .expect("expected the tooltip next to the equipped slot");
+        assert!((cards.hovered.x - 1270).abs() < 20, "{file}");
+    }
+}
+
+#[test]
+#[ignore = "requires packaged onnxruntime.dll next to the test executable"]
+fn both_25cq_screens_highlight_matching_affixes() {
+    // Targets from 25Cq, 折磨12电暴风雪速刷. Keep the replay independent of live imports.
+    for (file, title, slot) in CASES {
+        let (labels, missing, centers): (&[&str], &[&str], &[i32]) = if slot == "裤子" {
+            (
+                &["点智力", "生命上限", "护甲值", "点全元素抗性"],
+                &["生命上限", "点全元素抗性"],
+                &[615, 653],
+            )
+        } else {
+            (
+                &[
+                    "资源消耗减免",
+                    "点智力",
+                    "生命上限",
+                    "护甲值",
+                    "冷却时间缩减",
+                ],
+                &["护甲值", "冷却时间缩减"],
+                &[425, 465, 544],
+            )
+        };
+        let targets = [GearAffixes {
+            slot: slot.into(),
+            name: title.into(),
+            unresolved: 0,
+            labels: labels.iter().map(|s| s.to_string()).collect(),
+        }];
+        let image = screenshot(file);
+        let size = (image.width() as usize, image.height() as usize);
+        let mut scanner = affix::AffixScanner::new(Path::new("../data"), false);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            scanner.update(image.as_raw(), size, &targets, true, 1930, true, None);
+            if let Some(view) = scanner.views()[0] {
+                assert_eq!(view.title, title);
+                assert_eq!(view.missing, missing);
+                assert_eq!(view.rows.len(), centers.len());
+                for y in centers {
+                    assert!(
+                        view.rows
+                            .iter()
+                            .any(|row| row.y <= *y && *y < row.y + row.h),
+                        "{file} y={y}"
+                    );
+                }
+                break;
+            }
+            assert!(Instant::now() < deadline, "{file}: {:?}", scanner.issue());
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+}

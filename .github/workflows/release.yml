@@ -7,12 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version tag (e.g. v0.0.1)'
+        description: 'Release version tag (e.g. v0.0.2)'
         required: true
-        default: 'v0.0.1'
+        default: 'v0.0.3'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
@@ -20,6 +20,21 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve release version
+        id: ver
+        shell: pwsh
+        env:
+          MANUAL_VERSION: ${{ inputs.version }}
+        run: |
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Build releases only from commits on main.' }
+          $v = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:MANUAL_VERSION } else { $env:GITHUB_REF_NAME }
+          if ($v -cnotmatch '\Av[0-9][A-Za-z0-9._+-]*\z') { throw 'Expected a version such as v0.0.2.' }
+          "version=$v" >> $env:GITHUB_OUTPUT
 
       - name: Setup MSVC developer environment (for rc.exe)
         uses: ilammy/msvc-dev-cmd@v1
@@ -37,25 +52,57 @@ jobs:
         with:
           workspaces: overlay_native
 
-      - name: Resolve release version
-        id: ver
-        shell: pwsh
-        run: |
-          $v = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.version }}" } else { "${{ github.ref_name }}" }
-          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
       - name: Build lightweight Windows x64 package
         shell: pwsh
-        run: ./scripts/Build-HongHUD.ps1 -Version "${{ steps.ver.outputs.version }}"
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: ./scripts/Build-HongHUD.ps1 -Version $env:VERSION
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Verify equipment screenshots with the packaged OCR runtime
+        shell: pwsh
+        run: |
+          $stage = Get-Content -LiteralPath dist/last-build.txt
+          $messages = cargo test --locked --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay --no-run --message-format=json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $testExe = $messages | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
+            Select-Object -ExpandProperty executable -Last 1
+          if (!$testExe -or !(Test-Path -LiteralPath $testExe -PathType Leaf)) { throw 'Missing overlay test executable' }
+          Copy-Item "$stage/bin/onnxruntime*.dll" (Split-Path -Parent $testExe)
+          cargo test --locked --manifest-path overlay_native/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path overlay_native/Cargo.toml both_25cq_screens_highlight_matching_affixes -- --ignored
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: "HongHUD-D4 ${{ steps.ver.outputs.version }} (Windows x64)"
+          name: unsigned-windows-x64
+          path: dist/*.zip*
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    needs: build-windows
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-windows-x64
+          path: dist
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          name: "HongHUD-D4 ${{ github.ref_name }} (Windows x64)"
+          fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
-            **HongHUD · 洪哥暗黑4助手 ${{ steps.ver.outputs.version }}**（Windows x64 轻量版，由 GitHub Actions 自动构建）
+            **HongHUD · 洪哥暗黑4助手 ${{ github.ref_name }}**（Windows x64 轻量版，由 GitHub Actions 自动构建）
+
+            本版两个 HongHUD 程序均未签名，可通过随附的 SHA-256 文件校验 ZIP。商店签名版可从 [Microsoft Store](https://apps.microsoft.com/detail/9NJB0SHCMS8P) 安装。
 
             ### 使用说明
             - 完整解压 ZIP 后双击 `HongHUD-D4.exe`（默认使用 Windows 系统自带 WebView2 运行时）。
@@ -67,5 +114,5 @@ jobs:
             - Built automatically from public source via GitHub Actions (lightweight Windows x64 package using built-in Windows WebView2).
             - Licensed under PolyForm Noncommercial License 1.0.0 (see `LICENSE` and `NOTICE.md`).
           files: |
-            dist/HongHUD-D4-${{ steps.ver.outputs.version }}-test-windows-x64.zip
-            dist/HongHUD-D4-${{ steps.ver.outputs.version }}-test-windows-x64.zip.sha256
+            dist/HongHUD-D4-${{ github.ref_name }}-test-windows-x64.zip
+            dist/HongHUD-D4-${{ github.ref_name }}-test-windows-x64.zip.sha256

@@ -138,7 +138,7 @@ impl<'a> ClassFrame<'a> {
             .flat_map(|y| [-10.0, -6.0, 0.0, 6.0, 10.0].map(|x| (x, y)))
             .filter(|&(x, y)| red(right - 711.0 + x, y))
             .count();
-        let tab_is_red = [214.0, 274.0].into_iter().any(|x| {
+        let tab_is_red = [214.0, 274.0, 320.0].into_iter().any(|x| {
             [21.0, 26.0, 31.0]
                 .into_iter()
                 .filter(|&y| red(right - x - 14.0, y) && red(right - x + 14.0, y))
@@ -147,12 +147,19 @@ impl<'a> ClassFrame<'a> {
         });
         // A side-by-side comparison can cover the sort control while the
         // selected bag category and the character tab are still exposed.
-        let category = [731.0, 740.0, 747.0].into_iter().filter(|&y| {
-            [-18.0, 18.0].into_iter().all(|dx| {
-                let [r, g, b] = self.rgb(right - 280.0 + dx, y);
-                r >= 65 && r - g >= 45 && r - b >= 45
-            })
-        }).count() >= 2;
+        // Controller mode shifts the active tab and bag category left for RB/RT.
+        let category = [280.0, 316.0].into_iter().any(|cx| {
+            [731.0, 740.0, 747.0]
+                .into_iter()
+                .filter(|&y| {
+                    [-18.0, 18.0].into_iter().all(|dx| {
+                        let [r, g, b] = self.rgb(right - cx + dx, y);
+                        r >= 65 && r - g >= 45 && r - b >= 45
+                    })
+                })
+                .count()
+                >= 2
+        });
         (red_sort >= 6 || category) && tab_is_red
     }
 
@@ -173,31 +180,68 @@ impl<'a> ClassFrame<'a> {
             && red_edges(right - 280.0, 739.0, 20.0);
         let chest = red_edges(90.0, 253.0, 10.0)
             && (0..7).any(|i| red_edges(175.0 + 66.0 * i as f32, 181.0, 23.0));
-        bag || chest
+        // Controller stash replaces the sort circle with a top-center LB/RB
+        // Withdraw/Deposit bar while keeping the right-side bag category icon
+        // visible (dimmed when browsing the chest).
+        let mid = right / 2.0;
+        let controller_top = [-54.0, 54.0].into_iter().any(|offset| {
+            [18.0, 22.0, 26.0]
+                .into_iter()
+                .filter(|&y| red(mid + offset - 24.0, y) && red(mid + offset + 24.0, y))
+                .count()
+                >= 2
+        });
+        let controller_bag = [734.0, 740.0, 746.0]
+            .into_iter()
+            .filter(|&y| {
+                [-18.0, 18.0].into_iter().all(|dx| {
+                    let [r, g, b] = self.rgb(right - 316.0 + dx, y);
+                    r >= 24 && r - g >= 20 && r - b >= 20
+                })
+            })
+            .count()
+            >= 2;
+        bag || chest || (controller_top && controller_bag)
+    }
+
+    // Look for straight frame edges, including on empty or dimmed slots.
+    fn slot_rim(self, inset: f32, top: f32, bottom: f32, contrast: i16, coherent: bool) -> bool {
+        let center = self.width as f32 / self.scale - inset;
+        let rail = |y| {
+            (-4..=4).any(|dy| {
+                let y = y + dy as f32;
+                let mut rising = 0;
+                let mut falling = 0;
+                for n in -5..=5 {
+                    let x = center + n as f32 * 4.0;
+                    let delta = self.luma(x, y + 2.0) - self.luma(x, y - 2.0);
+                    rising += usize::from(delta >= contrast);
+                    falling += usize::from(delta <= -contrast);
+                }
+                if coherent { rising.max(falling) >= 9 } else { rising + falling >= 9 }
+            })
+        };
+        rail(top) && rail(bottom)
+    }
+
+    pub(crate) fn gear_column_visible(self) -> bool {
+        // Coordinates are in 1152-high layout units, anchored to the right edge.
+        // The weapon frame is larger and separated from the five armor slots.
+        let armor = [(83., 178.), (184., 279.), (285., 380.), (386., 481.),
+                     (487., 582.), (590., 699.)];
+        let jewelry = [(191., 284.), (292., 385.), (393., 486.)];
+        let column = |inset: f32, slots: &[(f32, f32)]| {
+            [0., -8., 8.].into_iter().any(|dx|
+                slots.iter().all(|&(top, bottom)| self.slot_rim(inset + dx, top, bottom, 5, true)))
+        };
+        column(65., &jewelry) || column(451., &armor)
     }
 
     pub(crate) fn weapon_class(self) -> Option<CharacterClass> {
         if !self.equipment_visible() {
             return None;
         }
-        let right = self.width as f32 / self.scale;
-        let slot = |inset, top, bottom| {
-            // Match the straight top and bottom rims, independent of whether
-            // the slot is empty or has an item of any rarity.
-            let rail = |y| {
-                (-4..=4).any(|dy| {
-                    let y = y + dy as f32;
-                    let votes = (-5..=5)
-                        .filter(|&n| {
-                            let x = right - inset + n as f32 * 4.0;
-                            (self.luma(x, y + 2.0) - self.luma(x, y - 2.0)).abs() >= 11
-                        })
-                        .count();
-                    votes >= 9
-                })
-            };
-            rail(top) && rail(bottom)
-        };
+        let slot = |inset, top, bottom| self.slot_rim(inset, top, bottom, 11, false);
         let left = slot(451.0, 590.0, 699.0);
         if left
             && slot(298.0, 595.0, 689.0)

@@ -1,7 +1,7 @@
 use crate::affix::{OcrLine, OcrResponse};
 use crate::matcher::RectI;
-use ort::{session::Session, value::Tensor};
-use std::{error::Error, path::Path};
+use ort::{environment::Environment, session::Session, value::Tensor};
+use std::{error::Error, path::Path, sync::Mutex};
 use unicode_normalization::UnicodeNormalization;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -13,8 +13,20 @@ pub(crate) struct OcrWorker {
 
 impl OcrWorker {
     pub(crate) fn start(assets: &Path) -> Result<Self> {
-        let dll = std::env::current_exe()?.with_file_name("onnxruntime.dll");
-        let environment = ort::init_from(dll)?.build()?;
+        // Equipment and paragon OCR run on different threads; ORT allows
+        // only one environment per process. Each worker keeps its own sessions.
+        static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
+        let environment = {
+            let mut shared = ENVIRONMENT.lock().map_err(|_| "OCR environment lock poisoned")?;
+            if let Some(env) = shared.as_ref() {
+                env.clone()
+            } else {
+                let dll = std::env::current_exe()?.with_file_name("onnxruntime.dll");
+                let env = ort::init_from(dll)?.build()?;
+                *shared = Some(env.clone());
+                env
+            }
+        };
         let mut options = Session::builder(&environment)?
             .with_intra_threads(4)?
             .with_inter_threads(1)?

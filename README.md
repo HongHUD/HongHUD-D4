@@ -2,7 +2,7 @@
 
 <img src="brand/honghud-preview.png" alt="HongHUD" width="300">
 
-v0.0.1 Windows x64 验收版，供测试暗黑核公开配装导入，以及游戏内技能树、巅峰盘和装备词条高亮。
+v0.0.3 Windows x64 验收版，供测试暗黑核公开配装导入，以及游戏内技能树、巅峰盘和装备词条高亮。
 
 ## 使用测试包
 
@@ -41,9 +41,17 @@ $stage = Get-Content dist/last-build.txt
 
 ### Windows ZIP 发行包
 
-在 Windows x64 开发环境配置 Rust 工具链、对应链接器及 Windows 资源编译器（GNU 使用 windres，MSVC 使用 rc.exe）、PowerShell 7（或 Windows PowerShell 5.1）和 Microsoft VC 运行库后，从仓库根目录运行 `./scripts/Build-HongHUD.ps1`。脚本按 Cargo 锁文件构建程序，校验上游运行时归档，默认生成轻量包 `dist/HongHUD-D4-v0.0.1-test-windows-x64.zip`（使用系统 WebView2）和 SHA-256 文件；如需内嵌固定版本 WebView2，运行 `./scripts/Build-HongHUD.ps1 -Offline` 生成 `dist/HongHUD-D4-v0.0.1-test-windows-x64-offline.zip`（可通过 `-Version` 指定版本号）。
+GitHub Release 提供未签名的 Windows ZIP 和 SHA-256 校验文件。需要商店签名版本时，可从 [Microsoft Store](https://apps.microsoft.com/detail/9NJB0SHCMS8P) 安装。
+
+在 Windows x64 开发环境配置 Rust 工具链、对应链接器及 Windows 资源编译器（GNU 使用 windres，MSVC 使用 rc.exe）、PowerShell 7（或 Windows PowerShell 5.1）和 Microsoft VC 运行库后，从仓库根目录运行 `./scripts/Build-HongHUD.ps1`。脚本按 Cargo 锁文件构建程序，校验上游运行时归档，默认生成轻量包 `dist/HongHUD-D4-v0.0.3-test-windows-x64.zip`（使用系统 WebView2）和 SHA-256 文件；如需内嵌固定版本 WebView2，运行 `./scripts/Build-HongHUD.ps1 -Offline` 生成 `dist/HongHUD-D4-v0.0.3-test-windows-x64-offline.zip`（可通过 `-Version` 指定版本号）。
 
 装备模型与字典来自 PaddlePaddle PP-OCRv6 tiny，许可证随模型提供。游戏界面图标和配装数据来自暗黑核公开资源。
+
+## 协作与发布流程
+
+1. **禁止直接向 `main` 推送日常改动**：所有功能开发、缺陷修复与文档更新均需从最新 `main` 切出独立分支（例如 `feat/...`、`fix/...`、`docs/...`）。
+2. **通过 PR + Squash 合入主线**：推送分支后向 `main` 发起 Pull Request，确认构建与单元测试（`cargo test --manifest-path overlay_native/Cargo.toml`）通过后，统一使用 **Squash and merge** 合并到 `main`，保持主线提交历史清晰线性。
+3. **CI 自动发布**：合并到 `main` 后，通过推送版本标签（例如 `git tag v0.0.2 && git push origin v0.0.2`）触发 GitHub Actions 自动编译打包并发布到 GitHub Releases。
 
 ## 工作原理与许可证
 
