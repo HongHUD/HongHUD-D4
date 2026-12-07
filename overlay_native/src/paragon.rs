@@ -2,8 +2,7 @@ use crate::build_data::{BuildData, BuildVariant, ParagonBoard, ParagonDefinition
 use crate::icon_rim::{RimFrame, RimShape};
 use crate::matcher::{MatchResult, RectI, ViewKind};
 use crate::motion::TreeMotion;
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
@@ -193,6 +192,7 @@ enum Gate {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConnectionState {
     Unknown,
+    Aligned,
     Linked,
     Empty,
     Pending(bool),
@@ -312,7 +312,7 @@ impl Frame<'_> {
         })
     }
 
-    fn profiles(&self, field: Field, stride: usize) -> (Vec<f32>, Vec<f32>) {
+    fn profiles(&self, field: Field, stride: usize, visible: &impl Fn(f32, f32, f32) -> bool) -> (Vec<f32>, Vec<f32>) {
         let rect = field.clip;
         let w = (rect.w as usize).div_ceil(stride);
         let h = (rect.h as usize).div_ceil(stride);
@@ -321,7 +321,7 @@ impl Frame<'_> {
             let y = rect.y as usize + iy * stride;
             for (ix, sum) in xs.iter_mut().enumerate() {
                 let x = rect.x as usize + ix * stride;
-                if field.covers(x as f32, y as f32, self) {
+                if field.covers(x as f32, y as f32, self) && visible(x as f32, y as f32, 0.0) {
                     let (r, g, b) = self.rgb(x, y);
                     let strength = ((r.min(g.max(b)) + g + b) / 3.0 - 30.0).clamp(0.0, 125.0);
                     *sum += strength;
@@ -337,10 +337,14 @@ impl Frame<'_> {
     }
 
     fn grid_with_pitch(&self, field: Field, known: Option<f32>) -> Option<Grid> {
+        self.grid_visible(field, known, |_, _, _| true)
+    }
+
+    fn grid_visible(&self, field: Field, known: Option<f32>, visible: impl Fn(f32, f32, f32) -> bool) -> Option<Grid> {
         // A pan preserves cell spacing. At large zoom five-pixel sampling
         // still gives more than sixteen samples per cell on each axis.
         let stride = (self.height / if known.is_some() { 270 } else { 540 }).max(2);
-        let (mut xs, mut ys) = self.profiles(field, stride);
+        let (mut xs, mut ys) = self.profiles(field, stride, &visible);
         let size = self.height as f32;
         let radius = (size * 0.047 / stride as f32).round() as usize;
         taper(&mut xs, radius);
@@ -368,7 +372,8 @@ impl Frame<'_> {
         let mut cells = Vec::with_capacity(cols * rows);
         for row in 0..rows {
             for col in 0..cols {
-                cells.push(self.cell(x + col as f32 * pitch, y + row as f32 * pitch, pitch, field));
+                let (cx, cy) = (x + col as f32 * pitch, y + row as f32 * pitch);
+                cells.push(if visible(cx, cy, pitch * 0.44) { self.cell(cx, cy, pitch, field) } else { None });
             }
         }
         Some(Grid { x, y, pitch, cols, rows, cells })
@@ -482,36 +487,6 @@ impl Frame<'_> {
             3.. => Gate::Active,
             _ => Gate::Unknown,
         }
-    }
-
-    fn allocated(&self, x: f32, y: f32, pitch: f32, field: Field) -> bool {
-        // Check the red allocation ring in several directions. Node interiors
-        // can also be red, especially empty glyph sockets.
-        (0..12).filter(|&i| {
-            let (dy, dx) = (i as f32 * TAU / 12.0).sin_cos();
-            [0.34, 0.38, 0.42, 0.45].into_iter().any(|r| {
-                let (x, y) = (x + dx * pitch * r, y + dy * pitch * r);
-                if !field.covers(x, y, self) {
-                    return false;
-                }
-                let (r, g, b) = self.rgb(x.round() as usize, y.round() as usize);
-                r > 75.0 && r - g.max(b) > 36.0
-            })
-        }).count() >= 7
-    }
-
-    fn allocation_link(&self, (x, y): (f32, f32), (nx, ny): (f32, f32), field: Field) -> bool {
-        let (dx, dy) = (nx - x, ny - y);
-        [0.43, 0.50, 0.57].into_iter().all(|step| {
-            [-0.04, 0.0, 0.04].into_iter().any(|offset| {
-                let (x, y) = (x + dx * step - dy * offset, y + dy * step + dx * offset);
-                if !field.covers(x, y, self) {
-                    return false;
-                }
-                let (r, g, b) = self.rgb(x.round() as usize, y.round() as usize);
-                r > 70.0 && r - g.max(b) > 36.0
-            })
-        })
     }
 }
 
@@ -644,31 +619,8 @@ fn planned_boards<'a>(
     Some(plans)
 }
 
-#[cfg(test)]
-fn connections_match(
-    m: &Match<'_>,
-    plan: &PlannedBoard<'_>,
-    plans: &[PlannedBoard<'_>],
-    matches: &[Match<'_>],
-    gate_at: impl FnMut(i32, i32) -> Gate,
-) -> Option<Vec<(usize, bool)>> {
-    pending_connections(connection_states(m, plan, plans, matches, |_| false, gate_at))
-}
-
-fn pending_connections(states: [ConnectionState; 4]) -> Option<Vec<(usize, bool)>> {
-    let mut pending = Vec::new();
-    for (side, state) in states.into_iter().enumerate() {
-        match state {
-            ConnectionState::Unknown | ConnectionState::Conflict => return None,
-            ConnectionState::Pending(active) => pending.push((side, active)),
-            ConnectionState::Linked | ConnectionState::Empty => {}
-        }
-    }
-    Some(pending)
-}
-
 fn connections_verified(states: &[ConnectionState; 4]) -> bool {
-    states.iter().all(|state| !matches!(state, ConnectionState::Unknown | ConnectionState::Conflict))
+    states.iter().all(|state| matches!(state, ConnectionState::Empty | ConnectionState::Pending(_) | ConnectionState::Linked))
 }
 
 fn connection_states(
@@ -712,6 +664,12 @@ fn connection_states(
                 State::Pending(gate == Gate::Active)
             } else if gate == Gate::Active && facing == Gate::Active {
                 if neighbor.is_some() || known_neighbor(index) { State::Linked } else { State::Unknown }
+            } else if neighbor.is_some()
+                && matches!((gate, facing), (Gate::Active, Gate::Inactive) | (Gate::Inactive, Gate::Active))
+            {
+                // A newly attached pair can show only one red gate rim. The
+                // matched board IDs and rotations still locate the guide cells.
+                State::Aligned
             } else if facing == Gate::Empty && neighbor.is_some() {
                 State::Unknown
             } else {
@@ -735,115 +693,6 @@ fn connection_states(
         };
     }
     states
-}
-
-fn adjacent_cells(index: usize) -> impl Iterator<Item = usize> {
-    let (x, y) = ((index % SIDE) as i32, (index / SIDE) as i32);
-    SIDES.into_iter().filter_map(move |[dx, dy]| {
-        let (x, y) = (x + dx, y + dy);
-        (0..SIDE as i32).contains(&x).then_some(())?;
-        (0..SIDE as i32).contains(&y).then_some(())?;
-        Some(y as usize * SIDE + x as usize)
-    })
-}
-
-#[derive(Clone, Copy)]
-enum PathStep {
-    Start,
-    Walk(usize),
-    Branch(usize),
-}
-
-fn shortest_paths(
-    cells: &[u8; SIDE * SIDE],
-    entry: usize,
-    goals: &[usize],
-    selected: &[bool; SIDE * SIDE],
-    mut allocated: impl FnMut(usize, usize) -> bool,
-) -> Vec<usize> {
-    if goals.is_empty() {
-        return Vec::new();
-    }
-    const COUNT: usize = SIDE * SIDE;
-    const UNREACHABLE: u32 = u32::MAX / 4;
-    let mut paid = [false; COUNT];
-    let mut starts = vec![entry];
-    paid[entry] = true;
-    let mut i = 0;
-    while i < starts.len() {
-        let cell = starts[i];
-        i += 1;
-        for next in adjacent_cells(cell) {
-            if cells[next] != 0 && !paid[next] && allocated(cell, next) {
-                paid[next] = true;
-                starts.push(next);
-            }
-        }
-    }
-    // There are at most four terminals on a board. Merge routes for subsets
-    // of terminals at each possible junction, then propagate the cheapest
-    // routes across the board. The larger unit makes the point count primary.
-    let cost: [u32; COUNT] = std::array::from_fn(|v| {
-        if paid[v] { 0 } else { COUNT as u32 + u32::from(!selected[v]) }
-    });
-    let all = (1 << (goals.len() + 1)) - 1;
-    let mut distance = vec![[UNREACHABLE; COUNT]; all + 1];
-    let mut trace = vec![[PathStep::Start; COUNT]; all + 1];
-    for start in starts {
-        distance[1][start] = 0;
-    }
-    for (i, &goal) in goals.iter().enumerate() {
-        distance[1 << (i + 1)][goal] = cost[goal];
-    }
-    for mask in 1..=all {
-        let mut part = (mask - 1) & mask;
-        while part != 0 {
-            let other = mask ^ part;
-            if part < other {
-                for v in 0..COUNT {
-                    let left = distance[part][v];
-                    let right = distance[other][v];
-                    if left != UNREACHABLE && right != UNREACHABLE && left + right - cost[v] < distance[mask][v] {
-                        distance[mask][v] = left + right - cost[v];
-                        trace[mask][v] = PathStep::Branch(part);
-                    }
-                }
-            }
-            part = (part - 1) & mask;
-        }
-        let mut open: BinaryHeap<_> = distance[mask].iter().enumerate()
-            .filter(|&(_, &d)| d != UNREACHABLE).map(|(v, &d)| Reverse((d, v))).collect();
-        while let Some(Reverse((d, v))) = open.pop() {
-            if distance[mask][v] != d {
-                continue;
-            }
-            for next in adjacent_cells(v) {
-                if cells[next] != 0 && d + cost[next] < distance[mask][next] {
-                    distance[mask][next] = d + cost[next];
-                    trace[mask][next] = PathStep::Walk(v);
-                    open.push(Reverse((d + cost[next], next)));
-                }
-            }
-        }
-    }
-    if distance[all][entry] == UNREACHABLE {
-        return Vec::new();
-    }
-    let mut used = [false; COUNT];
-    let mut visited = vec![[false; COUNT]; all + 1];
-    let mut route = vec![(all, entry)];
-    while let Some((mask, v)) = route.pop() {
-        if std::mem::replace(&mut visited[mask][v], true) {
-            continue;
-        }
-        used[v] |= !paid[v];
-        match trace[mask][v] {
-            PathStep::Start => {}
-            PathStep::Walk(parent) => route.push((mask, parent)),
-            PathStep::Branch(part) => route.extend([(part, v), (mask ^ part, v)]),
-        }
-    }
-    (0..COUNT).filter(|&v| used[v]).collect()
 }
 
 impl Grid {
@@ -969,6 +818,7 @@ fn board_rail(
     along: f32,
     pitch: f32,
     vertical: bool,
+    visible: &impl Fn(f32, f32, f32) -> bool,
 ) -> Option<f32> {
     let reach = (pitch * 0.58).round() as i32;
     let mut best = (0.0, 0.0);
@@ -980,7 +830,7 @@ fn board_rail(
         for cell in (1..20).filter(|cell| *cell != 10) {
             let axis = along + cell as f32 * pitch;
             let (x, y) = if vertical { (across, axis) } else { (axis, across) };
-            if field.covers(x, y, frame) {
+            if field.covers(x, y, frame) && visible(x, y, 0.0) {
                 count += 1;
                 let (r, g, b) = frame.rgb(x.round() as usize, y.round() as usize);
                 let strength = r - g.max(b);
@@ -1001,6 +851,11 @@ fn board_rail(
 }
 
 fn refine_grid(frame: &Frame<'_>, field: Field, grid: &Grid, boards: &[Match<'_>]) -> Alignment {
+    refine_grid_visible(frame, field, grid, boards, |_, _, _| true)
+}
+
+fn refine_grid_visible(frame: &Frame<'_>, field: Field, grid: &Grid, boards: &[Match<'_>],
+                       visible: impl Fn(f32, f32, f32) -> bool) -> Alignment {
     let rims = RimFrame { pixels: frame.pixels, width: frame.width, height: frame.height };
     let scale = grid.pitch * 0.39 / 16.7;
     let mut samples: Vec<(i32, f32, i32, f32, f32)> = Vec::new();
@@ -1013,7 +868,7 @@ fn refine_grid(frame: &Frame<'_>, field: Field, grid: &Grid, boards: &[Match<'_>
             let (col, row) = (m.x + (i % SIDE) as i32, m.y + (i / SIDE) as i32);
             let (x, y) = grid.point(col, row);
             let margin = grid.pitch * 0.48;
-            if !field.covers(x - margin, y - margin, frame) || !field.covers(x + margin, y + margin, frame)
+            if !visible(x, y, margin) || !field.covers(x - margin, y - margin, frame) || !field.covers(x + margin, y + margin, frame)
                 || !field.covers(x + margin, y - margin, frame)
             {
                 continue;
@@ -1054,8 +909,8 @@ fn refine_grid(frame: &Frame<'_>, field: Field, grid: &Grid, boards: &[Match<'_>
             if let Some((origin, pitch)) = boards.iter().find_map(|m| {
                 let (bx, by) = grid.point(m.x, m.y);
                 let (across, along, index) = if vertical { (bx, by, m.x) } else { (by, bx, m.y) };
-                let first = board_rail(frame, field, across - grid.pitch * 0.5, along, grid.pitch, vertical)?;
-                let last = board_rail(frame, field, across + grid.pitch * 20.5, along, grid.pitch, vertical)?;
+                let first = board_rail(frame, field, across - grid.pitch * 0.5, along, grid.pitch, vertical, &visible)?;
+                let last = board_rail(frame, field, across + grid.pitch * 20.5, along, grid.pitch, vertical, &visible)?;
                 let pitch = (last - first) / SIDE as f32;
                 ((pitch / grid.pitch - 1.0).abs() < 0.06)
                     .then_some((first + (0.5 - index as f32) * pitch, pitch))
@@ -1704,10 +1559,10 @@ impl ParagonTracking {
                     let verified = self.connections.get(&plan.board.id).is_some_and(connections_verified);
                     // A visible, correctly oriented pair gives a fixed
                     // position even when their other connections are out of view.
-                    let linked = states.contains(&ConnectionState::Linked);
+                    let aligned = states.iter().any(|s| matches!(s, ConnectionState::Linked | ConnectionState::Aligned));
                     let global = origin == Some((m.x - plan.position[0] * SIDE as i32,
                         m.y - plan.position[1] * SIDE as i32));
-                    if global || complete || linked || verified || self.identities.contains(&plan.board.id)
+                    if global || complete || aligned || verified || self.identities.contains(&plan.board.id)
                         || plan.board.connection.is_none()
                     {
                         let (x, y) = alignment.point(
@@ -1717,7 +1572,7 @@ impl ParagonTracking {
                         if global && !states.contains(&ConnectionState::Conflict) {
                             anchors.insert(0, (x, y, true));
                         } else {
-                            anchors.push((x, y, complete || linked));
+                            anchors.push((x, y, complete || aligned));
                         }
                     }
                 }
@@ -1860,23 +1715,17 @@ impl ParagonTracking {
             }
             let states = complete_connections(observed, cached);
             self.connections.insert(plan.board.id.clone(), states);
-            if let Some(pending) = pending_connections(states) {
-                draw_board(frame, field, build, plans, plan, &m, alignment, pending, result);
-            } else if self.atlas_verified && sensed.is_some() {
-                // Two independent board IDs agree with the shared translation.
-                // Offscreen gates are unknown; preserve any observed pending gate.
-                let pending = states.iter().enumerate().filter_map(|(side, state)| match state {
-                    ConnectionState::Pending(active) => Some((side, *active)),
-                    _ => None,
-                }).collect();
-                draw_board(frame, field, build, plans, plan, &m, alignment, pending, result);
-            } else if plan.board.connection.is_none() && sensed.is_some() {
-                // The starting board has a unique identity. Its own planned nodes
-                // remain valid while the camera crops the adjoining board.
-                let before = result.marks.len();
-                draw_selected(frame, field, plan.board, &m, alignment, false, result);
-                if result.marks.len() > before {
-                    result.boards.push(build.paragon_boards[&plan.board.id].name.clone());
+            let verified = connections_verified(&states) || (sensed.is_some()
+                && (self.atlas_verified || observed.contains(&ConnectionState::Aligned)));
+            // The starting board can be identified even with its exit offscreen.
+            if !verified && !(plan.board.connection.is_none() && sensed.is_some()) {
+                continue;
+            }
+            let before = result.marks.len();
+            draw_board(frame, field, build, plans, plan, &m, alignment, &states, result);
+            if verified || result.marks.len() > before {
+                result.boards.push(build.paragon_boards[&plan.board.id].name.clone());
+                if !verified {
                     result.instruction.get_or_insert_with(|| "起始盘已定位 · 移动视图确认相邻盘接门".into());
                 }
             }
@@ -1953,112 +1802,115 @@ fn draw_board(
     plan: &PlannedBoard<'_>,
     m: &Match<'_>,
     alignment: &Alignment,
-    mut pending: Vec<(usize, bool)>,
+    states: &[ConnectionState; 4],
     result: &mut ParagonView,
 ) {
-let pitch = (alignment.step_x + alignment.step_y) * 0.5;
-    let center = |index: usize| alignment.point(
-        m.x + (index % SIDE) as i32, m.y + (index / SIDE) as i32,
-    );
-    for &(side, _) in &pending {
-        let target = &plans[plan.neighbors[side].unwrap()].board.id;
-        let (gx, gy) = gate_cell(side);
-        let (x, y) = alignment.point(m.x + gx, m.y + gy);
-        if field.covers(x, y, frame) {
-            result.portals.push(Portal { target: target.clone(), side, x, y, pitch });
-        }
-    }
-    pending.sort_by_key(|&(side, _)| plan.neighbors[side]);
-    if let Some(&(side, active)) = pending.first() {
-        let next = plans[plan.neighbors[side].unwrap()].board;
+    let pitch = alignment.pitch();
+    draw_selected(frame, field, plan.board, m, alignment, &mut result.marks,
+        |x, y, kind| frame.shows_rim(x, y, pitch, kind == MarkKind::Gate, field), |c, r, x, y| {
+        let (side, active, next) = states.iter().enumerate().find_map(|(side, state)| {
+            let ConnectionState::Pending(active) = state else { return None };
+            if gate_cell(side) != (c, r) { return None; }
+            Some((side, *active, plans[plan.neighbors[side]?].board))
+        })?;
+        result.portals.push(Portal { target: next.id.clone(), side, x, y, pitch });
         let name = &build.paragon_boards[&next.id].name;
-        let index = |side| {
-            let (gx, gy) = gate_cell(side);
-            gy as usize * SIDE + gx as usize
-        };
-        let goals: Vec<_> = pending.iter().filter(|&&(_, active)| !active)
-            .map(|&(side, _)| index(side)).collect();
-        let entry = if let Some(connection) = &plan.board.connection {
-            let side = SIDES.iter().position(|&d| d == connection.direction).unwrap();
-            let (x, y) = gate_cell((side + 2) % SIDES.len());
-            Some(y as usize * SIDE + x as usize)
-        } else {
-            m.board.cells.iter().position(|&kind| kind == START)
-        };
-        let mut preferred = [false; SIDE * SIDE];
-        for &[r, c] in &plan.board.selected {
-            if r < SIDE as u8 && c < SIDE as u8 {
-                let (r, c) = rotate(r as usize, c as usize, plan.board.rotation);
-                preferred[r * SIDE + c] = true;
-            }
+        if active {
+            result.instruction.get_or_insert_with(|| format!("关口已解锁，可接入「{name}」"));
         }
-        let path = entry.map(|entry| shortest_paths(&m.board.cells, entry, &goals, &preferred, |from, i| {
-                let (x, y) = center(i);
-                if m.board.cells[i] == SOCKET {
-                    frame.allocation_link(center(from), (x, y), field)
-                } else {
-                    frame.allocated(x, y, pitch, field)
-                }
-            })).unwrap_or_default();
-        for i in path {
-            let (x, y) = center(i);
-            if m.board.cells[i] != GATE && field.covers(x, y, frame)
-                && frame.shows_rim(x, y, pitch, false, field)
-            {
-                result.marks.push(Mark { x, y, pitch, kind: MarkKind::Node, label: None });
-            }
-        }
-        for &(side, _) in &pending {
-            let (x, y) = center(index(side));
-            if !field.covers(x, y, frame) || !frame.shows_rim(x, y, pitch, true, field) {
-                continue;
-            }
-            let neighbor = plans[plan.neighbors[side].unwrap()].board;
-            let label = build.paragon_boards[&neighbor.id].name.clone();
-            result.marks.push(Mark { x, y, pitch, kind: MarkKind::Gate, label: Some(label) });
-        }
-        result.boards.push(build.paragon_boards[&plan.board.id].name.clone());
-        result.instruction.get_or_insert_with(|| if active {
-            format!("点击高亮关口，选择「{name}」")
-        } else {
-            format!("沿高亮最短路径解锁关口，接入「{name}」")
-        });
-        return;
-    }
-    result.boards.push(build.paragon_boards[&plan.board.id].name.clone());
-    draw_selected(frame, field, plan.board, m, alignment, true, result);
+        Some(name.clone())
+    });
 }
 
 fn draw_selected(
-    frame: &Frame<'_>, field: Field, plan: &ParagonBoard, m: &Match<'_>,
-    alignment: &Alignment, include_gate: bool, result: &mut ParagonView,
+    frame: &Frame<'_>, field: Field, board: &ParagonBoard, m: &Match<'_>,
+    alignment: &Alignment, marks: &mut Vec<Mark>,
+    visible: impl Fn(f32, f32, MarkKind) -> bool,
+    mut gate_label: impl FnMut(i32, i32, f32, f32) -> Option<String>,
 ) {
     let pitch = alignment.pitch();
-    for cell in &plan.selected {
+    for cell in &board.selected {
         if cell.iter().any(|&v| v as usize >= SIDE) {
             continue;
         }
-        let (r, c) = rotate(cell[0] as usize, cell[1] as usize, plan.rotation);
+        let (r, c) = rotate(cell[0] as usize, cell[1] as usize, board.rotation);
         let (x, y) = alignment.point(m.x + c as i32, m.y + r as i32);
-        let kind = match m.board.cells[r * SIDE + c] {
-            GATE if !include_gate => continue,
-            GATE => MarkKind::Gate,
-            SOCKET => MarkKind::Glyph,
-            _ => MarkKind::Node,
-        };
-        if !field.covers(x, y, frame) || !frame.shows_rim(x, y, pitch, kind == MarkKind::Gate, field) {
+        if !field.covers(x, y, frame) {
             continue;
         }
-        let label = plan.glyphs.iter().find(|glyph| glyph.cell == *cell).map(|glyph| {
-            glyph.rank.map_or_else(|| glyph.name.clone(), |rank| format!("{} Lv.{rank}", glyph.name))
-        });
-        result.marks.push(Mark { x: x + 0.5, y: y + 0.5, pitch, kind, label });
+        let (kind, label) = match m.board.cells[r * SIDE + c] {
+            GATE => (MarkKind::Gate, gate_label(c as i32, r as i32, x, y)),
+            SOCKET => {
+                let label = board.glyphs.iter().find(|glyph| glyph.cell == *cell).map(|glyph| {
+                    glyph.rank.map_or_else(|| glyph.name.clone(), |rank| format!("{} Lv.{rank}", glyph.name))
+                });
+                (MarkKind::Glyph, label)
+            }
+            _ => (MarkKind::Node, None),
+        };
+        if !visible(x, y, kind) {
+            continue;
+        }
+        marks.push(Mark { x: x + 0.5, y: y + 0.5, pitch, kind, label });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guide_marks_stay_on_selected_cells_across_gate_states() {
+        use ConnectionState::*;
+        let mut cells = vec![1; SIDE * SIDE];
+        cells[10 * SIDE] = GATE;
+        cells[7 * SIDE + 9] = SOCKET;
+        let build: BuildData = serde_json::from_value(serde_json::json!({
+            "bd": "test", "title": "test",
+            "paragonBoards": {"root": {"name": "Root", "cells": cells}, "next": {"name": "Next", "cells": []}},
+            "variants": [{"name": "test", "totalPoints": 0, "nodes": [], "paragon": [
+                {"id": "root", "rotation": 1, "selected": [[10,0], [7,9], [16,13]],
+                 "glyphs": [{"cell": [7,9], "name": "Glyph", "rank": 15}]},
+                {"id": "next", "rotation": 0, "selected": [], "glyphs": []}
+            ]}]
+        })).unwrap();
+        let boards = &build.variants[0].paragon;
+        let plans = [
+            PlannedBoard { board: &boards[0], position: [0,0], neighbors: [Some(1), None, None, None] },
+            PlannedBoard { board: &boards[1], position: [0,-1], neighbors: [None, None, Some(0), None] },
+        ];
+        let model = Rotated::new("root", &build.paragon_boards["root"], 1);
+        let m = Match { x: 0, y: 0, board: &model, score: 1.0 };
+        let alignment = Alignment { x: 32.0, y: 32.0, step_x: 32.0, step_y: 32.0 };
+        let width = (SIDE + 1) * 32;
+        let field = Field { clip: RectI { x: 0, y: 0, w: width as i32, h: width as i32 }, full: false };
+        // Include an unselected node with a visible rim at (10, 1), next to the gate.
+        let mut pixels = vec![0; width * width * 4];
+        for (c, r, gate) in [(10, 0, true), (13, 9, false), (4, 13, false), (10, 1, false)] {
+            let (cx, cy) = alignment.point(c, r);
+            for dy in -16i32..=16 {
+                for dx in -16i32..=16 {
+                    let radius = if gate { (dx.abs() + dy.abs()) as f32 } else { (dx as f32).hypot(dy as f32) };
+                    if (radius - 12.0).abs() < 1.1 {
+                        let pos = ((cy as i32 + dy) as usize * width + (cx as i32 + dx) as usize) * 4;
+                        pixels[pos..pos + 3].fill(255);
+                    }
+                }
+            }
+        }
+        let frame = Frame { pixels: &pixels, width, height: width };
+        for state in [Unknown, Pending(false), Pending(true), Aligned, Linked] {
+            let mut view = ParagonView::default();
+            draw_board(&frame, field, &build, &plans, &plans[0], &m, &alignment,
+                &[state, Empty, Empty, Empty], &mut view);
+            let marks: Vec<_> = view.marks.iter().map(|m| (m.x, m.y, m.kind)).collect();
+            assert_eq!(marks, [(352.5, 32.5, MarkKind::Gate), (448.5, 320.5, MarkKind::Glyph),
+                               (160.5, 448.5, MarkKind::Node)]);
+            assert_eq!(view.marks[1].label.as_deref(), Some("Glyph Lv.15"));
+            assert_eq!(view.portals.len(), usize::from(matches!(state, Pending(_))));
+            assert_eq!(view.instruction.is_some(), state == Pending(true));
+        }
+    }
 
     #[test]
     fn locked_node_pixels_track_a_round_trip_without_drift() {
@@ -2386,21 +2238,6 @@ mod tests {
     }
 
     #[test]
-    fn shortest_paths_share_a_branch_and_keep_only_connected_allocations() {
-        let mut cells = [0; SIDE * SIDE];
-        let node = |x, y| y * SIDE + x;
-        for (x, y) in [(2, 4), (2, 3), (2, 2), (1, 2), (3, 2), (0, 2), (4, 2), (4, 1)] {
-            cells[node(x, y)] = 1;
-        }
-        let entry = node(2, 4);
-        let goals = [node(0, 2), node(4, 2)];
-        let path = shortest_paths(&cells, entry, &goals, &[false; SIDE * SIDE], |_, v| {
-            v == node(2, 3) || v == node(4, 1)
-        });
-        assert_eq!(path, [node(0, 2), node(1, 2), node(2, 2), node(3, 2), node(4, 2)]);
-    }
-
-    #[test]
     fn verifies_each_gate_against_the_expected_neighbor() {
         let boards = [
             ParagonBoard { id: "root".into(), rotation: 0, selected: vec![], glyphs: vec![], connection: None },
@@ -2421,7 +2258,7 @@ mod tests {
         let root_match = Match { x: 0, y: 0, board: &root, score: 1.5 };
         let check = |board, x, y, east_facing, north_facing| {
             let neighbors = [Match { x, y, board, score: 1.5 }];
-            connections_match(&root_match, &plans[0], &plans, &neighbors, |x, y| {
+            connections_verified(&connection_states(&root_match, &plans[0], &plans, &neighbors, |_| false, |x, y| {
                 match (x, y) {
                     (10, 0) | (20, 10) => Gate::Active,
                     (10, -1) => north_facing,
@@ -2430,7 +2267,7 @@ mod tests {
                     (10, 21) => Gate::Empty,
                     _ => Gate::Unknown,
                 }
-            }).is_some()
+            }))
         };
         assert!(check(&child, 0, -21, Gate::Empty, Gate::Active));
         assert!(!check(&turned, 0, -21, Gate::Empty, Gate::Active));
@@ -2445,6 +2282,12 @@ mod tests {
         };
         let observed = connection_states(&root_match, &plans[0], &plans, &[], |i| i == 1, gate_at);
         assert!(matches!(observed[0], ConnectionState::Linked));
+        let attached = [Match { x: 0, y: -21, board: &child, score: 1.5 }];
+        let one_lit = |x, y| if (x, y) == (10, -1) { Gate::Inactive } else { gate_at(x, y) };
+        let observed = connection_states(&root_match, &plans[0], &plans, &attached, |_| false, one_lit);
+        assert!(matches!(observed[0], ConnectionState::Aligned));
+        let unseen = connection_states(&root_match, &plans[0], &plans, &[], |_| true, one_lit);
+        assert!(!matches!(unseen[0], ConnectionState::Aligned | ConnectionState::Linked));
         let wrong = [Match { x: 0, y: -21, board: &turned, score: 1.5 }];
         let observed = connection_states(&root_match, &plans[0], &plans, &wrong, |_| true, gate_at);
         assert!(matches!(observed[0], ConnectionState::Conflict));
@@ -2459,14 +2302,14 @@ mod tests {
         let second = [Unknown, Empty, Unknown, Linked];
         let joined = complete_connections(second, Some(first));
         assert!(connections_verified(&joined));
-        assert!(pending_connections(joined).unwrap().is_empty());
+        assert!(matches!(joined, [Linked, Empty, Empty, Linked]));
 
         let obscured = complete_connections([Unknown; 4], Some(joined));
         assert!(connections_verified(&obscured));
         let contradicted = complete_connections([Conflict, Unknown, Unknown, Unknown], Some(joined));
-        assert!(pending_connections(contradicted).is_none());
+        assert!(!connections_verified(&contradicted));
         let refunded = complete_connections([Pending(false), Unknown, Unknown, Unknown], Some(joined));
-        assert_eq!(pending_connections(refunded).unwrap(), [(0, false)]);
+        assert!(matches!(refunded, [Pending(false), Empty, Empty, Linked]));
 
         let mut tracking = ParagonTracking::default();
         tracking.connections.insert("root".into(), joined);

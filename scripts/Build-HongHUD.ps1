@@ -91,9 +91,4 @@ Get-ChildItem -LiteralPath $dist -Directory -Filter 'stage-*' -ErrorAction Silen
 if($StageOnly){Write-Output $stage;return}
 $zipName = if ($Offline) { "HongHUD-D4-$Version-test-windows-x64-offline.zip" } else { "HongHUD-D4-$Version-test-windows-x64.zip" }
 $zip=Join-Path $dist $zipName
-$tempZip="$stage.zip"
-[IO.Compression.ZipFile]::CreateFromDirectory($stage,$tempZip,[IO.Compression.CompressionLevel]::Optimal,$false)
-Move-Item -LiteralPath $tempZip -Destination $zip -Force
-$hash=(Get-FileHash $zip -Algorithm SHA256).Hash
-[IO.File]::WriteAllText("$zip.sha256","$hash  $([IO.Path]::GetFileName($zip))" + [Environment]::NewLine)
-Write-Output $zip
+& "$PSScriptRoot/Compress-HongHUD.ps1" -Stage $stage -Zip $zip

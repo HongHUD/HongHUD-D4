@@ -138,7 +138,7 @@ impl<'a> ClassFrame<'a> {
             .flat_map(|y| [-10.0, -6.0, 0.0, 6.0, 10.0].map(|x| (x, y)))
             .filter(|&(x, y)| red(right - 711.0 + x, y))
             .count();
-        let tab_is_red = [214.0, 274.0].into_iter().any(|x| {
+        let tab_is_red = [214.0, 274.0, 320.0].into_iter().any(|x| {
             [21.0, 26.0, 31.0]
                 .into_iter()
                 .filter(|&y| red(right - x - 14.0, y) && red(right - x + 14.0, y))
@@ -147,12 +147,19 @@ impl<'a> ClassFrame<'a> {
         });
         // A side-by-side comparison can cover the sort control while the
         // selected bag category and the character tab are still exposed.
-        let category = [731.0, 740.0, 747.0].into_iter().filter(|&y| {
-            [-18.0, 18.0].into_iter().all(|dx| {
-                let [r, g, b] = self.rgb(right - 280.0 + dx, y);
-                r >= 65 && r - g >= 45 && r - b >= 45
-            })
-        }).count() >= 2;
+        // Controller mode shifts the active tab and bag category left for RB/RT.
+        let category = [280.0, 316.0].into_iter().any(|cx| {
+            [731.0, 740.0, 747.0]
+                .into_iter()
+                .filter(|&y| {
+                    [-18.0, 18.0].into_iter().all(|dx| {
+                        let [r, g, b] = self.rgb(right - cx + dx, y);
+                        r >= 65 && r - g >= 45 && r - b >= 45
+                    })
+                })
+                .count()
+                >= 2
+        });
         (red_sort >= 6 || category) && tab_is_red
     }
 
@@ -173,7 +180,28 @@ impl<'a> ClassFrame<'a> {
             && red_edges(right - 280.0, 739.0, 20.0);
         let chest = red_edges(90.0, 253.0, 10.0)
             && (0..7).any(|i| red_edges(175.0 + 66.0 * i as f32, 181.0, 23.0));
-        bag || chest
+        // Controller stash replaces the sort circle with a top-center LB/RB
+        // Withdraw/Deposit bar while keeping the right-side bag category icon
+        // visible (dimmed when browsing the chest).
+        let mid = right / 2.0;
+        let controller_top = [-54.0, 54.0].into_iter().any(|offset| {
+            [18.0, 22.0, 26.0]
+                .into_iter()
+                .filter(|&y| red(mid + offset - 24.0, y) && red(mid + offset + 24.0, y))
+                .count()
+                >= 2
+        });
+        let controller_bag = [734.0, 740.0, 746.0]
+            .into_iter()
+            .filter(|&y| {
+                [-18.0, 18.0].into_iter().all(|dx| {
+                    let [r, g, b] = self.rgb(right - 316.0 + dx, y);
+                    r >= 24 && r - g >= 20 && r - b >= 20
+                })
+            })
+            .count()
+            >= 2;
+        bag || chest || (controller_top && controller_bag)
     }
 
     pub(crate) fn weapon_class(self) -> Option<CharacterClass> {
