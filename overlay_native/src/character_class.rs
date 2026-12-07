@@ -204,28 +204,44 @@ impl<'a> ClassFrame<'a> {
         bag || chest || (controller_top && controller_bag)
     }
 
+    // Look for straight frame edges, including on empty or dimmed slots.
+    fn slot_rim(self, inset: f32, top: f32, bottom: f32, contrast: i16, coherent: bool) -> bool {
+        let center = self.width as f32 / self.scale - inset;
+        let rail = |y| {
+            (-4..=4).any(|dy| {
+                let y = y + dy as f32;
+                let mut rising = 0;
+                let mut falling = 0;
+                for n in -5..=5 {
+                    let x = center + n as f32 * 4.0;
+                    let delta = self.luma(x, y + 2.0) - self.luma(x, y - 2.0);
+                    rising += usize::from(delta >= contrast);
+                    falling += usize::from(delta <= -contrast);
+                }
+                if coherent { rising.max(falling) >= 9 } else { rising + falling >= 9 }
+            })
+        };
+        rail(top) && rail(bottom)
+    }
+
+    pub(crate) fn gear_column_visible(self) -> bool {
+        // Coordinates are in 1152-high layout units, anchored to the right edge.
+        // The weapon frame is larger and separated from the five armor slots.
+        let armor = [(83., 178.), (184., 279.), (285., 380.), (386., 481.),
+                     (487., 582.), (590., 699.)];
+        let jewelry = [(191., 284.), (292., 385.), (393., 486.)];
+        let column = |inset: f32, slots: &[(f32, f32)]| {
+            [0., -8., 8.].into_iter().any(|dx|
+                slots.iter().all(|&(top, bottom)| self.slot_rim(inset + dx, top, bottom, 5, true)))
+        };
+        column(65., &jewelry) || column(451., &armor)
+    }
+
     pub(crate) fn weapon_class(self) -> Option<CharacterClass> {
         if !self.equipment_visible() {
             return None;
         }
-        let right = self.width as f32 / self.scale;
-        let slot = |inset, top, bottom| {
-            // Match the straight top and bottom rims, independent of whether
-            // the slot is empty or has an item of any rarity.
-            let rail = |y| {
-                (-4..=4).any(|dy| {
-                    let y = y + dy as f32;
-                    let votes = (-5..=5)
-                        .filter(|&n| {
-                            let x = right - inset + n as f32 * 4.0;
-                            (self.luma(x, y + 2.0) - self.luma(x, y - 2.0)).abs() >= 11
-                        })
-                        .count();
-                    votes >= 9
-                })
-            };
-            rail(top) && rail(bottom)
-        };
+        let slot = |inset, top, bottom| self.slot_rim(inset, top, bottom, 11, false);
         let left = slot(451.0, 590.0, 699.0);
         if left
             && slot(298.0, 595.0, 689.0)
