@@ -10,7 +10,7 @@ Copyright © 2026 HongHUD (洪哥). All rights reserved.
 本仓库中由原作者编写的代码采用 **PolyForm Noncommercial License 1.0.0** 许可（全文见根目录 `LICENSE` 文件）：
 - 欢迎个人玩家免费下载、使用、自行编译、学习、修改及**免费分享**（须保留原始版权与许可证声明）。
 - **未经作者书面授权，禁止任何形式的商业使用与收费分发**，包括但不限于：将官方安装包或自编译包在闲鱼、淘宝、拼多多、发卡网、付费网盘等渠道收费转卖；改名/改图标/套壳后售卖；以及在付费会员群、付费课程或商业工具箱中捆绑提供。
-- 官方免费发布渠道仅为 GitHub Releases 与官网 `https://honghud.app`。如你在任何渠道付费买到本软件，请第一时间向平台举报并申请退款。
+- 官方免费发布渠道仅为 Microsoft Store、GitHub Releases 与官网 `https://honghud.app`。如你在任何渠道付费买到本软件，请第一时间向平台举报并申请退款。
 - 如需商业授权或合作，请联系作者获取书面许可。
 
 ### 2. 品牌与商标保护
@@ -34,7 +34,7 @@ Copyright © 2026 HongHUD (洪哥). All rights reserved.
 Original source code in this repository is licensed under the **PolyForm Noncommercial License 1.0.0** (see `LICENSE` for the full text):
 - Individual users are welcome to download, use, build from source, study, modify, and **share for free** for noncommercial purposes, provided original copyright and license notices are retained.
 - **Any commercial use or paid distribution without prior written permission from the author is prohibited**, including but not limited to reselling official or rebuilt packages on marketplaces, repackaging/rebranding for sale, or bundling in paid groups/subscriptions.
-- Official free releases are distributed exclusively via GitHub Releases and `https://honghud.app`.
+- Official free releases are distributed exclusively via the Microsoft Store, GitHub Releases and `https://honghud.app`.
 - For commercial licensing or partnership inquiries, please contact the author for written permission.
 
 ### 2. Brand & Trademark Rights
