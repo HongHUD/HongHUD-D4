@@ -1,5 +1,7 @@
 # Windows 发布签名
 
+v0.0.2 为未签名的 Windows 发行版，随 ZIP 提供 SHA-256 校验文件。以下流程适用于后续签名版本。
+
 发布作业使用 DigiCert KeyLocker 为 `HongHUD-D4.exe` 和 `bin/HongHUD-Overlay.exe` 添加 Authenticode 签名和时间戳。Windows 验证两份签名、时间戳和签名证书的 SHA-256 指纹后，工作流才打包并计算 ZIP 的 SHA-256。任一检查失败都会阻止发布。
 
 ## 准备证书
@@ -30,8 +32,8 @@
 
 ## 首次验证与发布
 
-1. 合并工作流后，打开 **Actions → Release HongHUD-D4 → Run workflow**，选择 `main`，版本可填 `v0.0.2-rc1`。手动运行会使用真实证书并生成 `signed-windows-x64` 工作流产物，仅推送版本标签才会发布 GitHub Release。
-2. 下载 `signed-windows-x64`，解开外层产物包。用 `Get-FileHash .\HongHUD-D4-v0.0.2-rc1-test-windows-x64.zip` 对照同目录 `.sha256` 文件。再解开产品 ZIP，在产品目录运行以下命令。两个文件都应显示 `Valid`、预期发布者和时间戳机构。
+1. 合并工作流后，打开 **Actions → Release HongHUD-D4 → Run workflow**，选择 `main`，版本可填 `v0.0.3-rc1`。手动运行会使用真实证书并生成 `signed-windows-x64` 工作流产物，仅推送版本标签才会发布 GitHub Release。
+2. 下载 `signed-windows-x64`，解开外层产物包。用 `Get-FileHash .\HongHUD-D4-v0.0.3-rc1-test-windows-x64.zip` 对照同目录 `.sha256` 文件。再解开产品 ZIP，在产品目录运行以下命令。两个文件都应显示 `Valid`、预期发布者和时间戳机构。
 
    ```powershell
    Get-AuthenticodeSignature -LiteralPath '.\HongHUD-D4.exe', '.\bin\HongHUD-Overlay.exe' |
@@ -39,6 +41,6 @@
            @{n='TimeStamper';e={$_.TimeStamperCertificate.Subject}}
    ```
 
-3. 验证通过后，在包含本工作流且已合入 `main` 的提交上创建并推送新的版本标签（例如 `v0.0.2`）。签名成功后 Release 将附带签过名的压缩包内容和对应校验文件。
+3. 验证通过后，在包含本工作流且已合入 `main` 的提交上创建并推送新的版本标签（例如 `v0.0.3`）。签名成功后 Release 将附带签过名的压缩包内容和对应校验文件。
 
 如果报 `Configure SM_…`，检查变量或 secret 的名称、类型以及所属环境。认证失败时检查客户端证书、密码、API key 和密钥使用权限。证书指纹不符时，请从 DigiCert 核对当前发布证书。Windows 显示经过验证的发布者后，新程序仍可能在积累足够信誉前触发 SmartScreen 提示。[微软 SmartScreen 说明](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)

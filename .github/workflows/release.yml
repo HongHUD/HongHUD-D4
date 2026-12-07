@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version tag (e.g. v0.0.1)'
+        description: 'Release version tag (e.g. v0.0.2)'
         required: true
-        default: 'v0.0.1'
+        default: 'v0.0.2'
 
 permissions:
   contents: read
@@ -19,6 +19,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      artifact: ${{ steps.ver.outputs.artifact }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,10 +34,13 @@ jobs:
           MANUAL_VERSION: ${{ inputs.version }}
         run: |
           git merge-base --is-ancestor HEAD refs/remotes/origin/main
-          if ($LASTEXITCODE -ne 0) { throw 'Sign releases only from commits on main.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Build releases only from commits on main.' }
           $v = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:MANUAL_VERSION } else { $env:GITHUB_REF_NAME }
           if ($v -cnotmatch '\Av[0-9][A-Za-z0-9._+-]*\z') { throw 'Expected a version such as v0.0.2.' }
           "version=$v" >> $env:GITHUB_OUTPUT
+          $unsigned = $env:GITHUB_EVENT_NAME -eq 'push' -and $v -ceq 'v0.0.2'
+          $artifact = if ($unsigned) { 'unsigned-windows-x64' } else { 'signed-windows-x64' }
+          "artifact=$artifact" >> $env:GITHUB_OUTPUT
 
       - name: Setup MSVC developer environment (for rc.exe)
         uses: ilammy/msvc-dev-cmd@v1
@@ -54,17 +58,22 @@ jobs:
         with:
           workspaces: overlay_native
 
-      - name: Stage lightweight Windows x64 package
+      - name: Build lightweight Windows x64 package
         id: stage
         shell: pwsh
         run: |
-          ./scripts/Build-HongHUD.ps1 -StageOnly
-          "path=$(Get-Content -LiteralPath dist/last-build.txt)" >> $env:GITHUB_OUTPUT
+          $stageOnly = $env:ARTIFACT -eq 'signed-windows-x64'
+          ./scripts/Build-HongHUD.ps1 -Version $env:VERSION -StageOnly:$stageOnly
+          $path = if ($stageOnly) { Get-Content -LiteralPath dist/last-build.txt } else { 'dist/*.zip*' }
+          "path=$path" >> $env:GITHUB_OUTPUT
+        env:
+          ARTIFACT: ${{ steps.ver.outputs.artifact }}
+          VERSION: ${{ steps.ver.outputs.version }}
 
-      - name: Transfer staged files to the signing job
+      - name: Upload Windows build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: unsigned-stage
+          name: ${{ steps.ver.outputs.artifact == 'signed-windows-x64' && 'unsigned-stage' || 'unsigned-windows-x64' }}
           path: ${{ steps.stage.outputs.path }}
           if-no-files-found: error
           retention-days: 1
@@ -72,6 +81,7 @@ jobs:
 
   sign-windows:
     needs: build-windows
+    if: needs.build-windows.outputs.artifact == 'signed-windows-x64'
     runs-on: windows-latest
     environment: windows-signing
     steps:
@@ -113,14 +123,18 @@ jobs:
 
   publish:
     needs: [build-windows, sign-windows]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.build-windows.result == 'success' &&
+      (needs.sign-windows.result == 'success' ||
+       (needs.build-windows.outputs.artifact == 'unsigned-windows-x64' && needs.sign-windows.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: signed-windows-x64
+          name: ${{ needs.build-windows.outputs.artifact }}
           path: dist
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
@@ -130,6 +144,8 @@ jobs:
           generate_release_notes: true
           body: |
             **HongHUD · 洪哥暗黑4助手 ${{ github.ref_name }}**（Windows x64 轻量版，由 GitHub Actions 自动构建）
+
+            ${{ needs.build-windows.outputs.artifact == 'unsigned-windows-x64' && '本版两个 HongHUD 程序均未签名，可通过随附的 SHA-256 文件校验 ZIP。Both HongHUD executables are unsigned in this release.' || 'Windows 程序已通过 DigiCert 签名验证。' }}
 
             ### 使用说明
             - 完整解压 ZIP 后双击 `HongHUD-D4.exe`（默认使用 Windows 系统自带 WebView2 运行时）。
