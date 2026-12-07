@@ -1,15 +1,19 @@
 use super::{
-    draw_selected, gate_cell, match_board, models_for, Alignment, BuildData, BuildVariant, Field, Frame, Gate, Grid, Match, ParagonTracking,
-    ParagonView, Portal, RectI, Rotated, SIDE, SIDES,
+    draw_selected, gate_cell, match_board, models_for, Alignment, BuildData, BuildVariant,
+    Field, Frame, Gate, Grid, Match, ParagonTracking, ParagonView, Portal, RectI, Rotated, SIDE, SIDES,
 };
 use crate::native_ocr::OcrWorker;
-use crate::build_data::ParagonConnection;
+use crate::build_data::{ParagonBoard, ParagonConnection};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[path = "preview_tracking.rs"]
+mod preview_tracking;
+use preview_tracking::{PreviewMask, PreviewTrack};
 
 struct NameJob {
     stamp: u64,
@@ -169,12 +173,16 @@ fn hover_card(frame: &Frame<'_>, cursor: (f32, f32)) -> Option<RectI> {
                     // Follow its neutral horizontal metal edge across the card.
                     let limit = (b + h / 10).min(h - offset - 1);
                     let footer = (b + 2 * step..=limit).rev().find(|&y| {
-                        (1..=20).filter(|j| {
-                            let x = (l + width * j / 21) as usize;
+                        let edge = |x: i32| {
+                            if !(0..w).contains(&x) { return false; }
+                            let x = x as usize;
                             let (r, g, blue) = frame.rgb(x, y as usize);
                             let (_, below, _) = frame.rgb(x, (y + offset) as usize);
                             g >= 32.0 && r <= g + 10.0 && (g - blue).abs() < 24.0 && g - below > 10.0
-                        }).count() >= 16
+                        };
+                        // A board rail can cross the whole tooltip and continue outside it.
+                        let outside = [-2, -1, 22, 23].iter().filter(|&&j| edge(l + width * j / 21)).count();
+                        outside < 3 && (1..=20).filter(|j| edge(l + width * j / 21)).count() >= 16
                     }).unwrap_or(b);
                     return Some(RectI { x: l-offset, y: t-step, w: width+2*offset, h: footer-t+2*step });
                 }
@@ -331,7 +339,7 @@ fn controller_portal(frame: &Frame<'_>, mut field: Field, build: &BuildData, var
 
 fn border(
     frame: &Frame<'_>,
-    field: Field,
+    mask: &PreviewMask,
     position: f32,
     along: f32,
     pitch: f32,
@@ -343,14 +351,14 @@ fn border(
         let axis = along + slot as f32 * pitch;
         let sample = |p| if vertical { (p, axis) } else { (axis, p) };
         let (x, y) = sample(position);
-        if !field.covers(x, y, frame) {
+        if !mask.visible(frame, x, y, 0.0) {
             continue;
         }
         visible += 1;
         let reach = (pitch * 0.12).ceil() as i32;
         if (-reach..=reach).any(|shift| {
             let (x, y) = sample(position + shift as f32);
-            if !field.covers(x, y, frame) {
+            if !mask.visible(frame, x, y, 0.0) {
                 return false;
             }
             let (r, g, b) = frame.rgb(x.round() as usize, y.round() as usize);
@@ -370,17 +378,23 @@ fn preview_field(frame: &Frame<'_>) -> Field {
             x: (h * 0.01) as i32,
             y: (h * 0.07) as i32,
             w: frame.width as i32 - (h * 0.02) as i32,
-            h: (h * 0.87) as i32,
+            h: (h * 0.946).round() as i32 - (h * 0.07) as i32,
         },
     }
+}
+
+fn preview_title_covers(frame: &Frame<'_>, x: f32, y: f32) -> bool {
+    let h = frame.height as f32;
+    (x - frame.width as f32 * 0.5).abs() < h * 0.225 && (h * 0.098..=h * 0.168).contains(&y)
 }
 
 fn preview_model<'a>(
     frame: &Frame<'_>,
     models: &'a [Rotated<'a>],
+    mask: &PreviewMask,
 ) -> Option<(&'a Rotated<'a>, f32, f32, f32)> {
     let h = frame.height as f32;
-    let field = preview_field(frame);
+    let field = mask.field;
     let pitch = h * 0.03132;
     let centered = (
         frame.width as f32 * 0.5 - pitch * 10.0,
@@ -389,10 +403,10 @@ fn preview_model<'a>(
     let white_frame = |x, y, pitch| {
         [-0.5, 20.5]
             .into_iter()
-            .any(|edge| border(frame, field, x + edge * pitch, y, pitch, true))
+            .any(|edge| border(frame, mask, x + edge * pitch, y, pitch, true))
             && [-0.5, 20.5]
                 .into_iter()
-                .any(|edge| border(frame, field, y + edge * pitch, x, pitch, false))
+                .any(|edge| border(frame, mask, y + edge * pitch, x, pitch, false))
     };
     let compare = |grid: &Grid, origins: &[(i32, i32)]| {
         let mut best: Option<(f32, &Rotated<'_>, i32, i32)> = None;
@@ -412,8 +426,10 @@ fn preview_model<'a>(
             }
         }
         let (_, model, col, row) = best.filter(|(score, ..)| score - second > 0.11)?;
-        let (x, y) = grid.point(col, row);
-        Some((model, x, y, grid.pitch))
+        let matched = Match { x: col, y: row, board: model, score: 0.0 };
+        let alignment = super::refine_grid_visible(frame, field, grid, &[matched], |x,y,m| mask.visible(frame,x,y,m));
+        let (x, y) = alignment.point(col, row);
+        Some((model, x, y, alignment.pitch()))
     };
     let sample_board = |x, y, pitch| {
         let grid = Grid {
@@ -424,12 +440,9 @@ fn preview_model<'a>(
             rows: SIDE,
             cells: (0..SIDE * SIDE)
                 .map(|i| {
-                    frame.cell(
-                        x + (i % SIDE) as f32 * pitch,
-                        y + (i / SIDE) as f32 * pitch,
-                        pitch,
-                        field,
-                    )
+                    let cx = x + (i % SIDE) as f32 * pitch;
+                    let cy = y + (i / SIDE) as f32 * pitch;
+                    if !mask.visible(frame, cx, cy, pitch * 0.44) { None } else { frame.cell(cx, cy, pitch, field) }
                 })
                 .collect(),
         };
@@ -454,8 +467,7 @@ fn preview_model<'a>(
                     };
                     let read = |offset| {
                         let (x, y) = point(offset);
-                        field
-                            .covers(x as f32, y as f32, frame)
+                        mask.visible(frame, x as f32, y as f32, 0.0)
                             .then(|| frame.rgb(x as usize, y as usize))
                     };
                     let (Some((r, g, b)), Some(before), Some(after)) =
@@ -481,17 +493,26 @@ fn preview_model<'a>(
     let cx = frame.width as f32 * 0.5;
     let cy = h * 0.499;
     let half = pitch * SIDE as f32 * 0.5;
-    if let (Some(left), Some(right), Some(top), Some(bottom)) = (
-        find_edge(true, cx - half, cy),
-        find_edge(true, cx + half, cy),
-        find_edge(false, cy - half, cx),
-        find_edge(false, cy + half, cx),
-    ) {
-        let (width, height) = (right - left, bottom - top);
-        let pitch = (width + height) / (SIDE as f32 * 2.0);
-        if (width - height).abs() < h * 0.018 && (h * 0.028..=h * 0.045).contains(&pitch) {
-            if let Some(board) = sample_board(left + pitch * 0.5, top + pitch * 0.5, pitch) {
-                return Some(board);
+    let left = find_edge(true, cx - half, cy);
+    let right = find_edge(true, cx + half, cy);
+    let top = find_edge(false, cy - half, cx);
+    let bottom = find_edge(false, cy + half, cx);
+    // When one edge scrolls behind the tab bar or footer, the opposite pair
+    // still measures the side length of this square board.
+    let span = match (left.zip(right), top.zip(bottom)) {
+        (Some((l, r)), Some((t, b))) if ((r - l) - (b - t)).abs() < h * 0.018 => Some((r - l + b - t) * 0.5),
+        (Some((l, r)), None) => Some(r - l),
+        (None, Some((t, b))) => Some(b - t),
+        _ => None,
+    };
+    if let Some(span) = span {
+        let pitch = span / SIDE as f32;
+        if let (Some(left), Some(top)) = (left.or_else(|| right.map(|r| r - span)),
+                                          top.or_else(|| bottom.map(|b| b - span))) {
+            if (h * 0.028..=h * 0.045).contains(&pitch) {
+                if let Some(board) = sample_board(left + pitch * 0.5, top + pitch * 0.5, pitch) {
+                    return Some(board);
+                }
             }
         }
     }
@@ -500,7 +521,7 @@ fn preview_model<'a>(
             return Some(board);
         }
     }
-    let grid = frame.grid(field)?;
+    let grid = frame.grid_visible(field, None, |x,y,m| mask.visible(frame,x,y,m))?;
     let range = |count: usize| 3 - SIDE as i32..=count as i32 - 3;
     let mut origins = Vec::new();
     for row in range(grid.rows) {
@@ -514,53 +535,31 @@ fn preview_model<'a>(
     compare(&grid, &origins)
 }
 
-fn preview_parent_matches(
-    frame: &Frame<'_>,
-    mut field: Field,
-    models: &[Rotated<'_>],
-    variant: &BuildVariant,
-    link: &ParagonConnection,
-    (x, y, pitch): (f32, f32, f32),
-) -> bool {
-    // The preview does not show the ordinary board footer. The extra row
-    // above its buttons can distinguish otherwise similar entry patterns.
-    if field.full {
-        field.clip.h = (frame.height as f32 * 0.946).round() as i32 - field.clip.y;
-    }
-    let Some(parent) = variant.paragon.iter().find(|board| board.id == link.parent) else {
-        return false;
-    };
+// Verify the existing board at the neighboring grid position. A cropped
+// parent can also be identified by the gate used to open the picker.
+fn preview_parent<'a>(
+    frame: &Frame<'_>, mask: &PreviewMask, models: &'a [Rotated<'a>], variant: &'a BuildVariant,
+    link: &ParagonConnection, alignment: &Alignment, from_source: bool,
+) -> Option<(&'a ParagonBoard, Match<'a>)> {
+    let field = mask.field;
+    let parent = variant.paragon.iter().find(|board| board.id == link.parent)?;
     let [dx, dy] = link.direction;
-    let x = x - dx as f32 * SIDE as f32 * pitch;
-    let y = y - dy as f32 * SIDE as f32 * pitch;
+    let (col, row) = (-dx * SIDE as i32, -dy * SIDE as i32);
+    let (x, y) = alignment.point(col, row);
+    let pitch = alignment.pitch();
     let grid = Grid {
-        x,
-        y,
-        pitch,
-        cols: SIDE,
-        rows: SIDE,
-        cells: (0..SIDE * SIDE)
-            .map(|i| {
-                frame.cell(
-                    x + (i % SIDE) as f32 * pitch,
-                    y + (i / SIDE) as f32 * pitch,
-                    pitch,
-                    field,
-                )
-            })
-            .collect(),
+        x, y, pitch, cols: SIDE, rows: SIDE,
+        cells: (0..SIDE * SIDE).map(|i| {
+            let (cx, cy) = alignment.point(col + (i % SIDE) as i32, row + (i / SIDE) as i32);
+            if !mask.visible(frame, cx, cy, pitch * 0.44) { None } else { frame.cell(cx, cy, pitch, field) }
+        }).collect(),
     };
-    let required = models
-        .iter()
-        .find(|m| m.id == parent.id && m.rotation == parent.rotation);
-    let Some((required, score)) =
-        required.and_then(|m| grid.score(0, 0, m).map(|score| (m, score)))
-    else {
-        return false;
+    let model = match match_board(&grid, models, 0, 0) {
+        Some(found) if found.board.id == parent.id && found.board.rotation == parent.rotation => found.board,
+        None if from_source => models.iter().find(|m| m.id == parent.id && m.rotation == parent.rotation)?,
+        _ => return None,
     };
-    models.iter().all(|m| {
-        std::ptr::eq(m, required) || grid.score(0, 0, m).is_none_or(|rival| score - rival > 0.12)
-    })
+    Some((parent, Match { x: col, y: row, board: model, score: 0.0 }))
 }
 
 pub struct ParagonGuide {
@@ -576,6 +575,7 @@ pub struct ParagonGuide {
     portals_seen: Option<Instant>,
     next_controller_scan: Option<Instant>,
     preview_control: Option<RectI>,
+    preview_track: Option<PreviewTrack>,
 }
 
 impl ParagonGuide {
@@ -593,6 +593,7 @@ impl ParagonGuide {
             portals_seen: None,
             next_controller_scan: None,
             preview_control: None,
+            preview_track: None,
         }
     }
 
@@ -611,6 +612,7 @@ impl ParagonGuide {
         self.portals_seen = None;
         self.next_controller_scan = None;
         self.preview_control = None;
+        self.preview_track = None;
     }
 
     pub fn needs_update(&self) -> bool {
@@ -753,6 +755,7 @@ impl ParagonGuide {
                 preview,
                 controller,
             } => {
+                self.preview_track = None;
                 let Some(target) = target else {
                     result.instruction = Some("从配装高亮的关口打开选盘".into());
                     return result;
@@ -773,7 +776,20 @@ impl ParagonGuide {
             }
             Modal::Preview { rotate, attach } => {
                 let models = models_for(build);
-                let Some((model, x, y, pitch)) = preview_model(frame, &models) else {
+                let mask = PreviewMask::new(frame, cursor);
+                result.clip = mask.field.clip;
+                result.hover_rect = mask.card;
+                let tracked = self.preview_track.as_mut().and_then(|track| {
+                    let model = models.iter().find(|m| m.id == track.board && m.rotation == track.rotation)?;
+                    let (x, y, pitch) = track.follow(frame, &mask, left_pressed, model)?;
+                    Some((model, x, y, pitch))
+                });
+                let pose = tracked.or_else(|| {
+                    let (model, x, y, pitch) = preview_model(frame, &models, &mask)?;
+                    self.preview_track = Some(PreviewTrack::seed(frame, &mask, model, x, y, pitch));
+                    Some((model, x, y, pitch))
+                });
+                let Some((model, x, y, pitch)) = pose else {
                     result.instruction = Some("等待识别预览盘面，请露出盘边并移开节点提示".into());
                     return result;
                 };
@@ -796,14 +812,16 @@ impl ParagonGuide {
                 };
                 let name = &build.paragon_boards[&target.id].name;
                 let turns = (target.rotation + 4 - model.rotation) % 4;
+                let preview_field = mask.field;
+                let alignment = Alignment { x, y, step_x: pitch, step_y: pitch };
+                // Once the layout is matched, the guide supplies every cell.
+                // Fog may hide individual rims in either half of the preview.
+                let mut highlight = |board, matched: &Match<'_>| {
+                    draw_selected(frame, preview_field, board, matched, &alignment, &mut result.marks,
+                        |x, y, _| !preview_title_covers(frame, x, y), |_, _, _, _| None);
+                };
                 if turns == 0 {
-                    let preview_field = preview_field(frame);
-                    result.clip = preview_field.clip;
-                    let alignment = Alignment { x, y, step_x: pitch, step_y: pitch };
-                    let matched = Match { x: 0, y: 0, board: model, score: 0.0 };
-                    draw_selected(frame, preview_field, target, &matched, &alignment, &mut result.marks,
-                        |_, _, _, _| None);
-                    result.hover_rect = hover_card(frame, cursor);
+                    highlight(target, &Match { x: 0, y: 0, board: model, score: 0.0 });
                 }
                 let Some(link) = &target.connection else {
                     return result;
@@ -811,34 +829,31 @@ impl ParagonGuide {
                 let Some(side) = SIDES.iter().position(|&side| side == link.direction) else {
                     return result;
                 };
-                let [dx, dy] = SIDES[side];
-                let (gx, gy) = gate_cell((side + 2) % SIDES.len());
-                let parent = frame.gate(
-                    (x + (gx - dx) as f32 * pitch, y + (gy - dy) as f32 * pitch),
-                    pitch,
-                    field,
-                );
-                if !matches!(parent, Gate::Active | Gate::Inactive) {
-                    result.instruction = Some(format!("「{name}」已识别，等待确认预览接门"));
-                    return result;
+                let from_source = self.source.as_ref().is_some_and(|source| source.side == side && source.target == target.id);
+                let track = self.preview_track.as_mut().unwrap();
+                let existing = preview_parent(frame, &mask, &models, variant, link, &alignment,
+                    from_source || variant.paragon.iter().any(|b| b.id == link.parent && track.has_parent(b)));
+                track.set_parent(frame, &mask, existing.as_ref().map(|(_, matched)| matched), &alignment);
+                if let Some((board, matched)) = &existing {
+                    highlight(board, matched);
                 }
                 if turns > 0 {
                     result.controls.push(rotate);
                     result.instruction = Some(format!("「{name}」再点 {turns} 次「旋转面板」"));
-                } else if let Some(attach) = attach.filter(|_| parent == Gate::Active) {
-                    let verified = self
-                        .source
-                        .as_ref()
-                        .is_some_and(|source| source.side == side)
-                        || preview_parent_matches(
-                            frame,
-                            field,
-                            &models,
-                            variant,
-                            link,
-                            (x, y, pitch),
-                        );
-                    if verified {
+                    return result;
+                }
+                let [dx, dy] = SIDES[side];
+                let (gx, gy) = gate_cell((side + 2) % SIDES.len());
+                let gate = (x + (gx - dx) as f32 * pitch, y + (gy - dy) as f32 * pitch);
+                let parent = if mask.visible(frame, gate.0, gate.1, pitch * 0.45) {
+                    frame.gate(gate, pitch, field)
+                } else { Gate::Unknown };
+                if !matches!(parent, Gate::Active | Gate::Inactive) {
+                    result.instruction = Some(format!("「{name}」已识别，等待确认预览接门"));
+                    return result;
+                }
+                if let Some(attach) = attach.filter(|_| parent == Gate::Active) {
+                    if existing.is_some() {
                         result.controls.push(attach);
                         result.instruction =
                             Some(format!("「{name}」方向和接门一致，点击「附接面板」"));
@@ -884,7 +899,7 @@ mod tests {
         assert!(matches!(picker(&pixels), Some(Modal::Picker { controller: true, .. })));
     }
 
-    // Replay a matching controller picker and fully visible, correctly rotated preview.
+    // Replay a matching controller picker and correctly rotated preview with part of its parent visible.
     // Supply the session selection.json, both screenshots and the packaged OCR runtime.
     #[test]
     #[ignore = "requires D4_PARAGON_SELECTION, D4_PARAGON_PICKER and D4_PARAGON_PREVIEW captures and onnxruntime.dll next to the test executable"]
@@ -920,17 +935,41 @@ mod tests {
                 Modal::Preview { rotate, .. } => {
                     let id = &guide.source.as_ref().expect("picker gate").target;
                     let index = variant.paragon.iter().position(|b| &b.id == id).unwrap();
-                    assert_eq!(view.visible_marks(frame.width as i32, frame.height as i32).count(),
-                        variant.paragon[index].selected.len());
-                    // The guide nodes are also available when entering the preview directly.
-                    guide.clear();
-                    let direct = update(&mut guide, variant);
-                    assert!(direct.marks == view.marks);
+                    let child = &variant.paragon[index];
+                    let link = child.connection.as_ref().unwrap();
+                    let parent = variant.paragon.iter().find(|b| b.id == link.parent).unwrap();
+                    let models = models_for(build);
+                    let (_, x, y, pitch) = preview_model(&frame, &models, &PreviewMask::new(&frame,(0.0,0.0))).unwrap();
+                    let field = preview_field(&frame);
+                    let expected = |board: &ParagonBoard, offset: [i32; 2]| {
+                        board.selected.iter().filter_map(|&[r,c]| {
+                            let (r,c) = super::super::rotate(r as usize, c as usize, board.rotation);
+                            let col = c as i32 + offset[0] * SIDE as i32;
+                            let row = r as i32 + offset[1] * SIDE as i32;
+                            let (cx,cy) = (x + col as f32 * pitch, y + row as f32 * pitch);
+                            (field.covers(cx,cy,&frame) && !preview_title_covers(&frame,cx,cy)).then_some((col,row))
+                        }).collect::<std::collections::BTreeSet<_>>()
+                    };
+                    let child_cells = expected(child, [0,0]);
+                    let parent_cells = expected(parent, link.direction.map(|v| -v));
+                    let actual = |v: &ParagonView| v.visible_marks(frame.width as i32, frame.height as i32)
+                        .map(|(_, (cx,cy))| (((cx - 0.5 - x) / pitch).round() as i32,
+                                              ((cy - 0.5 - y) / pitch).round() as i32))
+                        .collect::<std::collections::BTreeSet<_>>();
+                    assert!(!child_cells.is_empty() && !parent_cells.is_empty());
+                    assert_eq!(actual(&view), &child_cells | &parent_cells);
+                    assert_eq!(view.marks.len(), child_cells.len() + parent_cells.len());
+                    println!("child={} parent={}", child_cells.len(), parent_cells.len());
                     let mut turned = variant.clone();
-                    turned.paragon[index].rotation = (turned.paragon[index].rotation + 1) % 4;
+                    turned.paragon[index].rotation = (child.rotation + 1) % 4;
                     let wrong = update(&mut guide, &turned);
-                    assert!(wrong.marks.is_empty());
+                    assert_eq!(actual(&wrong), parent_cells);
                     assert_eq!(wrong.controls, [rotate]);
+                    guide.clear();
+                    let direct = actual(&update(&mut guide, variant));
+                    assert!(child_cells.is_subset(&direct));
+                    assert!(direct == child_cells || direct == actual(&view));
+                    println!("direct preview matched {} cells", direct.len());
                 }
             }
         }
@@ -957,6 +996,13 @@ mod tests {
         }
         let with_footer = find(&pixels).unwrap();
         assert!(with_footer.y + with_footer.h >= 306);
+        // A board-wide horizontal edge below the card is not the action footer.
+        for x in 30..1000 {
+            let i = (306 * width + x) * 4;
+            pixels[i..i + 3].fill(72);
+        }
+        let above_rail = find(&pixels).unwrap();
+        assert!(above_rail.y + above_rail.h < 306);
         for y in 140..275 {
             for x in 568..=570 {
                 let i = (y * width + x) * 4;
@@ -974,3 +1020,7 @@ mod tests {
         assert!(!title_matches("战争使者额外 2/7", "战争使者"));
     }
 }
+
+#[cfg(test)]
+#[path = "preview_replay.rs"]
+mod preview_replay;

@@ -312,7 +312,7 @@ impl Frame<'_> {
         })
     }
 
-    fn profiles(&self, field: Field, stride: usize) -> (Vec<f32>, Vec<f32>) {
+    fn profiles(&self, field: Field, stride: usize, visible: &impl Fn(f32, f32, f32) -> bool) -> (Vec<f32>, Vec<f32>) {
         let rect = field.clip;
         let w = (rect.w as usize).div_ceil(stride);
         let h = (rect.h as usize).div_ceil(stride);
@@ -321,7 +321,7 @@ impl Frame<'_> {
             let y = rect.y as usize + iy * stride;
             for (ix, sum) in xs.iter_mut().enumerate() {
                 let x = rect.x as usize + ix * stride;
-                if field.covers(x as f32, y as f32, self) {
+                if field.covers(x as f32, y as f32, self) && visible(x as f32, y as f32, 0.0) {
                     let (r, g, b) = self.rgb(x, y);
                     let strength = ((r.min(g.max(b)) + g + b) / 3.0 - 30.0).clamp(0.0, 125.0);
                     *sum += strength;
@@ -337,10 +337,14 @@ impl Frame<'_> {
     }
 
     fn grid_with_pitch(&self, field: Field, known: Option<f32>) -> Option<Grid> {
+        self.grid_visible(field, known, |_, _, _| true)
+    }
+
+    fn grid_visible(&self, field: Field, known: Option<f32>, visible: impl Fn(f32, f32, f32) -> bool) -> Option<Grid> {
         // A pan preserves cell spacing. At large zoom five-pixel sampling
         // still gives more than sixteen samples per cell on each axis.
         let stride = (self.height / if known.is_some() { 270 } else { 540 }).max(2);
-        let (mut xs, mut ys) = self.profiles(field, stride);
+        let (mut xs, mut ys) = self.profiles(field, stride, &visible);
         let size = self.height as f32;
         let radius = (size * 0.047 / stride as f32).round() as usize;
         taper(&mut xs, radius);
@@ -368,7 +372,8 @@ impl Frame<'_> {
         let mut cells = Vec::with_capacity(cols * rows);
         for row in 0..rows {
             for col in 0..cols {
-                cells.push(self.cell(x + col as f32 * pitch, y + row as f32 * pitch, pitch, field));
+                let (cx, cy) = (x + col as f32 * pitch, y + row as f32 * pitch);
+                cells.push(if visible(cx, cy, pitch * 0.44) { self.cell(cx, cy, pitch, field) } else { None });
             }
         }
         Some(Grid { x, y, pitch, cols, rows, cells })
@@ -813,6 +818,7 @@ fn board_rail(
     along: f32,
     pitch: f32,
     vertical: bool,
+    visible: &impl Fn(f32, f32, f32) -> bool,
 ) -> Option<f32> {
     let reach = (pitch * 0.58).round() as i32;
     let mut best = (0.0, 0.0);
@@ -824,7 +830,7 @@ fn board_rail(
         for cell in (1..20).filter(|cell| *cell != 10) {
             let axis = along + cell as f32 * pitch;
             let (x, y) = if vertical { (across, axis) } else { (axis, across) };
-            if field.covers(x, y, frame) {
+            if field.covers(x, y, frame) && visible(x, y, 0.0) {
                 count += 1;
                 let (r, g, b) = frame.rgb(x.round() as usize, y.round() as usize);
                 let strength = r - g.max(b);
@@ -845,6 +851,11 @@ fn board_rail(
 }
 
 fn refine_grid(frame: &Frame<'_>, field: Field, grid: &Grid, boards: &[Match<'_>]) -> Alignment {
+    refine_grid_visible(frame, field, grid, boards, |_, _, _| true)
+}
+
+fn refine_grid_visible(frame: &Frame<'_>, field: Field, grid: &Grid, boards: &[Match<'_>],
+                       visible: impl Fn(f32, f32, f32) -> bool) -> Alignment {
     let rims = RimFrame { pixels: frame.pixels, width: frame.width, height: frame.height };
     let scale = grid.pitch * 0.39 / 16.7;
     let mut samples: Vec<(i32, f32, i32, f32, f32)> = Vec::new();
@@ -857,7 +868,7 @@ fn refine_grid(frame: &Frame<'_>, field: Field, grid: &Grid, boards: &[Match<'_>
             let (col, row) = (m.x + (i % SIDE) as i32, m.y + (i / SIDE) as i32);
             let (x, y) = grid.point(col, row);
             let margin = grid.pitch * 0.48;
-            if !field.covers(x - margin, y - margin, frame) || !field.covers(x + margin, y + margin, frame)
+            if !visible(x, y, margin) || !field.covers(x - margin, y - margin, frame) || !field.covers(x + margin, y + margin, frame)
                 || !field.covers(x + margin, y - margin, frame)
             {
                 continue;
@@ -898,8 +909,8 @@ fn refine_grid(frame: &Frame<'_>, field: Field, grid: &Grid, boards: &[Match<'_>
             if let Some((origin, pitch)) = boards.iter().find_map(|m| {
                 let (bx, by) = grid.point(m.x, m.y);
                 let (across, along, index) = if vertical { (bx, by, m.x) } else { (by, bx, m.y) };
-                let first = board_rail(frame, field, across - grid.pitch * 0.5, along, grid.pitch, vertical)?;
-                let last = board_rail(frame, field, across + grid.pitch * 20.5, along, grid.pitch, vertical)?;
+                let first = board_rail(frame, field, across - grid.pitch * 0.5, along, grid.pitch, vertical, &visible)?;
+                let last = board_rail(frame, field, across + grid.pitch * 20.5, along, grid.pitch, vertical, &visible)?;
                 let pitch = (last - first) / SIDE as f32;
                 ((pitch / grid.pitch - 1.0).abs() < 0.06)
                     .then_some((first + (0.5 - index as f32) * pitch, pitch))
@@ -1795,7 +1806,8 @@ fn draw_board(
     result: &mut ParagonView,
 ) {
     let pitch = alignment.pitch();
-    draw_selected(frame, field, plan.board, m, alignment, &mut result.marks, |c, r, x, y| {
+    draw_selected(frame, field, plan.board, m, alignment, &mut result.marks,
+        |x, y, kind| frame.shows_rim(x, y, pitch, kind == MarkKind::Gate, field), |c, r, x, y| {
         let (side, active, next) = states.iter().enumerate().find_map(|(side, state)| {
             let ConnectionState::Pending(active) = state else { return None };
             if gate_cell(side) != (c, r) { return None; }
@@ -1813,6 +1825,7 @@ fn draw_board(
 fn draw_selected(
     frame: &Frame<'_>, field: Field, board: &ParagonBoard, m: &Match<'_>,
     alignment: &Alignment, marks: &mut Vec<Mark>,
+    visible: impl Fn(f32, f32, MarkKind) -> bool,
     mut gate_label: impl FnMut(i32, i32, f32, f32) -> Option<String>,
 ) {
     let pitch = alignment.pitch();
@@ -1835,7 +1848,7 @@ fn draw_selected(
             }
             _ => (MarkKind::Node, None),
         };
-        if !frame.shows_rim(x, y, pitch, kind == MarkKind::Gate, field) {
+        if !visible(x, y, kind) {
             continue;
         }
         marks.push(Mark { x: x + 0.5, y: y + 0.5, pitch, kind, label });
