@@ -38,7 +38,7 @@ jobs:
           $v = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:MANUAL_VERSION } else { $env:GITHUB_REF_NAME }
           if ($v -cnotmatch '\Av[0-9][A-Za-z0-9._+-]*\z') { throw 'Expected a version such as v0.0.2.' }
           "version=$v" >> $env:GITHUB_OUTPUT
-          $unsigned = $env:GITHUB_EVENT_NAME -eq 'push' -and $v -ceq 'v0.0.2'
+          $unsigned = $env:GITHUB_EVENT_NAME -eq 'push' -and $v -cin @('v0.0.2', 'v0.0.3')
           $artifact = if ($unsigned) { 'unsigned-windows-x64' } else { 'signed-windows-x64' }
           "artifact=$artifact" >> $env:GITHUB_OUTPUT
 
