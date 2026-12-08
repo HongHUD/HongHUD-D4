@@ -1,0 +1,99 @@
+name: Microsoft Store release
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: microsoft-store-production
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Pack the tested release payload with the Store identity
+        id: pack
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
+          STORE_DISPLAY_NAME: ${{ vars.STORE_DISPLAY_NAME }}
+        run: ./scripts/Pack-StoreRelease.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-msix-x64
+          path: dist/store/*.msix
+          if-no-files-found: error
+          overwrite: true
+
+  create:
+    needs: package
+    runs-on: ubuntu-latest
+    environment: store-draft
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      submission: ${{ steps.create.outputs.submission }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - id: create
+        env:
+          STORE_TENANT_ID: ${{ vars.STORE_TENANT_ID }}
+          STORE_CLIENT_ID: ${{ vars.STORE_CLIENT_ID }}
+          STORE_VERSION: ${{ needs.package.outputs.version }}
+        run: python3 scripts/store_submission.py create
+
+  upload:
+    needs: [package, create]
+    runs-on: ubuntu-latest
+    environment: store-draft
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: store-msix-x64
+          path: dist/store
+      - name: Upload MSIX and record the draft for approval
+        env:
+          STORE_TENANT_ID: ${{ vars.STORE_TENANT_ID }}
+          STORE_CLIENT_ID: ${{ vars.STORE_CLIENT_ID }}
+          STORE_SUBMISSION_ID: ${{ needs.create.outputs.submission }}
+          STORE_VERSION: ${{ needs.package.outputs.version }}
+        run: python3 scripts/store_submission.py upload
+
+  submit:
+    name: Submit ${{ needs.package.outputs.version }} · draft ${{ needs.create.outputs.submission }}
+    needs: [package, create, upload]
+    runs-on: ubuntu-latest
+    environment: store-submit
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Commit the approved draft to Microsoft
+        env:
+          STORE_TENANT_ID: ${{ vars.STORE_TENANT_ID }}
+          STORE_CLIENT_ID: ${{ vars.STORE_CLIENT_ID }}
+          STORE_SUBMISSION_ID: ${{ needs.create.outputs.submission }}
+          STORE_VERSION: ${{ needs.package.outputs.version }}
+        run: python3 scripts/store_submission.py commit

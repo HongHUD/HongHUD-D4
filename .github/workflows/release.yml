@@ -116,3 +116,10 @@ jobs:
           files: |
             dist/HongHUD-D4-${{ github.ref_name }}-test-windows-x64.zip
             dist/HongHUD-D4-${{ github.ref_name }}-test-windows-x64.zip.sha256
+
+  store:
+    needs: publish
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/store-release.yml
