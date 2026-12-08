@@ -43,12 +43,30 @@ enum WorkMode {
     #[default]
     Idle,
     Equipment,
-    Skills,
+    SkillCandidate,
     Paragon,
 }
 
+// Routing only authorizes a search. A locked pose is the evidence used by the renderer.
+fn update_skill_candidate(
+    matcher: &mut SkillTreeMatcher,
+    current: &mut MatchResult,
+    tab: Option<CharacterTab>,
+    class_confirmed: bool,
+) -> bool {
+    let view = match tab {
+        Some(CharacterTab::Skills(view)) => Some(view),
+        _ => None,
+    };
+    let changed = matcher.set_skill_view(view, class_confirmed && view.is_some());
+    if changed {
+        *current = MatchResult::idle(0.0);
+    }
+    changed
+}
+
 fn page(frame: &paragon::Frame<'_>, class: ClassFrame<'_>) -> Option<CharacterTab> {
-    if class.character_selection() {
+    if class.character_selection() || class.activity_panel_visible() {
         return None;
     }
     if class.equipment_visible() || class.stash_visible() || class.gear_column_visible() {
@@ -162,6 +180,38 @@ mod equipment_replay;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn war_plans_stays_idle() {
+        assert_panel_idle("war-plans.png");
+    }
+
+    #[test]
+    fn spirit_brazier_stays_idle() {
+        assert_panel_idle("spirit-brazier.png");
+    }
+
+    #[test]
+    fn blacksmith_salvage_stays_idle() {
+        assert_panel_idle("blacksmith-salvage.png");
+    }
+
+    fn assert_panel_idle(file: &str) {
+        let mut image = image::open(Path::new("tests/fixtures").join(file)).unwrap().into_rgba8();
+        for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+        let frame = paragon::Frame {
+            pixels: image.as_raw(),
+            width: image.width() as usize,
+            height: image.height() as usize,
+        };
+        let class = ClassFrame::new(frame.pixels, frame.width, frame.height).unwrap();
+        match page(&frame, class) {
+            None => (),
+            Some(CharacterTab::Skills(_)) => panic!("{file} entered skills"),
+            Some(CharacterTab::Paragon(_)) => panic!("{file} entered paragon"),
+            Some(CharacterTab::Equipment) => panic!("{file} entered equipment"),
+        }
+    }
 
     #[test]
     fn warehouse_controls_select_equipment_and_town_returns_to_idle() {
@@ -568,18 +618,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let active = usable && overlay.visible && !wrong_class;
             let tab = class_frame.filter(|_| active).and_then(|class| page(&frame, class));
-            let skill_view = match tab {
-                Some(CharacterTab::Skills(view)) => Some(view),
-                _ => None,
-            };
-            if matcher.set_skill_view(skill_view, class_confirmed && skill_view.is_some()) {
-                current = MatchResult::idle(0.0);
+            if update_skill_candidate(&mut matcher, &mut current, tab, class_confirmed) {
                 next_scan = Instant::now();
                 need_redraw = true;
             }
             let next_mode = match tab {
                 Some(CharacterTab::Equipment) => WorkMode::Equipment,
-                Some(CharacterTab::Skills(_)) => WorkMode::Skills,
+                Some(CharacterTab::Skills(_)) => WorkMode::SkillCandidate,
                 Some(CharacterTab::Paragon(_)) => WorkMode::Paragon,
                 None if active && mode == WorkMode::Paragon
                     && !class_frame.is_some_and(|class| class.centered_hud_visible())
@@ -662,7 +707,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|&until| Instant::now() < until)
                 .map(|_| affix::AffixIssue::NoTooltip)
         }).filter(|_| has_affix_targets);
-        if new_frame && mode == WorkMode::Skills {
+        if new_frame && mode == WorkMode::SkillCandidate {
             let tracked = matcher.track_bgra(
                 &frame_bgra,
                 target.width,
@@ -700,15 +745,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Capture may report no new frame once the canvas stops. Verify the last image
         // on mouse idle/release as well, so a wrong relative pose cannot remain frozen.
-        if mode != WorkMode::Skills {
+        if mode != WorkMode::SkillCandidate {
             drag_settle.check_at = None;
         } else if frame_ready && drag_settle.ready(Instant::now()) {
             drag_settle.check_at = None;
-            if let Some(aligned) =
-                matcher.reanchor_after_drag(&frame_bgra, target.width, target.height, cursor)
-            {
-                current = aligned;
-            } else if !pressed && !current.locked && Instant::now() >= next_scan {
+            if current.locked {
+                if let Some(aligned) =
+                    matcher.reanchor_after_drag(&frame_bgra, target.width, target.height, cursor)
+                {
+                    current = aligned;
+                }
+            } else if !pressed && Instant::now() >= next_scan {
                 current = matcher.acquire_bgra(&frame_bgra, target.width, target.height, cursor);
                 next_scan = Instant::now() + Duration::from_millis(120);
             }
@@ -779,7 +826,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match mode {
                     WorkMode::Idle => "idle",
                     WorkMode::Equipment => "waiting_equipment",
-                    WorkMode::Skills => "waiting_tree",
+                    WorkMode::SkillCandidate => "waiting_tree",
                     WorkMode::Paragon => "waiting_paragon",
                 }
             };

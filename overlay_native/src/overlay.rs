@@ -979,7 +979,7 @@ impl Direct2DOverlay {
         }
         if view.total > 0 || view.weapon_type.is_none() {
             let matched = view.total - view.missing.len() - view.unresolved;
-            let count = format!("普通词条 {matched}/{}", view.total);
+            let count = format!("目标词条 {matched}/{}", view.total);
             lines.push(if view.weapon_type.is_some() {
                 count
             } else {
