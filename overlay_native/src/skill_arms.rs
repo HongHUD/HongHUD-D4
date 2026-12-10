@@ -35,7 +35,7 @@ fn connector(frame: &RimFrame<'_>, from: [f32; 2], to: [f32; 2], scale: f32, rad
         let (x, y) = (from[0] + ux * s, from[1] + uy * s);
         let at = |offset: f32| luma(x - uy * scale * offset, y + ux * scale * offset);
         let line = at(-2.0).max(at(0.0)).max(at(2.0));
-        let sides = (at(-7.0) + at(7.0)) * 0.5;
+        let sides = at(-7.0).max(at(7.0));
         if line - sides >= 5.0 {
             supported += 1;
         }
@@ -98,7 +98,7 @@ pub(super) fn fit(
                 groups += 1;
             }
         }
-        if groups >= 2 {
+        if groups >= 2 && tips >= 4 {
             // Two rims can agree on an incorrect zoom. Prefer independent arms,
             // then the number of supported tips before comparing residuals.
             let support = (groups, tips);

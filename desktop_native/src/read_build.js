@@ -114,11 +114,10 @@
             const labels = new Set(); let unresolved=0;
             for (const key of new Set((item.mods || []).map(m=>m?.name).filter(k=>typeof k==="string"))) {
                 const entry=entries.get(key);
-                if (entry?.tempered) continue;
                 const label=(entry?.descTpl || "").replace(/\{\/?(?:c(?:_\w+)?|u|b|i)\}/g,"").replace(/\[[^\]\n]*\{VALUE\d*\}[^\]\n]*\]|\{VALUE\d*\}/gi,"").replace(/^[ +%x×\t-]+|[ +%x×\t-]+$/g,"");
-                if (label) labels.add(label); else unresolved++;
+                if (label) labels.add(entry.tempered ? label + "（回火）" : label); else unresolved++;
             }
-            return weapon || labels.size || unresolved ? [{slot:part,name:item.name,labels:[...labels],unresolved}] : [];
+            return weapon || labels.size || unresolved || item.name.endsWith("威能") ? [{slot:part,name:item.name,labels:[...labels],unresolved}] : [];
         });
         const variants=rawVariants.map((v,i)=>{
             const selected=[];let unmatched=0;

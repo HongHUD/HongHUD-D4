@@ -4,6 +4,45 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { runInNewContext } = require("node:vm");
 
+async function importBuild(store, id, catalog) {
+    let result;
+    const context = {
+        location: new URL("https://www.d2core.com/d4/planner?bd=" + id), URL,
+        setTimeout: resolve => resolve(),
+        document: { querySelector: () => ({ __vue_app__: { config: {
+            globalProperties: { $store: { state: { ssr: store } } }
+        } } }) },
+        window: { ipc: { postMessage: value => { result = JSON.parse(value); } } }
+    };
+    const importer = readFileSync(join(__dirname, "../src/read_build.js"), "utf8");
+    await runInNewContext(importer, context)(id, catalog);
+    return result;
+}
+
+test("25BM variant 5 imports the leveling helm with both armor targets", async () => {
+    const keys = ["S04_CoreStat_Strength", "S04_Armor", "S04_Life",
+        "S04_Resistance_All", "Tempered_Generic_Armor_Tier3"];
+    const templates = ["[{VALUE}|~|] 点力量", "+[{VALUE}] 护甲值", "+[{VALUE}] 生命上限",
+        "+[{VALUE}] 点全元素抗性", "+[{VALUE}] 护甲值"];
+    const values = [121, 1225, 1450, 400, 2000];
+    const variants = ["《巨人旋风》", "《溶解旋风》", "《双重横扫》", "《狂乱》",
+        "开荒《旋风斩》", "中期《旋风斩》"].map(name => ({name}));
+    variants[4].gear = {0: {name: "主宰的威能", itemType: "Helm",
+        mods: keys.map((name, i) => ({name, value: values[i]}))}};
+    const nodes = Array.from({length: 6}, (_, i) => ({root: 1, pos: {x: i, y: 0}}));
+    const store = {data: {
+        d4_build_25BM: {data: {char: "Barbarian", variants}},
+        zhCN_skilltree: {Barbarian: {nodes}}, zhCN_skills: [],
+        zhCN_affix: {affix: keys.map((key, i) => ({key, descTpl: templates[i], tempered: i === 4}))}
+    }};
+    const result = await importBuild(store, "25BM", require("../src/catalog.json"));
+    assert.equal(result.error, undefined);
+    assert.deepEqual(result.build.variants[4].gearAffixes, [{
+        slot: "头盔", name: "主宰的威能", unresolved: 0,
+        labels: ["点力量", "护甲值", "生命上限", "点全元素抗性", "护甲值（回火）"]
+    }]);
+});
+
 test("imports the level-zero hub first and joins rotated paragon gates", async () => {
     const name = "Barbarian";
     const tree = [19, 13, 8, 4, 3, undefined].map((requiredLevel, index) => ({
@@ -28,17 +67,7 @@ test("imports the level-zero hub first and joins rotated paragon gates", async (
         zhCN_paragon: { [name]: { board: { start: board(0, 10), next: board(10, 20) },
             glyph: { one: { name: "利用" } } } }
     } };
-    let result;
-    const context = {
-        location: new URL("https://www.d2core.com/d4/planner?bd=test"), URL,
-        setTimeout: resolve => resolve(),
-        document: { querySelector: () => ({ __vue_app__: { config: {
-            globalProperties: { $store: { state: { ssr: store } } }
-        } } }) },
-        window: { ipc: { postMessage: value => { result = JSON.parse(value); } } }
-    };
-    const importer = readFileSync(join(__dirname, "../src/read_build.js"), "utf8");
-    await runInNewContext(importer, context)("test", { icons: { [name]: [1,2,3,4,5,6] } });
+    const result = await importBuild(store, "test", { icons: { [name]: [1,2,3,4,5,6] } });
     assert.equal(result.error, undefined);
     const { hubs, variants, paragonBoards, paragonCatalogComplete } = result.build;
     assert.equal(hubs[0].x, 1342.4);

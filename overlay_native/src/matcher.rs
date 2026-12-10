@@ -163,7 +163,7 @@ pub struct SkillTreeMatcher {
     skills: Vec<SkillTemplate>,
     tmpls: Vec<HubTemplate>,
     require_class_match: bool,
-    confirmed_skill_tab: bool,
+    class_confirmed: bool,
     skill_view: Option<ViewKind>,
     motion: TreeMotion,
     last_match: MatchResult,
@@ -541,7 +541,7 @@ impl SkillTreeMatcher {
             tmpls,
             skills: Vec::new(),
             require_class_match,
-            confirmed_skill_tab: false,
+            class_confirmed: false,
             skill_view: None,
             motion: TreeMotion::default(),
             last_match: MatchResult::idle(0.0),
@@ -556,12 +556,12 @@ impl SkillTreeMatcher {
     }
 
     pub fn set_skill_view(&mut self, view: Option<ViewKind>, confirmed: bool) -> bool {
-        let changed = self.skill_view != view || (self.confirmed_skill_tab && !confirmed);
+        let changed = self.skill_view != view || (self.class_confirmed && !confirmed);
         if changed {
             self.reset();
         }
         self.skill_view = view;
-        self.confirmed_skill_tab = confirmed;
+        self.class_confirmed = confirmed;
         changed
     }
 
@@ -1004,7 +1004,7 @@ impl SkillTreeMatcher {
         hits.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let is_class_anchor = |hit: &(f32, usize, f32, f32, f32, f32)| {
             !self.require_class_match
-                || ((self.confirmed_skill_tab || self.tmpls[hit.1].distinctive) && hit.0 >= 0.70)
+                || ((self.class_confirmed || self.tmpls[hit.1].distinctive) && hit.0 >= 0.70)
         };
         for &h1 in hits.iter().filter(|hit| is_class_anchor(hit)) {
             let t1 = &self.tmpls[h1.1];
@@ -1027,11 +1027,11 @@ impl SkillTreeMatcher {
             }
         }
 
+        // A shared hub alone cannot establish the canvas pose. With an active
+        // tab candidate require a unique hub, a geometric pair, or skill art.
         let &h1 = hits.iter().find(|hit| {
-            is_class_anchor(hit)
-                && (!self.require_class_match
-                    || self.tmpls[hit.1].unique_icon
-                    || self.confirmed_skill_tab)
+            is_class_anchor(hit) && (self.tmpls[hit.1].unique_icon
+                || (!self.require_class_match && self.skill_view.is_none()))
         })?;
         let t1 = &self.tmpls[h1.1];
         let s = h1.5;
@@ -1435,13 +1435,13 @@ impl SkillTreeMatcher {
             if let Some((scale, tx, ty, score)) =
                 match self.match_hubs_pyramid(bgra, fw, fh, roi, view == ViewKind::Panel) {
                     Some(pose)
-                        if self.confirmed_skill_tab
+                        if self.class_confirmed
                             && pose.0 * SKILL_ART_WIDTH >= fh as f32 * 0.043 =>
                     {
                         self.refine_with_pair(bgra, fw, fh, roi, pose)
                             .or(Some(pose))
                     }
-                    None if self.confirmed_skill_tab && !self.skills.is_empty() => {
+                    None if self.class_confirmed && !self.skills.is_empty() => {
                         self.match_skill_pair(bgra, fw, fh, roi)
                     }
                     hub => hub,
@@ -1500,6 +1500,56 @@ mod tests {
             pixels[i..i + 4].copy_from_slice(&[p[2], p[1], p[0], 255]);
         }
         (matcher, pixels)
+    }
+
+    #[test]
+    fn switching_from_skills_clears_highlights_on_activity_panels() {
+        use crate::{character_class::ClassFrame, markers_moved, page, paragon::Frame, update_skill_candidate};
+
+        let (mut matcher, mut tree) = cold_fixture("full", 1600, 0, ViewKind::Fullscreen);
+        // The real skill crop contains the nodes; restore its cropped-out tab.
+        for y in 35..80 {
+            for x in 1190..1270 {
+                tree[(y * 2560 + x) * 4 + 2] = 180;
+            }
+        }
+        let tab = |pixels: &[u8]| {
+            let f = Frame { pixels, width: 2560, height: 1440 };
+            page(&f, ClassFrame::new(pixels, f.width, f.height).unwrap())
+        };
+        let cursor = (800.0, 800.0);
+        for file in ["war-plans.png", "spirit-brazier.png", "blacksmith-salvage.png"] {
+            let mut image = image::open(Path::new("tests/fixtures").join(file)).unwrap().into_rgba8();
+            assert_eq!(image.dimensions(), (2560, 1440));
+            for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+            for generic_candidate in [false, true] {
+                matcher.set_skill_view(None, false);
+                let mut current = MatchResult::idle(0.0);
+                assert!(update_skill_candidate(&mut matcher, &mut current, tab(&tree), true));
+                assert!(!current.locked);
+                current = matcher.acquire_bgra(&tree, 2560, 1440, cursor);
+                assert!(current.locked);
+                let presented = current;
+
+                // Also exercise an unrecognized menu with the same red tab:
+                // bypass the known activity header and retain the prior view.
+                let menu = if generic_candidate {
+                    Frame { pixels: image.as_raw(), width: 2560, height: 1440 }.character_tab()
+                } else {
+                    tab(image.as_raw())
+                };
+                let changed = update_skill_candidate(&mut matcher, &mut current, menu, true);
+                if generic_candidate {
+                    assert!(!changed);
+                    assert!(matcher.track_bgra(&image, 2560, 1440, cursor, false).is_none());
+                    current = matcher.acquire_bgra(&image, 2560, 1440, cursor);
+                } else {
+                    assert!(changed && !matcher.has_reference());
+                }
+                assert!(!current.locked, "{file}: {current:?}");
+                assert!(markers_moved(presented, current, 2560, 1440), "{file}");
+            }
+        }
     }
 
     #[test]

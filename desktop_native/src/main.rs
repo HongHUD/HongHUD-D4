@@ -53,7 +53,17 @@ fn parse_entry(s: &str) -> Result<(String, Option<usize>)> {
             .map(|(_, v)| v.into_owned())
     };
     let id = query("bd").filter(|v| valid(v)).ok_or("缺少配装编号")?;
-    Ok((id, query("var").and_then(|v| v.parse().ok())))
+    let index = query("var").and_then(|v| v.parse::<usize>().ok()).map(|n| n.saturating_sub(1));
+    Ok((id, index))
+}
+
+#[test]
+fn planner_links_number_variants_from_one() {
+    let link = "https://www.d2core.com/d4/planner?bd=25BM";
+    assert_eq!(parse_entry(link).unwrap(), ("25BM".into(), None));
+    for (number, index) in [(1, 0), (5, 4)] {
+        assert_eq!(parse_entry(&format!("{link}&var={number}")).unwrap(), ("25BM".into(), Some(index)));
+    }
 }
 
 fn atomic(path: &Path, data: &Value) -> io::Result<()> {
@@ -266,7 +276,7 @@ fn run() -> Result<()> {
                             current=b.clone();show(&panel,b,i);
                             if b.get("paragonBoards").is_none() {
                                 if let Some(id)=b["bd"].as_str().filter(|id|parse_entry(id).is_ok()) {
-                                    let url=format!("https://www.d2core.com/d4/planner?bd={id}&var={i}");
+                                    let url=format!("https://www.d2core.com/d4/planner?bd={id}&var={}", i + 1);
                                     let _=proxy.send_event(Action::Panel(json!({"import":url}).to_string()));
                                 }
                             }

@@ -30,7 +30,7 @@ impl CharacterClass {
 #[derive(Default)]
 pub(crate) struct ClassTracker {
     confirmed: Option<CharacterClass>,
-    candidate: Option<CharacterClass>,
+    candidate: Option<(CharacterClass, Instant)>,
     next_sample: Option<Instant>,
 }
 
@@ -44,28 +44,31 @@ impl ClassTracker {
             return;
         }
         self.next_sample = Some(now + Duration::from_millis(100));
-        let sample = if frame.character_selection() {
+        if frame.character_selection() {
             self.confirmed = None;
-            None
-        } else if let Some(class) = frame.weapon_class() {
+            self.candidate = None;
+            return;
+        }
+        if let Some(class) = frame.weapon_class() {
             // The equipment slot layout is static and survives an empty orb.
             self.confirmed = Some(class);
-            None
-        } else if !frame.equipment_visible() {
-            frame
-                .hud_center()
-                .and_then(|center| frame.resource_class(center))
-        } else {
-            None
-        };
-        if let Some(class) = sample {
-            if self.candidate == Some(class) {
+            self.candidate = None;
+            return;
+        }
+        if let Some(class) = frame.hud_center().and_then(|center| frame.resource_class(center)) {
+            // Two recent agreeing readings can span a briefly obscured orb.
+            // An isolated color change must not clear the last confirmed class.
+            if self.confirmed == Some(class) {
+                self.candidate = None;
+            } else if self.candidate.is_some_and(|(prior, seen)| {
+                prior == class && now.duration_since(seen) <= Duration::from_secs(1)
+            }) {
                 self.confirmed = Some(class);
-            } else if self.confirmed != Some(class) {
-                self.confirmed = None;
+                self.candidate = None;
+            } else {
+                self.candidate = Some((class, now));
             }
         }
-        self.candidate = sample;
     }
 }
 
@@ -123,6 +126,24 @@ impl<'a> ClassFrame<'a> {
         red_panel(right / 2.0 - 104.0, 18.0, 19.0, 4)
             && red_panel(310.0, 454.0, 75.0, 3)
             && red_panel(right - 257.0, 1010.0, 64.0, 4)
+    }
+
+    pub(crate) fn activity_panel_visible(self) -> bool {
+        // The left activity panel has a pale title strip between dark rails and a
+        // dark diamond at each end. Sample clear of the localized title.
+        let strip = [128.0, 200.0, 264.0, 484.0, 568.0, 628.0]
+            .into_iter()
+            .filter(|&x| {
+                let center = self.luma(x, 106.0);
+                center >= 105 && center - self.luma(x, 72.0).max(self.luma(x, 142.0)) >= 60
+            })
+            .count();
+        // Both ornaments shift together with the width of the title strip.
+        strip >= 5 && [(77.0, 106.0), (67.0, 110.0)].into_iter().any(|(left, y)| {
+            [left, 750.0 - left].into_iter().all(|x| {
+                self.luma(x, y - 13.0).min(self.luma(x, y + 13.0)) - self.luma(x, y) >= 40
+            })
+        })
     }
 
     pub(crate) fn equipment_visible(self) -> bool {
@@ -460,6 +481,66 @@ mod tests {
     fn paint(frame: &mut [u8], x: usize, y: usize, [r, g, b]: [u8; 3]) {
         let i = (y * 2048 + x) * 4;
         frame[i..i + 4].copy_from_slice(&[b, g, r, 255]);
+    }
+
+    fn hud_with_orb(rgb: [u8; 3]) -> Vec<u8> {
+        let mut frame = vec![0; 2048 * 1152 * 4];
+        for x in 840..=1210 {
+            paint(&mut frame, x, 1027, [85; 3]);
+        }
+        paint(&mut frame, 649, 1057, [150, 25, 25]);
+        for y in 977..=1137 {
+            for x in 1316..=1476 {
+                let radius_sq = (x as i32 - 1396).pow(2) + (y as i32 - 1057).pow(2);
+                if radius_sq <= 82 * 82 {
+                    paint(&mut frame, x, y, if radius_sq <= 70 * 70 { rgb } else { [40, 53, 62] });
+                }
+            }
+        }
+        frame
+    }
+
+    fn check_sequence(frames: &[(u64, &[u8], Option<CharacterClass>)]) {
+        let start = Instant::now();
+        let mut tracker = ClassTracker::default();
+        for &(ms, pixels, expected) in frames {
+            let frame = ClassFrame::new(pixels, 2048, 1152).unwrap();
+            tracker.update(frame, start + Duration::from_millis(ms));
+            assert_eq!(tracker.confirmed(), expected, "at {ms} ms");
+        }
+    }
+
+    #[test]
+    fn switches_class_without_selection_after_the_new_orb_becomes_visible() {
+        let old = hud_with_orb([150, 62, 9]);
+        let mut new = hud_with_orb([23, 72, 174]);
+        // Equipment controls remain visible alongside the new orb.
+        for y in [741, 746, 751] {
+            for x in 1327..=1347 { paint(&mut new, x, y, [140, 15, 15]); }
+        }
+        for y in [21, 26, 31] {
+            for x in [1760, 1788] { paint(&mut new, x, y, [140, 15, 15]); }
+        }
+        assert!(ClassFrame::new(&new, 2048, 1152).unwrap().equipment_visible());
+        let hidden = vec![0; old.len()];
+        check_sequence(&[
+            (0, &old, None), (120, &old, Some(Barbarian)), (2000, &hidden, Some(Barbarian)),
+            (5000, &new, Some(Barbarian)), (5120, &hidden, Some(Barbarian)),
+            (5240, &new, Some(Sorcerer)),
+        ]);
+    }
+
+    #[test]
+    fn occlusion_and_isolated_color_changes_preserve_the_confirmed_class() {
+        let old = hud_with_orb([150, 62, 9]);
+        let flash = hud_with_orb([23, 72, 174]);
+        let hidden = vec![0; old.len()];
+        check_sequence(&[
+            (0, &old, None), (120, &old, Some(Barbarian)), (240, &flash, Some(Barbarian)),
+            (360, &hidden, Some(Barbarian)), (9000, &hidden, Some(Barbarian)),
+            (9120, &flash, Some(Barbarian)), (9240, &old, Some(Barbarian)),
+            (9360, &flash, Some(Barbarian)),
+        ]);
     }
 
     #[test]

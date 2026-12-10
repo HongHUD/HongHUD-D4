@@ -57,6 +57,7 @@ pub struct AffixView {
     target_index: usize,
     pub choices: Vec<usize>,
     kind_rect: RectI,
+    title_rect: RectI,
     complete: bool,
     header: RectI,
 }
@@ -1038,6 +1039,12 @@ fn matches_slot(kind: &str, slot: &str) -> bool {
     }
 }
 
+fn aspect_prefix(name: &str) -> Option<&str> {
+    ["的威能", "之威能", "威能"].iter()
+        .find_map(|suffix| name.trim().strip_suffix(suffix))
+        .filter(|prefix| !prefix.is_empty())
+}
+
 fn target_choices(kind: &str, title: &str, targets: &[GearAffixes]) -> Result<Vec<usize>, AffixIssue> {
     let use_title = weapon_slot(kind).is_none()
         && !targets
@@ -1052,7 +1059,20 @@ fn target_choices(kind: &str, title: &str, targets: &[GearAffixes]) -> Result<Ve
     });
     let mut indices: Vec<_> = candidates.map(|(i, _)| i).collect();
     if indices.is_empty() { return Err(AffixIssue::NoTarget); }
-    if let Some(preferred) = indices.iter().position(|&i| title == letters(&targets[i].name)) {
+    let preferred = indices.iter().position(|&i| title == letters(&targets[i].name)).or_else(|| {
+        let mut best = None;
+        let mut longest = 0;
+        for (position, &i) in indices.iter().enumerate() {
+            if let Some(prefix) = aspect_prefix(&targets[i].name) {
+                if prefix.len() > longest && title.starts_with(prefix) {
+                    longest = prefix.len();
+                    best = Some(position);
+                }
+            }
+        }
+        best
+    });
+    if let Some(preferred) = preferred {
         indices.rotate_left(preferred);
     }
     Ok(indices)
@@ -1139,6 +1159,7 @@ fn match_tooltip(
         target_index,
         choices,
         kind_rect: kind.rect,
+        title_rect: title.rect,
         complete: false,
         card: RectI {
             x: (left - scaled(710.0)).max(scaled(12.0)),
@@ -1187,6 +1208,9 @@ fn match_rows(
     lines: &[Line],
     height: usize,
 ) -> AffixView {
+    if aspect_prefix(&target.name).is_some_and(|prefix| letters(&view.title).starts_with(prefix)) {
+        view.rows.push(view.title_rect);
+    }
     let end = tooltip_end(lines, view.header, height);
     let scaled = |n: f32| (n * height as f32 / 1152.0).round() as i32;
     let left = view.header.x;
@@ -1229,11 +1253,12 @@ fn match_rows(
         if let Some(index) = target
             .labels
             .iter()
-            .position(|name| letters(name) == candidate)
+            .enumerate()
+            .find_map(|(i, name)| {
+                let stat = name.strip_suffix("（回火）").unwrap_or(name);
+                (!found[i] && letters(stat) == candidate).then_some(i)
+            })
         {
-            if found[index] {
-                continue;
-            }
             found[index] = true;
             view.rows.push(mark_row(left, line.rect, height));
         }
@@ -1282,6 +1307,22 @@ mod tests {
             target_choices("先祖传奇双手钉锤", "某双手锤", &targets),
             Err(AffixIssue::NoTarget)
         );
+    }
+
+    #[test]
+    fn aspect_names_prefer_matching_game_title_prefixes() {
+        let targets = [
+            target("剑", "路西昂之冠", &[]),
+            target("剑", "主宰的威能", &[]),
+            target("剑", "诅咒之触之威能", &[]),
+            target("剑", "重击威能", &[]),
+        ];
+        for (title, index) in [("主宰长剑", 1), ("诅咒之触的长剑", 2), ("重击战刃", 3),
+            ("古老的主宰长剑", 0), ("路西昂之冠", 0)] {
+            assert_eq!(target_choices("传奇剑", title, &targets).unwrap()[0], index);
+        }
+        assert_eq!(aspect_prefix("路西昂之冠"), None);
+        assert_eq!(aspect_prefix("的威能"), None);
     }
 
     #[test]
@@ -1561,6 +1602,33 @@ mod tests {
         assert!(stamp.matches(&frame, size, (0, 0)));
         paint(&mut frame, 48, 92);
         assert!(!stamp.matches(&frame, size, (0, 0)));
+    }
+
+    #[test]
+    fn highlights_five_25bm_helm_rows_with_separate_armor_marks() {
+        let targets = [target("头盔", "主宰的威能",
+            &["点力量", "护甲值", "生命上限", "点全元素抗性", "护甲值（回火）"])];
+        let texts = ["主宰重盔", "先祖传奇头盔", "900 物品强度", "25 品质",
+            "+151 点力量 +[125 - 151]", "+1531 护甲值 [1226 - 1531]",
+            "+1813 生命上限 [1533 - 1813]", "+700 点全元素抗性 [568 - 700]",
+            "+2500 护甲值 [1562 - 2500]", "需要等级 60"];
+        let mut lines: Vec<_> = texts.iter().enumerate().map(|(i, text)| Line {
+            text: text.to_string(),
+            rect: RectI { x: 100, y: i as i32 * 25, w: 220, h: 20 },
+            number_x: (i >= 2).then_some(100),
+        }).collect();
+        let scan = |lines: &[Line]| {
+            let view = match_tooltip(lines, &targets, 1152).unwrap().unwrap();
+            match_rows(view, &targets[0], lines, 1152)
+        };
+        let view = scan(&lines);
+        assert_eq!(view.total, 5);
+        assert!(view.missing.is_empty());
+        assert_eq!(view.rows.iter().map(|r| r.y).collect::<Vec<_>>(), [0, 98, 123, 148, 173, 198]);
+        lines.remove(8);
+        let partial = scan(&lines);
+        assert_eq!(partial.rows.len(), 5);
+        assert_eq!(partial.missing, ["护甲值（回火）"]);
     }
 
     #[test]
