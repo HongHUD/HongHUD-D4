@@ -12,8 +12,10 @@ pub(crate) struct OcrWorker {
     alphabet: Vec<String>,
     tensor: Vec<f32>,
     sample_x: Vec<(usize, usize, f32)>,
-    mask: Vec<bool>,
-    components: Vec<usize>,
+    mask: Vec<u8>,
+    components: Vec<(usize, usize)>,
+    boxes: Vec<RectI>,
+    lower_boxes: Vec<RectI>,
 }
 
 struct OcrThreads;
@@ -84,6 +86,8 @@ impl OcrWorker {
             sample_x: Vec::new(),
             mask: Vec::new(),
             components: Vec::new(),
+            boxes: Vec::new(),
+            lower_boxes: Vec::new(),
         })
     }
 
@@ -114,15 +118,17 @@ impl OcrWorker {
         }
         let (dw, dh) = (((w + 16) / 32).max(1) * 32, ((h + 16) / 32).max(1) * 32);
         let det = crate::telemetry::span(if equipment { "ocr_det" } else { "paragon_ocr_det" });
-        self.tensor.resize(3 * dw * dh, 0.);
+        let len = 3 * dw * dh;
+        self.tensor.resize(self.tensor.len().max(len), 0.);
+        let tensor = &mut self.tensor[..len];
         let whole = RectI {
             x: 0,
             y: 0,
             w: crop.w,
             h: crop.h,
         };
-        sample(pixels, w, whole, dw, dh, dw, &mut self.tensor, &mut self.sample_x, true);
-        let input = TensorRef::from_array_view(([1, 3, dh, dw], self.tensor.as_slice()))?;
+        sample(pixels, w, whole, dw, dh, dw, tensor, &mut self.sample_x, &DETECTOR_NORMALIZATION);
+        let input = TensorRef::from_array_view(([1, 3, dh, dw], &*tensor))?;
         let output = {
             let _infer = crate::telemetry::span(if equipment { "ocr_det_model" } else { "paragon_ocr_det_model" });
             self.detector.run(ort::inputs![input])?
@@ -131,11 +137,29 @@ impl OcrWorker {
         if shape.as_ref() != [1, 1, dh as i64, dw as i64] {
             return Err("unexpected detector shape".into());
         }
-        let mut boxes = text_regions(map, dw, dh, w, h, &mut self.mask, &mut self.components);
+        text_regions(map, dw, dh, w, h, &mut self.mask, &mut self.components, &mut self.boxes);
         drop(output);
         drop(det);
 
         let _rec = crate::telemetry::span(if equipment { "ocr_rec" } else { "paragon_ocr_rec" });
+        let mut boxes = std::mem::take(&mut self.boxes);
+        let mut lower = std::mem::take(&mut self.lower_boxes);
+        let lines = self.recognize(pixels, w, h, screen_height, equipment, &mut boxes, &mut lower);
+        self.boxes = boxes;
+        self.lower_boxes = lower;
+        Ok(Some(OcrResponse { lines: lines?, timing: None }))
+    }
+
+    fn recognize(
+        &mut self,
+        pixels: &[u8],
+        w: usize,
+        h: usize,
+        screen_height: usize,
+        equipment: bool,
+        boxes: &mut Vec<RectI>,
+        lower: &mut Vec<RectI>,
+    ) -> Result<Vec<OcrLine>> {
         if equipment {
             boxes.retain(|r| {
                 // A narrow vertical component cannot contain an equipment label,
@@ -146,27 +170,31 @@ impl OcrWorker {
             });
         }
         let mut lines = Vec::with_capacity(boxes.len());
-        let mut lower = Vec::new();
+        lower.clear();
         if equipment && boxes.len() >= 24 && screen_height > 0 {
             let split = (h as f32 * 0.63) as i32;
             let upper = boxes.iter().filter(|r| r.y < split).count();
             if upper >= 10 && boxes.len() - upper >= 6 {
-                (boxes, lower) = boxes.into_iter().partition(|r| r.y < split);
+                boxes.retain(|rect| {
+                    if rect.y < split {
+                        true
+                    } else {
+                        lower.push(*rect);
+                        false
+                    }
+                });
             }
         }
-        self.read_rows(pixels, w, &mut boxes, &mut lines, equipment)?;
+        self.read_rows(pixels, w, boxes, &mut lines, equipment)?;
         if !lower.is_empty() {
             if has_footer(&lines, screen_height) {
-                for _ in &lower { crate::telemetry::count("ocr_skip_after_footer"); }
+                for _ in lower.iter() { crate::telemetry::count("ocr_skip_after_footer"); }
             } else {
-                self.read_rows(pixels, w, &mut lower, &mut lines, equipment)?;
+                self.read_rows(pixels, w, lower, &mut lines, equipment)?;
             }
         }
         lines.sort_by_key(|line| (line.y, line.x));
-        Ok(Some(OcrResponse {
-            lines,
-            timing: None,
-        }))
+        Ok(lines)
     }
 
     fn read_rows(
@@ -178,22 +206,22 @@ impl OcrWorker {
         equipment: bool,
     ) -> Result<()> {
         boxes.sort_by(|a, b| (a.w * b.h).cmp(&(b.w * a.h)));
+        let argmax = if std::is_x86_feature_detected!("avx2") { argmax_avx2 } else { argmax_sse2 };
         for group in boxes.chunks(6) {
             let width = |r: &RectI| ((48 * r.w + r.h - 1) / r.h).clamp(1, 3200) as usize;
+            // Retain the model's padding context for short lines. Grouping
+            // similar widths bounds the extra padding for longer lines.
             let stride = width(group.last().unwrap()).max(320);
-            self.tensor.resize(group.len() * 3 * 48 * stride, 0.);
-            for (rect, dst) in group.iter().zip(self.tensor.chunks_mut(3 * 48 * stride)) {
+            let len = group.len() * 3 * 48 * stride;
+            self.tensor.resize(self.tensor.len().max(len), 0.);
+            let tensor = &mut self.tensor[..len];
+            for (rect, dst) in group.iter().zip(tensor.chunks_exact_mut(3 * 48 * stride)) {
                 let width = width(rect);
-                sample(pixels, w, *rect, width, 48, stride, dst, &mut self.sample_x, false);
-                // Pixels before width have been overwritten by sampling. Keep
-                // the padded part identical between batches and across scans.
-                for row in dst.chunks_mut(stride) {
-                    row[width..].fill(0.);
-                }
+                sample(pixels, w, *rect, width, 48, stride, dst, &mut self.sample_x, &RECOGNIZER_NORMALIZATION);
                 if equipment { crate::telemetry::count("ocr_rec_line"); }
             }
             let shape = [group.len(), 3, 48, stride];
-            let input = TensorRef::from_array_view((shape, self.tensor.as_slice()))?;
+            let input = TensorRef::from_array_view((shape, &*tensor))?;
             let results = {
                 let _infer = crate::telemetry::span(if equipment { "ocr_rec_model" } else { "paragon_ocr_rec_model" });
                 self.recognizer.run(ort::inputs![input])?
@@ -213,7 +241,8 @@ impl OcrWorker {
                 let mut text = String::new();
                 let mut prev = 0;
                 for row in seq.chunks_exact(self.alphabet.len()) {
-                    let best = argmax(row);
+                    // The runtime check above selects AVX2 only on hosts that support it.
+                    let best = unsafe { argmax(row) };
                     if best != 0 && best != prev {
                         text.push_str(&self.alphabet[best]);
                     }
@@ -270,7 +299,7 @@ fn has_footer(lines: &[OcrLine], height: usize) -> bool {
 }
 
 // SSE2 is part of the Windows x64 baseline. Keep the first maximum for CTC ties.
-fn argmax(row: &[f32]) -> usize {
+fn argmax_sse2(row: &[f32]) -> usize {
     use std::arch::x86_64::*;
     let end = row.len() / 4 * 4;
     unsafe {
@@ -296,6 +325,52 @@ fn argmax(row: &[f32]) -> usize {
     }
 }
 
+#[target_feature(enable = "avx2")]
+fn argmax_avx2(row: &[f32]) -> usize {
+    use std::arch::x86_64::*;
+    let end = row.len() / 8 * 8;
+    // Each load below is within a complete block of eight scores.
+    unsafe {
+        let mut v = _mm256_set1_ps(f32::NEG_INFINITY);
+        for i in (0..end).step_by(8) {
+            v = _mm256_max_ps(v, _mm256_loadu_ps(row.as_ptr().add(i)));
+        }
+        let mut lanes = [0.; 8];
+        _mm256_storeu_ps(lanes.as_mut_ptr(), v);
+        let max = lanes.iter().chain(&row[end..]).copied().fold(f32::NEG_INFINITY, f32::max);
+        let m = _mm256_set1_ps(max);
+        for i in (0..end).step_by(8) {
+            let bits = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_EQ_OQ>(_mm256_loadu_ps(row.as_ptr().add(i)), m));
+            if bits != 0 {
+                return i + bits.trailing_zeros() as usize;
+            }
+        }
+        end + row[end..].iter().position(|&x| x == max).unwrap_or(0)
+    }
+}
+
+const DETECTOR_NORMALIZATION: [[f32; 256]; 3] = normalization(true);
+const RECOGNIZER_NORMALIZATION: [[f32; 256]; 3] = normalization(false);
+
+const fn normalization(detector: bool) -> [[f32; 256]; 3] {
+    let mut table = [[0.; 256]; 3];
+    let mut c = 0;
+    while c < 3 {
+        let mut i = 0;
+        while i < 256 {
+            let byte = i as f32;
+            table[c][i] = if detector {
+                (byte / 255. - [0.485, 0.456, 0.406][c]) / [0.229, 0.224, 0.225][c]
+            } else {
+                byte * (2. / 255.) - 1.
+            };
+            i += 1;
+        }
+        c += 1;
+    }
+    table
+}
+
 // The game renders horizontal text. Keep its native BGR channel order and use
 // pixel-centred bilinear sampling for both detector and recognizer tensors.
 fn sample(
@@ -307,8 +382,9 @@ fn sample(
     stride: usize,
     dst: &mut [f32],
     xs: &mut Vec<(usize, usize, f32)>,
-    detector: bool,
+    normalization: &[[f32; 256]; 3],
 ) {
+    use std::arch::x86_64::*;
     let axis = |size: i32, n: usize, i: usize| {
         let p = ((i as f32 + 0.5) * size as f32 / n as f32 - 0.5).clamp(0., (size - 1) as f32);
         (
@@ -318,64 +394,106 @@ fn sample(
         )
     };
     xs.clear();
-    xs.extend((0..width).map(|x| axis(rect.w, width, x)));
+    xs.extend((0..width).map(|x| {
+        let (l, r, fx) = axis(rect.w, width, x);
+        (l * 4, r * 4, fx)
+    }));
+    let (blue, rest) = dst.split_at_mut(stride * height);
+    let (green, red) = rest.split_at_mut(stride * height);
     for y in 0..height {
         let (a, b, fy) = axis(rect.h, height, y);
-        let row = |sy| ((rect.y as usize + sy) * pitch + rect.x as usize) * 4;
+        let row = |sy| {
+            let start = ((rect.y as usize + sy) * pitch + rect.x as usize) * 4;
+            &src[start..start + rect.w as usize * 4]
+        };
         let (a, b) = (row(a), row(b));
-        for (x, &(l, r, fx)) in xs.iter().enumerate() {
-            let (l, r) = (l * 4, r * 4);
-            let top_left = &src[a + l..][..3];
-            let top_right = &src[a + r..][..3];
-            let bottom_left = &src[b + l..][..3];
-            let bottom_right = &src[b + r..][..3];
-            for c in 0..3usize {
-                let tl = f32::from(top_left[c]);
-                let bl = f32::from(bottom_left[c]);
-                let top = tl + (f32::from(top_right[c]) - tl) * fx;
-                let bottom = bl + (f32::from(bottom_right[c]) - bl) * fx;
-                let byte = (top + (bottom - top) * fy).round();
-                dst[(c * height + y) * stride + x] = if detector {
-                    (byte / 255. - [0.485, 0.456, 0.406][c]) / [0.229, 0.224, 0.225][c]
-                } else {
-                    byte * (2. / 255.) - 1.
-                };
+        let range = y * stride..(y + 1) * stride;
+        let (blue, green, red) = (&mut blue[range.clone()], &mut green[range.clone()], &mut red[range]);
+        // SSE2 processes BGRA together. Alpha is discarded, as before.
+        unsafe {
+            let zero = _mm_setzero_si128();
+            let half = _mm_set1_ps(0.5);
+            let fy = _mm_set1_ps(fy);
+            let pixel = |row: &[u8], offset: usize| {
+                let bgra = _mm_cvtsi32_si128(i32::from_le_bytes(row[offset..][..4].try_into().unwrap()));
+                _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(bgra, zero), zero))
+            };
+            let mix = |a, b, f| _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(b, a), f));
+            for (x, &(l, r, fx)) in xs.iter().enumerate() {
+                let fx = _mm_set1_ps(fx);
+                let top = mix(pixel(a, l), pixel(a, r), fx);
+                let bottom = mix(pixel(b, l), pixel(b, r), fx);
+                let value = mix(top, bottom, fy);
+                // Round positive samples as f32::round does, including ties.
+                let integer = _mm_cvttps_epi32(value);
+                let fraction = _mm_sub_ps(value, _mm_cvtepi32_ps(integer));
+                let rounded = _mm_sub_epi32(integer, _mm_castps_si128(_mm_cmpge_ps(fraction, half)));
+                let packed = _mm_packs_epi32(rounded, zero);
+                let [b, g, r, _] = _mm_cvtsi128_si32(_mm_packus_epi16(packed, zero)).to_le_bytes();
+                blue[x] = normalization[0][b as usize];
+                green[x] = normalization[1][g as usize];
+                red[x] = normalization[2][r as usize];
             }
         }
+        blue[width..].fill(0.);
+        green[width..].fill(0.);
+        red[width..].fill(0.);
     }
+}
+
+// The mask has a zero border, so a run can expand to either end of its row.
+fn take_run(mask: &mut [u8], seed: usize) -> (usize, usize) {
+    let (mut left, mut right) = (seed, seed);
+    while mask[left - 1] != 0 {
+        left -= 1;
+    }
+    while mask[right + 1] != 0 {
+        right += 1;
+    }
+    mask[left..=right].fill(0);
+    (left, right)
 }
 
 fn text_regions(
     map: &[f32], w: usize, h: usize, ow: usize, oh: usize,
-    mask: &mut Vec<bool>, queue: &mut Vec<usize>,
-) -> Vec<RectI> {
+    mask: &mut Vec<u8>, queue: &mut Vec<(usize, usize)>, boxes: &mut Vec<RectI>,
+) {
+    let stride = w + 2;
     mask.clear();
-    mask.extend(map.iter().map(|&v| v > 0.3));
+    mask.resize(stride + 1, 0);
+    for row in map.chunks_exact(w) {
+        mask.extend(row.iter().map(|&v| u8::from(v > 0.3)));
+        mask.extend([0, 0]);
+    }
+    mask.resize((h + 2) * stride, 0);
     queue.clear();
-    let mut boxes = Vec::new();
-    for seed in 0..map.len() {
-        if !mask[seed] {
-            continue;
-        }
-        mask[seed] = false;
-        queue.push(seed);
-        let (mut l, mut r, mut t, mut b) = (seed % w, seed % w, seed / w, seed / w);
-        while let Some(i) = queue.pop() {
-            let (x, y) = (i % w, i / w);
-            l = l.min(x);
-            r = r.max(x);
+    boxes.clear();
+    let mut cursor = stride + 1;
+    while let Some(offset) = mask[cursor..].iter().position(|&v| v != 0) {
+        let seed = cursor + offset;
+        let (mut l, mut r, mut t, mut b) = (seed % stride - 1, seed % stride - 1, seed / stride - 1, seed / stride - 1);
+        queue.push(take_run(mask, seed));
+        while let Some((start, end)) = queue.pop() {
+            let y = start / stride - 1;
+            l = l.min(start % stride - 1);
+            r = r.max(end % stride - 1);
             t = t.min(y);
             b = b.max(y);
-            for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
-                for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
-                    let j = yy * w + xx;
-                    if mask[j] {
-                        mask[j] = false;
-                        queue.push(j);
+            // Include the diagonal neighbour at each end for 8-connectivity.
+            for row in [start - stride, start + stride] {
+                let mut i = row - 1;
+                let last = row + (end - start) + 1;
+                while i <= last {
+                    if mask[i] != 0 {
+                        let run = take_run(mask, i);
+                        queue.push(run);
+                        i = run.1;
                     }
+                    i += 1;
                 }
             }
         }
+        cursor = seed + 1;
         if r - l < 3 || b - t < 3 {
             continue;
         }
@@ -405,12 +523,70 @@ fn text_regions(
             });
         }
     }
-    boxes
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampled_pixels_keep_scalar_bilinear_rounding_and_clear_padding() {
+        let pixels: Vec<u8> = (0..11 * 9 * 4).map(|i| (i * i + 29 * i) as u8).collect();
+        let rect = RectI { x: 1, y: 2, w: 7, h: 6 };
+        for (width, height) in [(4, 3), (9, 7), (7, 6)] {
+            let stride = width + 2;
+            let mut tensor = vec![1.; 3 * stride * height];
+            sample(&pixels, 11, rect, width, height, stride, &mut tensor, &mut Vec::new(), &DETECTOR_NORMALIZATION);
+            let coord = |i, size: i32, n| {
+                ((i as f32 + 0.5) * size as f32 / n as f32 - 0.5).clamp(0., (size - 1) as f32)
+            };
+            for (c, channel) in tensor.chunks_exact(stride * height).enumerate() {
+                for (y, row) in channel.chunks_exact(stride).enumerate() {
+                    let sy = coord(y, rect.h, height);
+                    for (x, &actual) in row[..width].iter().enumerate() {
+                        let sx = coord(x, rect.w, width);
+                        let pixel = |x, y| f32::from(pixels[((y + 2) * 11 + x + 1) * 4 + c]);
+                        let (l, r) = (sx as usize, (sx as usize + 1).min(rect.w as usize - 1));
+                        let (t, b) = (sy as usize, (sy as usize + 1).min(rect.h as usize - 1));
+                        let top = pixel(l, t) + (pixel(r, t) - pixel(l, t)) * sx.fract();
+                        let bottom = pixel(l, b) + (pixel(r, b) - pixel(l, b)) * sx.fract();
+                        let value = (top + (bottom - top) * sy.fract()).round();
+                        let expected = (value / 255. - [0.485, 0.456, 0.406][c]) / [0.229, 0.224, 0.225][c];
+                        assert_eq!(actual.to_bits(), expected.to_bits());
+                    }
+                    assert_eq!(row[width..], [0., 0.]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn detector_components_join_diagonals_preserve_edges_and_clear_scratch() {
+        let mut map = [0.; 12 * 8];
+        for y in 0..4 {
+            map[y * 12..y * 12 + 4].fill(1.);
+            map[y * 12 + 8..(y + 1) * 12].fill(1.);
+        }
+        map[4 * 12 + 4] = 1.;
+        let (mut mask, mut queue, mut boxes) = (Vec::new(), Vec::new(), Vec::new());
+        text_regions(&map, 12, 8, 12, 8, &mut mask, &mut queue, &mut boxes);
+        assert_eq!(boxes, [RectI { x: 0, y: 0, w: 7, h: 7 }, RectI { x: 7, y: 0, w: 5, h: 5 }]);
+        text_regions(&[0.5; 32], 4, 8, 4, 8, &mut mask, &mut queue, &mut boxes);
+        assert!(boxes.is_empty());
+    }
+
+    #[test]
+    fn avx2_decoder_keeps_first_maximum_and_checks_tail() {
+        if std::is_x86_feature_detected!("avx2") {
+            let mut scores = [-1.; 19];
+            scores[0] = 3.;
+            scores[7] = 3.;
+            scores[16] = 3.;
+            assert_eq!(unsafe { argmax_avx2(&scores) }, argmax_sse2(&scores));
+            scores[18] = 4.;
+            assert_eq!(unsafe { argmax_avx2(&scores) }, 18);
+        }
+    }
 
     #[test]
     fn ocr_leaves_compute_headroom_on_small_hosts() {

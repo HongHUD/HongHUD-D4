@@ -25,7 +25,7 @@ mod telemetry;
 
 use build_data::BuildData;
 use capture::{
-    get_foreground_diablo, get_mouse_state, primary_screen_size, CapturePace, CaptureStatus, ScreenCapturer,
+    get_foreground_diablo, get_mouse_state, primary_screen_size, CapturePace, CaptureScene, CaptureStatus, ScreenCapturer,
     WindowTarget,
 };
 use character_class::{ClassFrame, ClassTracker};
@@ -54,6 +54,16 @@ enum WorkMode {
     Equipment,
     SkillCandidate,
     Paragon,
+}
+
+impl WorkMode {
+    fn capture_scene(self) -> CaptureScene {
+        match self {
+            Self::Idle => CaptureScene::Idle,
+            Self::Equipment => CaptureScene::Equipment,
+            Self::SkillCandidate | Self::Paragon => CaptureScene::Tree,
+        }
+    }
 }
 
 // Routing only authorizes a search. A locked pose is the evidence used by the renderer.
@@ -474,6 +484,7 @@ fn run_overlay(
     let mut capture_failed = false;
     let mut was_dragging = false;
     let mut drag_settle = DragSettle::default();
+    let mut equipment_pointer: Option<(i32, i32)> = None;
     let mut frame_ready = false;
     let mut selection_error = None;
     let mut paragon_view = None;
@@ -645,12 +656,18 @@ fn run_overlay(
         capturer.attach_window(target);
 
         let (x, y, pressed) = get_mouse_state();
+        let button_changed = pressed != drag_settle.pressed;
         let moved_during_drag = (pressed || drag_settle.pressed)
-            && (pressed != drag_settle.pressed || drag_settle.cursor != Some((x, y)));
+            && (button_changed || drag_settle.cursor != Some((x, y)));
         let now = Instant::now();
         drag_settle.update((x, y), pressed, now);
-        if moved_during_drag && mode != WorkMode::Idle {
-            capture_pace.wake();
+        if mode == WorkMode::Equipment {
+            if button_changed || equipment_pointer.is_none_or(|(px, py)| x.abs_diff(px).max(y.abs_diff(py)) > 5) {
+                equipment_pointer = Some((x, y));
+                capture_pace.activity(now, CaptureScene::Equipment);
+            }
+        } else if moved_during_drag {
+            capture_pace.activity(now, mode.capture_scene());
             if mode == WorkMode::SkillCandidate {
                 skill_search.reset();
             }
@@ -737,6 +754,7 @@ fn run_overlay(
                 skill_search.reset();
                 was_dragging = false;
                 drag_settle = DragSettle::default();
+                equipment_pointer = None;
                 paragon_view = None;
                 paragon_guide.clear();
                 affix_scanner.clear();
@@ -748,6 +766,8 @@ fn run_overlay(
                     overlay.render(&build, &current, target, None, None, [None; 2], None, game_class);
                 }
                 mode = next_mode;
+                capture_pace.wake();
+                capture_pace.activity(now, mode.capture_scene());
                 need_redraw = true;
             }
             if mode == WorkMode::Paragon {
@@ -764,6 +784,9 @@ fn run_overlay(
                 };
                 paragon_redraw = next != paragon_view;
                 paragon_view = next;
+                if new_frame && paragon_redraw {
+                    capture_pace.activity(now, CaptureScene::Tree);
+                }
             }
         }
         let scanning_affixes = mode == WorkMode::Equipment && has_affix_targets;
@@ -779,6 +802,9 @@ fn run_overlay(
         } else {
             false
         };
+        if scanning_affixes && new_frame && (affix_changed || affix_scanner.capture_activity(now)) {
+            capture_pace.activity(now, CaptureScene::Equipment);
+        }
         if let Some(trace) = affix_trace.as_mut() {
             trace.capture(
                 &frame_bgra, (target.width, target.height),
@@ -827,6 +853,9 @@ fn run_overlay(
                     pressed || was_dragging || drag_settle.check_at.is_some(),
                 );
                 if let Some(matched) = tracked {
+                    if markers_moved(current, matched, target.width, target.height) {
+                        capture_pace.activity(now, CaptureScene::Tree);
+                    }
                     if !current.locked {
                         skill_search.recovered_tracking();
                     }
@@ -945,7 +974,7 @@ fn run_overlay(
             });
         }
         if sampled {
-            capture_pace.sampled(now, status, mode == WorkMode::Idle);
+            capture_pace.sampled(now, status, mode.capture_scene());
         }
         let wait = match status {
             CaptureStatus::Error => 8,

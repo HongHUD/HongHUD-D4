@@ -312,6 +312,14 @@ impl AffixScanner {
         self.scans_started
     }
 
+    pub fn capture_activity(&self, now: Instant) -> bool {
+        self.cards.iter().any(|track| {
+            track.missed_frames == 1 || track.opening.as_ref().is_some_and(|card| {
+                card.attempts == 0 && now.saturating_duration_since(card.first_seen) < MAX_OPENING_WAIT
+            })
+        })
+    }
+
     pub fn update(
         &mut self,
         frame: &[u8],
@@ -1013,7 +1021,8 @@ fn letters(text: &str) -> String {
 }
 
 fn affix_name(text: &str) -> String {
-    letters(text.strip_suffix("（回火）").unwrap_or(text))
+    let text = text.trim_end();
+    letters(text.strip_suffix("（回火）").or_else(|| text.strip_suffix("(回火)")).unwrap_or(text))
 }
 
 #[derive(Default)]
@@ -1043,21 +1052,41 @@ impl AffixVocabulary {
 }
 
 fn near_affix(observed: &[char], known: &[char]) -> bool {
-    let (short, long) = if observed.len() <= known.len() { (observed, known) } else { (known, observed) };
-    if short.len() < 3 || long.len() - short.len() > 1 {
+    if observed.len() == known.len() {
+        if known.len() < 3 {
+            return false;
+        }
+        let limit = if known.len() >= 6 { 2 } else { 1 };
+        let mut errors = 0;
+        for (&read, &expected) in observed.iter().zip(known) {
+            if read != expected {
+                errors += 1;
+                if errors > limit || !similar_glyph(read, expected) {
+                    return false;
+                }
+            }
+        }
+        return errors != 0;
+    }
+    if known.len() < 4 || observed.len().abs_diff(known.len()) != 1 {
         return false;
     }
+    let (short, long) = if observed.len() < known.len() { (observed, known) } else { (known, observed) };
     let first = short.iter().zip(long).position(|(a, b)| a != b).unwrap_or(short.len());
-    if short.len() < long.len() {
-        return known.len() >= 4 && short[first..] == long[first + 1..];
+    // An omission must be internal. An extra glyph must repeat a nearby one.
+    short[first..] == long[first + 1..] && if observed.len() < known.len() {
+        first > 0 && first < short.len()
+    } else {
+        long[first.saturating_sub(2)..first].contains(&long[first])
     }
-    if first == short.len() || short[first + 1..] != long[first + 1..] {
-        return false;
-    }
-    // Short labels have little evidence. Only allow visually similar OCR glyphs.
-    known.len() >= 4 || matches!(
-        (observed[first], known[first]),
-        ('直', '值') | ('问', '间') | ('童', '量') | ('カ', '力') | ('卒', '率')
+}
+
+fn similar_glyph(read: char, expected: char) -> bool {
+    matches!(
+        (read, expected),
+        ('直', '值') | ('问', '间') | ('童', '量') | ('カ', '力') | ('卒', '率') | ('夏', '复')
+            | ('土', '上') | ('咸', '减') | ('甲', '申') | ('申', '甲')
+            | ('囗', '口') | ('囙', '回') | ('曰', '日') | ('巳', '已')
     )
 }
 
@@ -1394,12 +1423,14 @@ mod tests {
         assert_eq!(known.resolve("生命限"), Some("生命上限"));
         assert_eq!(known.resolve("冷却时间时缩减"), Some("冷却时间缩减"));
         assert_eq!(known.resolve("护甲直"), Some("护甲值"));
+        assert_eq!(known.resolve(&label("+5.1% 冷却 时、问 缩咸")), Some("冷却时间缩减"));
+        assert_eq!(known.resolve(&label("+1,215 生 命 · 上 限")), Some("生命上限"));
     }
 
     #[test]
     fn affix_vocabulary_prefers_exact_competitors_and_rejects_ambiguity() {
         let known = AffixVocabulary::new(
-            ["火焰伤害", "冰焰伤害", "火焰抗性", "护甲值", "力量"].into_iter(),
+            ["火焰伤害", "冰焰伤害", "火焰抗性", "护甲值", "力量", "近距离伤害"].into_iter(),
         );
         assert_eq!(known.resolve("冰焰伤害"), Some("冰焰伤害"));
         assert_eq!(known.resolve("火焰抗性"), Some("火焰抗性"));
@@ -1407,6 +1438,14 @@ mod tests {
         assert_eq!(known.resolve("护甲力"), None);
         assert_eq!(known.resolve("增加药水容量"), None);
         assert_eq!(known.resolve("需要等级"), None);
+        assert_eq!(known.resolve("远距离伤害"), None);
+        assert_eq!(known.resolve("火焰总伤害"), None);
+        assert_eq!(known.resolve("冰焰抗性"), None);
+
+        let competing = AffixVocabulary::new(["冷却时间缩减", "冷却期间缩减"].into_iter());
+        assert_eq!(competing.resolve("冷却间缩减"), None);
+        assert_eq!(competing.resolve("冷却期间缩减"), Some("冷却期间缩减"));
+        assert_eq!(competing.resolve("冷却时问增咸"), None);
     }
 
     #[test]

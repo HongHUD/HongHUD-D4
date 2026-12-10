@@ -37,10 +37,18 @@ pub enum CaptureStatus {
     Error,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum CaptureScene {
+    Idle,
+    Equipment,
+    Tree,
+}
+
 #[derive(Default)]
 pub struct CapturePace {
     next: Option<Instant>,
-    unchanged: u8,
+    active_until: Option<Instant>,
+    still_samples: usize,
 }
 
 impl CapturePace {
@@ -52,16 +60,40 @@ impl CapturePace {
         *self = Self::default();
     }
 
-    pub fn sampled(&mut self, now: Instant, status: CaptureStatus, idle: bool) {
-        self.unchanged = match status {
-            CaptureStatus::Unchanged => self.unchanged.saturating_add(1),
-            _ => 0,
+    pub fn activity(&mut self, now: Instant, scene: CaptureScene) {
+        let ms = match scene {
+            CaptureScene::Idle => return,
+            CaptureScene::Equipment => 150,
+            CaptureScene::Tree => 100,
         };
-        let ms = match status {
-            CaptureStatus::Error => 30,
-            _ if idle => 96,
-            CaptureStatus::Unchanged => 4 << self.unchanged.saturating_sub(1).min(2),
-            CaptureStatus::NewFrame => 0,
+        // A new burst can interrupt a long wait. Repeated input during that
+        // burst extends it without skipping the minimum readback interval.
+        if !self.active(now) {
+            self.next = None;
+        }
+        self.active_until = Some(now + Duration::from_millis(ms));
+        self.still_samples = 0;
+    }
+
+    fn active(&self, now: Instant) -> bool {
+        self.active_until.is_some_and(|until| now < until)
+    }
+
+    pub fn sampled(&mut self, now: Instant, status: CaptureStatus, scene: CaptureScene) {
+        // WGC can keep delivering frames for an otherwise static UI, so
+        // only scene or input activity keeps an active scene in its burst.
+        let ms = match (status, scene, self.active(now)) {
+            (CaptureStatus::Error, _, _) => 30,
+            (_, CaptureScene::Idle, _) => 96,
+            (_, CaptureScene::Equipment, true) => 30,
+            (_, CaptureScene::Equipment, false) => 70,
+            (_, CaptureScene::Tree, true) => 16,
+            (_, CaptureScene::Tree, false) => {
+                let delays = [24, 32, 48, 64];
+                let delay = delays[self.still_samples];
+                self.still_samples = (self.still_samples + 1).min(delays.len() - 1);
+                delay
+            }
         };
         self.next = Some(now + Duration::from_millis(ms));
     }
@@ -404,7 +436,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn idle_and_empty_capture_are_paced_and_wake_resumes_immediately() {
+    fn idle_readbacks_stay_at_96_ms_and_wake_resumes_immediately() {
         let start = Instant::now();
         let mut pace = CapturePace::default();
         let mut reads = 0;
@@ -412,20 +444,66 @@ mod tests {
             let now = start + Duration::from_millis(ms);
             if pace.ready(now) {
                 reads += 1;
-                pace.sampled(now, CaptureStatus::NewFrame, true);
+                pace.sampled(now, CaptureStatus::NewFrame, CaptureScene::Idle);
             }
         }
         assert_eq!(reads, 11);
         println!("idle schedule allowed {reads} readbacks in 1 simulated second");
         pace.wake();
         assert!(pace.ready(start));
-        for delay in [4, 8, 16, 16] {
-            pace.sampled(start, CaptureStatus::Unchanged, false);
-            assert!(!pace.ready(start + Duration::from_millis(delay - 1)));
-            assert!(pace.ready(start + Duration::from_millis(delay)));
+    }
+
+    #[test]
+    fn equipment_burst_wakes_at_once_and_repeated_motion_keeps_its_cap() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let scene = CaptureScene::Equipment;
+        let mut pace = CapturePace::default();
+        pace.sampled(start, CaptureStatus::NewFrame, scene);
+        assert!(!pace.ready(at(69)));
+        assert!(pace.ready(at(70)));
+        pace.activity(at(20), scene);
+        assert!(pace.ready(at(20)));
+        pace.sampled(at(20), CaptureStatus::NewFrame, scene);
+        pace.activity(at(29), scene);
+        assert!(!pace.ready(at(49)));
+        assert!(pace.ready(at(50)));
+        pace.sampled(at(179), CaptureStatus::NewFrame, scene);
+        assert!(!pace.ready(at(248)));
+        assert!(pace.ready(at(249)));
+    }
+
+    #[test]
+    fn tree_drag_and_tracking_back_off_even_when_frames_keep_arriving() {
+        let mut now = Instant::now();
+        let scene = CaptureScene::Tree;
+        let mut pace = CapturePace::default();
+        pace.activity(now, scene);
+        pace.sampled(now, CaptureStatus::Unchanged, scene);
+        assert!(!pace.ready(now + Duration::from_millis(15)));
+        assert!(pace.ready(now + Duration::from_millis(16)));
+        now += Duration::from_millis(100);
+        for delay in [24, 32, 48, 64, 64] {
+            pace.sampled(now, CaptureStatus::NewFrame, scene);
+            assert!(!pace.ready(now + Duration::from_millis(delay - 1)));
+            now += Duration::from_millis(delay);
+            assert!(pace.ready(now));
         }
-        pace.sampled(start, CaptureStatus::NewFrame, false);
-        assert!(pace.ready(start));
+        pace.sampled(now, CaptureStatus::NewFrame, scene);
+        pace.activity(now + Duration::from_millis(1), scene);
+        assert!(pace.ready(now + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn failures_retry_after_30_ms_in_each_scene() {
+        let now = Instant::now();
+        for scene in [CaptureScene::Idle, CaptureScene::Equipment, CaptureScene::Tree] {
+            let mut pace = CapturePace::default();
+            pace.activity(now, scene);
+            pace.sampled(now, CaptureStatus::Error, scene);
+            assert!(!pace.ready(now + Duration::from_millis(29)), "{scene:?}");
+            assert!(pace.ready(now + Duration::from_millis(30)), "{scene:?}");
+        }
     }
 }
 
