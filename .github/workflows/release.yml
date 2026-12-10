@@ -56,7 +56,19 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ steps.ver.outputs.version }}
-        run: ./scripts/Build-HongHUD.ps1 -Version $env:VERSION
+          HONGHUD_UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:VERSION -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and !$env:HONGHUD_UPDATE_PUBLIC_KEY) { throw 'Missing UPDATE_PUBLIC_KEY' }
+          ./scripts/Build-HongHUD.ps1 -Version $env:VERSION
+
+      - name: Test updater
+        shell: pwsh
+        run: |
+          python -B -m unittest discover -s scripts/update-origin -p test_origin.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test desktop_native/tests/update.test.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File desktop_native/tests/update-restart.ps1
 
       - name: Verify equipment screenshots with the packaged OCR runtime
         shell: pwsh
@@ -86,6 +98,7 @@ jobs:
     needs: build-windows
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment: server-updates
     permissions:
       contents: write
     steps:
@@ -93,6 +106,19 @@ jobs:
         with:
           name: unsigned-windows-x64
           path: dist
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          clean: false
+          persist-credentials: false
+          path: source
+      - name: Sign stable update feed
+        if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+        shell: pwsh
+        env:
+          VERSION: ${{ github.ref_name }}
+          UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
+          HONGHUD_UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+        run: ./source/scripts/Sign-UpdateManifest.ps1 -Zip "dist/HongHUD-D4-$env:VERSION-test-windows-x64.zip" -Version $env:VERSION -OutputFile dist/latest.json
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
@@ -114,5 +140,27 @@ jobs:
             - Built automatically from public source via GitHub Actions (lightweight Windows x64 package using built-in Windows WebView2).
             - Licensed under PolyForm Noncommercial License 1.0.0 (see `LICENSE` and `NOTICE.md`).
           files: |
-            dist/HongHUD-D4-${{ github.ref_name }}-test-windows-x64.zip
-            dist/HongHUD-D4-${{ github.ref_name }}-test-windows-x64.zip.sha256
+            dist/*
+
+      - name: Verify stable feed on the public update server
+        if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          set -eu
+          base=https://brotherhong.com/updates
+          for attempt in $(seq 1 60); do
+            if curl -fsS --max-time 10 "$base/latest.json" -o /tmp/hud-feed.json && cmp -s /tmp/hud-feed.json dist/latest.json; then
+              zip=$(find dist -maxdepth 1 -name '*.zip' -print -quit)
+              digest=$(sha256sum "$zip" | cut -d' ' -f1)
+              url="$base/packages/$digest.zip"
+              status=$(curl -fsS --max-time 30 --range 0-4095 -o /tmp/hud-range --write-out '%{http_code}' "$url")
+              test "$status" = 206
+              head -c 4096 "$zip" | cmp - /tmp/hud-range
+              echo "[服务器下载]($url)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo 'Timed out waiting for the verified update feed' >&2
+          exit 1

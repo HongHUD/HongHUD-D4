@@ -22,6 +22,7 @@ function Get-Archive($name,$url,$hash) {
     if ((Get-FileHash -LiteralPath $path).Hash -ne $hash) { throw "Archive checksum mismatch: $name" }
     $path
 }
+$env:HONGHUD_VERSION = $Version
 foreach ($project in 'desktop_native','overlay_native') {
     & cargo build --release --locked --manifest-path "$root/$project/Cargo.toml"
     if ($LASTEXITCODE) { throw "Build failed: $project" }

@@ -19,8 +19,11 @@ use tao::{
 use url::Url;
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 
+mod update;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 enum Action {
+    Update(Value),
     Panel(String),
     Import(u64, String),
 }
@@ -143,6 +146,7 @@ fn run() -> Result<()> {
         .parent()
         .ok_or("缺少程序目录")?
         .to_owned();
+    if update::forward(&root) { return Ok(()); }
     let home = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .ok_or("缺少本地应用数据目录")?
@@ -161,7 +165,7 @@ fn run() -> Result<()> {
     if old_status.is_file() {
         fs::remove_file(old_status)?;
     }
-    let runtime = root.join("WebView2");
+    let runtime = update::installation(&root).join("WebView2");
     if runtime.join("msedgewebview2.exe").is_file() {
         std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", &runtime);
     }
@@ -188,6 +192,7 @@ fn run() -> Result<()> {
                     .replace("#e60012", "#ff2e40"),
             ),
         )
+        .replace("__APP_VERSION__", update::VERSION)
         .replace("/* PANEL_CSS */", &styles)
         .replace("/* PANEL_JS */", include_str!("panel.js"));
     let panel = WebViewBuilder::new_with_web_context(&mut context)
@@ -209,6 +214,7 @@ fn run() -> Result<()> {
         key: 0,
         saved_variant: None,
     };
+    let mut updating = false;
     let mut current = Value::Null;
     let mut seq = 0u64;
     let mut pending = None::<(String, Option<usize>, Instant)>;
@@ -222,9 +228,37 @@ fn run() -> Result<()> {
         *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(250));
         match event{
             Event::WindowEvent{event:WindowEvent::CloseRequested,window_id,..} if window_id==window.id()=>{engine.stop();*flow=ControlFlow::Exit;}
+            Event::UserEvent(Action::Update(status))=>{
+                let state=status["state"].as_str().unwrap_or("error");
+                updating=matches!(state,"progress"|"restart");
+                if state=="restart" {
+                    let id=status["message"].as_str().unwrap_or("");
+                    if id.len()==32 && id.bytes().all(|b|b.is_ascii_hexdigit()) {
+                        let approved=update::installation(&engine.root).join(".honghud-updates").join(id).join("approved");
+                        if fs::write(approved, []).is_ok() {
+                            engine.stop(); *flow=ControlFlow::Exit; return;
+                        }
+                    }
+                    updating=false;
+                    ui(&panel,"updateStatus({state:'error',message:'安装目录不可写'})");
+                }else{ui(&panel,&format!("updateStatus({status})"));}
+            }
             Event::UserEvent(Action::Panel(raw))=>{
                 let Ok(cmd)=serde_json::from_str::<Value>(&raw) else{return;};
-                if cmd["ready"]==true{
+                let ready=cmd["ready"]==true;
+                if ready || cmd["update"].is_string() {
+                    if update::configured() && !updating {
+                        updating=true;
+                        update::start(engine.root.clone(),home.clone(),cmd["update"]=="install",proxy.clone());
+                    } else if !update::configured() {
+                        ui(&panel,"updateStatus({state:'disabled'})");
+                    }
+                    if !ready {return;}
+                }
+                if ready {
+                    if engine.root.join("approved").is_file() && update::installation(&engine.root)!=engine.root {
+                        let _=fs::write(engine.root.join("ready"),[]);
+                    }
                     if let Some(input)=startup.take(){let _=proxy.send_event(Action::Panel(json!({"import":input}).to_string()));}
                     else if let Some(saved)=fs::read(home.join("last.json")).ok().and_then(|v|serde_json::from_slice::<Value>(&v).ok()){
                         let b=&saved["build"];let i=saved["variant"].as_u64().unwrap_or(0) as usize;
