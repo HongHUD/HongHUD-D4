@@ -341,4 +341,21 @@ $('variants').onchange = event => {
   send({variant:requested});
 };
 $('recover').onclick = () => send({variant:variantIndex});
+let updateAction = 'check';
+function updateStatus({state,message}) {
+  const button = $('update-btn'), status = $('update-message');
+  button.hidden = state === 'disabled';
+  button.disabled = state === 'progress';
+  updateAction = state === 'available' ? 'install' : 'check';
+  button.textContent = state === 'available' ? '更新并重启' : state === 'progress' ? '正在更新' : '检查更新';
+  status.hidden = state === 'disabled';
+  status.textContent = ({available:'发现新版 ' + message, current:'已是最新版本 ' + message,
+    progress:'正在下载并验证更新 ' + message, error:'更新失败，可重新检查。' + message})[state] || '';
+}
+$('update-btn').onclick = () => {
+  $('update-btn').disabled = true;
+  $('update-message').hidden = false;
+  $('update-message').textContent = updateAction === 'install' ? '正在准备更新…' : '正在检查更新…';
+  send({update:updateAction});
+};
 send({ready:true});
