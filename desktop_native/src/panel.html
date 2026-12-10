@@ -56,8 +56,14 @@
 <dialog id="settings" class="surface" aria-labelledby="settings-title">
   <form method="dialog">
     <div class="section-heading"><h2 id="settings-title">设置</h2><button class="quiet">关闭</button></div>
-    <label class="check-option"><input id="perf-telemetry" type="checkbox" aria-describedby="perf-log" disabled>记录性能遥测</label>
-    <p id="perf-log" class="settings-detail">日志位置 <code id="perf-log-path"></code></p>
+    <label class="check-option"><input id="diagnostics-enabled" type="checkbox" aria-describedby="diagnostics-log" disabled>记录诊断日志（含运行日志与性能）</label>
+    <label class="settings-select" for="diagnostics-max-mb">日志大小上限
+      <select id="diagnostics-max-mb" disabled>
+        <option value="1">1 MB</option><option value="2" selected>2 MB</option>
+        <option value="5">5 MB</option><option value="10">10 MB</option>
+      </select>
+    </label>
+    <p id="diagnostics-log" class="settings-detail">日志位置 <code id="diagnostics-log-path"></code></p>
     <p id="settings-feedback" role="status" hidden></p>
   </form>
 </dialog>

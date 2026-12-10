@@ -1,17 +1,18 @@
-mod log;
 #[cfg(test)]
 mod tests;
 
-use crate::perf_settings;
-use log::RollingLog;
+use crate::diagnostics_log::{self, RollingLog};
+use crate::diagnostics_settings::{self, Settings};
+pub use diagnostics_log::Level;
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const PERIOD: Duration = Duration::from_secs(5);
 const SETTINGS_POLL: Duration = Duration::from_millis(120);
@@ -19,6 +20,7 @@ static EXPORT: OnceLock<Option<Exporter>> = OnceLock::new();
 
 enum Message {
     Sample(u32, &'static str, Option<u64>),
+    Event(u32, serde_json::Value),
     Flush(SyncSender<()>),
 }
 
@@ -39,8 +41,8 @@ impl Sampling {
         (generation & 1 != 0).then_some(generation)
     }
 
-    fn switch(&self, generation: u32) -> u64 {
-        self.0.swap(u64::from(generation) << 32, Ordering::Relaxed) & Self::DROPS_MASK
+    fn switch(&self, generation: u32) {
+        self.0.store(u64::from(generation) << 32, Ordering::Relaxed);
     }
 
     fn take_drops(&self) -> u64 {
@@ -66,26 +68,95 @@ impl Sampling {
 struct Exporter {
     tx: SyncSender<Message>,
     sampling: Arc<Sampling>,
+    last_event: Mutex<BTreeMap<&'static str, Instant>>,
+}
+
+struct Config {
+    settings: Option<PathBuf>,
+    has_override: bool,
+    standalone: bool,
+}
+
+impl Config {
+    fn read(&self) -> io::Result<Settings> {
+        let result = self
+            .settings
+            .as_deref()
+            .map_or_else(|| Ok(Settings::default()), Settings::read);
+        if self.standalone
+            && result.as_ref().is_err_and(|error| {
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                )
+            })
+        {
+            return Ok(Settings::default());
+        }
+        result
+    }
+
+    fn enabled(&self, settings: Settings) -> bool {
+        self.standalone || settings.enabled(self.has_override)
+    }
+
+    fn limit(&self) -> io::Result<Option<usize>> {
+        let settings = self.read()?;
+        Ok(self.enabled(settings).then(|| settings.max_bytes()))
+    }
 }
 
 impl Exporter {
-    fn spawn(path: PathBuf, settings: Option<PathBuf>, has_override: bool) -> io::Result<Self> {
-        let generation = u32::from(settings.is_none());
+    fn spawn(path: PathBuf, config: Config) -> io::Result<Self> {
+        let initial = config.read();
+        let generation = u32::from(
+            initial
+                .as_ref()
+                .is_ok_and(|&settings| config.enabled(settings)),
+        );
         let sampling = Arc::new(Sampling(AtomicU64::new(u64::from(generation) << 32)));
         let worker_sampling = sampling.clone();
         let (tx, rx) = mpsc::sync_channel(2048);
         std::thread::Builder::new()
-            .name("perf-export".into())
+            .name("diagnostics-export".into())
             .spawn(move || {
                 run(
                     RollingLog::new(path),
-                    settings,
-                    has_override,
+                    config,
+                    initial.unwrap_or_default(),
                     rx,
                     &worker_sampling,
                 )
             })?;
-        Ok(Self { tx, sampling })
+        Ok(Self {
+            tx,
+            sampling,
+            last_event: Mutex::default(),
+        })
+    }
+
+    fn event(&self, level: Level, event: &'static str, message: impl Display) -> bool {
+        let Some(generation) = self.sampling.enabled_generation() else {
+            return false;
+        };
+        let interval = Duration::from_secs(match level {
+            Level::Info => 1,
+            Level::Warn | Level::Error => 30,
+        });
+        let mut recent = self.last_event.lock().unwrap();
+        let now = Instant::now();
+        if recent
+            .get(event)
+            .is_some_and(|last| now.duration_since(*last) < interval)
+        {
+            return false;
+        }
+        let record = diagnostics_log::record(level, event, &message.to_string());
+        if self.tx.try_send(Message::Event(generation, record)).is_ok() {
+            recent.insert(event, now);
+            return true;
+        }
+        false
     }
 
     fn record(&self, generation: u32, name: &'static str, micros: Option<u64>) {
@@ -109,8 +180,8 @@ impl Exporter {
 
 fn run(
     mut log: RollingLog,
-    settings: Option<PathBuf>,
-    has_override: bool,
+    config: Config,
+    mut applied: Settings,
     rx: Receiver<Message>,
     sampling: &Sampling,
 ) {
@@ -119,22 +190,22 @@ fn run(
     let mut stages = BTreeMap::<_, Samples>::new();
     let mut generation = sampling.generation();
     loop {
-        if let Some(path) = settings
-            .as_deref()
-            .filter(|_| Instant::now() >= next_settings)
-        {
+        if config.settings.is_some() && Instant::now() >= next_settings {
             next_settings = Instant::now() + SETTINGS_POLL;
-            if let Ok(preference) = perf_settings::read_preference(path) {
-                let enabled = perf_settings::enabled(preference, has_override);
+            if let Ok(settings) = config.read() {
+                let enabled = config.enabled(settings);
                 if enabled != (generation & 1 != 0) {
                     generation = generation.wrapping_add(1);
-                    let dropped = sampling.switch(generation);
-                    if enabled {
-                        log.reopen();
-                    } else {
-                        write_window(&mut log, &mut stages, window, dropped);
-                    }
+                    sampling.switch(generation);
+                    stages.clear();
                     window = Instant::now();
+                }
+                if settings.max_mb != applied.max_mb
+                    && log
+                        .maintain(|| Ok(Some(config.read()?.max_bytes())))
+                        .is_ok()
+                {
+                    applied = settings;
                 }
             }
         }
@@ -145,7 +216,7 @@ fn run(
         } else {
             PERIOD
         };
-        if settings.is_some() {
+        if config.settings.is_some() {
             timeout = timeout.min(next_settings.saturating_duration_since(Instant::now()));
         }
         let message = rx.recv_timeout(timeout);
@@ -155,11 +226,20 @@ fn run(
                 stage.count += 1;
                 stage.times.extend(micros);
             }
+            Ok(Message::Event(session, record)) if enabled && *session == generation => {
+                let _ = log.write(record, || config.limit());
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             _ => {}
         }
         if enabled && (window.elapsed() >= PERIOD || matches!(message, Ok(Message::Flush(_)))) {
-            write_window(&mut log, &mut stages, window, sampling.take_drops());
+            write_window(
+                &mut log,
+                &config,
+                &mut stages,
+                window,
+                sampling.take_drops(),
+            );
             window = Instant::now();
         }
         if let Ok(Message::Flush(done)) = message {
@@ -170,6 +250,7 @@ fn run(
 
 fn write_window(
     log: &mut RollingLog,
+    config: &Config,
     stages: &mut BTreeMap<&'static str, Samples>,
     window: Instant,
     dropped: u64,
@@ -178,10 +259,8 @@ fn write_window(
         return;
     }
     let summary = Window {
-        unix_ms: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64,
+        kind: "perf",
+        unix_ms: diagnostics_settings::unix_ms(),
         window_ms: window.elapsed().as_millis() as u64,
         dropped,
         stages: stages
@@ -191,16 +270,19 @@ fn write_window(
             .collect(),
     };
     // A transient disk error should not disable future recording.
-    let _ = log.write(&summary);
+    let _ = log.write(&summary, || config.limit());
 }
 
 pub fn configure_desktop(home: &Path) {
     EXPORT.get_or_init(|| {
-        let override_path = perf_settings::environment_path();
+        let override_path = diagnostics_settings::environment_path();
         Exporter::spawn(
-            perf_settings::log_path(home, override_path.as_deref()),
-            Some(home.join(perf_settings::SETTINGS_FILE)),
-            override_path.is_some(),
+            diagnostics_settings::log_path(home, override_path.as_deref()),
+            Config {
+                settings: Some(home.join(diagnostics_settings::SETTINGS_FILE)),
+                has_override: override_path.is_some(),
+                standalone: false,
+            },
         )
         .ok()
     });
@@ -208,7 +290,23 @@ pub fn configure_desktop(home: &Path) {
 
 fn exporter() -> Option<&'static Exporter> {
     EXPORT
-        .get_or_init(|| Exporter::spawn(perf_settings::environment_path()?, None, true).ok())
+        .get_or_init(|| {
+            let path = diagnostics_settings::environment_path()?;
+            let settings = std::env::var_os("LOCALAPPDATA").map(|home| {
+                PathBuf::from(home)
+                    .join("HongHUD-D4")
+                    .join(diagnostics_settings::SETTINGS_FILE)
+            });
+            Exporter::spawn(
+                path,
+                Config {
+                    settings,
+                    has_override: true,
+                    standalone: true,
+                },
+            )
+            .ok()
+        })
         .as_ref()
 }
 
@@ -250,6 +348,7 @@ struct Stage {
 
 #[derive(Serialize)]
 struct Window {
+    kind: &'static str,
     unix_ms: u64,
     window_ms: u64,
     dropped: u64,
@@ -263,6 +362,10 @@ pub fn count(name: &'static str) {
     if let Some(generation) = exporter.sampling.enabled_generation() {
         exporter.record(generation, name, None);
     }
+}
+
+pub fn event(level: Level, event: &'static str, message: impl Display) -> bool {
+    exporter().is_some_and(|exporter| exporter.event(level, event, message))
 }
 
 pub struct SampleTime {

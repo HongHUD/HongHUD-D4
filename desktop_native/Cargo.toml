@@ -19,5 +19,7 @@ panic = "abort"
 base64 = "0.23.1"
 tao = "0.38"
 wry = "0.58"
+serde = "1"
 serde_json = "1"
 url = "2"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }

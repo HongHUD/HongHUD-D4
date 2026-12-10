@@ -1,6 +1,8 @@
 use crate::affix::AffixStyle;
 use crate::build_data::BuildData;
+use crate::telemetry::{self, Level};
 use serde::{Deserialize, Serialize};
+use std::{fs, io};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -11,6 +13,12 @@ macro_rules! status_enum {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
         pub enum OverlayState {
             $(#[serde(rename = $wire)] $state),*
+        }
+
+        impl OverlayState {
+            pub fn id(self) -> &'static str {
+                match self { $(Self::$state => $wire),* }
+            }
         }
 
         #[cfg(test)]
@@ -145,14 +153,27 @@ impl DesktopSession {
         }
         self.next_poll = now + Duration::from_millis(120);
         self.stopping = self.dir.join("stop").exists();
-        let path = self.dir.join("selection.json");
-        let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
-        if self.selection_modified == Some(modified) {
+        if self.stopping {
             return None;
         }
-        let selection = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        match self.read_selection() {
+            Ok(selection) => selection,
+            Err(error) => {
+                telemetry::event(Level::Error, "overlay_selection_read_failed", error);
+                None
+            }
+        }
+    }
+
+    fn read_selection(&mut self) -> io::Result<Option<Selection>> {
+        let path = self.dir.join("selection.json");
+        let modified = fs::metadata(&path)?.modified()?;
+        if self.selection_modified == Some(modified) {
+            return Ok(None);
+        }
+        let selection = serde_json::from_slice(&fs::read(path)?)?;
         self.selection_modified = Some(modified);
-        Some(selection)
+        Ok(Some(selection))
     }
 
     pub fn publish(&mut self, status: DesktopStatus) {
@@ -164,10 +185,11 @@ impl DesktopSession {
             return;
         };
         let pending = self.dir.join("status.tmp");
-        if std::fs::write(&pending, data).is_ok()
-            && std::fs::rename(&pending, self.dir.join("status.json")).is_ok()
-        {
-            self.last_status = Some(status);
+        match fs::write(&pending, data).and_then(|()| fs::rename(&pending, self.dir.join("status.json"))) {
+            Ok(()) => self.last_status = Some(status),
+            Err(error) => {
+                telemetry::event(Level::Warn, "overlay_status_write_failed", error);
+            }
         }
     }
 }

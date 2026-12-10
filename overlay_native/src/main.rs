@@ -17,8 +17,10 @@ mod paragon;
 mod paragon_surface;
 mod rim_dump;
 mod skill_search;
-#[path = "../../scripts/perf_settings.rs"]
-mod perf_settings;
+#[path = "../../scripts/diagnostics_log.rs"]
+mod diagnostics_log;
+#[path = "../../scripts/diagnostics_settings.rs"]
+mod diagnostics_settings;
 mod telemetry;
 
 use build_data::BuildData;
@@ -36,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+use telemetry::Level;
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::GetCurrentProcess;
@@ -362,7 +365,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let args: Vec<String> = std::env::args().collect();
     let data_dir = find_data_dir();
-    let assets = data_dir.join("assets");
 
     if let Some(pos) = args.iter().position(|a| a == "--verify") {
         unsafe {
@@ -375,7 +377,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return run_verify(&data_dir, &img_dir);
     }
 
-    let force_gdi = args.iter().any(|a| a == "--gdi");
     let desktop_dir = args
         .iter()
         .position(|arg| arg == "--desktop")
@@ -384,6 +385,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(home) = desktop_dir.as_deref().and_then(Path::parent) {
         telemetry::configure_desktop(home);
     }
+    telemetry::event(Level::Info, "overlay_start", "Recognition engine started");
+    let result = run_overlay(&args, &data_dir, desktop_dir);
+    if let Err(error) = &result {
+        telemetry::event(Level::Error, "overlay_failed", error);
+    }
+    telemetry::event(Level::Info, "overlay_exit", "Recognition engine stopped");
+    telemetry::flush();
+    result
+}
+
+fn run_overlay(
+    args: &[String],
+    data_dir: &Path,
+    desktop_dir: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let assets = data_dir.join("assets");
+    let force_gdi = args.iter().any(|a| a == "--gdi");
     let hub_dir = desktop_dir
         .as_deref()
         .and_then(Path::parent)
@@ -421,17 +439,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     overlay.visible = visible;
     overlay.affix_style = style;
 
-    let log_msg = format!(
-        "Started OK | backend={} | screen={}x{} | RAM={:.1}MB\n",
-        capturer.backend_name,
-        sw,
-        sh,
-        working_set_mb()
-    );
-    if desktop.is_none() {
-        let _ = std::fs::write("honghud-overlay.log", &log_msg);
-    }
-
     let mut frame_bgra = Vec::new();
     let mut current = MatchResult::idle(0.0);
     let mut presented: Option<(WindowTarget, MatchResult)> = None;
@@ -449,10 +456,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut class_tracker = ClassTracker::default();
     let mut class_window = None;
     let mut mode = WorkMode::Idle;
+    let mut last_state = None;
     let mut affix_trace = affix_trace::AffixTrace::open();
-    let mut paragon_guide = paragon::ParagonGuide::new(&data_dir);
+    let mut paragon_guide = paragon::ParagonGuide::new(data_dir);
     paragon_guide.enable_background(build.clone(), overlay.variant_idx)?;
-    let mut affix_scanner = affix::AffixScanner::new(&data_dir, affix_trace.is_some());
+    let mut affix_scanner = affix::AffixScanner::new(data_dir, affix_trace.is_some());
     affix_scanner.set_build(&build, build.core_affixes.clone());
     let mut traced_scans = 0;
     let mut affix_help_until = None;
@@ -495,6 +503,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         current = MatchResult::idle(0.0);
                     }
                     Err(error) => {
+                        telemetry::event(Level::Error, "overlay_build_sync_failed", &error);
                         selection_error = Some(error);
                         overlay.visible = false;
                         need_redraw = true;
@@ -566,6 +575,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 affix_help_until = None;
                 overlay.affix_details = false;
             }
+            note_state(&mut last_state, OverlayState::WaitingGame);
             if let Some(desktop) = &mut desktop {
                 desktop.publish(DesktopStatus {
                     revision,
@@ -630,7 +640,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "capture_grab_active"
             });
             let status = capturer.grab(&mut frame_bgra);
-            capture_failed = matches!(status, CaptureStatus::Error);
+            let failed = matches!(status, CaptureStatus::Error);
+            if failed && !capture_failed {
+                telemetry::event(Level::Warn, "capture_failed", format_args!("{} capture failed", capturer.backend()));
+            }
+            capture_failed = failed;
             telemetry::count(match status {
                 CaptureStatus::NewFrame => "capture_new",
                 CaptureStatus::Unchanged => "capture_empty",
@@ -869,31 +883,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
-        if let Some(desktop) = &mut desktop {
-            let state = if wrong_class {
-                OverlayState::ClassMismatch
-            } else if let Some(view) = &paragon_view {
-                if view.needs_class_confirmation {
-                    OverlayState::WaitingParagonClass
-                } else if view.visible_marks(target.width as i32, target.height as i32).next().is_none() {
-                    OverlayState::WaitingParagon
-                } else {
-                    OverlayState::ParagonLocked
-                }
-            } else if affix_view.is_some() {
-                OverlayState::Affixes
-            } else if current.locked {
-                OverlayState::Locked
-            } else if matches!(status, CaptureStatus::Error) {
-                OverlayState::CaptureError
+        let state = if wrong_class {
+            OverlayState::ClassMismatch
+        } else if let Some(view) = &paragon_view {
+            if view.needs_class_confirmation {
+                OverlayState::WaitingParagonClass
+            } else if view.visible_marks(target.width as i32, target.height as i32).next().is_none() {
+                OverlayState::WaitingParagon
             } else {
-                match mode {
-                    WorkMode::Idle => OverlayState::Idle,
-                    WorkMode::Equipment => OverlayState::WaitingEquipment,
-                    WorkMode::SkillCandidate => OverlayState::WaitingTree,
-                    WorkMode::Paragon => OverlayState::WaitingParagon,
-                }
-            };
+                OverlayState::ParagonLocked
+            }
+        } else if affix_view.is_some() {
+            OverlayState::Affixes
+        } else if current.locked {
+            OverlayState::Locked
+        } else if matches!(status, CaptureStatus::Error) {
+            OverlayState::CaptureError
+        } else {
+            match mode {
+                WorkMode::Idle => OverlayState::Idle,
+                WorkMode::Equipment => OverlayState::WaitingEquipment,
+                WorkMode::SkillCandidate => OverlayState::WaitingTree,
+                WorkMode::Paragon => OverlayState::WaitingParagon,
+            }
+        };
+        note_state(&mut last_state, state);
+        if let Some(desktop) = &mut desktop {
             desktop.publish(DesktopStatus {
                 revision,
                 bd: build.bd.clone(),
@@ -918,6 +933,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         thread::sleep(Duration::from_millis(wait));
     }
 
-    telemetry::flush();
     Ok(())
+}
+
+fn note_state(last: &mut Option<OverlayState>, state: OverlayState) {
+    if *last != Some(state) && telemetry::event(Level::Info, "overlay_state_changed", state.id()) {
+        *last = Some(state);
+    }
 }

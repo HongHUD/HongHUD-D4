@@ -1,11 +1,12 @@
-use windows::core::{factory, Interface};
+use crate::telemetry::{self, Level};
+use windows::core::{factory, Error, Interface};
 use std::time::{Duration, Instant};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
@@ -151,10 +152,10 @@ struct WgcWindowBackend {
 }
 
 impl WgcWindowBackend {
-    fn try_new(hwnd: HWND) -> Option<Self> {
+    fn try_new(hwnd: HWND) -> windows::core::Result<Self> {
         unsafe {
             if hwnd.0.is_null() || !IsWindow(hwnd).as_bool() {
-                return None;
+                return Err(Error::new(E_INVALIDARG, "Invalid capture window"));
             }
             let mut device = None;
             let mut ctx = None;
@@ -168,20 +169,19 @@ impl WgcWindowBackend {
                 Some(&mut device),
                 None,
                 Some(&mut ctx),
-            )
-            .ok()?;
-            let device = device?;
-            let ctx = ctx?;
-            let dxgi_dev: IDXGIDevice = device.cast().ok()?;
-            let inspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi_dev).ok()?;
-            let winrt_device: IDirect3DDevice = inspectable.cast().ok()?;
+            )?;
+            let device = device.ok_or_else(|| Error::new(E_FAIL, "Missing D3D11 device"))?;
+            let ctx = ctx.ok_or_else(|| Error::new(E_FAIL, "Missing D3D11 context"))?;
+            let dxgi_dev: IDXGIDevice = device.cast()?;
+            let inspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi_dev)?;
+            let winrt_device: IDirect3DDevice = inspectable.cast()?;
 
             // Capture ONLY the Diablo IV HWND (NOT the whole monitor!)
-            let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().ok()?;
-            let item: GraphicsCaptureItem = interop.CreateForWindow(hwnd).ok()?;
-            let size = item.Size().ok()?;
+            let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+            let item: GraphicsCaptureItem = interop.CreateForWindow(hwnd)?;
+            let size = item.Size()?;
             if size.Width <= 0 || size.Height <= 0 {
-                return None;
+                return Err(Error::new(E_FAIL, "Capture window has no drawable area"));
             }
 
             let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
@@ -189,14 +189,13 @@ impl WgcWindowBackend {
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
                 2,
                 size,
-            )
-            .ok()?;
-            let session = frame_pool.CreateCaptureSession(&item).ok()?;
+            )?;
+            let session = frame_pool.CreateCaptureSession(&item)?;
             let _ = session.SetIsCursorCaptureEnabled(false);
             let _ = session.SetIsBorderRequired(false);
-            session.StartCapture().ok()?;
+            session.StartCapture()?;
 
-            Some(Self {
+            Ok(Self {
                 device,
                 ctx,
                 winrt_device,
@@ -446,7 +445,6 @@ pub struct ScreenCapturer {
     target: Option<WindowTarget>,
     pub width: usize,
     pub height: usize,
-    pub backend_name: &'static str,
 }
 
 impl ScreenCapturer {
@@ -458,11 +456,6 @@ impl ScreenCapturer {
             target: None,
             width: 0,
             height: 0,
-            backend_name: if force_gdi {
-                "GDI BitBlt"
-            } else {
-                "WGC Single-Window (CreateForWindow)"
-            },
         }
     }
 
@@ -474,12 +467,16 @@ impl ScreenCapturer {
             self.wgc = if self.force_gdi {
                 None
             } else {
-                WgcWindowBackend::try_new(target.hwnd)
-            };
-            self.backend_name = if self.wgc.is_some() {
-                "WGC Single-Window (CreateForWindow)"
-            } else {
-                "GDI BitBlt"
+                match WgcWindowBackend::try_new(target.hwnd) {
+                    Ok(wgc) => {
+                        telemetry::event(Level::Info, "capture_wgc_ready", "WGC capture initialized");
+                        Some(wgc)
+                    }
+                    Err(error) => {
+                        telemetry::event(Level::Warn, "capture_gdi_fallback", format_args!("WGC initialization failed, using GDI: {error}"));
+                        None
+                    }
+                }
             };
         }
         self.target = Some(target);
@@ -490,6 +487,11 @@ impl ScreenCapturer {
                 .is_none_or(|g| (g.width, g.height) != (target.width, target.height))
             {
                 self.gdi = GdiBackend::new(target.width, target.height);
+                if self.gdi.is_some() {
+                    telemetry::event(Level::Info, "capture_gdi_ready", "GDI capture initialized");
+                } else {
+                    telemetry::event(Level::Error, "capture_gdi_init_failed", "GDI capture initialization failed");
+                }
             }
             (self.width, self.height) = (target.width, target.height);
         }
@@ -498,6 +500,10 @@ impl ScreenCapturer {
     pub fn detach(&mut self) {
         self.wgc = None;
         self.target = None;
+    }
+
+    pub fn backend(&self) -> &'static str {
+        if self.wgc.is_some() { "WGC" } else { "GDI" }
     }
 
     pub fn grab(&mut self, out_bgra: &mut Vec<u8>) -> CaptureStatus {

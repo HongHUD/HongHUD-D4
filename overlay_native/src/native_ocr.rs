@@ -1,5 +1,6 @@
 use crate::affix::{OcrLine, OcrResponse};
 use crate::matcher::RectI;
+use crate::telemetry::{self, Level};
 use ort::{environment::{Environment, ThreadManager}, session::Session, value::TensorRef};
 use std::{error::Error, path::Path, sync::Mutex};
 use unicode_normalization::UnicodeNormalization;
@@ -42,6 +43,12 @@ fn inference_threads(cores: usize) -> usize {
 
 impl OcrWorker {
     pub(crate) fn start(assets: &Path) -> Result<Self> {
+        Self::load(assets).inspect_err(|error| {
+            telemetry::event(Level::Error, "ocr_model_load_failed", error);
+        })
+    }
+
+    fn load(assets: &Path) -> Result<Self> {
         // Equipment and paragon OCR run on different threads; ORT allows
         // only one environment per process. Each worker keeps its own sessions.
         static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
@@ -81,6 +88,19 @@ impl OcrWorker {
     }
 
     pub(crate) fn read_crop(
+        &mut self,
+        crop: RectI,
+        screen_height: usize,
+        pixels: &[u8],
+        equipment: bool,
+    ) -> Result<Option<OcrResponse>> {
+        self.infer_crop(crop, screen_height, pixels, equipment).inspect_err(|error| {
+            let source = if equipment { "Equipment" } else { "Paragon" };
+            telemetry::event(Level::Error, "ocr_inference_failed", format_args!("{source} OCR: {error}"));
+        })
+    }
+
+    fn infer_crop(
         &mut self,
         crop: RectI,
         screen_height: usize,

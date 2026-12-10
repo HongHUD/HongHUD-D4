@@ -374,16 +374,21 @@ $('update-btn').onclick = () => {
   send({update:updateAction});
 };
 $('settings-btn').onclick = () => $('settings').showModal();
-function perfSettings(enabled,path,error) {
-  const check = $('perf-telemetry'), feedback = $('settings-feedback');
-  check.checked = enabled;
-  check.disabled = false;
-  $('perf-log-path').textContent = path;
+const diagnosticsCheck = $('diagnostics-enabled');
+const diagnosticsLimit = $('diagnostics-max-mb');
+function diagnosticsSettings({enabled, maxMb, path, error}) {
+  const feedback = $('settings-feedback');
+  diagnosticsCheck.checked = enabled;
+  diagnosticsLimit.value = String(maxMb);
+  diagnosticsCheck.disabled = diagnosticsLimit.disabled = false;
+  $('diagnostics-log-path').textContent = path;
   feedback.textContent = error || '';
   feedback.hidden = !error;
 }
-$('perf-telemetry').onchange = event => {
-  event.target.disabled = true;
-  send({perf_telemetry:event.target.checked});
-};
+function saveDiagnostics(change) {
+  diagnosticsCheck.disabled = diagnosticsLimit.disabled = true;
+  send(change);
+}
+diagnosticsCheck.onchange = () => saveDiagnostics({perf_telemetry:diagnosticsCheck.checked});
+diagnosticsLimit.onchange = () => saveDiagnostics({diagnostics_max_mb:Number(diagnosticsLimit.value)});
 send({ready:true});

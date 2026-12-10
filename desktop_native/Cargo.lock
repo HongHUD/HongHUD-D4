@@ -841,9 +841,11 @@ name = "honghud-desktop"
 version = "0.0.4"
 dependencies = [
  "base64",
+ "serde",
  "serde_json",
  "tao",
  "url",
+ "windows",
  "wry",
 ]
 
