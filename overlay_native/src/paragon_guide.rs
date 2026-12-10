@@ -1,13 +1,16 @@
 use super::{
-    draw_selected, gate_cell, match_board, models_for, Alignment, BuildData, BuildVariant,
-    Field, Frame, Gate, Grid, Match, ParagonTracking, ParagonView, Portal, RectI, Rotated, SIDE, SIDES,
+    draw_selected, gate_cell, locate_grid, match_board, models_for, Atlas, Alignment, BuildData,
+    BuildVariant, Field, Frame, Gate, Grid, GridFit, Match, ParagonTracking, ParagonView, Portal,
+    RectI, Rotated, SIDE, SIDES,
 };
+use crate::background::{Background, SearchBackoff};
 use crate::native_ocr::OcrWorker;
 use crate::build_data::{ParagonBoard, ParagonConnection};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -34,13 +37,14 @@ impl NameReader {
         let (input, jobs) = mpsc::sync_channel::<NameJob>(1);
         let (results, output) = mpsc::channel();
         thread::spawn(move || {
+            crate::background::lower_priority();
             let mut worker = None;
             while let Ok(job) = jobs.recv() {
                 if worker.is_none() {
                     worker = OcrWorker::start(&assets).ok();
                 }
                 let result = worker.as_mut().and_then(|ocr| {
-                    ocr.read_crop(job.crop, job.height as usize, &job.pixels)
+                    ocr.read_crop(job.crop, job.height as usize, &job.pixels, false)
                         .ok()
                 });
                 if result.is_none() {
@@ -192,7 +196,7 @@ fn hover_card(frame: &Frame<'_>, cursor: (f32, f32)) -> Option<RectI> {
     None
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Modal {
     Picker {
         name: RectI,
@@ -203,6 +207,156 @@ enum Modal {
         rotate: RectI,
         attach: Option<RectI>,
     },
+}
+
+struct GridSolution {
+    alignment: Alignment,
+    matches: Vec<(i32, i32, String, u8, f32)>,
+    origin: Option<(i32, i32)>,
+}
+
+struct PreviewSolution {
+    board: String,
+    rotation: u8,
+    x: f32,
+    y: f32,
+    pitch: f32,
+}
+
+enum Solution {
+    Grid(Option<GridSolution>),
+    Controller(Option<Portal>),
+    Preview(Option<PreviewSolution>),
+}
+
+impl Solution {
+    fn found(&self) -> bool {
+        match self {
+            Self::Grid(result) => result.is_some(),
+            Self::Controller(result) => result.is_some(),
+            Self::Preview(result) => result.is_some(),
+        }
+    }
+}
+
+pub(super) struct ParagonSearch {
+    worker: Background<Solution>,
+    backoff: SearchBackoff,
+    build: Arc<BuildData>,
+    variant: usize,
+    scene: Option<(Field, Option<Modal>)>,
+    stamp: Option<[u8; 512]>,
+    result: Option<Solution>,
+}
+
+impl ParagonSearch {
+    fn invalidate(&mut self) {
+        self.worker.invalidate();
+        self.backoff.reset();
+        self.scene = None;
+        self.stamp = None;
+        self.result = None;
+    }
+
+    fn observe(&mut self, frame: &Frame<'_>, field: Field, modal: Option<Modal>) {
+        let stamp = frame.board_stamp(field);
+        if self.scene != Some((field, modal)) || self.stamp.is_some_and(|prior| {
+            prior.iter().zip(stamp).filter(|(a, b)| a.abs_diff(*b) > 14).count() >= 25
+        }) {
+            self.invalidate();
+        }
+        self.scene = Some((field, modal));
+    }
+
+    fn poll(&mut self) {
+        if let Some(result) = self.worker.poll() {
+            if result.found() {
+                self.backoff.reset();
+            } else {
+                self.backoff.failed(Instant::now());
+            }
+            self.result = Some(result);
+        }
+    }
+
+    fn submit(
+        &mut self,
+        frame: &Frame<'_>,
+        stamp_field: Field,
+        stage: &'static str,
+        solve: impl FnOnce(&Frame<'_>, &BuildData, &BuildVariant) -> Solution + Send + 'static,
+    ) {
+        if !self.worker.ready() || !self.backoff.ready(Instant::now()) {
+            return;
+        }
+        self.stamp = Some(frame.board_stamp(stamp_field));
+        let start = crate::telemetry::start();
+        let (width, height, pixels) = (frame.width, frame.height, frame.pixels.to_vec());
+        crate::telemetry::elapsed("paragon_dispatch_copy", start);
+        let build = self.build.clone();
+        let variant = self.variant;
+        self.worker.submit(move |_| {
+            let _solve = crate::telemetry::span(stage);
+            solve(&Frame { pixels: &pixels, width, height }, &build, &build.variants[variant])
+        });
+    }
+
+    pub(super) fn submit_grid(&mut self, frame: &Frame<'_>, field: Field, atlas: Arc<Atlas>) {
+        self.submit(frame, field, "paragon_grid_solve", move |frame, build, _| {
+            let solution = frame.grid(field).and_then(|grid| {
+                let models = models_for(build);
+                let (alignment, matches, origin) = locate_grid(frame, field, &models, &grid, Some(&atlas))?;
+                let matches = matches.into_iter().map(|m| {
+                    (m.x, m.y, m.board.id.to_owned(), m.board.rotation, m.score)
+                }).collect();
+                Some(GridSolution { alignment, matches, origin })
+            });
+            Solution::Grid(solution)
+        });
+    }
+
+    pub(super) fn take_grid<'a>(&mut self, models: &'a [Rotated<'a>]) -> Option<GridFit<'a>> {
+        let Some(Solution::Grid(Some(solution))) = self.result.take() else { return None; };
+        let matches = solution.matches.into_iter().filter_map(|(x, y, id, rotation, score)| {
+            let board = models.iter().find(|model| model.id == id && model.rotation == rotation)?;
+            Some(Match { x, y, board, score })
+        }).collect();
+        Some((solution.alignment, matches, solution.origin))
+    }
+
+    fn controller(&mut self, frame: &Frame<'_>, field: Field, due: bool) -> Option<Portal> {
+        if let Some(Solution::Controller(portal)) = self.result.take() {
+            return portal;
+        }
+        if due {
+            self.submit(frame, field, "paragon_controller_solve", move |frame, build, variant| {
+                Solution::Controller(controller_portal(frame, field, build, variant))
+            });
+        }
+        None
+    }
+
+    fn preview<'a>(
+        &mut self,
+        frame: &Frame<'_>,
+        field: Field,
+        cursor: (f32, f32),
+        models: &'a [Rotated<'a>],
+    ) -> Option<(&'a Rotated<'a>, f32, f32, f32)> {
+        if let Some(Solution::Preview(pose)) = self.result.take() {
+            let pose = pose?;
+            let model = models.iter().find(|m| m.id == pose.board && m.rotation == pose.rotation)?;
+            return Some((model, pose.x, pose.y, pose.pitch));
+        }
+        self.submit(frame, field, "paragon_preview_solve", move |frame, build, _| {
+            let mask = PreviewMask::new(frame, cursor);
+            let models = models_for(build);
+            Solution::Preview(preview_model(frame, &models, &mask).map(|(model, x, y, pitch)| {
+                PreviewSolution { board: model.id.to_owned(), rotation: model.rotation, x, y, pitch }
+            }))
+        });
+        None
+    }
 }
 
 fn area(x: f32, y: f32, w: f32, h: f32) -> RectI {
@@ -564,6 +718,7 @@ fn preview_parent<'a>(
 
 pub struct ParagonGuide {
     tracking: ParagonTracking,
+    search: Option<ParagonSearch>,
     left_pressed: bool,
     refund_pressed: bool,
     reader: Option<NameReader>,
@@ -582,6 +737,7 @@ impl ParagonGuide {
     pub fn new(data: &Path) -> Self {
         Self {
             tracking: ParagonTracking::default(),
+            search: None,
             left_pressed: false,
             refund_pressed: false,
             reader: Some(NameReader::new(data.join("assets/ocr"))),
@@ -597,7 +753,43 @@ impl ParagonGuide {
         }
     }
 
+    pub fn enable_background(&mut self, build: Arc<BuildData>, variant: usize) -> std::io::Result<()> {
+        self.search = Some(ParagonSearch {
+            worker: Background::new("paragon-search")?,
+            backoff: SearchBackoff::default(),
+            build,
+            variant,
+            scene: None,
+            stamp: None,
+            result: None,
+        });
+        Ok(())
+    }
+
+    pub fn set_context(&mut self, build: &Arc<BuildData>, variant: usize) {
+        if let Some(search) = &mut self.search {
+            if !Arc::ptr_eq(&search.build, build) || search.variant != variant {
+                search.invalidate();
+                search.build = build.clone();
+                search.variant = variant;
+            }
+        }
+    }
+
+    pub fn poll_background(&mut self) {
+        if let Some(search) = &mut self.search {
+            search.poll();
+        }
+    }
+
+    pub fn invalidate_background(&mut self) {
+        if let Some(search) = self.search.as_mut().filter(|search| search.scene.is_some()) {
+            search.invalidate();
+        }
+    }
+
     pub fn clear(&mut self) {
+        self.invalidate_background();
         self.tracking.clear();
         self.left_pressed = false;
         self.refund_pressed = false;
@@ -617,6 +809,7 @@ impl ParagonGuide {
 
     pub fn needs_update(&self) -> bool {
         self.reader.as_ref().is_some_and(|reader| reader.running)
+            || self.search.as_ref().is_some_and(|search| search.result.is_some())
             || self.tracking.settle_at.is_some_and(|time| Instant::now() >= time)
     }
 
@@ -686,7 +879,11 @@ impl ParagonGuide {
                 && (cursor.1 - h * 0.972).abs() <= h * 0.027;
         }
         self.left_pressed = left_pressed;
-        let Some(mode) = modal(frame, field) else {
+        let mode = modal(frame, field);
+        if let Some(search) = &mut self.search {
+            search.observe(frame, field, mode);
+        }
+        let Some(mode) = mode else {
             if self.fading(cursor) {
                 return ParagonView {
                     clip: field.clip,
@@ -694,6 +891,7 @@ impl ParagonGuide {
                 };
             }
             if self.refund_pressed {
+                self.invalidate_background();
                 self.tracking.clear();
                 self.clear_modal();
                 self.refund_pressed = left_pressed;
@@ -701,7 +899,9 @@ impl ParagonGuide {
                     return ParagonView { clip: field.clip, ..ParagonView::default() };
                 }
             }
-            let mut result = self.tracking.view(frame, field, build, variant, confirmed, (cursor, left_pressed));
+            let mut result = self.tracking.view_with_background(
+                frame, field, build, variant, confirmed, (cursor, left_pressed), self.search.as_mut(),
+            );
             result.hover_rect = (!result.marks.is_empty()).then(|| hover_card(frame, cursor)).flatten();
             let portal_expired = self
                 .portals_seen
@@ -733,11 +933,19 @@ impl ParagonGuide {
                 self.source = source(cursor).or_else(|| source(self.last_cursor)).cloned();
             }
         }
-        if matches!(mode, Modal::Picker { controller: true, .. }) && self.source.is_none()
-            && self.next_controller_scan.is_none_or(|time| Instant::now() >= time)
-        {
-            self.source = controller_portal(frame, field, build, variant);
-            self.next_controller_scan = Some(Instant::now() + Duration::from_millis(250));
+        if matches!(mode, Modal::Picker { controller: true, .. }) && self.source.is_none() {
+            let now = Instant::now();
+            let due = self.next_controller_scan.is_none_or(|time| now >= time);
+            self.source = if let Some(search) = &mut self.search {
+                search.controller(frame, field, due)
+            } else if due {
+                controller_portal(frame, field, build, variant)
+            } else {
+                None
+            };
+            if due {
+                self.next_controller_scan = Some(now + Duration::from_millis(250));
+            }
         }
         self.preview_control = match mode {
             Modal::Picker { preview, .. } => Some(preview),
@@ -785,7 +993,12 @@ impl ParagonGuide {
                     Some((model, x, y, pitch))
                 });
                 let pose = tracked.or_else(|| {
-                    let (model, x, y, pitch) = preview_model(frame, &models, &mask)?;
+                    let (model, x, y, pitch) = if let Some(search) = &mut self.search {
+                        search.preview(frame, field, cursor, &models)?
+                    } else {
+                        let _solve = crate::telemetry::span("paragon_preview_solve");
+                        preview_model(frame, &models, &mask)?
+                    };
                     self.preview_track = Some(PreviewTrack::seed(frame, &mask, model, x, y, pitch));
                     Some((model, x, y, pitch))
                 });
@@ -897,6 +1110,17 @@ mod tests {
             }
         }
         assert!(matches!(picker(&pixels), Some(Modal::Picker { controller: true, .. })));
+        // A conflicting skill tab cannot override the picker controls.
+        for y in 22..=36 {
+            for x in 605..=625 {
+                pixels[(y * w + x) * 4 + 2] = 180;
+            }
+        }
+        let frame = Frame { pixels: &pixels, width: w, height: h };
+        assert!(matches!(frame.tree_tab(true), Some(crate::paragon::CharacterTab::Skills(_))));
+        let class = crate::character_class::ClassFrame::new(&pixels, w, h).unwrap();
+        let field = ParagonGuide::modal_field(&frame).unwrap();
+        assert_eq!(crate::scene::classify(&frame, class), crate::scene::Scene::Paragon(field));
     }
 
     // Replay a matching controller picker and correctly rotated preview with part of its parent visible.
@@ -918,7 +1142,7 @@ mod tests {
             for p in img.pixels_mut() { p.0.swap(0, 2); }
             let frame = Frame { pixels: img.as_raw(), width: img.width() as usize, height: img.height() as usize };
             let class = crate::character_class::ClassFrame::new(frame.pixels, frame.width, frame.height).unwrap();
-            let Some(super::super::CharacterTab::Paragon(field)) = crate::page(&frame, class)
+            let crate::scene::Scene::Paragon(field) = crate::scene::classify(&frame, class)
                 else { panic!("expected paragon tab in {capture}"); };
             let update = |g: &mut ParagonGuide, v: &BuildVariant| g.update(&frame, field, build, v, true, (0.0, 0.0), false);
             let mut view = update(&mut guide, variant);

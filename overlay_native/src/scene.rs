@@ -1,0 +1,347 @@
+use crate::character_class::ClassFrame;
+use crate::matcher::ViewKind;
+use crate::paragon::{CharacterTab, Field, Frame, ParagonGuide};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Scene {
+    Equipment,
+    SkillTree(ViewKind),
+    Paragon(Field),
+    Idle,
+    CharacterSelection,
+    #[default]
+    Unknown,
+}
+
+impl From<CharacterTab> for Scene {
+    fn from(tab: CharacterTab) -> Self {
+        match tab {
+            CharacterTab::Equipment => Self::Equipment,
+            CharacterTab::Skills(view) => Self::SkillTree(view),
+            CharacterTab::Paragon(field) => Self::Paragon(field),
+        }
+    }
+}
+
+type Signal = fn(ClassFrame<'_>) -> bool;
+
+struct Rule {
+    any: &'static [Signal],
+    exclude: &'static [Signal],
+    detect: fn(&Frame<'_>) -> Option<Scene>,
+}
+
+impl Rule {
+    fn evaluate(&self, frame: &Frame<'_>, class: ClassFrame<'_>) -> Option<Scene> {
+        if (self.any.is_empty() || self.any.iter().any(|signal| signal(class)))
+            && !self.exclude.iter().any(|signal| signal(class))
+        {
+            (self.detect)(frame)
+        } else {
+            None
+        }
+    }
+}
+
+// Tiers are evaluated in descending priority. Distinct matches within a tier
+// are ambiguous. Each tier can supersede weaker probes known to overlap its UI.
+const RULES: &[&[Rule]] = &[
+    &[Rule {
+        any: &[|class| class.character_selection()],
+        exclude: &[],
+        detect: |_| Some(Scene::CharacterSelection),
+    }],
+    &[Rule {
+        // The right-side equipment column can remain open beside an activity.
+        any: &[
+            |class| class.equipment_visible(),
+            |class| class.stash_visible(),
+            |class| class.gear_column_visible(),
+        ],
+        exclude: &[],
+        detect: |_| Some(Scene::Equipment),
+    }],
+    &[Rule {
+        any: &[|class| class.activity_panel_visible()],
+        exclude: &[],
+        detect: |_| Some(Scene::Idle),
+    }],
+    &[Rule {
+        any: &[|class| class.centered_hud_visible()],
+        exclude: &[|class| class.character_panel_visible()],
+        detect: |_| Some(Scene::Idle),
+    }],
+    // A board attachment dialog can cover the normal tab strip.
+    &[Rule {
+        any: &[],
+        exclude: &[],
+        detect: |frame| ParagonGuide::modal_field(frame).map(Scene::Paragon),
+    }],
+    &[
+        Rule {
+            any: &[],
+            exclude: &[],
+            detect: |frame| frame.tree_tab(true).map(Scene::from),
+        },
+        Rule {
+            any: &[],
+            exclude: &[],
+            detect: |frame| frame.tree_tab(false).map(Scene::from),
+        },
+    ],
+    &[Rule {
+        any: &[],
+        exclude: &[],
+        detect: |frame| frame.equipment_tab().map(Scene::from),
+    }],
+    &[Rule {
+        // The left-aligned HUD can persist next to a panel, so check it
+        // after the tabs and require the panel close button to be absent.
+        any: &[|class| class.hud_center().is_some()],
+        exclude: &[|class| class.character_panel_visible()],
+        detect: |_| Some(Scene::Idle),
+    }],
+];
+
+pub(crate) fn classify(frame: &Frame<'_>, class: ClassFrame<'_>) -> Scene {
+    for tier in RULES {
+        let mut matches = tier.iter().filter_map(|rule| rule.evaluate(frame, class));
+        if let Some(scene) = matches.next() {
+            return if matches.any(|other| other != scene) {
+                Scene::Unknown
+            } else {
+                scene
+            };
+        }
+    }
+    Scene::Unknown
+}
+
+#[derive(Default)]
+pub(crate) struct SceneTracker {
+    stable: Scene,
+    pending: Option<Scene>,
+}
+
+impl SceneTracker {
+    /// Only call with a fresh capture. A cached frame cannot confirm a change.
+    pub(crate) fn observe(&mut self, scene: Scene) {
+        if scene == self.stable {
+            self.pending = None;
+        } else if self.pending == Some(scene)
+            || matches!(scene, Scene::Idle | Scene::CharacterSelection)
+        {
+            self.stable = scene;
+            self.pending = None;
+        } else {
+            self.pending = Some(scene);
+        }
+    }
+
+    pub(crate) fn stable(&self) -> Scene {
+        self.stable
+    }
+
+    pub(crate) fn needs_confirmation(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIDTH: usize = 2048;
+    const HEIGHT: usize = 1152;
+    const RED: [u8; 3] = [180, 25, 25];
+
+    fn classify_pixels(pixels: &[u8], width: usize, height: usize) -> Scene {
+        let frame = Frame {
+            pixels,
+            width,
+            height,
+        };
+        classify(&frame, ClassFrame::new(pixels, width, height).unwrap())
+    }
+
+    fn paint(pixels: &mut [u8], x: usize, y: usize, [r, g, b]: [u8; 3]) {
+        let offset = (y * WIDTH + x) * 4;
+        pixels[offset..offset + 4].copy_from_slice(&[b, g, r, 255]);
+    }
+
+    fn highlight_tab(pixels: &mut [u8], x: usize, y: usize) {
+        for row in y - 12..=y + 12 {
+            for column in x - 19..=x + 19 {
+                paint(pixels, column, row, RED);
+            }
+        }
+    }
+
+    #[test]
+    fn gear_evidence_takes_priority_over_an_activity_panel() {
+        for (bytes, expected) in [
+            (
+                include_bytes!("../tests/fixtures/blacksmith-compare.jpg").as_slice(),
+                Scene::Equipment,
+            ),
+            (
+                include_bytes!("../tests/fixtures/blacksmith-salvage.png").as_slice(),
+                Scene::Idle,
+            ),
+            (
+                include_bytes!("../tests/fixtures/spirit-brazier.png").as_slice(),
+                Scene::Idle,
+            ),
+            (
+                include_bytes!("../tests/fixtures/war-plans.png").as_slice(),
+                Scene::Idle,
+            ),
+        ] {
+            let mut image = image::load_from_memory(bytes).unwrap().into_rgba8();
+            for pixel in image.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            let (width, height) = (image.width() as usize, image.height() as usize);
+            let class = ClassFrame::new(image.as_raw(), width, height).unwrap();
+            assert!(class.activity_panel_visible());
+            assert_eq!(class.gear_column_visible(), expected == Scene::Equipment);
+            let mut tracker = SceneTracker::default();
+            let observed = classify_pixels(image.as_raw(), width, height);
+            assert_eq!(observed, expected);
+            tracker.observe(observed);
+            tracker.observe(observed);
+            assert_eq!(tracker.stable(), expected);
+        }
+    }
+
+    #[test]
+    fn character_selection_takes_priority_over_equipment() {
+        let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+        for y in [741, 746, 751] {
+            for x in 1327..=1347 {
+                paint(&mut pixels, x, y, RED);
+            }
+        }
+        for y in [21, 26, 31] {
+            for x in [1760, 1788] {
+                paint(&mut pixels, x, y, RED);
+            }
+        }
+        assert_eq!(classify_pixels(&pixels, WIDTH, HEIGHT), Scene::Equipment);
+        for (x, y, spacing) in [(920, 18, 19), (310, 454, 75), (1791, 1010, 64)] {
+            for offset in -2..=2 {
+                paint(&mut pixels, (x + offset * spacing) as usize, y, RED);
+            }
+        }
+        assert_eq!(
+            classify_pixels(&pixels, WIDTH, HEIGHT),
+            Scene::CharacterSelection
+        );
+    }
+
+    #[test]
+    fn centered_hud_excludes_tabs_unless_the_character_panel_is_visible() {
+        let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+        highlight_tab(&mut pixels, 1633, 116);
+        assert_eq!(
+            classify_pixels(&pixels, WIDTH, HEIGHT),
+            Scene::SkillTree(ViewKind::Panel)
+        );
+
+        for x in 840..=1210 {
+            paint(&mut pixels, x, 1027, [85; 3]);
+        }
+        paint(&mut pixels, 649, 1057, RED);
+        for (x, y) in [(1396, 977), (1447, 998), (1446, 1116), (1396, 1137)] {
+            paint(&mut pixels, x, y, [40, 53, 62]);
+        }
+        assert_eq!(classify_pixels(&pixels, WIDTH, HEIGHT), Scene::Idle);
+
+        paint(&mut pixels, 2027, 80, [180; 3]);
+        for y in [70, 74, 90] {
+            for x in [2017, 2037] {
+                paint(&mut pixels, x, y, RED);
+            }
+        }
+        assert_eq!(
+            classify_pixels(&pixels, WIDTH, HEIGHT),
+            Scene::SkillTree(ViewKind::Panel)
+        );
+    }
+
+    #[test]
+    fn conflicting_tab_layouts_and_blank_frames_are_unknown() {
+        let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+        assert_eq!(classify_pixels(&pixels, WIDTH, HEIGHT), Scene::Unknown);
+
+        highlight_tab(&mut pixels, 1725, 116);
+        assert!(matches!(
+            classify_pixels(&pixels, WIDTH, HEIGHT),
+            Scene::Paragon(_)
+        ));
+        highlight_tab(&mut pixels, 984, 46);
+        assert_eq!(classify_pixels(&pixels, WIDTH, HEIGHT), Scene::Unknown);
+    }
+
+    #[test]
+    fn switch_requires_consecutive_agreement_including_the_view() {
+        let full = Scene::SkillTree(ViewKind::Fullscreen);
+        let panel = Scene::SkillTree(ViewKind::Panel);
+        let mut tracker = SceneTracker::default();
+
+        for (observed, stable, pending) in [
+            (full, Scene::Unknown, true),
+            (full, full, false),
+            (Scene::Equipment, full, true),
+            (full, full, false),
+            (panel, full, true),
+            (Scene::Unknown, full, true),
+            (panel, full, true),
+            (panel, panel, false),
+        ] {
+            tracker.observe(observed);
+            assert_eq!(tracker.stable(), stable, "observed {observed:?}");
+            assert_eq!(
+                tracker.needs_confirmation(),
+                pending,
+                "observed {observed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn persistent_unknown_becomes_stable_and_can_recover() {
+        let mut tracker = SceneTracker::default();
+        for (observed, stable) in [
+            (Scene::Equipment, Scene::Unknown),
+            (Scene::Equipment, Scene::Equipment),
+            (Scene::Unknown, Scene::Equipment),
+            (Scene::Unknown, Scene::Unknown),
+            (Scene::Equipment, Scene::Unknown),
+            (Scene::Equipment, Scene::Equipment),
+        ] {
+            tracker.observe(observed);
+            assert_eq!(tracker.stable(), stable, "observed {observed:?}");
+        }
+    }
+
+    #[test]
+    fn definite_exits_commit_immediately_and_cancel_a_pending_switch() {
+        for exit in [Scene::Idle, Scene::CharacterSelection] {
+            let mut tracker = SceneTracker::default();
+            tracker.observe(Scene::Equipment);
+            tracker.observe(Scene::Equipment);
+            let skills = Scene::SkillTree(ViewKind::Panel);
+            tracker.observe(skills);
+            assert!(tracker.needs_confirmation());
+
+            tracker.observe(exit);
+            assert_eq!(tracker.stable(), exit);
+            assert!(!tracker.needs_confirmation());
+            tracker.observe(skills);
+            assert_eq!(tracker.stable(), exit);
+            tracker.observe(skills);
+            assert_eq!(tracker.stable(), skills);
+        }
+    }
+}

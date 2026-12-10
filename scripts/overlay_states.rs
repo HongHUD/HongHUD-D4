@@ -1,0 +1,17 @@
+macro_rules! overlay_states {
+    ($define:ident) => {
+        $define! {
+            WaitingGame => "waiting_game", "neutral", "等待游戏切到前台";
+            Idle => "idle", "idle", "待机 · 等待打开游戏面板";
+            WaitingEquipment => "waiting_equipment", "idle", "装备页 · 等待悬停装备";
+            Affixes => "affixes", "active", "装备页 · 已识别目标词条";
+            WaitingTree => "waiting_tree", "idle", "技能树 · 正在定位";
+            Locked => "locked", "active", "技能树 · 已定位";
+            WaitingParagon => "waiting_paragon", "idle", "巅峰盘 · 正在定位";
+            ParagonLocked => "paragon_locked", "active", "巅峰盘 · 已定位";
+            WaitingParagonClass => "waiting_paragon_class", "idle", "巅峰盘 · 请先打开角色面板确认职业";
+            CaptureError => "capture_error", "error", "画面捕获失败，请检查游戏显示模式";
+            ClassMismatch => "class_mismatch", "error", "游戏职业与配装不符，请切换角色或配装";
+        }
+    };
+}

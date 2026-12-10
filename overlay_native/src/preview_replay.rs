@@ -3,6 +3,58 @@
 use super::*;
 use crate::desktop_session::Selection;
 
+#[test]
+#[ignore = "requires D4_PARAGON_SELECTION, D4_PARAGON_BOARD and D4_PARAGON_PREVIEW captures"]
+fn background_solves_match_the_board_and_preview_replay() {
+    let path = |key| PathBuf::from(std::env::var_os(key).unwrap());
+    let selection: Selection =
+        serde_json::from_slice(&std::fs::read(path("D4_PARAGON_SELECTION")).unwrap()).unwrap();
+    let build = Arc::new(selection.build);
+    let variant = &build.variants[selection.variant];
+    let data = Path::new("../data");
+    let mut guide = ParagonGuide::new(data);
+    guide.enable_background(build.clone(), selection.variant).unwrap();
+    let mut synchronous = ParagonGuide::new(data);
+    for key in ["D4_PARAGON_BOARD", "D4_PARAGON_PREVIEW"] {
+        let mut img = image::open(path(key)).unwrap().to_rgba8();
+        for pixel in img.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        let frame = Frame {
+            pixels: img.as_raw(),
+            width: img.width() as usize,
+            height: img.height() as usize,
+        };
+        let class = crate::ClassFrame::new(frame.pixels, frame.width, frame.height).unwrap();
+        let crate::scene::Scene::Paragon(field) = crate::scene::classify(&frame, class) else {
+            panic!("expected Paragon in {key}");
+        };
+        let update = |guide: &mut ParagonGuide| {
+            guide.update(&frame, field, &build, variant, true, (640., 420.), false)
+        };
+        let expected = update(&mut synchronous);
+        assert!(!expected.marks.is_empty(), "reference must contain marks for {key}");
+        let started = Instant::now();
+        let mut view = update(&mut guide);
+        let dispatched = started.elapsed();
+        assert!(view.marks.is_empty(), "{key} should wait for the worker");
+        while view.marks.is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(5), "{key}");
+            thread::sleep(Duration::from_millis(3));
+            guide.poll_background();
+            if guide.needs_update() {
+                view = update(&mut guide);
+            }
+        }
+        assert!(view == expected, "{key} should match the synchronous pose");
+        println!(
+            "{key}: marks={} caller_ms={:.2} delivery_ms={:.2}",
+            view.marks.len(), dispatched.as_secs_f64() * 1000.0, started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    crate::telemetry::flush();
+}
+
 // Optional diagnostics contain the exact visible mark coordinates from the overlay.
 fn export_frame(name: &str, frame: &Frame<'_>, view: &ParagonView) {
     let Some(path) = std::env::var_os("D4_PARAGON_REPLAY_OUT").map(PathBuf::from) else {

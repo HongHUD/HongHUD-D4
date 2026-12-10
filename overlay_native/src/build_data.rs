@@ -18,6 +18,8 @@ pub struct BuildData {
     pub paragon_boards: HashMap<String, ParagonDefinition>,
     #[serde(rename = "paragonCatalogComplete", default)]
     pub paragon_catalog_complete: bool,
+    #[serde(rename = "affixVocabulary", default)]
+    pub affix_vocabulary: Vec<String>,
     pub variants: Vec<BuildVariant>,
 }
 

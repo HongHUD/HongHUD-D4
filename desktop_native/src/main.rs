@@ -1,5 +1,14 @@
 #![windows_subsystem = "windows"]
+
+mod diagnostics;
+#[path = "../../scripts/diagnostics_log.rs"]
+mod diagnostics_log;
+#[path = "../../scripts/diagnostics_settings.rs"]
+mod diagnostics_settings;
+mod overlay_states;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use diagnostics::Diagnostics;
+use diagnostics_log::Level;
 use serde_json::{json, Value};
 use std::{
     error::Error,
@@ -151,6 +160,10 @@ ui(panel, &format!("feedback({},{busy},{})", json!(s), !busy));
 fn show(panel: &WebView, b: &Value, i: usize) {
     ui(panel, &format!("show({b},{i})"));
 }
+fn build_error(diagnostics: &mut Diagnostics, panel: &WebView, error: impl std::fmt::Display) {
+    diagnostics.record(Level::Error, "desktop_build_sync_failed", &error);
+    message(panel, &error.to_string(), false);
+}
 fn run() -> Result<()> {
     let root = std::env::current_exe()?
         .parent()
@@ -175,6 +188,8 @@ fn run() -> Result<()> {
     if old_status.is_file() {
         fs::remove_file(old_status)?;
     }
+    let mut diagnostics = Diagnostics::new(&home, &root, diagnostics_settings::environment_path().as_deref());
+    diagnostics.record(Level::Info, "desktop_start", "Desktop started");
     let runtime = update::installation(&root).join("WebView2");
     if runtime.join("msedgewebview2.exe").is_file() {
         std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", &runtime);
@@ -204,7 +219,10 @@ fn run() -> Result<()> {
         )
         .replace("__APP_VERSION__", update::VERSION)
         .replace("/* PANEL_CSS */", &styles)
-        .replace("/* PANEL_JS */", include_str!("panel.js"));
+        .replace(
+            "/* PANEL_JS */",
+            &include_str!("panel.js").replace("/* OVERLAY_STATES */", &overlay_states::script()),
+        );
     let panel = WebViewBuilder::new_with_web_context(&mut context)
         .with_navigation_handler(|url| url == "about:blank" || url.starts_with("data:text/html"))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
@@ -237,7 +255,11 @@ fn run() -> Result<()> {
         let _keep=(&window,&remote_window,&lock);
         *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(250));
         match event{
-            Event::WindowEvent{event:WindowEvent::CloseRequested,window_id,..} if window_id==window.id()=>{engine.stop();*flow=ControlFlow::Exit;}
+            Event::WindowEvent{event:WindowEvent::CloseRequested,window_id,..} if window_id==window.id()=>{
+                engine.stop();
+                diagnostics.record(Level::Info, "desktop_exit", "Desktop closed");
+                *flow=ControlFlow::Exit;
+            }
             Event::UserEvent(Action::Update(status))=>{
                 let state=status["state"].as_str().unwrap_or("error");
                 updating=matches!(state,"progress"|"restart");
@@ -246,7 +268,9 @@ fn run() -> Result<()> {
                     if id.len()==32 && id.bytes().all(|b|b.is_ascii_hexdigit()) {
                         let approved=update::installation(&engine.root).join(".honghud-updates").join(id).join("approved");
                         if fs::write(approved, []).is_ok() {
-                            engine.stop(); *flow=ControlFlow::Exit; return;
+                            engine.stop();
+                            diagnostics.record(Level::Info, "desktop_exit", "Desktop closed for update");
+                            *flow=ControlFlow::Exit; return;
                         }
                     }
                     updating=false;
@@ -266,6 +290,7 @@ fn run() -> Result<()> {
                     if !ready {return;}
                 }
                 if ready {
+                    ui(&panel,&format!("diagnosticsSettings({})",diagnostics.panel_state(None)));
                     if engine.root.join("approved").is_file() && update::installation(&engine.root)!=engine.root {
                         let _=fs::write(engine.root.join("ready"),[]);
                     }
@@ -280,8 +305,11 @@ fn run() -> Result<()> {
                                     let _=proxy.send_event(Action::Panel(json!({"import":url}).to_string()));
                                 }
                             }
-                        },Err(e)=>message(&panel,&e.to_string(),false)}
+                        },Err(e)=>build_error(&mut diagnostics,&panel,e)}
                     }
+                }else if cmd.get(diagnostics_settings::ENABLED_KEY).is_some() || cmd.get(diagnostics_settings::MAX_MB_KEY).is_some(){
+                    let error = diagnostics.update(&cmd);
+                    ui(&panel,&format!("diagnosticsSettings({})",diagnostics.panel_state(error)));
                 }else if let Some(input)=cmd["import"].as_str(){
                     let (id,variant)=match parse_entry(input){Ok(v)=>v,Err(e)=>{message(&panel,&e.to_string(),false);return;}};
                     let variant=if cmd["choose_plan"]==true {variant} else {Some(variant.unwrap_or(0))};
@@ -298,13 +326,13 @@ fn run() -> Result<()> {
                         .with_ipc_handler(move |r|{if r.uri().host()==Some("www.d2core.com") && r.body().len()<4_000_000{let _=tx.send_event(Action::Import(ticket,r.body().clone()));}})
                         .build(&remote_window);
                     match view{Ok(view)=>{remote=Some(view);pending=Some((id,variant,Instant::now()));message(&panel,"正在读取公开配装与词条目录…",true);},
-                        Err(e)=>{pending=None;message(&panel,&e.to_string(),false);}}
+                        Err(e)=>{pending=None;build_error(&mut diagnostics,&panel,e);}}
                 }else if cmd["offer_ticket"].as_u64()==Some(seq){
                     if let Some(b)=offered.take(){
                         if let Some(i)=cmd["choose_index"].as_u64().map(|n|n as usize) {
                             match engine.select(&b,i,true) {
                                 Ok(())=>{show(&panel,&b,i);current=b;},
-                                Err(e)=>{ui(&panel,"dismissOffer()");message(&panel,&e.to_string(),false);}
+                                Err(e)=>{ui(&panel,"dismissOffer()");build_error(&mut diagnostics,&panel,e);}
                             }
                         }else{ui(&panel,"dismissOffer()");}
                     }
@@ -320,15 +348,18 @@ fn run() -> Result<()> {
                     match engine.select(&updated,i,false) {
                         Ok(())=>{
                             current=updated;
-                            if let Err(e)=atomic(&path,&json!(keys)){message(&panel,&e.to_string(),false);}
+                            if let Err(e)=atomic(&path,&json!(keys)){build_error(&mut diagnostics,&panel,e);}
                         }
-                        Err(e)=>message(&panel,&e.to_string(),false),
+                        Err(e)=>build_error(&mut diagnostics,&panel,e),
                     }
                     ui(&panel,&format!("coreUpdated({}, {})",current["bd"],current.get("coreAffixes").cloned().unwrap_or(json!([]))));
                 }else if let Some(i)=cmd["variant"].as_u64(){
                     match engine.select(&current,i as usize,false){
                         Ok(())=>{last_text.clear();ui(&panel,&format!("selected({i}); connecting();"));},
-                        Err(e)=>ui(&panel,&format!("stopped({})",json!(e.to_string()))),
+                        Err(e)=>{
+                            diagnostics.record(Level::Error,"desktop_build_sync_failed",&e);
+                            ui(&panel,&format!("stopped({})",json!(e.to_string())));
+                        }
                     }
                 }
             }
@@ -354,15 +385,18 @@ fn run() -> Result<()> {
                     engine.select(b,i,true)?;
                     current=b.clone();show(&panel,b,i);Ok(())
                 })();
-                if let Err(e)=result{message(&panel,&e.to_string(),false);}
+                if let Err(e)=result{build_error(&mut diagnostics,&panel,e);}
             }
             Event::MainEventsCleared if Instant::now()>=next_status=>{
                 next_status=Instant::now()+Duration::from_millis(400);
                 if pending.as_ref().is_some_and(|v|v.2.elapsed()>Duration::from_secs(50)){
-                    pending=None;remote.take();message(&panel,"读取超时，请检查网络和配装公开状态后重试。",false);
+                    pending=None;remote.take();
+                    diagnostics.record(Level::Warn,"desktop_import_timeout","Build import timed out");
+                    message(&panel,"读取超时，请检查网络和配装公开状态后重试。",false);
                 }
                 if let Ok(Some(exit))=engine.child.as_mut().map_or(Ok(None),|c|c.try_wait()){
                     engine.child=None;
+                    diagnostics.record(Level::Warn,"desktop_overlay_stopped",exit);
                     ui(&panel,&format!("stopped({})",json!(format!("识别引擎已退出（{exit}）"))));
                 }
                 if engine.child.is_none(){return;}
@@ -370,7 +404,9 @@ fn run() -> Result<()> {
                     if let Some(i)=s["variant"].as_u64().map(|n|n as usize) {
                         if current["variants"].get(i).is_some() && engine.saved_variant!=Some(i) {
                             // Also persist variants chosen by the overlay hotkey or tray.
-                            let _=engine.remember(&current,i);
+                            if let Err(e)=engine.remember(&current,i){
+                                diagnostics.record(Level::Error,"desktop_variant_save_failed",e);
+                            }
                         }
                     }
                     let js=format!("runtime({s})");

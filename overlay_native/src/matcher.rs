@@ -160,8 +160,8 @@ impl AnchorHit {
 }
 
 pub struct SkillTreeMatcher {
-    skills: Vec<SkillTemplate>,
-    tmpls: Vec<HubTemplate>,
+    skills: std::sync::Arc<Vec<SkillTemplate>>,
+    tmpls: std::sync::Arc<Vec<HubTemplate>>,
     require_class_match: bool,
     class_confirmed: bool,
     skill_view: Option<ViewKind>,
@@ -456,7 +456,7 @@ impl SkillTreeMatcher {
             let (coarse, coarse_norm) =
                 Self::skill_pixels::<SKILL_COARSE, { SKILL_COARSE * SKILL_COARSE }>(&pixels);
             let (fine, fine_norm) = Self::skill_pixels::<FINE_T, { FINE_T * FINE_T }>(&pixels);
-            matcher.skills.push(SkillTemplate {
+            std::sync::Arc::get_mut(&mut matcher.skills).unwrap().push(SkillTemplate {
                 arms: layouts
                     .iter()
                     .position(|l| {
@@ -538,8 +538,8 @@ impl SkillTreeMatcher {
         }
 
         Ok(Self {
-            tmpls,
-            skills: Vec::new(),
+            tmpls: tmpls.into(),
+            skills: Default::default(),
             require_class_match,
             class_confirmed: false,
             skill_view: None,
@@ -547,6 +547,32 @@ impl SkillTreeMatcher {
             last_match: MatchResult::idle(0.0),
             lost_since: None,
         })
+    }
+
+    pub fn search_copy(&self) -> Self {
+        Self {
+            skills: self.skills.clone(),
+            tmpls: self.tmpls.clone(),
+            require_class_match: self.require_class_match,
+            class_confirmed: self.class_confirmed,
+            skill_view: self.skill_view,
+            motion: TreeMotion::default(),
+            last_match: self.last_match,
+            lost_since: None,
+        }
+    }
+
+    pub fn take_lock(&mut self, solved: Self) {
+        self.motion = solved.motion;
+        self.last_match = solved.last_match;
+        self.lost_since = None;
+    }
+
+    pub fn view_clip(&self, width: usize, height: usize) -> RectI {
+        match self.skill_view {
+            Some(ViewKind::Panel) => Self::panel_clip_rect(width, height),
+            _ => Self::fullscreen_clip_rect(width, height),
+        }
     }
 
     pub fn reset(&mut self) {
@@ -931,6 +957,7 @@ impl SkillTreeMatcher {
         fh: usize,
         roi: RectI,
         is_panel: bool,
+        cancelled: &impl Fn() -> bool,
     ) -> Option<(f32, f32, f32, i32)> {
         let work_max_w = if is_panel { 360 } else { 640 };
         let mut gray = Vec::new();
@@ -959,6 +986,9 @@ impl SkillTreeMatcher {
             build_integrals(&small, nw, nh, &mut int_sum, &mut int_sq);
 
             for (idx, tmpl) in self.tmpls.iter().enumerate() {
+                if cancelled() {
+                    return None;
+                }
                 let (sc, mx, my) = find_best_coarse::<COARSE_T>(
                     &small,
                     nw,
@@ -981,6 +1011,7 @@ impl SkillTreeMatcher {
         // until each hub has a verified match in the full-resolution frame.
         let mut hits: Vec<(f32, usize, f32, f32, f32, f32)> = Vec::new();
         for &(_, idx, wcx, wcy, wipx) in &peaks {
+            if cancelled() { return None; }
             if hits.iter().any(|hit| hit.1 == idx) {
                 continue;
             }
@@ -1149,7 +1180,7 @@ impl SkillTreeMatcher {
     ) -> Option<AnchorHit> {
         let mut best = None;
         let mut best_score = 0.64;
-        for other in &self.skills {
+        for other in self.skills.iter() {
             let dx = other.x - anchor.canvas.0;
             let dy = other.y - anchor.canvas.1;
             if dx.hypot(dy) < SKILL_ART_WIDTH * 1.5 {
@@ -1201,7 +1232,7 @@ impl SkillTreeMatcher {
         let (scale, tx, ty, _) = pose;
         let width = scale * SKILL_ART_WIDTH;
         let mut hits = Vec::new();
-        for skill in &self.skills {
+        for skill in self.skills.iter() {
             let x = skill.x * scale + tx;
             let y = skill.y * scale + ty;
             if !Self::inside_skill_canvas(fw, fh, roi, x, y, width * 0.5) {
@@ -1240,6 +1271,7 @@ impl SkillTreeMatcher {
         fw: usize,
         fh: usize,
         roi: RectI,
+        cancelled: &impl Fn() -> bool,
     ) -> Option<(f32, f32, f32, i32)> {
         let mut gray = Vec::new();
         let (gw, gh, sampling) = extract_bgra_roi_gray(bgra, fw, roi, 640, &mut gray);
@@ -1257,7 +1289,10 @@ impl SkillTreeMatcher {
             resize_gray(&gray, gw, gh, nw, nh, &mut small);
             build_integrals(&small, nw, nh, &mut sums, &mut squares);
             let mut peaks = Vec::new();
-            for skill in &self.skills {
+            for skill in self.skills.iter() {
+                if cancelled() {
+                    return None;
+                }
                 let (coarse, x, y) = find_best_coarse::<SKILL_COARSE>(
                     &small,
                     nw,
@@ -1399,6 +1434,17 @@ impl SkillTreeMatcher {
         fh: usize,
         cursor: (f32, f32),
     ) -> MatchResult {
+        self.acquire_until_cancelled(bgra, fw, fh, cursor, || false)
+    }
+
+    pub fn acquire_until_cancelled(
+        &mut self,
+        bgra: &[u8],
+        fw: usize,
+        fh: usize,
+        cursor: (f32, f32),
+        cancelled: impl Fn() -> bool,
+    ) -> MatchResult {
         let t0 = Instant::now();
         let left_roi = RectI {
             x: (fw as f32 * 0.05) as i32,
@@ -1426,6 +1472,7 @@ impl SkillTreeMatcher {
             ),
         ];
         for (view, gate, roi, clip, brightness, stride) in candidates {
+            if cancelled() { break; }
             if self.skill_view.is_some_and(|known| known != view)
                 || (self.skill_view.is_none()
                     && Self::sample_mean_bgra(bgra, fw, gate, stride) >= brightness)
@@ -1433,7 +1480,7 @@ impl SkillTreeMatcher {
                 continue;
             }
             if let Some((scale, tx, ty, score)) =
-                match self.match_hubs_pyramid(bgra, fw, fh, roi, view == ViewKind::Panel) {
+                match self.match_hubs_pyramid(bgra, fw, fh, roi, view == ViewKind::Panel, &cancelled) {
                     Some(pose)
                         if self.class_confirmed
                             && pose.0 * SKILL_ART_WIDTH >= fh as f32 * 0.043 =>
@@ -1441,8 +1488,8 @@ impl SkillTreeMatcher {
                         self.refine_with_pair(bgra, fw, fh, roi, pose)
                             .or(Some(pose))
                     }
-                    None if self.class_confirmed && !self.skills.is_empty() => {
-                        self.match_skill_pair(bgra, fw, fh, roi)
+                    None if self.class_confirmed && !self.skills.is_empty() && !cancelled() => {
+                        self.match_skill_pair(bgra, fw, fh, roi, &cancelled)
                     }
                     hub => hub,
                 }
@@ -1504,7 +1551,9 @@ mod tests {
 
     #[test]
     fn switching_from_skills_clears_highlights_on_activity_panels() {
-        use crate::{character_class::ClassFrame, markers_moved, page, paragon::Frame, update_skill_candidate};
+        use crate::{
+            character_class::ClassFrame, markers_moved, paragon::Frame, scene, update_skill_candidate,
+        };
 
         let (mut matcher, mut tree) = cold_fixture("full", 1600, 0, ViewKind::Fullscreen);
         // The real skill crop contains the nodes; restore its cropped-out tab.
@@ -1515,7 +1564,7 @@ mod tests {
         }
         let tab = |pixels: &[u8]| {
             let f = Frame { pixels, width: 2560, height: 1440 };
-            page(&f, ClassFrame::new(pixels, f.width, f.height).unwrap())
+            scene::classify(&f, ClassFrame::new(pixels, f.width, f.height).unwrap())
         };
         let cursor = (800.0, 800.0);
         for file in ["war-plans.png", "spirit-brazier.png", "blacksmith-salvage.png"] {
@@ -1534,7 +1583,9 @@ mod tests {
                 // Also exercise an unrecognized menu with the same red tab:
                 // bypass the known activity header and retain the prior view.
                 let menu = if generic_candidate {
-                    Frame { pixels: image.as_raw(), width: 2560, height: 1440 }.character_tab()
+                    Frame { pixels: image.as_raw(), width: 2560, height: 1440 }
+                        .character_tab()
+                        .map_or(scene::Scene::Unknown, scene::Scene::from)
                 } else {
                     tab(image.as_raw())
                 };
@@ -1568,7 +1619,23 @@ mod tests {
             ),
         ] {
             let (mut matcher, pixels) = cold_fixture(name, left, top, view);
-            let pose = matcher.acquire_bgra(&pixels, 2560, 1440, (800.0, 800.0));
+            let cursor = (800.0, 800.0);
+            let pose = if name == "panel" {
+                let mut search = crate::skill_search::SkillSearch::new().unwrap();
+                let start = Instant::now();
+                search.submit(&matcher, &pixels, 2560, 1440, cursor, false, true, start);
+                loop {
+                    if let Some((matched, reference)) = search.poll(&mut matcher, Instant::now()) {
+                        assert_eq!(reference, pixels);
+                        assert!(matcher.has_reference());
+                        break matched;
+                    }
+                    assert!(search.pending() && start.elapsed() < std::time::Duration::from_secs(30));
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                }
+            } else {
+                matcher.acquire_bgra(&pixels, 2560, 1440, cursor)
+            };
             assert!(pose.locked, "{name}");
             if name.starts_with("single") {
                 assert!((pose.scale - 1.845).abs() < 0.035, "{name}: {pose:?}");
@@ -1670,6 +1737,27 @@ mod tests {
                 !after.locked,
                 "missing evidence, remove_tips={remove_tips}: {after:?}"
             );
+            if remove_tips {
+                let cursor = (800.0, 800.0);
+                let mut search = crate::skill_search::SkillSearch::new().unwrap();
+                let start = Instant::now();
+                search.submit(&matcher, &masked, 2560, 1440, cursor, false, true, start);
+                let submitted = start.elapsed();
+                let mut ticks = 0;
+                while search.pending() {
+                    assert!(search.poll(&mut matcher, Instant::now()).is_none());
+                    assert!(start.elapsed() < std::time::Duration::from_secs(30));
+                    if search.pending() {
+                        ticks += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(3));
+                    }
+                }
+                println!(
+                    "failed skill search: synchronous={:.2}ms dispatch={:.2}ms background_delivery={:.2}ms caller_ticks={ticks}",
+                    after.elapsed_ms, submitted.as_secs_f64() * 1000.0, start.elapsed().as_secs_f64() * 1000.0
+                );
+                crate::telemetry::flush();
+            }
         }
     }
 

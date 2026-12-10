@@ -2,7 +2,7 @@
 
 <img src="brand/honghud-preview.png" alt="HongHUD" width="300">
 
-v0.0.4 Windows x64 版，供测试暗黑核公开配装导入，以及游戏内技能树、巅峰盘和装备词条高亮。
+v0.0.5 Windows x64 版，供测试暗黑核公开配装导入，以及游戏内技能树、巅峰盘和装备词条高亮。
 
 在「装备 → 目标装备 → 目标词条」勾选核心词条，游戏内会以金色高亮。对比两件装备时，双方均高亮的同名词条会用同色色带连接。便携版可点「检查更新」，发现新版后点「更新并重启」。
 
@@ -47,9 +47,17 @@ $stage = Get-Content dist/last-build.txt
 
 GitHub Release 提供未签名的 Windows ZIP 和 SHA-256 校验文件。需要商店签名版本时，可从 [Microsoft Store](https://apps.microsoft.com/detail/9NJB0SHCMS8P) 安装。
 
-在 Windows x64 开发环境配置 Rust 工具链、对应链接器及 Windows 资源编译器（GNU 使用 windres，MSVC 使用 rc.exe）、PowerShell 7（或 Windows PowerShell 5.1）和 Microsoft VC 运行库后，从仓库根目录运行 `./scripts/Build-HongHUD.ps1`。脚本按 Cargo 锁文件构建程序，校验上游运行时归档，默认生成轻量包 `dist/HongHUD-D4-v0.0.3-test-windows-x64.zip`（使用系统 WebView2）和 SHA-256 文件；如需内嵌固定版本 WebView2，运行 `./scripts/Build-HongHUD.ps1 -Offline` 生成 `dist/HongHUD-D4-v0.0.3-test-windows-x64-offline.zip`（可通过 `-Version` 指定版本号）。
+在 Windows x64 开发环境配置 Rust 工具链、对应链接器及 Windows 资源编译器（GNU 使用 windres，MSVC 使用 rc.exe）、PowerShell 7（或 Windows PowerShell 5.1）和 Microsoft VC 运行库后，从仓库根目录运行 `./scripts/Build-HongHUD.ps1`。脚本按 Cargo 锁文件构建程序，校验上游运行时归档，默认生成轻量包 `dist/HongHUD-D4-v0.0.5-test-windows-x64.zip`（使用系统 WebView2）和 SHA-256 文件；如需内嵌固定版本 WebView2，运行 `./scripts/Build-HongHUD.ps1 -Offline` 生成 `dist/HongHUD-D4-v0.0.5-test-windows-x64-offline.zip`（可通过 `-Version` 指定版本号）。
 
 装备模型与字典来自 PaddlePaddle PP-OCRv6 tiny，许可证随模型提供。游戏界面图标和配装数据来自暗黑核公开资源。
+
+## 诊断日志
+
+在桌面窗口顶栏的「设置」中勾选「记录诊断日志（含运行日志与性能）」。默认关闭，默认日志位置为 `%LOCALAPPDATA%\HongHUD-D4\diagnostics.jsonl`，设置面板会显示实际路径。「日志大小上限」默认 2 MB，可选 1、2、5 或 10 MB（每 MB 按 1024 × 1024 字节计算）。开关和大小上限即时生效，并保存在应用数据目录下的 `settings.json` 中。
+
+桌面端与识别引擎共用一个紧凑 JSONL 文件。`kind: "log"` 记录启动、退出、设置变更、抓屏后端切换、关键识别状态和异常，包含 `unix_ms`、`level`、`event` 和 `message`。`kind: "perf"` 约每 5 秒汇总一次，包含 `unix_ms`、`window_ms`、`dropped` 和各阶段的计数及微秒单位的 p50/p95/max。追加记录将超出上限时，先按时间顺序保留最近约上限 75% 的完整记录，再原子替换文件。调低上限时会清理超限的历史记录，打开和收缩文件时会清理残缺行。用同一台机器分别录制待机、技能树缩放或拖动、巅峰盘和装备悬停，可比较各阶段的耗时与频率。
+
+启动前可将 `D4_PERF_LOG` 设为可写的日志路径。桌面端尚未保存开关时，非空路径也会启用诊断日志。保存开关后，以开关为准，开启时仍可用该变量指定路径。独立启动悬浮层时，仍由非空的 `D4_PERF_LOG` 启用，并沿用已保存的大小上限。
 
 ## 协作与发布流程
 
