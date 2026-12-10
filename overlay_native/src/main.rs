@@ -16,6 +16,7 @@ mod overlay;
 mod paragon;
 mod paragon_surface;
 mod rim_dump;
+mod scene;
 mod skill_search;
 #[path = "../../scripts/diagnostics_log.rs"]
 mod diagnostics_log;
@@ -32,8 +33,8 @@ use character_class::{ClassFrame, ClassTracker};
 use desktop_session::{DesktopSession, DesktopStatus, OverlayState, Selection};
 use matcher::{MatchResult, SkillTreeMatcher};
 use overlay::{Direct2DOverlay, OverlayEvent};
-use paragon::CharacterTab;
 use rim_dump::RimDumper;
+use scene::{Scene, SceneTracker};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -70,11 +71,11 @@ impl WorkMode {
 fn update_skill_candidate(
     matcher: &mut SkillTreeMatcher,
     current: &mut MatchResult,
-    tab: Option<CharacterTab>,
+    scene: Scene,
     class_confirmed: bool,
 ) -> bool {
-    let view = match tab {
-        Some(CharacterTab::Skills(view)) => Some(view),
+    let view = match scene {
+        Scene::SkillTree(view) => Some(view),
         _ => None,
     };
     let changed = matcher.set_skill_view(view, class_confirmed && view.is_some());
@@ -82,26 +83,6 @@ fn update_skill_candidate(
         *current = MatchResult::idle(0.0);
     }
     changed
-}
-
-fn page(frame: &paragon::Frame<'_>, class: ClassFrame<'_>) -> Option<CharacterTab> {
-    if class.character_selection() {
-        return None;
-    }
-    if class.equipment_visible() || class.stash_visible() || class.gear_column_visible() {
-        return Some(CharacterTab::Equipment);
-    }
-    if class.activity_panel_visible() {
-        return None;
-    }
-    if class.centered_hud_visible() && !class.character_panel_visible() {
-        return None;
-    }
-    // A board attachment dialog can cover the normal tab strip.
-    if let Some(field) = paragon::ParagonGuide::modal_field(frame) {
-        return Some(CharacterTab::Paragon(field));
-    }
-    frame.character_tab()
 }
 
 fn find_data_dir() -> PathBuf {
@@ -231,7 +212,7 @@ mod tests {
         let class = ClassFrame::new(frame.pixels, w, h).unwrap();
         assert!(class.activity_panel_visible());
         assert!(class.gear_column_visible());
-        assert!(matches!(page(&frame, class), Some(CharacterTab::Equipment)));
+        assert_eq!(scene::classify(&frame, class), Scene::Equipment);
         let mut locator = affix_card::CardLocator::default();
         let cards = locator
             .find::<false>(frame.pixels, (w, h), (w as i32) * 9 / 10)
@@ -248,12 +229,7 @@ mod tests {
             height: image.height() as usize,
         };
         let class = ClassFrame::new(frame.pixels, frame.width, frame.height).unwrap();
-        match page(&frame, class) {
-            None => (),
-            Some(CharacterTab::Skills(_)) => panic!("{file} entered skills"),
-            Some(CharacterTab::Paragon(_)) => panic!("{file} entered paragon"),
-            Some(CharacterTab::Equipment) => panic!("{file} entered equipment"),
-        }
+        assert_eq!(scene::classify(&frame, class), Scene::Idle, "{file}");
     }
 
     #[test]
@@ -269,11 +245,11 @@ mod tests {
             let frame = paragon::Frame { pixels: image.as_raw(), width, height };
             let class = ClassFrame::new(frame.pixels, width, height).unwrap();
             assert_eq!(class.stash_visible(), warehouse);
-            let selected = page(&frame, class);
+            let selected = scene::classify(&frame, class);
             if warehouse {
-                assert!(matches!(selected, Some(CharacterTab::Equipment)));
+                assert_eq!(selected, Scene::Equipment);
             } else {
-                assert!(selected.is_none());
+                assert_eq!(selected, Scene::Unknown);
             }
         }
     }
@@ -286,7 +262,7 @@ mod tests {
         let (w, h) = (image.width() as usize, image.height() as usize);
         let frame = paragon::Frame { pixels: image.as_raw(), width: w, height: h };
         let class = ClassFrame::new(frame.pixels, w, h).unwrap();
-        assert!(matches!(page(&frame, class), Some(CharacterTab::Equipment)));
+        assert_eq!(scene::classify(&frame, class), Scene::Equipment);
     }
 
     #[test]
@@ -302,7 +278,7 @@ mod tests {
             let class = ClassFrame::new(frame.pixels, w, h).unwrap();
             assert_eq!(class.equipment_visible(), expect_equipment);
             assert_eq!(class.stash_visible(), expect_stash);
-            assert!(matches!(page(&frame, class), Some(CharacterTab::Equipment)));
+            assert_eq!(scene::classify(&frame, class), Scene::Equipment);
             let mut locator = affix_card::CardLocator::default();
             let cards = locator.find::<true>(frame.pixels, (w, h), 0).expect("should locate controller tooltip cards");
             assert!(cards.equipped.is_some(), "should locate both comparison cards in controller mode");
@@ -329,7 +305,7 @@ mod tests {
                 let class = ClassFrame::new(&pixels, w, h).unwrap();
                 assert!(class.gear_column_visible());
                 let frame = paragon::Frame { pixels: &pixels, width: w, height: h };
-                assert!(matches!(page(&frame, class), Some(CharacterTab::Equipment)));
+                assert_eq!(scene::classify(&frame, class), Scene::Equipment);
             }
         }
     }
@@ -490,6 +466,7 @@ fn run_overlay(
     let mut paragon_view = None;
     let mut class_tracker = ClassTracker::default();
     let mut class_window = None;
+    let mut scene_tracker = SceneTracker::default();
     let mut mode = WorkMode::Idle;
     let mut last_state = None;
     let mut affix_trace = affix_trace::AffixTrace::open();
@@ -605,6 +582,7 @@ fn run_overlay(
                 frame_ready = false;
                 paragon_view = None;
                 paragon_guide.clear();
+                scene_tracker = SceneTracker::default();
                 mode = WorkMode::Idle;
                 affix_scanner.clear();
                 affix_help_until = None;
@@ -643,6 +621,7 @@ fn run_overlay(
             frame_ready = false;
             paragon_view = None;
             paragon_guide.clear();
+            scene_tracker = SceneTracker::default();
             mode = WorkMode::Idle;
             affix_scanner.clear();
             affix_help_until = None;
@@ -702,11 +681,30 @@ fn run_overlay(
         if new_frame {
             frame_ready = true;
         }
-        let class_frame = ClassFrame::new(&frame_bgra, target.width, target.height);
+        let frame = paragon::Frame {
+            pixels: &frame_bgra,
+            width: target.width,
+            height: target.height,
+        };
+        let usable = frame_ready && dimensions_match && !matches!(status, CaptureStatus::Error);
         let previous_class = class_tracker.confirmed();
-        if let Some(frame) = class_frame.filter(|_| new_frame) {
-            let _probe = telemetry::span("class_probe");
-            class_tracker.update(frame, Instant::now());
+        if !usable {
+            scene_tracker = SceneTracker::default();
+        } else if new_frame {
+            let class_frame = ClassFrame::new(frame.pixels, frame.width, frame.height);
+            let observed = {
+                let _page = telemetry::span("page_probe");
+                class_frame.map_or(Scene::Unknown, |class| scene::classify(&frame, class))
+            };
+            scene_tracker.observe(observed);
+            if let Some(class) = class_frame {
+                let _probe = telemetry::span("class_probe");
+                class_tracker.update(
+                    class,
+                    Instant::now(),
+                    scene_tracker.stable() == Scene::CharacterSelection,
+                );
+            }
         }
         let game_class = class_tracker.confirmed();
         let class_confirmed = game_class.is_some_and(|class| class.id() == build.class_name);
@@ -721,32 +719,21 @@ fn run_overlay(
         }
         let mut paragon_redraw = false;
         paragon_guide.poll_background();
-        let usable = frame_ready && dimensions_match && !matches!(status, CaptureStatus::Error);
         if new_frame || need_redraw || !usable || (mode == WorkMode::Paragon && paragon_guide.needs_update())
             || drag_settle.ready(Instant::now())
         {
-            let frame = paragon::Frame {
-                pixels: &frame_bgra,
-                width: target.width,
-                height: target.height,
-            };
             let active = usable && overlay.visible && !wrong_class;
-            let tab = {
-                let _page = telemetry::span("page_probe");
-                class_frame.filter(|_| active).and_then(|class| page(&frame, class))
-            };
-            if update_skill_candidate(&mut matcher, &mut current, tab, class_confirmed) {
+            let scene = if active { scene_tracker.stable() } else { Scene::Idle };
+            if update_skill_candidate(&mut matcher, &mut current, scene, class_confirmed) {
                 skill_search.reset();
                 need_redraw = true;
             }
-            let next_mode = match tab {
-                Some(CharacterTab::Equipment) => WorkMode::Equipment,
-                Some(CharacterTab::Skills(_)) => WorkMode::SkillCandidate,
-                Some(CharacterTab::Paragon(_)) => WorkMode::Paragon,
-                None if active && mode == WorkMode::Paragon
-                    && !class_frame.is_some_and(|class| class.centered_hud_visible())
-                    && paragon_guide.fading(cursor) => WorkMode::Paragon,
-                None => WorkMode::Idle,
+            let next_mode = match scene {
+                Scene::Equipment => WorkMode::Equipment,
+                Scene::SkillTree(_) => WorkMode::SkillCandidate,
+                Scene::Paragon(_) => WorkMode::Paragon,
+                Scene::Unknown if mode == WorkMode::Paragon && paragon_guide.fading(cursor) => WorkMode::Paragon,
+                Scene::Idle | Scene::CharacterSelection | Scene::Unknown => WorkMode::Idle,
             };
             if mode != next_mode {
                 matcher.reset();
@@ -772,8 +759,8 @@ fn run_overlay(
             }
             if mode == WorkMode::Paragon {
                 paragon_guide.set_composited(overlay.composited_board());
-                let next = match tab {
-                    Some(CharacterTab::Paragon(field)) => {
+                let next = match scene {
+                    Scene::Paragon(field) => {
                         let _probe = telemetry::span("paragon_probe");
                         Some(paragon_guide.update(&frame, field, &build, variant, class_confirmed, cursor, pressed))
                     }
@@ -975,6 +962,9 @@ fn run_overlay(
         }
         if sampled {
             capture_pace.sampled(now, status, mode.capture_scene());
+            if new_frame && scene_tracker.needs_confirmation() {
+                capture_pace.expedite_confirmation(now);
+            }
         }
         let wait = match status {
             CaptureStatus::Error => 8,

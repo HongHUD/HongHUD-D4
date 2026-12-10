@@ -39,16 +39,15 @@ impl ClassTracker {
         self.confirmed
     }
 
-    pub(crate) fn update(&mut self, frame: ClassFrame<'_>, now: Instant) {
+    pub(crate) fn update(&mut self, frame: ClassFrame<'_>, now: Instant, in_character_selection: bool) {
+        if in_character_selection {
+            *self = Self::default();
+            return;
+        }
         if self.next_sample.is_some_and(|next| now < next) {
             return;
         }
         self.next_sample = Some(now + Duration::from_millis(100));
-        if frame.character_selection() {
-            self.confirmed = None;
-            self.candidate = None;
-            return;
-        }
         if let Some(class) = frame.weapon_class() {
             // The equipment slot layout is static and survives an empty orb.
             self.confirmed = Some(class);
@@ -505,7 +504,7 @@ mod tests {
         let mut tracker = ClassTracker::default();
         for &(ms, pixels, expected) in frames {
             let frame = ClassFrame::new(pixels, 2048, 1152).unwrap();
-            tracker.update(frame, start + Duration::from_millis(ms));
+            tracker.update(frame, start + Duration::from_millis(ms), frame.character_selection());
             assert_eq!(tracker.confirmed(), expected, "at {ms} ms");
         }
     }
@@ -578,17 +577,14 @@ mod tests {
         }
         let now = Instant::now();
         let mut tracker = ClassTracker::default();
-        for (i, (pixels, expected)) in [
-            (&gear, Some(Barbarian)),
-            (&hidden, Some(Barbarian)),
-            (&lobby, None),
-            (&hidden, None),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (ms, pixels, expected) in [
+            (0, &gear, Some(Barbarian)),
+            (120, &hidden, Some(Barbarian)),
+            (136, &lobby, None),
+            (152, &hidden, None),
+        ] {
             let frame = ClassFrame::new(pixels, 2048, 1152).unwrap();
-            tracker.update(frame, now + Duration::from_millis(i as u64 * 120));
+            tracker.update(frame, now + Duration::from_millis(ms), frame.character_selection());
             assert_eq!(tracker.confirmed(), expected);
         }
     }

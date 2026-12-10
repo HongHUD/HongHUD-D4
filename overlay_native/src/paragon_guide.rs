@@ -1110,6 +1110,17 @@ mod tests {
             }
         }
         assert!(matches!(picker(&pixels), Some(Modal::Picker { controller: true, .. })));
+        // A conflicting skill tab cannot override the picker controls.
+        for y in 22..=36 {
+            for x in 605..=625 {
+                pixels[(y * w + x) * 4 + 2] = 180;
+            }
+        }
+        let frame = Frame { pixels: &pixels, width: w, height: h };
+        assert!(matches!(frame.tree_tab(true), Some(crate::paragon::CharacterTab::Skills(_))));
+        let class = crate::character_class::ClassFrame::new(&pixels, w, h).unwrap();
+        let field = ParagonGuide::modal_field(&frame).unwrap();
+        assert_eq!(crate::scene::classify(&frame, class), crate::scene::Scene::Paragon(field));
     }
 
     // Replay a matching controller picker and correctly rotated preview with part of its parent visible.
@@ -1131,7 +1142,7 @@ mod tests {
             for p in img.pixels_mut() { p.0.swap(0, 2); }
             let frame = Frame { pixels: img.as_raw(), width: img.width() as usize, height: img.height() as usize };
             let class = crate::character_class::ClassFrame::new(frame.pixels, frame.width, frame.height).unwrap();
-            let Some(super::super::CharacterTab::Paragon(field)) = crate::page(&frame, class)
+            let crate::scene::Scene::Paragon(field) = crate::scene::classify(&frame, class)
                 else { panic!("expected paragon tab in {capture}"); };
             let update = |g: &mut ParagonGuide, v: &BuildVariant| g.update(&frame, field, build, v, true, (0.0, 0.0), false);
             let mut view = update(&mut guide, variant);

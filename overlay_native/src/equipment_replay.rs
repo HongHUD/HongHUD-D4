@@ -28,10 +28,7 @@ fn both_25cq_screens_enter_equipment_and_locate_the_tooltip() {
             height: h,
         };
         let class = ClassFrame::new(pixels, w, h).unwrap();
-        assert!(
-            matches!(page(&frame, class), Some(CharacterTab::Equipment)),
-            "{file}"
-        );
+        assert_eq!(scene::classify(&frame, class), Scene::Equipment, "{file}");
         let cards = affix_card::CardLocator::default()
             .find::<false>(pixels, (w, h), 1930)
             .expect("expected the tooltip next to the equipped slot");

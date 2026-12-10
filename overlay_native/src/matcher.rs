@@ -1551,7 +1551,9 @@ mod tests {
 
     #[test]
     fn switching_from_skills_clears_highlights_on_activity_panels() {
-        use crate::{character_class::ClassFrame, markers_moved, page, paragon::Frame, update_skill_candidate};
+        use crate::{
+            character_class::ClassFrame, markers_moved, paragon::Frame, scene, update_skill_candidate,
+        };
 
         let (mut matcher, mut tree) = cold_fixture("full", 1600, 0, ViewKind::Fullscreen);
         // The real skill crop contains the nodes; restore its cropped-out tab.
@@ -1562,7 +1564,7 @@ mod tests {
         }
         let tab = |pixels: &[u8]| {
             let f = Frame { pixels, width: 2560, height: 1440 };
-            page(&f, ClassFrame::new(pixels, f.width, f.height).unwrap())
+            scene::classify(&f, ClassFrame::new(pixels, f.width, f.height).unwrap())
         };
         let cursor = (800.0, 800.0);
         for file in ["war-plans.png", "spirit-brazier.png", "blacksmith-salvage.png"] {
@@ -1581,7 +1583,9 @@ mod tests {
                 // Also exercise an unrecognized menu with the same red tab:
                 // bypass the known activity header and retain the prior view.
                 let menu = if generic_candidate {
-                    Frame { pixels: image.as_raw(), width: 2560, height: 1440 }.character_tab()
+                    Frame { pixels: image.as_raw(), width: 2560, height: 1440 }
+                        .character_tab()
+                        .map_or(scene::Scene::Unknown, scene::Scene::from)
                 } else {
                     tab(image.as_raw())
                 };

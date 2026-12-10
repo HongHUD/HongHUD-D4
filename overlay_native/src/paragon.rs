@@ -107,7 +107,7 @@ pub struct Frame<'a> {
     pub height: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
     pub clip: RectI,
     full: bool,
@@ -229,45 +229,59 @@ impl Frame<'_> {
         )
     }
 
-    // The selected red tab remains fixed while the canvas moves or zooms.
+    #[cfg(test)]
     pub fn character_tab(&self) -> Option<CharacterTab> {
+        self.tree_tab(true)
+            .or_else(|| self.tree_tab(false))
+            .or_else(|| self.equipment_tab())
+    }
+
+    // The selected red tab remains fixed while the canvas moves or zooms.
+    pub fn tree_tab(&self, full: bool) -> Option<CharacterTab> {
         if self.width < 300 || self.height < 220 || self.pixels.len() != self.width * self.height * 4 {
             return None;
         }
         let (w, h) = (self.width as f32, self.height as f32);
-        for (full, paragon_x, skills_x, y) in [
-            (true, w * 0.5 + h * 0.044, w * 0.5 - h * 0.035, h * 0.040),
-            (false, w - h * 0.280, w - h * 0.360, h * 0.101),
-        ] {
-            let tab_highlight = |x| {
-                let edge = h * 0.028;
-                self.tab_red(x, y)
-                    .max(self.tab_red(x - edge, y))
-                    .max(self.tab_red(x + edge, y))
-            };
-            let paragon = tab_highlight(paragon_x);
-            let skills = tab_highlight(skills_x);
-            if skills >= 35.0 && skills - paragon >= 27.0 {
-                return Some(CharacterTab::Skills(if full { ViewKind::Fullscreen } else { ViewKind::Panel }));
-            }
-            if paragon < 35.0 || paragon - skills < 27.0 {
-                continue;
-            }
-            let (left, top, right, bottom) = if full {
-                (h * 0.364, h * 0.070, w * 0.992, h * 0.941)
-            } else {
-                (w - h * 0.625, h * 0.218, w - h * 0.021, h * 0.788)
-            };
-            return Some(CharacterTab::Paragon(Field {
-                full,
-                clip: RectI {
-                    x: left.round() as i32,
-                    y: top.round() as i32,
-                    w: (right - left).round() as i32,
-                    h: (bottom - top).round() as i32,
-                },
-            }));
+        let (paragon_x, skills_x, y) = if full {
+            (w * 0.5 + h * 0.044, w * 0.5 - h * 0.035, h * 0.040)
+        } else {
+            (w - h * 0.280, w - h * 0.360, h * 0.101)
+        };
+        let tab_highlight = |x| {
+            let edge = h * 0.028;
+            self.tab_red(x, y)
+                .max(self.tab_red(x - edge, y))
+                .max(self.tab_red(x + edge, y))
+        };
+        let paragon = tab_highlight(paragon_x);
+        let skills = tab_highlight(skills_x);
+        if skills >= 35.0 && skills - paragon >= 27.0 {
+            return Some(CharacterTab::Skills(if full { ViewKind::Fullscreen } else { ViewKind::Panel }));
         }
+        if paragon < 35.0 || paragon - skills < 27.0 {
+            return None;
+        }
+        let (left, top, right, bottom) = if full {
+            (h * 0.364, h * 0.070, w * 0.992, h * 0.941)
+        } else {
+            (w - h * 0.625, h * 0.218, w - h * 0.021, h * 0.788)
+        };
+        Some(CharacterTab::Paragon(Field {
+            full,
+            clip: RectI {
+                x: left.round() as i32,
+                y: top.round() as i32,
+                w: (right - left).round() as i32,
+                h: (bottom - top).round() as i32,
+            },
+        }))
+    }
+
+    pub fn equipment_tab(&self) -> Option<CharacterTab> {
+        if self.width < 300 || self.height < 220 || self.pixels.len() != self.width * self.height * 4 {
+            return None;
+        }
+        let (w, h) = (self.width as f32, self.height as f32);
         let equipment = self.tab_red(w - h * 0.237, h * 0.028);
         let next_tab = self.tab_red(w - h * 0.185, h * 0.028);
         (equipment >= 35.0 && equipment - next_tab >= 27.0).then_some(CharacterTab::Equipment)

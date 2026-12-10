@@ -26,7 +26,7 @@ fn background_solves_match_the_board_and_preview_replay() {
             height: img.height() as usize,
         };
         let class = crate::ClassFrame::new(frame.pixels, frame.width, frame.height).unwrap();
-        let Some(crate::CharacterTab::Paragon(field)) = crate::page(&frame, class) else {
+        let crate::scene::Scene::Paragon(field) = crate::scene::classify(&frame, class) else {
             panic!("expected Paragon in {key}");
         };
         let update = |guide: &mut ParagonGuide| {

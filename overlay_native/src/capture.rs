@@ -60,6 +60,11 @@ impl CapturePace {
         *self = Self::default();
     }
 
+    pub fn expedite_confirmation(&mut self, now: Instant) {
+        let deadline = now + Duration::from_millis(16);
+        self.next = Some(self.next.map_or(deadline, |next| next.min(deadline)));
+    }
+
     pub fn activity(&mut self, now: Instant, scene: CaptureScene) {
         let ms = match scene {
             CaptureScene::Idle => return,
@@ -451,6 +456,21 @@ mod tests {
         println!("idle schedule allowed {reads} readbacks in 1 simulated second");
         pace.wake();
         assert!(pace.ready(start));
+    }
+
+    #[test]
+    fn pending_scene_gets_a_prompt_follow_up_without_changing_the_idle_schedule() {
+        let start = Instant::now();
+        let mut pace = CapturePace::default();
+        pace.sampled(start, CaptureStatus::NewFrame, CaptureScene::Idle);
+        pace.expedite_confirmation(start);
+        assert!(!pace.ready(start + Duration::from_millis(15)));
+        let follow_up = start + Duration::from_millis(16);
+        assert!(pace.ready(follow_up));
+
+        pace.sampled(follow_up, CaptureStatus::Unchanged, CaptureScene::Idle);
+        assert!(!pace.ready(follow_up + Duration::from_millis(95)));
+        assert!(pace.ready(follow_up + Duration::from_millis(96)));
     }
 
     #[test]
