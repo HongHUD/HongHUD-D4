@@ -196,6 +196,13 @@ function addFacts(title, entries) {
   for (const entry of entries) list.append(node('li',entry));
   detail.append(list);
 }
+function coreUpdated(bd, keys) {
+  if (build?.bd !== bd) return;
+  build.coreAffixes = keys;
+  for (const label of detail.querySelectorAll('.core-affix')) {
+    label.firstElementChild.checked = keys.includes(label.textContent.replace(/（回火）$/, ''));
+  }
+}
 function boardDetail(board, index) {
   const boards = items('boards');
   const links = [];
@@ -231,7 +238,19 @@ function renderDetail() {
   const [label,name] = rowText(item,index);
   detail.replaceChildren(node('span',category === 'gear' ? label : pages[category].title,'detail-label'),node('h3',name));
   if (category === 'gear') {
-    if (item.labels?.length) addFacts('目标词条',item.labels);
+    if (item.labels?.length) {
+      detail.append(node('h4','目标词条'),node('p','勾选后，整套配装中的同名词条将以金色高亮。'));
+      for (const name of item.labels) {
+        const key = name.replace(/（回火）$/, '');
+        const label = node('label','','core-affix');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = (build.coreAffixes || []).includes(key);
+        box.onchange = () => send({core_affix:key,checked:box.checked,bd:build.bd});
+        label.append(box,document.createTextNode(name));
+        detail.append(label);
+      }
+    }
     else detail.append(node('p','攻略未列出目标词条。'));
     if (item.unresolved) detail.append(node('p','另有 ' + item.unresolved + ' 条词条尚未解析。'));
   } else if (category === 'skills') {

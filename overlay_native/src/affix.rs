@@ -49,6 +49,7 @@ pub struct AffixView {
     pub slot: String,
     pub title: String,
     pub rows: Vec<RectI>,
+    pub stats: Vec<(usize, String, bool)>, // Row index, normalized name, core selection.
     pub weapon_type: Option<WeaponTypeCheck>,
     pub missing: Vec<String>,
     pub unresolved: usize,
@@ -100,6 +101,7 @@ struct Line {
 }
 
 struct ScanJob {
+    core: Vec<String>,
     card: usize,
     generation: u64,
     crop: RectI,
@@ -144,6 +146,7 @@ struct ScanResult {
 type ScanOutcome = Result<Option<ScanResult>, AffixIssue>;
 
 pub struct AffixScanner {
+    pub core: Vec<String>,
     request: SyncSender<ScanJob>,
     response: Receiver<ScanReply>,
     unavailable: Arc<OnceLock<AffixIssue>>,
@@ -237,6 +240,7 @@ impl AffixScanner {
         });
         Self {
             request,
+            core: Vec::new(),
             response,
             unavailable,
             in_flight: false,
@@ -371,6 +375,7 @@ impl AffixScanner {
             crop,
             height,
             pixels,
+            core: self.core.clone(),
             targets: targets.to_vec(),
             timing: copy_started.map(|started| ScanDispatch {
                 scan: self.scans_started + 1,
@@ -770,7 +775,7 @@ fn finish_scan(job: &ScanJob, response: Option<OcrResponse>) -> ScanOutcome {
                         if check.matched() { view.rows.push(mark_row(first.header.x, first.kind_rect, job.height)); }
                     }
                 }
-                views.push(match_rows(view, target, &lines, job.height));
+                views.push(match_core_rows(view, target, &lines, job.height, &job.core));
             }
             let issue = views.iter().any(|v| !v.complete && !job.targets[v.target_index].labels.is_empty())
                 .then_some(AffixIssue::Incomplete);
@@ -1152,6 +1157,7 @@ fn match_tooltip(
             .map_or_else(|| target.slot.clone(), |check| check.expected.into()),
         title: title.text.replace(' ', ""),
         rows,
+        stats: Vec::new(),
         weapon_type,
         missing: Vec::new(),
         total: target.labels.len() + target.unresolved,
@@ -1202,11 +1208,17 @@ fn tooltip_end(lines: &[Line], header: RectI, height: usize) -> Option<i32> {
     })
 }
 
-fn match_rows(
+#[cfg(test)]
+fn match_rows(view: AffixView, target: &GearAffixes, lines: &[Line], height: usize) -> AffixView {
+    match_core_rows(view, target, lines, height, &[])
+}
+
+fn match_core_rows(
     mut view: AffixView,
     target: &GearAffixes,
     lines: &[Line],
     height: usize,
+    core: &[String],
 ) -> AffixView {
     if aspect_prefix(&target.name).is_some_and(|prefix| letters(&view.title).starts_with(prefix)) {
         view.rows.push(view.title_rect);
@@ -1250,16 +1262,18 @@ fn match_rows(
             continue;
         }
         let candidate = label(raw);
-        if let Some(index) = target
+        let index = target
             .labels
             .iter()
             .enumerate()
             .find_map(|(i, name)| {
                 let stat = name.strip_suffix("（回火）").unwrap_or(name);
                 (!found[i] && letters(stat) == candidate).then_some(i)
-            })
-        {
-            found[index] = true;
+            });
+        let is_core = core.iter().any(|name| letters(name) == candidate);
+        if let Some(index) = index { found[index] = true; }
+        if index.is_some() || is_core {
+            view.stats.push((view.rows.len(), candidate, is_core));
             view.rows.push(mark_row(left, line.rect, height));
         }
     }
@@ -1348,6 +1362,7 @@ mod tests {
         let job = ScanJob {
             card: 0, generation: 0, crop: RectI { x: 0, y: 0, w: 350, h: 210 },
             height: 1152, pixels: vec![32; 350 * 210 * 4], timing: None,
+            core: Vec::new(),
             targets: vec![target("戒指一", "左戒", &["力量"]), target("戒指二", "右戒", &["生命上限"])],
         };
         let lines = [("测试戒指", 10), ("先祖传奇戒指", 42), ("900 物品强度", 70),
@@ -1585,6 +1600,7 @@ mod tests {
             crop,
             height: 1152,
             pixels: vec![60; crop.w as usize * crop.h as usize * 4],
+            core: Vec::new(),
             targets: vec![],
             timing: None,
         };
@@ -1663,6 +1679,12 @@ mod tests {
         };
         let targets = [target];
         let view = match_tooltip(&lines, &targets, 1152).unwrap().unwrap();
+        let mut other_slot = targets[0].clone();
+        other_slot.labels.retain(|key| key != "愤怒回复");
+        let core = match_core_rows(view.clone(), &other_slot, &lines, 1152,
+            &["愤怒回复".into(), "生命上限".into()]);
+        assert_eq!(core.stats, vec![(0,"点意力".into(),false),(1,"愤怒回复".into(),true)]);
+        assert_eq!(core.missing, ["生命上限", "护甲值"]);
         let result = match_rows(view, &targets[0], &lines, 1152);
         assert_eq!(result.rows.len(), 2);
         assert_eq!(result.missing, ["生命上限", "护甲值"]);

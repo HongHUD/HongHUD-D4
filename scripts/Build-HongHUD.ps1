@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Cache = (Join-Path ([IO.Path]::GetTempPath()) 'honghud-native-spike'),
-    [string]$Version = 'v0.0.3',
+    [string]$Version = 'v0.0.4',
     [switch]$StageOnly,
     [switch]$Offline
 )

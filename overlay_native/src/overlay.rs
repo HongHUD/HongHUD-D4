@@ -715,6 +715,15 @@ impl Direct2DOverlay {
                     );
                 }
             } else if self.visible && affix_view.is_some() {
+                if let [Some(a), Some(b)] = affixes {
+                    let (left,right) = if a.tooltip_header().x < b.tooltip_header().x { (a,b) } else { (b,a) };
+                    for (position,(index,name,core)) in left.stats.iter().enumerate() {
+                        let occurrence = left.stats[..position].iter().filter(|(_,key,_)| key == name).count();
+                        if let Some((other,_,_)) = right.stats.iter().filter(|(_,key,_)| key == name).nth(occurrence) {
+                            self.draw_affix_link(left.rows[*index], right.rows[*other], *core);
+                        }
+                    }
+                }
                 for view in affixes.into_iter().flatten() {
                     self.draw_affixes(view);
                 }
@@ -940,10 +949,34 @@ impl Direct2DOverlay {
         true
     }
 
+    unsafe fn draw_affix_link(&self, left: crate::matcher::RectI, right: crate::matcher::RectI, core: bool) {
+        use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED};
+        let x = (left.x + left.w) as f32;
+        let end = right.x as f32;
+        if x >= end { return; }
+        let brush = if core { &self.brushes.gold_ring } else { &self.brushes.cyan_ring };
+        let Ok(path) = self._d2d_factory.CreatePathGeometry() else { return; };
+        let Ok(sink) = path.Open() else { return; };
+        sink.BeginFigure(D2D_POINT_2F { x, y: left.y as f32 }, D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddLines(&[
+            D2D_POINT_2F { x: end, y: right.y as f32 },
+            D2D_POINT_2F { x: end, y: (right.y + right.h) as f32 },
+            D2D_POINT_2F { x, y: (left.y + left.h) as f32 },
+        ]);
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        if sink.Close().is_ok() {
+            let opacity = brush.GetOpacity();
+            brush.SetOpacity(0.20);
+            self.d2d_rt.FillGeometry(&path, brush, None);
+            brush.SetOpacity(opacity);
+        }
+    }
+
     unsafe fn draw_affixes(&self, view: &AffixView) {
         let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
-        let brush = &self.brushes.cyan_ring;
-        for row in &view.rows {
+        for (index,row) in view.rows.iter().enumerate() {
+            let core = view.stats.iter().any(|(i,_,core)| *i == index && *core);
+            let brush = if core { &self.brushes.gold_ring } else { &self.brushes.cyan_ring };
             let left = row.x as f32;
             let top = row.y as f32;
             let bottom = top + row.h as f32;
