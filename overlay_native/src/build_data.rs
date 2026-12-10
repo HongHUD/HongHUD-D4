@@ -6,6 +6,8 @@ use std::path::Path;
 #[derive(Debug, Clone, Deserialize)]
 pub struct BuildData {
     pub bd: String,
+    #[serde(rename = "coreAffixes", default)]
+    pub core_affixes: Vec<String>,
     #[allow(dead_code)]
     pub title: String,
     #[serde(rename = "class", default = "default_class")]

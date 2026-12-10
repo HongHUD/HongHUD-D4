@@ -440,6 +440,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut affix_trace = affix_trace::AffixTrace::open();
     let mut paragon_guide = paragon::ParagonGuide::new(&data_dir);
     let mut affix_scanner = affix::AffixScanner::new(&data_dir, affix_trace.is_some());
+    affix_scanner.core = build.core_affixes.clone();
     let mut traced_scans = 0;
     let mut affix_help_until = None;
 
@@ -455,6 +456,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             revision = next;
             selection_error = None;
+            let core = selected.core_affixes.clone();
             if selection_key != build_key {
                 paragon_guide.clear();
                 let updated = selected
@@ -489,6 +491,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 overlay.variant_idx = variant.min(build.variants.len() - 1);
                 overlay.visible = visible;
+                affix_scanner.core = core;
                 overlay.affix_style = affix_style;
                 overlay.affix_details = false;
                 affix_scanner.clear();

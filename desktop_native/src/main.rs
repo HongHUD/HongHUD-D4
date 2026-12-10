@@ -308,6 +308,23 @@ fn run() -> Result<()> {
                             }
                         }else{ui(&panel,"dismissOffer()");}
                     }
+                }else if let (Some(name),Some(checked),Some(bd))=(cmd["core_affix"].as_str(),cmd["checked"].as_bool(),current["bd"].as_str()) {
+                    if cmd["bd"] != bd {return;}
+                    let mut keys:Vec<String>=serde_json::from_value(current["coreAffixes"].clone()).unwrap_or_default();
+                    keys.retain(|key|key!=name);
+                    if checked {keys.push(name.to_owned());}
+                    let mut updated=current.clone();
+                    updated["coreAffixes"]=json!(keys);
+                    let i=engine.saved_variant.unwrap_or(0);
+                    let path=home.join(format!("core-{bd}.json"));
+                    match engine.select(&updated,i,false) {
+                        Ok(())=>{
+                            current=updated;
+                            if let Err(e)=atomic(&path,&json!(keys)){message(&panel,&e.to_string(),false);}
+                        }
+                        Err(e)=>message(&panel,&e.to_string(),false),
+                    }
+                    ui(&panel,&format!("coreUpdated({}, {})",current["bd"],current.get("coreAffixes").cloned().unwrap_or(json!([]))));
                 }else if let Some(i)=cmd["variant"].as_u64(){
                     match engine.select(&current,i as usize,false){
                         Ok(())=>{last_text.clear();ui(&panel,&format!("selected({i}); connecting();"));},
@@ -319,8 +336,11 @@ fn run() -> Result<()> {
                 let Some((id,requested,_))=pending.take() else{return;};
                 remote.take();
                 let result=(||->Result<()> {
-                    let data:Value=serde_json::from_str(&raw)?;
+                    let mut data:Value=serde_json::from_str(&raw)?;
                     if let Some(e)=data["error"].as_str(){return Err(e.to_owned().into());}
+                    if let Ok(bytes)=fs::read(home.join(format!("core-{id}.json"))) {
+                        if let Ok(keys)=serde_json::from_slice::<Vec<String>>(&bytes){data["build"]["coreAffixes"]=json!(keys);}
+                    }
                     let b=&data["build"]; if b["bd"]!=id{return Err("配装编号校验失败".into());}
                     let count=b["variants"].as_array().ok_or("缺少变体")?.len();
                     if count==0 || count>256 {return Err("变体数量无效".into());}
