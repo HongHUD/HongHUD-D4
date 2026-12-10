@@ -75,11 +75,14 @@ fn update_skill_candidate(
 }
 
 fn page(frame: &paragon::Frame<'_>, class: ClassFrame<'_>) -> Option<CharacterTab> {
-    if class.character_selection() || class.activity_panel_visible() {
+    if class.character_selection() {
         return None;
     }
     if class.equipment_visible() || class.stash_visible() || class.gear_column_visible() {
         return Some(CharacterTab::Equipment);
+    }
+    if class.activity_panel_visible() {
+        return None;
     }
     if class.centered_hud_visible() && !class.character_panel_visible() {
         return None;
@@ -203,6 +206,27 @@ mod tests {
     #[test]
     fn blacksmith_salvage_stays_idle() {
         assert_panel_idle("blacksmith-salvage.png");
+    }
+
+    #[test]
+    fn blacksmith_with_visible_gear_column_enters_equipment_and_locates_cards() {
+        let mut image = image::open(Path::new("tests/fixtures/blacksmith-compare.jpg"))
+            .unwrap()
+            .into_rgba8();
+        for pixel in image.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        let (w, h) = (image.width() as usize, image.height() as usize);
+        let frame = paragon::Frame { pixels: image.as_raw(), width: w, height: h };
+        let class = ClassFrame::new(frame.pixels, w, h).unwrap();
+        assert!(class.activity_panel_visible());
+        assert!(class.gear_column_visible());
+        assert!(matches!(page(&frame, class), Some(CharacterTab::Equipment)));
+        let mut locator = affix_card::CardLocator::default();
+        let cards = locator
+            .find::<false>(frame.pixels, (w, h), (w as i32) * 9 / 10)
+            .expect("should locate tooltip cards next to blacksmith");
+        assert!(cards.equipped.is_some(), "should locate both comparison cards");
     }
 
     fn assert_panel_idle(file: &str) {
