@@ -45,7 +45,7 @@ fn both_25cq_screens_highlight_matching_affixes() {
             (
                 &["点智力", "生命上限", "护甲值", "点全元素抗性"],
                 &["生命上限", "点全元素抗性"],
-                &[615, 653],
+                &[415, 615, 653, 846, 882, 948, 983],
             )
         } else {
             (
@@ -62,7 +62,7 @@ fn both_25cq_screens_highlight_matching_affixes() {
         };
         let targets = [GearAffixes {
             slot: slot.into(),
-            name: title.into(),
+            name: if slot == "裤子" { "汹涌风暴威能" } else { title }.into(),
             unresolved: 0,
             labels: labels.iter().map(|s| s.to_string()).collect(),
         }];
@@ -84,6 +84,9 @@ fn both_25cq_screens_highlight_matching_affixes() {
                             .any(|row| row.y <= *y && *y < row.y + row.h),
                         "{file} y={y}"
                     );
+                }
+                if slot == "裤子" {
+                    assert!(view.rows.iter().all(|row| row.y + row.h <= 1023));
                 }
                 println!("{file} scanner_ready_ms={:.1} scans={}", started.elapsed().as_secs_f64() * 1000.0, scanner.scans_started());
                 break;
