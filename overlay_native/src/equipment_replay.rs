@@ -72,7 +72,8 @@ fn both_25cq_screens_highlight_matching_affixes() {
         let image = screenshot(file);
         let size = (image.width() as usize, image.height() as usize);
         let mut scanner = affix::AffixScanner::new(Path::new("../data"), false);
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(15);
         loop {
             scanner.update(image.as_raw(), size, &targets, true, 1930, true, None);
             if let Some(view) = scanner.views()[0] {
@@ -87,10 +88,12 @@ fn both_25cq_screens_highlight_matching_affixes() {
                         "{file} y={y}"
                     );
                 }
+                println!("{file} scanner_ready_ms={:.1} scans={}", started.elapsed().as_secs_f64() * 1000.0, scanner.scans_started());
                 break;
             }
             assert!(Instant::now() < deadline, "{file}: {:?}", scanner.issue());
             thread::sleep(Duration::from_millis(25));
         }
     }
+    telemetry::flush();
 }

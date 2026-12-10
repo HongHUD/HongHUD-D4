@@ -107,6 +107,8 @@
             return {paragon:placed.map(p=>p.board),paragonTopologyComplete:complete && placed.length>0};
         }
         const entries=new Map(affix.affix.map(e=>[e.key,e]));
+        const affixLabel = entry => (typeof entry?.descTpl === "string" ? entry.descTpl : "").replace(/\{\/?(?:c(?:_\w+)?|u|b|i)\}/g,"").replace(/\[[^\]\n]*\{VALUE\d*\}[^\]\n]*\]|\{VALUE\d*\}/gi,"").replace(/^[ +%x×\t-]+|[ +%x×\t-]+$/g,"");
+        const affixVocabulary = [...new Set(affix.affix.map(affixLabel).filter(Boolean))];
         const targets = gear => Object.entries(gear || {}).flatMap(([slot,item])=>{
             const weapon=!catalog.slots[slot] && catalog.types[item?.itemType];
             const part=catalog.slots[slot] || weapon;
@@ -114,7 +116,7 @@
             const labels = new Set(); let unresolved=0;
             for (const key of new Set((item.mods || []).map(m=>m?.name).filter(k=>typeof k==="string"))) {
                 const entry=entries.get(key);
-                const label=(entry?.descTpl || "").replace(/\{\/?(?:c(?:_\w+)?|u|b|i)\}/g,"").replace(/\[[^\]\n]*\{VALUE\d*\}[^\]\n]*\]|\{VALUE\d*\}/gi,"").replace(/^[ +%x×\t-]+|[ +%x×\t-]+$/g,"");
+                const label=affixLabel(entry);
                 if (label) labels.add(entry.tempered ? label + "（回火）" : label); else unresolved++;
             }
             return weapon || labels.size || unresolved || item.name.endsWith("威能") ? [{slot:part,name:item.name,labels:[...labels],unresolved}] : [];
@@ -127,7 +129,7 @@
             }
             return {name:v.name || "方案 "+(i+1),nodes:selected,totalPoints:selected.reduce((n,s)=>n+s.points,0),unmatched,gearAffixes:targets(v.gear),...route(v.paragon)};
         });
-        post({build:{bd:expected,title:build.title || expected,class:build.char,variants,paragonBoards:definitions,paragonCatalogComplete:boards.size>0,hubs:hubs.map((h,i)=>({...xy(h.pos),icon:icons[i],
+        post({build:{bd:expected,title:build.title || expected,class:build.char,variants,affixVocabulary,paragonBoards:definitions,paragonCatalogComplete:boards.size>0,hubs:hubs.map((h,i)=>({...xy(h.pos),icon:icons[i],
           distinctive:Object.entries(catalog.icons).every(([k,v])=>k===build.char || v[i]!==icons[i]),unique_icon:Object.values(catalog.icons).flat().filter(id=>id===icons[i]).length===1}))}});
     } catch(error) {post({error:String(error.message || error)});}
 })

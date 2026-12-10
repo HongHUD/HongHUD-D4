@@ -4,6 +4,7 @@ mod native_ocr;
 mod affix;
 mod affix_card;
 mod affix_trace;
+mod background;
 mod build_data;
 mod capture;
 mod character_class;
@@ -15,19 +16,22 @@ mod overlay;
 mod paragon;
 mod paragon_surface;
 mod rim_dump;
+mod skill_search;
+mod telemetry;
 
 use build_data::BuildData;
 use capture::{
-    get_foreground_diablo, get_mouse_state, primary_screen_size, CaptureStatus, ScreenCapturer,
+    get_foreground_diablo, get_mouse_state, primary_screen_size, CapturePace, CaptureStatus, ScreenCapturer,
     WindowTarget,
 };
 use character_class::{ClassFrame, ClassTracker};
-use desktop_session::{DesktopSession, DesktopStatus, Selection};
+use desktop_session::{DesktopSession, DesktopStatus, OverlayState, Selection};
 use matcher::{MatchResult, SkillTreeMatcher};
 use overlay::{Direct2DOverlay, OverlayEvent};
 use paragon::CharacterTab;
 use rim_dump::RimDumper;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
@@ -382,7 +386,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| assets.clone());
     let mut desktop = desktop_dir.map(DesktopSession::new);
     // The desktop writes its selection before spawning the overlay.
-    let (mut build, mut selection_key, mut revision, initial_variant, visible, style) =
+    let (build, mut selection_key, mut revision, initial_variant, visible, style) =
         if let Some(session) = desktop.as_mut() {
             let selected = session.poll().ok_or("无法读取桌面端选择的配装")?;
             selected.build.validate()?;
@@ -393,7 +397,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             (BuildData::load(&data_dir.join("build_25BM.json"))?, String::from("builtin"),
              0, 0, true, affix::AffixStyle::default())
         };
+    let mut build = Arc::new(build);
     let mut matcher = SkillTreeMatcher::for_build(&assets, &hub_dir, &build)?;
+    let mut skill_search = skill_search::SkillSearch::new()?;
     let mut capturer = ScreenCapturer::new(force_gdi);
     let (sw, sh) = primary_screen_size();
     let variant_names = build.variants.iter().map(|v| v.name.clone()).collect();
@@ -428,7 +434,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut active_target: Option<WindowTarget> = None;
     let mut need_redraw = false;
     let mut last_hud_tick = Instant::now();
-    let mut next_scan = Instant::now();
+    let mut capture_pace = CapturePace::default();
+    let mut capture_failed = false;
     let mut was_dragging = false;
     let mut drag_settle = DragSettle::default();
     let mut frame_ready = false;
@@ -439,8 +446,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut mode = WorkMode::Idle;
     let mut affix_trace = affix_trace::AffixTrace::open();
     let mut paragon_guide = paragon::ParagonGuide::new(&data_dir);
+    paragon_guide.enable_background(build.clone(), overlay.variant_idx)?;
     let mut affix_scanner = affix::AffixScanner::new(&data_dir, affix_trace.is_some());
-    affix_scanner.core = build.core_affixes.clone();
+    affix_scanner.set_build(&build, build.core_affixes.clone());
     let mut traced_scans = 0;
     let mut affix_help_until = None;
 
@@ -455,6 +463,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }) = desktop.as_mut().and_then(DesktopSession::poll)
         {
             revision = next;
+            skill_search.reset();
+            paragon_guide.invalidate_background();
+            capture_pace.wake();
             selection_error = None;
             let core = selected.core_affixes.clone();
             if selection_key != build_key {
@@ -469,7 +480,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match updated {
                     Ok(next_matcher) => {
                         matcher = next_matcher;
-                        build = selected;
+                        build = Arc::new(selected);
                         selection_key = build_key.clone();
                         overlay
                             .set_variants(build.variants.iter().map(|v| v.name.clone()).collect());
@@ -491,7 +502,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 overlay.variant_idx = variant.min(build.variants.len() - 1);
                 overlay.visible = visible;
-                affix_scanner.core = core;
+                affix_scanner.set_build(&build, core);
                 overlay.affix_style = affix_style;
                 overlay.affix_details = false;
                 affix_scanner.clear();
@@ -511,12 +522,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             OverlayEvent::CycleComparison => need_redraw |= affix_scanner.cycle_comparison(),
             OverlayEvent::None => {}
         }
+        if matches!(event, OverlayEvent::Changed | OverlayEvent::AffixHelp) {
+            skill_search.reset();
+            paragon_guide.invalidate_background();
+            capture_pace.wake();
+        }
         if prior_variant != overlay.variant_idx {
             paragon_guide.clear();
             affix_scanner.clear();
             affix_help_until = None;
             overlay.affix_details = false;
         }
+        paragon_guide.set_context(&build, overlay.variant_idx);
         let variant = &build.variants[overlay.variant_idx];
         let has_affix_targets = !variant.gear_affixes.is_empty();
         if (variant.unmatched != 0 || variant.nodes.is_empty())
@@ -530,6 +547,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if active_target.take().is_some() {
                 overlay.set_window_active(false);
                 capturer.detach();
+                skill_search.reset();
                 matcher.reset();
                 current = MatchResult::idle(0.0);
                 presented = None;
@@ -549,13 +567,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     bd: build.bd.clone(),
                     variant: overlay.variant_idx,
                     visible: overlay.visible,
-                    state: "waiting_game",
+                    state: OverlayState::WaitingGame,
                     error: selection_error.clone(),
                     game_class: None,
                     affix_issue: affix_scanner.issue().filter(|_| has_affix_targets)
                         .map(affix::AffixIssue::message),
                 });
             }
+            telemetry::count("waiting_game_tick");
             thread::sleep(Duration::from_millis(60));
             continue;
         };
@@ -567,7 +586,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             matcher.reset();
             current = MatchResult::idle(0.0);
             presented = None;
-            next_scan = Instant::now();
+            skill_search.reset();
+            capture_pace.wake();
             was_dragging = false;
             drag_settle = DragSettle::default();
             frame_ready = false;
@@ -585,11 +605,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         active_target = Some(target);
         capturer.attach_window(target);
 
-        let grab_start = affix_trace.as_ref().map(|_| Instant::now());
-        let status = capturer.grab(&mut frame_bgra);
-        let grab_timing = grab_start.map(|start| (start, Instant::now()));
         let (x, y, pressed) = get_mouse_state();
-        drag_settle.update((x, y), pressed, Instant::now());
+        let moved_during_drag = (pressed || drag_settle.pressed)
+            && (pressed != drag_settle.pressed || drag_settle.cursor != Some((x, y)));
+        let now = Instant::now();
+        drag_settle.update((x, y), pressed, now);
+        if moved_during_drag && mode != WorkMode::Idle {
+            capture_pace.wake();
+            if mode == WorkMode::SkillCandidate {
+                skill_search.reset();
+            }
+        }
+        let sampled = capture_pace.ready(now);
+        let (status, grab_timing) = if sampled {
+            let grab_start = affix_trace.as_ref().map(|_| Instant::now());
+            let _grab = telemetry::span(if mode == WorkMode::Idle {
+                "capture_grab_idle"
+            } else {
+                "capture_grab_active"
+            });
+            let status = capturer.grab(&mut frame_bgra);
+            capture_failed = matches!(status, CaptureStatus::Error);
+            telemetry::count(match status {
+                CaptureStatus::NewFrame => "capture_new",
+                CaptureStatus::Unchanged => "capture_empty",
+                CaptureStatus::Error => "capture_error",
+            });
+            (status, grab_start.map(|start| (start, Instant::now())))
+        } else {
+            let status = if capture_failed { CaptureStatus::Error } else { CaptureStatus::Unchanged };
+            (status, None)
+        };
         let cursor = ((x - target.left) as f32, (y - target.top) as f32);
         let dimensions_match = (target.width, target.height) == (capturer.width, capturer.height);
         let new_frame = matches!(status, CaptureStatus::NewFrame) && dimensions_match;
@@ -599,17 +645,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let class_frame = ClassFrame::new(&frame_bgra, target.width, target.height);
         let previous_class = class_tracker.confirmed();
         if let Some(frame) = class_frame.filter(|_| new_frame) {
+            let _probe = telemetry::span("class_probe");
             class_tracker.update(frame, Instant::now());
         }
         let game_class = class_tracker.confirmed();
         let class_confirmed = game_class.is_some_and(|class| class.id() == build.class_name);
         let wrong_class = game_class.is_some() && !class_confirmed;
-        need_redraw |= game_class != previous_class;
+        if game_class != previous_class {
+            skill_search.reset();
+            need_redraw = true;
+        }
         if wrong_class && current.locked {
             matcher.reset();
             current = MatchResult::idle(0.0);
         }
         let mut paragon_redraw = false;
+        paragon_guide.poll_background();
         let usable = frame_ready && dimensions_match && !matches!(status, CaptureStatus::Error);
         if new_frame || need_redraw || !usable || (mode == WorkMode::Paragon && paragon_guide.needs_update())
             || drag_settle.ready(Instant::now())
@@ -620,9 +671,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 height: target.height,
             };
             let active = usable && overlay.visible && !wrong_class;
-            let tab = class_frame.filter(|_| active).and_then(|class| page(&frame, class));
+            let tab = {
+                let _page = telemetry::span("page_probe");
+                class_frame.filter(|_| active).and_then(|class| page(&frame, class))
+            };
             if update_skill_candidate(&mut matcher, &mut current, tab, class_confirmed) {
-                next_scan = Instant::now();
+                skill_search.reset();
                 need_redraw = true;
             }
             let next_mode = match tab {
@@ -637,7 +691,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if mode != next_mode {
                 matcher.reset();
                 current = MatchResult::idle(0.0);
-                next_scan = Instant::now();
+                skill_search.reset();
                 was_dragging = false;
                 drag_settle = DragSettle::default();
                 paragon_view = None;
@@ -645,8 +699,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 affix_scanner.clear();
                 affix_help_until = None;
                 overlay.affix_details = false;
-                // Remove the old layer before a synchronous acquisition on the new page.
+                // Remove the old layer when switching pages.
                 if mode != WorkMode::Idle {
+                    let _render = telemetry::span("render");
                     overlay.render(&build, &current, target, None, None, [None; 2], None, game_class);
                 }
                 mode = next_mode;
@@ -655,10 +710,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if mode == WorkMode::Paragon {
                 paragon_guide.set_composited(overlay.composited_board());
                 let next = match tab {
-                    Some(CharacterTab::Paragon(field)) => Some(paragon_guide.update(
-                        &frame, field, &build, variant, class_confirmed, cursor, pressed,
-                    )),
-                    _ => None,
+                    Some(CharacterTab::Paragon(field)) => {
+                        let _probe = telemetry::span("paragon_probe");
+                        Some(paragon_guide.update(&frame, field, &build, variant, class_confirmed, cursor, pressed))
+                    }
+                    _ => {
+                        paragon_guide.invalidate_background();
+                        None
+                    }
                 };
                 paragon_redraw = next != paragon_view;
                 paragon_view = next;
@@ -710,62 +769,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|&until| Instant::now() < until)
                 .map(|_| affix::AffixIssue::NoTooltip)
         }).filter(|_| has_affix_targets);
-        if new_frame && mode == WorkMode::SkillCandidate {
-            let tracked = matcher.track_bgra(
-                &frame_bgra,
-                target.width,
-                target.height,
-                cursor,
-                pressed || was_dragging || drag_settle.check_at.is_some(),
-            );
-            was_dragging = pressed;
-            if let Some(matched) = tracked {
+        let mut solved_frame = None;
+        if usable && mode == WorkMode::SkillCandidate {
+            if new_frame {
+                skill_search.observe(&frame_bgra, target.width, matcher.view_clip(target.width, target.height));
+            }
+            if let Some((matched, pixels)) = skill_search.poll(&mut matcher, Instant::now()) {
                 current = matched;
-                next_scan = Instant::now();
-            } else {
-                if current.locked {
-                    current = MatchResult::idle(0.0);
-                    if overlay.render(&build, &current, target, None, None, [None; 2], affix_issue, game_class) {
-                        presented = Some((target, current));
-                        presented_affix_issue = affix_issue;
-                        last_hud_tick = Instant::now();
+                solved_frame = Some(pixels);
+            } else if new_frame && matcher.has_reference() {
+                let _track = telemetry::span("skill_track");
+                let tracked = matcher.track_bgra(
+                    &frame_bgra, target.width, target.height, cursor,
+                    pressed || was_dragging || drag_settle.check_at.is_some(),
+                );
+                if let Some(matched) = tracked {
+                    if !current.locked {
+                        skill_search.recovered_tracking();
                     }
-                }
-                let following_drag =
-                    matcher.has_reference() && (pressed || drag_settle.check_at.is_some());
-                if !following_drag && Instant::now() >= next_scan {
-                    current =
-                        matcher.acquire_bgra(&frame_bgra, target.width, target.height, cursor);
-                    next_scan = Instant::now() + Duration::from_millis(120);
+                    current = matched;
+                } else if current.locked {
+                    current = MatchResult::idle(0.0);
+                    need_redraw = true;
                 }
             }
-        } else if !dimensions_match || matches!(status, CaptureStatus::Error) {
-            matcher.reset();
-            current = MatchResult::idle(0.0);
-            next_scan = Instant::now();
-            frame_ready = false;
-        }
-
-        // Capture may report no new frame once the canvas stops. Verify the last image
-        // on mouse idle/release as well, so a wrong relative pose cannot remain frozen.
-        if mode != WorkMode::SkillCandidate {
-            drag_settle.check_at = None;
-        } else if frame_ready && drag_settle.ready(Instant::now()) {
-            drag_settle.check_at = None;
-            if current.locked {
-                if let Some(aligned) =
-                    matcher.reanchor_after_drag(&frame_bgra, target.width, target.height, cursor)
-                {
-                    current = aligned;
-                }
-            } else if !pressed && Instant::now() >= next_scan {
-                current = matcher.acquire_bgra(&frame_bgra, target.width, target.height, cursor);
-                next_scan = Instant::now() + Duration::from_millis(120);
+            if new_frame {
+                was_dragging = pressed;
             }
+            // Capture can stop producing frames once the canvas is still.
+            if drag_settle.ready(Instant::now()) {
+                drag_settle.check_at = None;
+                if current.locked {
+                    skill_search.request_reanchor();
+                }
+            }
+            let following_drag = pressed || drag_settle.check_at.is_some();
+            skill_search.submit(
+                &matcher, &frame_bgra, target.width, target.height, cursor,
+                following_drag, !current.locked, Instant::now(),
+            );
+        } else {
+            if !dimensions_match || capture_failed {
+                matcher.reset();
+                skill_search.reset();
+                current = MatchResult::idle(0.0);
+                frame_ready = false;
+            }
+            drag_settle.check_at = None;
         }
         // The bezel search needs the exact frame the pose was solved on.
         let overlay_frame: Option<&[u8]> = if frame_ready && dimensions_match {
-            Some(&frame_bgra)
+            Some(solved_frame.as_deref().unwrap_or(&frame_bgra))
         } else {
             None
         };
@@ -781,13 +835,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             paragon_redraw |= paragon_guide.refresh_display(view, latest, down);
         }
         let draw_start = affix_trace.as_ref().map(|_| Instant::now());
-        if (need_redraw || changed || hud_due || paragon_redraw || affix_changed
-            || presented_affix_issue != affix_issue)
-            && overlay.render(
+        let rendered = (need_redraw || changed || hud_due || paragon_redraw || affix_changed
+            || presented_affix_issue != affix_issue) && {
+            let _render = telemetry::span("render");
+            overlay.render(
                 &build, &current, target, overlay_frame, paragon_view.as_ref(),
                 affix_views, affix_issue, game_class,
             )
-        {
+        };
+        if rendered {
             presented = Some((target, current));
             presented_affix_issue = affix_issue;
             need_redraw = false;
@@ -810,27 +866,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(desktop) = &mut desktop {
             let state = if wrong_class {
-                "class_mismatch"
+                OverlayState::ClassMismatch
             } else if let Some(view) = &paragon_view {
                 if view.needs_class_confirmation {
-                    "waiting_paragon_class"
+                    OverlayState::WaitingParagonClass
                 } else if view.visible_marks(target.width as i32, target.height as i32).next().is_none() {
-                    "waiting_paragon"
+                    OverlayState::WaitingParagon
                 } else {
-                    "paragon_locked"
+                    OverlayState::ParagonLocked
                 }
             } else if affix_view.is_some() {
-                "affixes"
+                OverlayState::Affixes
             } else if current.locked {
-                "locked"
+                OverlayState::Locked
             } else if matches!(status, CaptureStatus::Error) {
-                "capture_error"
+                OverlayState::CaptureError
             } else {
                 match mode {
-                    WorkMode::Idle => "idle",
-                    WorkMode::Equipment => "waiting_equipment",
-                    WorkMode::SkillCandidate => "waiting_tree",
-                    WorkMode::Paragon => "waiting_paragon",
+                    WorkMode::Idle => OverlayState::Idle,
+                    WorkMode::Equipment => OverlayState::WaitingEquipment,
+                    WorkMode::SkillCandidate => OverlayState::WaitingTree,
+                    WorkMode::Paragon => OverlayState::WaitingParagon,
                 }
             };
             desktop.publish(DesktopStatus {
@@ -844,9 +900,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 affix_issue: affix_issue.map(affix::AffixIssue::message),
             });
         }
+        if sampled {
+            capture_pace.sampled(now, status, mode == WorkMode::Idle);
+        }
         let wait = match status {
-            CaptureStatus::Error => 30,
-            _ if mode == WorkMode::Idle => 32,
+            CaptureStatus::Error => 8,
+            _ if mode == WorkMode::Idle => 16,
             CaptureStatus::Unchanged => 3,
             CaptureStatus::NewFrame if current.locked || paragon_view.is_some() => 1,
             CaptureStatus::NewFrame => 8,
@@ -854,5 +913,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         thread::sleep(Duration::from_millis(wait));
     }
 
+    telemetry::flush();
     Ok(())
 }

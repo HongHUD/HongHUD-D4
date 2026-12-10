@@ -1,6 +1,6 @@
 use crate::affix::{OcrLine, OcrResponse};
 use crate::matcher::RectI;
-use ort::{environment::Environment, session::Session, value::Tensor};
+use ort::{environment::{Environment, ThreadManager}, session::Session, value::TensorRef};
 use std::{error::Error, path::Path, sync::Mutex};
 use unicode_normalization::UnicodeNormalization;
 
@@ -9,6 +9,35 @@ pub(crate) struct OcrWorker {
     detector: Session,
     recognizer: Session,
     alphabet: Vec<String>,
+    tensor: Vec<f32>,
+    sample_x: Vec<(usize, usize, f32)>,
+    mask: Vec<bool>,
+    components: Vec<usize>,
+}
+
+struct OcrThreads;
+
+impl ThreadManager for OcrThreads {
+    type Thread = std::thread::JoinHandle<()>;
+
+    fn create(&self, work: impl FnOnce() + Send + 'static) -> ort::Result<Self::Thread> {
+        std::thread::Builder::new().name("ocr-inference".into()).spawn(move || {
+            crate::telemetry::count(if crate::background::lower_priority() {
+                "ocr_inference_below_normal"
+            } else {
+                "ocr_inference_priority_error"
+            });
+            work();
+        }).map_err(|err| ort::Error::new(err.to_string()))
+    }
+
+    fn join(thread: Self::Thread) -> ort::Result<()> {
+        thread.join().map_err(|_| ort::Error::new("OCR inference thread panicked"))
+    }
+}
+
+fn inference_threads(cores: usize) -> usize {
+    (cores / 4).clamp(1, 4)
 }
 
 impl OcrWorker {
@@ -27,8 +56,10 @@ impl OcrWorker {
                 env
             }
         };
+        let threads = inference_threads(std::thread::available_parallelism().map_or(1, usize::from));
         let mut options = Session::builder(&environment)?
-            .with_intra_threads(4)?
+            .with_intra_threads(threads)?
+            .with_thread_manager(OcrThreads)?
             .with_inter_threads(1)?
             .with_intra_op_spinning(false)?
             .with_inter_op_spinning(false)?;
@@ -42,6 +73,10 @@ impl OcrWorker {
                 .chain(dictionary.lines().map(str::to_owned))
                 .chain(std::iter::once(" ".into()))
                 .collect(),
+            tensor: Vec::new(),
+            sample_x: Vec::new(),
+            mask: Vec::new(),
+            components: Vec::new(),
         })
     }
 
@@ -50,6 +85,7 @@ impl OcrWorker {
         crop: RectI,
         screen_height: usize,
         pixels: &[u8],
+        equipment: bool,
     ) -> Result<Option<OcrResponse>> {
         let (w, h) = (usize::try_from(crop.w)?, usize::try_from(crop.h)?);
         if w == 0 || h == 0 || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(pixels.len())
@@ -57,34 +93,54 @@ impl OcrWorker {
             return Err("invalid OCR crop".into());
         }
         let (dw, dh) = (((w + 16) / 32).max(1) * 32, ((h + 16) / 32).max(1) * 32);
-        let mut buffer = vec![0.; 3 * dw * dh];
+        let det = crate::telemetry::span(if equipment { "ocr_det" } else { "paragon_ocr_det" });
+        self.tensor.resize(3 * dw * dh, 0.);
         let whole = RectI {
             x: 0,
             y: 0,
             w: crop.w,
             h: crop.h,
         };
-        sample(pixels, w, whole, dw, dh, dw, &mut buffer, true);
-        let input = Tensor::from_array(([1, 3, dh, dw], buffer))?;
-        let output = self.detector.run(ort::inputs![input])?;
+        sample(pixels, w, whole, dw, dh, dw, &mut self.tensor, &mut self.sample_x, true);
+        let input = TensorRef::from_array_view(([1, 3, dh, dw], self.tensor.as_slice()))?;
+        let output = {
+            let _infer = crate::telemetry::span(if equipment { "ocr_det_model" } else { "paragon_ocr_det_model" });
+            self.detector.run(ort::inputs![input])?
+        };
         let (shape, map) = output[0].try_extract_tensor::<f32>()?;
         if shape.as_ref() != [1, 1, dh as i64, dw as i64] {
             return Err("unexpected detector shape".into());
         }
-        let mut boxes = text_regions(map, dw, dh, w, h);
+        let mut boxes = text_regions(map, dw, dh, w, h, &mut self.mask, &mut self.components);
         drop(output);
-        let mut lines = Vec::new();
+        drop(det);
+
+        let _rec = crate::telemetry::span(if equipment { "ocr_rec" } else { "paragon_ocr_rec" });
+        if equipment {
+            boxes.retain(|r| {
+                // A narrow vertical component cannot contain an equipment label,
+                // numerical affix, rarity, or one of the footer markers.
+                let text = r.w * 2 >= r.h;
+                if !text { crate::telemetry::count("ocr_skip_vertical"); }
+                text
+            });
+        }
+        let mut lines = Vec::with_capacity(boxes.len());
         let mut lower = Vec::new();
-        if boxes.len() >= 24 && screen_height > 0 {
+        if equipment && boxes.len() >= 24 && screen_height > 0 {
             let split = (h as f32 * 0.63) as i32;
             let upper = boxes.iter().filter(|r| r.y < split).count();
             if upper >= 10 && boxes.len() - upper >= 6 {
                 (boxes, lower) = boxes.into_iter().partition(|r| r.y < split);
             }
         }
-        self.read_rows(pixels, w, &mut boxes, &mut lines)?;
-        if !lower.is_empty() && !has_footer(&lines, screen_height) {
-            self.read_rows(pixels, w, &mut lower, &mut lines)?;
+        self.read_rows(pixels, w, &mut boxes, &mut lines, equipment)?;
+        if !lower.is_empty() {
+            if has_footer(&lines, screen_height) {
+                for _ in &lower { crate::telemetry::count("ocr_skip_after_footer"); }
+            } else {
+                self.read_rows(pixels, w, &mut lower, &mut lines, equipment)?;
+            }
         }
         lines.sort_by_key(|line| (line.y, line.x));
         Ok(Some(OcrResponse {
@@ -99,24 +155,30 @@ impl OcrWorker {
         w: usize,
         boxes: &mut [RectI],
         lines: &mut Vec<OcrLine>,
+        equipment: bool,
     ) -> Result<()> {
         boxes.sort_by(|a, b| (a.w * b.h).cmp(&(b.w * a.h)));
         for group in boxes.chunks(6) {
-            let widths: Vec<_> = group
-                .iter()
-                .map(|r| ((48 * r.w + r.h - 1) / r.h).clamp(1, 3200) as usize)
-                .collect();
-            let stride = (*widths.last().unwrap()).max(320);
-            let mut batch = vec![0.; group.len() * 3 * 48 * stride];
-            for ((rect, width), dst) in group
-                .iter()
-                .zip(widths)
-                .zip(batch.chunks_mut(3 * 48 * stride))
-            {
-                sample(pixels, w, *rect, width, 48, stride, dst, false);
+            let width = |r: &RectI| ((48 * r.w + r.h - 1) / r.h).clamp(1, 3200) as usize;
+            let stride = width(group.last().unwrap()).max(320);
+            self.tensor.resize(group.len() * 3 * 48 * stride, 0.);
+            for (rect, dst) in group.iter().zip(self.tensor.chunks_mut(3 * 48 * stride)) {
+                let width = width(rect);
+                sample(pixels, w, *rect, width, 48, stride, dst, &mut self.sample_x, false);
+                // Pixels before width have been overwritten by sampling. Keep
+                // the padded part identical between batches and across scans.
+                for row in dst.chunks_mut(stride) {
+                    row[width..].fill(0.);
+                }
+                if equipment { crate::telemetry::count("ocr_rec_line"); }
             }
-            let input = Tensor::from_array(([group.len(), 3, 48, stride], batch))?;
-            let results = self.recognizer.run(ort::inputs![input])?;
+            let shape = [group.len(), 3, 48, stride];
+            let input = TensorRef::from_array_view((shape, self.tensor.as_slice()))?;
+            let results = {
+                let _infer = crate::telemetry::span(if equipment { "ocr_rec_model" } else { "paragon_ocr_rec_model" });
+                self.recognizer.run(ort::inputs![input])?
+            };
+            let _decode = crate::telemetry::span(if equipment { "ocr_rec_decode" } else { "paragon_ocr_rec_decode" });
             let (shape, scores) = results[0].try_extract_tensor::<f32>()?;
             if shape.len() != 3
                 || shape[0] != group.len() as i64
@@ -224,6 +286,7 @@ fn sample(
     height: usize,
     stride: usize,
     dst: &mut [f32],
+    xs: &mut Vec<(usize, usize, f32)>,
     detector: bool,
 ) {
     let axis = |size: i32, n: usize, i: usize| {
@@ -234,15 +297,23 @@ fn sample(
             p.fract(),
         )
     };
-    let xs: Vec<_> = (0..width).map(|x| axis(rect.w, width, x)).collect();
+    xs.clear();
+    xs.extend((0..width).map(|x| axis(rect.w, width, x)));
     for y in 0..height {
         let (a, b, fy) = axis(rect.h, height, y);
+        let row = |sy| ((rect.y as usize + sy) * pitch + rect.x as usize) * 4;
+        let (a, b) = (row(a), row(b));
         for (x, &(l, r, fx)) in xs.iter().enumerate() {
-            let offset = |sy, sx| ((rect.y as usize + sy) * pitch + rect.x as usize + sx) * 4;
+            let (l, r) = (l * 4, r * 4);
+            let top_left = &src[a + l..][..3];
+            let top_right = &src[a + r..][..3];
+            let bottom_left = &src[b + l..][..3];
+            let bottom_right = &src[b + r..][..3];
             for c in 0..3usize {
-                let v = |sy: usize, sx: usize| f32::from(src[offset(sy, sx) + c]);
-                let top = v(a, l) + (v(a, r) - v(a, l)) * fx;
-                let bottom = v(b, l) + (v(b, r) - v(b, l)) * fx;
+                let tl = f32::from(top_left[c]);
+                let bl = f32::from(bottom_left[c]);
+                let top = tl + (f32::from(top_right[c]) - tl) * fx;
+                let bottom = bl + (f32::from(bottom_right[c]) - bl) * fx;
                 let byte = (top + (bottom - top) * fy).round();
                 dst[(c * height + y) * stride + x] = if detector {
                     (byte / 255. - [0.485, 0.456, 0.406][c]) / [0.229, 0.224, 0.225][c]
@@ -254,9 +325,13 @@ fn sample(
     }
 }
 
-fn text_regions(map: &[f32], w: usize, h: usize, ow: usize, oh: usize) -> Vec<RectI> {
-    let mut mask: Vec<_> = map.iter().map(|&v| v > 0.3).collect();
-    let mut queue = Vec::new();
+fn text_regions(
+    map: &[f32], w: usize, h: usize, ow: usize, oh: usize,
+    mask: &mut Vec<bool>, queue: &mut Vec<usize>,
+) -> Vec<RectI> {
+    mask.clear();
+    mask.extend(map.iter().map(|&v| v > 0.3));
+    queue.clear();
     let mut boxes = Vec::new();
     for seed in 0..map.len() {
         if !mask[seed] {
@@ -311,4 +386,18 @@ fn text_regions(map: &[f32], w: usize, h: usize, ow: usize, oh: usize) -> Vec<Re
         }
     }
     boxes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ocr_leaves_compute_headroom_on_small_hosts() {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        println!("OCR intra-op threads={} on {cores} logical processors, inter-op threads=1", inference_threads(cores));
+        for (cores, threads) in [(1, 1), (2, 1), (4, 1), (8, 2), (12, 3), (16, 4), (32, 4)] {
+            assert_eq!(inference_threads(cores), threads);
+        }
+    }
 }

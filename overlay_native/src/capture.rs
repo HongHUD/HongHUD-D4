@@ -1,4 +1,5 @@
 use windows::core::{factory, Interface};
+use std::time::{Duration, Instant};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -28,10 +29,41 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CXSCREEN, SM_CYSCREEN,
 };
 
+#[derive(Clone, Copy)]
 pub enum CaptureStatus {
     NewFrame,
     Unchanged,
     Error,
+}
+
+#[derive(Default)]
+pub struct CapturePace {
+    next: Option<Instant>,
+    unchanged: u8,
+}
+
+impl CapturePace {
+    pub fn ready(&self, now: Instant) -> bool {
+        self.next.is_none_or(|next| now >= next)
+    }
+
+    pub fn wake(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn sampled(&mut self, now: Instant, status: CaptureStatus, idle: bool) {
+        self.unchanged = match status {
+            CaptureStatus::Unchanged => self.unchanged.saturating_add(1),
+            _ => 0,
+        };
+        let ms = match status {
+            CaptureStatus::Error => 30,
+            _ if idle => 96,
+            CaptureStatus::Unchanged => 4 << self.unchanged.saturating_sub(1).min(2),
+            CaptureStatus::NewFrame => 0,
+        };
+        self.next = Some(now + Duration::from_millis(ms));
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,6 +296,7 @@ impl WgcWindowBackend {
                 return CaptureStatus::Error;
             };
 
+            let _readback = crate::telemetry::span("capture_wgc_readback");
             self.ctx.CopyResource(staging, &tex);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             let ok = self
@@ -337,6 +370,7 @@ impl GdiBackend {
     }
 
     fn grab(&self, target: WindowTarget, out_bgra: &mut Vec<u8>) -> CaptureStatus {
+        let _readback = crate::telemetry::span("capture_gdi_readback");
         unsafe {
             let screen_dc = GetDC(HWND::default());
             let ok = BitBlt(
@@ -363,6 +397,36 @@ impl GdiBackend {
             out_bgra.copy_from_slice(src);
             CaptureStatus::NewFrame
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_and_empty_capture_are_paced_and_wake_resumes_immediately() {
+        let start = Instant::now();
+        let mut pace = CapturePace::default();
+        let mut reads = 0;
+        for ms in 0..1000 {
+            let now = start + Duration::from_millis(ms);
+            if pace.ready(now) {
+                reads += 1;
+                pace.sampled(now, CaptureStatus::NewFrame, true);
+            }
+        }
+        assert_eq!(reads, 11);
+        println!("idle schedule allowed {reads} readbacks in 1 simulated second");
+        pace.wake();
+        assert!(pace.ready(start));
+        for delay in [4, 8, 16, 16] {
+            pace.sampled(start, CaptureStatus::Unchanged, false);
+            assert!(!pace.ready(start + Duration::from_millis(delay - 1)));
+            assert!(pace.ready(start + Duration::from_millis(delay)));
+        }
+        pace.sampled(start, CaptureStatus::NewFrame, false);
+        assert!(pace.ready(start));
     }
 }
 

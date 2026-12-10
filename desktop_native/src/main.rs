@@ -1,4 +1,6 @@
 #![windows_subsystem = "windows"]
+
+mod overlay_states;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use std::{
@@ -204,7 +206,10 @@ fn run() -> Result<()> {
         )
         .replace("__APP_VERSION__", update::VERSION)
         .replace("/* PANEL_CSS */", &styles)
-        .replace("/* PANEL_JS */", include_str!("panel.js"));
+        .replace(
+            "/* PANEL_JS */",
+            &include_str!("panel.js").replace("/* OVERLAY_STATES */", &overlay_states::script()),
+        );
     let panel = WebViewBuilder::new_with_web_context(&mut context)
         .with_navigation_handler(|url| url == "about:blank" || url.starts_with("data:text/html"))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)

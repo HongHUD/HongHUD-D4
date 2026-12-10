@@ -55,6 +55,7 @@ impl CardLocator {
         (width, height): (usize, usize),
         cursor_x: i32,
     ) -> Option<LocatedCards> {
+        let _locate = crate::telemetry::span("equipment_card_locate");
         if self.size != (width, height) {
             let rows = height.min(SAMPLE_HEIGHT);
             let cols = width * rows / height.max(1);

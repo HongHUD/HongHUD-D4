@@ -1,5 +1,6 @@
 use crate::affix_card::CardLocator;
-use crate::build_data::GearAffixes;
+use crate::build_data::{BuildData, GearAffixes};
+use std::collections::HashMap;
 use crate::matcher::RectI;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -108,6 +109,7 @@ struct ScanJob {
     height: usize,
     pixels: Vec<u8>,
     targets: Vec<GearAffixes>,
+    vocabulary: Arc<AffixVocabulary>,
     timing: Option<ScanDispatch>,
 }
 
@@ -122,6 +124,7 @@ struct ScanReply {
     card: usize,
     generation: u64,
     outcome: ScanOutcome,
+    pixels: Vec<u8>,
     timing: Option<(Instant, serde_json::Value)>,
 }
 
@@ -146,11 +149,13 @@ struct ScanResult {
 type ScanOutcome = Result<Option<ScanResult>, AffixIssue>;
 
 pub struct AffixScanner {
-    pub core: Vec<String>,
+    core: Vec<String>,
     request: SyncSender<ScanJob>,
     response: Receiver<ScanReply>,
     unavailable: Arc<OnceLock<AffixIssue>>,
     in_flight: bool,
+    crop_buffer: Vec<u8>,
+    vocabulary: Arc<AffixVocabulary>,
     locator: CardLocator,
     next_locate: Instant,
     next_verify: Instant,
@@ -169,6 +174,7 @@ impl AffixScanner {
         let worker_unavailable = Arc::clone(&unavailable);
         let assets = data_dir.join("assets/ocr");
         thread::spawn(move || {
+            crate::background::lower_priority();
             let mut engine = None;
             for job in jobs {
                 let started = job.timing.as_ref().map(|_| Instant::now());
@@ -185,7 +191,9 @@ impl AffixScanner {
                 let opened = started.map(|_| Instant::now());
 
                 let mut worker_timing = None;
-                let result = worker.read_crop(job.crop, job.height, &job.pixels).map(|mut response| {
+                let _ocr = crate::telemetry::span("equipment_ocr");
+                let result = worker.read_crop(job.crop, job.height, &job.pixels, true).map(|mut response| {
+                    let _match = crate::telemetry::span("ocr_affix_match");
                     if let Some(response) = response.as_mut() {
                         worker_timing = response.timing.take();
                     }
@@ -230,6 +238,7 @@ impl AffixScanner {
                         card: job.card,
                         generation: job.generation,
                         outcome,
+                        pixels: job.pixels,
                         timing,
                     })
                     .is_err()
@@ -244,6 +253,8 @@ impl AffixScanner {
             response,
             unavailable,
             in_flight: false,
+            crop_buffer: Vec::new(),
+            vocabulary: Arc::default(),
             locator: CardLocator::default(),
             next_locate: Instant::now(),
             next_verify: Instant::now(),
@@ -253,6 +264,16 @@ impl AffixScanner {
             scan_trace: None,
             frame_timing: None,
         }
+    }
+
+    pub fn set_build(&mut self, build: &BuildData, core: Vec<String>) {
+        self.vocabulary = Arc::new(AffixVocabulary::new(
+            build.affix_vocabulary.iter()
+                .chain(build.variants.iter().flat_map(|variant| &variant.gear_affixes).flat_map(|gear| &gear.labels))
+                .chain(&core)
+                .map(String::as_str),
+        ));
+        self.core = core;
     }
 
     pub fn issue(&self) -> Option<AffixIssue> {
@@ -326,8 +347,9 @@ impl AffixScanner {
         }
         if self.in_flight {
             match self.response.try_recv() {
-                Ok(ScanReply { card, generation, outcome, timing }) => {
+                Ok(ScanReply { card, generation, outcome, pixels, timing }) => {
                     self.in_flight = false;
+                    self.crop_buffer = pixels;
                     let track = &mut self.cards[card];
                     let current = generation == track.generation;
                     let applied = current && track.apply_scan(outcome, frame, size, now);
@@ -364,7 +386,9 @@ impl AffixScanner {
         let crop = card.bounds;
         let copy_started = self.trace.then(Instant::now);
         let (width, height) = size;
-        let mut pixels = Vec::with_capacity((crop.w * crop.h * 4) as usize);
+        let mut pixels = std::mem::take(&mut self.crop_buffer);
+        pixels.clear();
+        pixels.reserve((crop.w * crop.h * 4) as usize);
         for y in crop.y as usize..(crop.y + crop.h) as usize {
             let start = (y * width + crop.x as usize) * 4;
             pixels.extend_from_slice(&frame[start..start + crop.w as usize * 4]);
@@ -377,6 +401,7 @@ impl AffixScanner {
             pixels,
             core: self.core.clone(),
             targets: targets.to_vec(),
+            vocabulary: self.vocabulary.clone(),
             timing: copy_started.map(|started| ScanDispatch {
                 scan: self.scans_started + 1,
                 hover_started: trace_hover,
@@ -393,7 +418,7 @@ impl AffixScanner {
                     timing.ready = Some(if card.stable { "stable" } else { "deadline" });
                 }
             }
-            Err(mpsc::TrySendError::Full(_)) => {}
+            Err(mpsc::TrySendError::Full(job)) => self.crop_buffer = job.pixels,
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
                 changed |= self.clear();
@@ -758,6 +783,15 @@ fn finish_scan(job: &ScanJob, response: Option<OcrResponse>) -> ScanOutcome {
             },
         })
         .collect();
+    let fallback;
+    let vocabulary = if job.vocabulary.names.is_empty() {
+        fallback = AffixVocabulary::new(
+            job.targets.iter().flat_map(|t| &t.labels).chain(&job.core).map(String::as_str),
+        );
+        &fallback
+    } else {
+        &job.vocabulary
+    };
     let (header, views, issue) = match match_tooltip(&lines, &job.targets, job.height) {
         Ok(Some(first)) => {
             let mut views = Vec::with_capacity(first.choices.len());
@@ -775,7 +809,7 @@ fn finish_scan(job: &ScanJob, response: Option<OcrResponse>) -> ScanOutcome {
                         if check.matched() { view.rows.push(mark_row(first.header.x, first.kind_rect, job.height)); }
                     }
                 }
-                views.push(match_core_rows(view, target, &lines, job.height, &job.core));
+                views.push(match_core_rows(view, target, vocabulary, &lines, job.height, &job.core));
             }
             let issue = views.iter().any(|v| !v.complete && !job.targets[v.target_index].labels.is_empty())
                 .then_some(AffixIssue::Incomplete);
@@ -976,6 +1010,55 @@ fn text_edge(frame: &[u8], width: usize, x: i32, y: i32, step: i32) -> u8 {
 
 fn letters(text: &str) -> String {
     text.chars().filter(|c| c.is_alphabetic()).collect()
+}
+
+fn affix_name(text: &str) -> String {
+    letters(text.strip_suffix("（回火）").unwrap_or(text))
+}
+
+#[derive(Default)]
+struct AffixVocabulary {
+    names: HashMap<String, Vec<char>>,
+}
+
+impl AffixVocabulary {
+    fn new(labels: impl Iterator<Item = impl AsRef<str>>) -> Self {
+        let names = labels.map(|label| affix_name(label.as_ref())).filter(|label| !label.is_empty())
+            .map(|label| {
+                let chars = label.chars().collect();
+                (label, chars)
+            }).collect();
+        Self { names }
+    }
+
+    fn resolve(&self, observed: &str) -> Option<&str> {
+        if let Some((label, _)) = self.names.get_key_value(observed) {
+            return Some(label);
+        }
+        let chars: Vec<_> = observed.chars().collect();
+        let mut candidates = self.names.iter().filter(|(_, known)| near_affix(&chars, known));
+        let (label, _) = candidates.next()?;
+        candidates.next().is_none().then_some(label.as_str())
+    }
+}
+
+fn near_affix(observed: &[char], known: &[char]) -> bool {
+    let (short, long) = if observed.len() <= known.len() { (observed, known) } else { (known, observed) };
+    if short.len() < 3 || long.len() - short.len() > 1 {
+        return false;
+    }
+    let first = short.iter().zip(long).position(|(a, b)| a != b).unwrap_or(short.len());
+    if short.len() < long.len() {
+        return known.len() >= 4 && short[first..] == long[first + 1..];
+    }
+    if first == short.len() || short[first + 1..] != long[first + 1..] {
+        return false;
+    }
+    // Short labels have little evidence. Only allow visually similar OCR glyphs.
+    known.len() >= 4 || matches!(
+        (observed[first], known[first]),
+        ('直', '值') | ('问', '间') | ('童', '量') | ('カ', '力') | ('卒', '率')
+    )
 }
 
 fn label(text: &str) -> String {
@@ -1210,12 +1293,14 @@ fn tooltip_end(lines: &[Line], header: RectI, height: usize) -> Option<i32> {
 
 #[cfg(test)]
 fn match_rows(view: AffixView, target: &GearAffixes, lines: &[Line], height: usize) -> AffixView {
-    match_core_rows(view, target, lines, height, &[])
+    let vocabulary = AffixVocabulary::new(target.labels.iter().map(String::as_str));
+    match_core_rows(view, target, &vocabulary, lines, height, &[])
 }
 
 fn match_core_rows(
     mut view: AffixView,
     target: &GearAffixes,
+    vocabulary: &AffixVocabulary,
     lines: &[Line],
     height: usize,
     core: &[String],
@@ -1228,7 +1313,9 @@ fn match_core_rows(
     let left = view.header.x;
     let start = view.header.y + view.header.h;
     let stop = end.unwrap_or(start + scaled(360.0));
-    let mut found = vec![false; target.labels.len()];
+    let target_labels: Vec<_> = target.labels.iter().map(|name| affix_name(name)).collect();
+    let core_labels: Vec<_> = core.iter().map(|name| affix_name(name)).collect();
+    let mut found = vec![false; target_labels.len()];
     for line in lines {
         if line.rect.y < start || line.rect.y >= stop || (line.rect.x - left).abs() > scaled(58.0) {
             continue;
@@ -1261,19 +1348,18 @@ fn match_core_rows(
         {
             continue;
         }
-        let candidate = label(raw);
-        let index = target
-            .labels
-            .iter()
-            .enumerate()
-            .find_map(|(i, name)| {
-                let stat = name.strip_suffix("（回火）").unwrap_or(name);
-                (!found[i] && letters(stat) == candidate).then_some(i)
-            });
-        let is_core = core.iter().any(|name| letters(name) == candidate);
-        if let Some(index) = index { found[index] = true; }
+        let Some(name) = vocabulary.resolve(&label(raw)) else {
+            continue;
+        };
+        // Ordinary and tempered targets can share a name but occupy separate rows.
+        let index = target_labels.iter().zip(&found)
+            .position(|(target, present)| !present && target == name);
+        let is_core = core_labels.iter().any(|core| core == name);
+        if let Some(index) = index {
+            found[index] = true;
+        }
         if index.is_some() || is_core {
-            view.stats.push((view.rows.len(), candidate, is_core));
+            view.stats.push((view.rows.len(), name.to_owned(), is_core));
             view.rows.push(mark_row(left, line.rect, height));
         }
     }
@@ -1298,6 +1384,29 @@ mod tests {
             labels: labels.iter().map(|label| (*label).into()).collect(),
             unresolved: 0,
         }
+    }
+
+    #[test]
+    fn affix_vocabulary_resolves_exact_and_single_character_ocr_errors() {
+        let known = AffixVocabulary::new(["生命上限", "冷却时间缩减", "护甲值"].into_iter());
+        assert_eq!(known.resolve("生命上限"), Some("生命上限"));
+        assert_eq!(known.resolve("生命土限"), Some("生命上限"));
+        assert_eq!(known.resolve("生命限"), Some("生命上限"));
+        assert_eq!(known.resolve("冷却时间时缩减"), Some("冷却时间缩减"));
+        assert_eq!(known.resolve("护甲直"), Some("护甲值"));
+    }
+
+    #[test]
+    fn affix_vocabulary_prefers_exact_competitors_and_rejects_ambiguity() {
+        let known = AffixVocabulary::new(
+            ["火焰伤害", "冰焰伤害", "火焰抗性", "护甲值", "力量"].into_iter(),
+        );
+        assert_eq!(known.resolve("冰焰伤害"), Some("冰焰伤害"));
+        assert_eq!(known.resolve("火焰抗性"), Some("火焰抗性"));
+        assert_eq!(known.resolve("光焰伤害"), None);
+        assert_eq!(known.resolve("护甲力"), None);
+        assert_eq!(known.resolve("增加药水容量"), None);
+        assert_eq!(known.resolve("需要等级"), None);
     }
 
     #[test]
@@ -1363,6 +1472,7 @@ mod tests {
             card: 0, generation: 0, crop: RectI { x: 0, y: 0, w: 350, h: 210 },
             height: 1152, pixels: vec![32; 350 * 210 * 4], timing: None,
             core: Vec::new(),
+            vocabulary: Arc::default(),
             targets: vec![target("戒指一", "左戒", &["力量"]), target("戒指二", "右戒", &["生命上限"])],
         };
         let lines = [("测试戒指", 10), ("先祖传奇戒指", 42), ("900 物品强度", 70),
@@ -1602,6 +1712,7 @@ mod tests {
             pixels: vec![60; crop.w as usize * crop.h as usize * 4],
             core: Vec::new(),
             targets: vec![],
+            vocabulary: Arc::default(),
             timing: None,
         };
         let stamp = TextStamp::new(&job, header, &lines);
@@ -1654,8 +1765,8 @@ mod tests {
             ("先祖传奇胸甲", 25, None),
             ("900 物品强度", 53, Some(100)),
             ("2,805 护甲值 (+10.4% 坚韧)", 100, Some(100)),
-            ("I。+101 点意力 [100-121]", 130, Some(126)),
-            ("小+4 愤怒回复 [3-4]", 155, Some(126)),
+            ("I。+101 点意カ [100-121]", 130, Some(126)),
+            ("小+4 愤怒回夏 [3-4]", 155, Some(126)),
             ("装备时损失属性:", 180, None),
             ("+1,500 生命上限", 205, Some(126)),
         ];
@@ -1681,8 +1792,9 @@ mod tests {
         let view = match_tooltip(&lines, &targets, 1152).unwrap().unwrap();
         let mut other_slot = targets[0].clone();
         other_slot.labels.retain(|key| key != "愤怒回复");
-        let core = match_core_rows(view.clone(), &other_slot, &lines, 1152,
-            &["愤怒回复".into(), "生命上限".into()]);
+        let core_names = ["愤怒回复".into(), "生命上限".into()];
+        let vocabulary = AffixVocabulary::new(other_slot.labels.iter().chain(&core_names).map(String::as_str));
+        let core = match_core_rows(view.clone(), &other_slot, &vocabulary, &lines, 1152, &core_names);
         assert_eq!(core.stats, vec![(0,"点意力".into(),false),(1,"愤怒回复".into(),true)]);
         assert_eq!(core.missing, ["生命上限", "护甲值"]);
         let result = match_rows(view, &targets[0], &lines, 1152);

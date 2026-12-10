@@ -1,15 +1,11 @@
 'use strict';
+/* OVERLAY_STATES */
 const $ = id => document.getElementById(id);
 const send = message => window.ipc.postMessage(JSON.stringify(message));
 const wide = window.matchMedia('(min-width:760px)');
 const classes = {Barbarian:'野蛮人', Druid:'德鲁伊', Necromancer:'死灵法师', Rogue:'游侠', Sorcerer:'巫师', Spiritborn:'灵巫', Paladin:'圣骑士', Warlock:'术士'};
-const states = {
-  waiting_game:['neutral','等待游戏切到前台'], idle:['idle','待机 · 等待打开游戏面板'],
-  waiting_equipment:['idle','装备页 · 等待悬停装备'], affixes:['active','装备页 · 已识别目标词条'],
-  waiting_tree:['idle','技能树 · 正在定位'], locked:['active','技能树 · 已定位'],
-  waiting_paragon:['idle','巅峰盘 · 正在定位'], paragon_locked:['active','巅峰盘 · 已定位'],
-  waiting_paragon_class:['idle','巅峰盘 · 请先打开角色面板确认职业'], capture_error:['error','画面捕获失败，请检查游戏显示模式']
-};
+const stateId = Object.fromEntries(Object.entries(overlayStates).map(([name, [id]]) => [name, id]));
+const states = Object.fromEntries(Object.values(overlayStates).map(([id, tone, label]) => [id, [tone, label]]));
 let build = null;
 let variantIndex = 0;
 let offerTicket = null;
@@ -66,19 +62,19 @@ function runtime(s) {
   $('highlight').dataset.on = String(s.visible === true);
   $('last-match').textContent = states[s.last_match]?.[1] || '等待首次游戏内识别';
   let [tone, label] = states[s.state] || ['neutral','等待识别游戏画面'];
-  if (s.state === 'class_mismatch') {
+  if (s.state === stateId.ClassMismatch) {
     tone = 'error';
     label = '职业不符 · 当前' + (classes[s.game_class] || '角色') + ' / 配装' + (classes[build.class] || build.class);
-  } else if (!s.visible && s.state === 'idle') {
+  } else if (!s.visible && s.state === stateId.Idle) {
     label = '识别已暂停 · 按 F9 恢复';
   }
-  if (s.state === 'waiting_game' && s.last_problem) label += ' · 刚才在游戏中：' + s.last_problem;
-  if (s.error || (s.state !== 'waiting_game' && s.visible && s.affix_issue)) {
+  if (s.state === stateId.WaitingGame && s.last_problem) label += ' · 刚才在游戏中：' + s.last_problem;
+  if (s.error || (s.state !== stateId.WaitingGame && s.visible && s.affix_issue)) {
     tone = 'error';
     label = s.error || s.affix_issue;
   }
   guidanceStatus = !s.visible ? '高亮已隐藏，按 F9 恢复。' : tone === 'error' ? label : '';
-  if (s.state === 'waiting_paragon_class') guidanceStatus = label;
+  if (s.state === stateId.WaitingParagonClass) guidanceStatus = label;
   updateGuidance();
   setEngine(tone,label);
 }

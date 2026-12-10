@@ -4,6 +4,7 @@ use crate::matcher::{MatchResult, RectI, ViewKind};
 use crate::motion::TreeMotion;
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[path = "paragon_guide.rs"]
@@ -106,7 +107,7 @@ pub struct Frame<'a> {
     pub height: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Field {
     pub clip: RectI,
     full: bool,
@@ -167,6 +168,8 @@ struct Rotated<'a> {
     rotation: u8,
     cells: [u8; SIDE * SIDE],
 }
+
+type GridFit<'a> = (Alignment, Vec<Match<'a>>, Option<(i32, i32)>);
 
 struct Match<'a> {
     x: i32,
@@ -1166,7 +1169,7 @@ fn locate<'a>(
 
 fn locate_grid<'a>(
     frame: &Frame<'_>, field: Field, models: &'a [Rotated<'a>], grid: &Grid, atlas: Option<&Atlas>,
-) -> Option<(Alignment, Vec<Match<'a>>, Option<(i32,i32)>)> {
+) -> Option<GridFit<'a>> {
     if let Some(origin) = atlas.and_then(|a| a.origin(grid)) {
         let matches = match_boards(grid, models, Some(origin.0), Some(origin.1));
         if !matches.is_empty() {
@@ -1322,7 +1325,7 @@ impl DragDisplay {
 
 #[derive(Default)]
 struct ParagonTracking {
-    atlas: Option<Atlas>,
+    atlas: Option<Arc<Atlas>>,
     atlas_verified: bool,
     node_reference: Option<NodeReference>,
     previous_cursor: Option<(f32, f32)>,
@@ -1359,6 +1362,7 @@ impl ParagonTracking {
         self.next_scan = None;
     }
 
+    #[cfg(test)]
     fn view(
         &mut self,
         frame: &Frame<'_>,
@@ -1368,10 +1372,23 @@ impl ParagonTracking {
         confirmed: bool,
         pointer: ((f32, f32), bool),
     ) -> ParagonView {
+        self.view_with_background(frame, field, build, variant, confirmed, pointer, None)
+    }
+
+    fn view_with_background(
+        &mut self,
+        frame: &Frame<'_>,
+        field: Field,
+        build: &BuildData,
+        variant: &BuildVariant,
+        confirmed: bool,
+        pointer: ((f32, f32), bool),
+        search: Option<&mut guide::ParagonSearch>,
+    ) -> ParagonView {
         let now = Instant::now();
         let (cursor, down) = pointer;
         let just_pressed = down && !self.left_was_down;
-        let mut view = self.measured_view(frame, field, build, variant, confirmed, pointer);
+        let mut view = self.measured_view(frame, field, build, variant, confirmed, pointer, search);
         self.left_was_down = down;
         view.full_board = field.full;
         let pitch_unit = frame.height as f32 * 0.03132;
@@ -1451,6 +1468,7 @@ impl ParagonTracking {
         variant: &BuildVariant,
         confirmed: bool,
         pointer: ((f32, f32), bool),
+        mut search: Option<&mut guide::ParagonSearch>,
     ) -> ParagonView {
         let mut result = ParagonView {
             clip: field.clip,
@@ -1512,6 +1530,7 @@ impl ParagonTracking {
         // the new lattice phase to this frame and verify its absolute location
         // against the guide before publishing any marks from the previous pose.
         let fast_fit = self.pose.filter(|p| !image_locked && p.scale * unit >= frame.height as f32 * 0.054)
+            .inspect(|_| crate::telemetry::count("paragon_fast_fit_attempt"))
             .and_then(|p| frame.grid_with_pitch(field, Some(p.scale * unit)))
             .and_then(|grid| {
                 let origin = self.atlas.as_ref()?.origin(&grid)?;
@@ -1540,95 +1559,105 @@ impl ParagonTracking {
                 self.motion.track(frame.pixels, frame.width, frame.height, cursor, dragging, previous)
             });
         }
-        if fast_fit.is_some() || reacquire || (!image_locked && self.next_scan.is_none_or(|time| now >= time)) {
+        let solved = search.as_mut().and_then(|search| search.take_grid(&models));
+        let scan_due = reacquire || (!image_locked && self.next_scan.is_none_or(|time| now >= time));
+        let fit = fast_fit.or(solved).or_else(|| {
+            if !scan_due {
+                return None;
+            }
             self.next_scan = Some(now + Duration::from_millis(if tracked.is_some() { 200 } else { 55 }));
-            let atlas = self.atlas.get_or_insert_with(|| Atlas::new(&plans, &models));
-            if let Some((alignment, matches, origin)) = fast_fit.or_else(|| frame.grid(field)
-                .and_then(|grid| locate_grid(frame, field, &models, &grid, Some(atlas))))
-            {
-                let mut anchors = Vec::new();
-                for m in &matches {
-                    let Some(plan) = plans.iter().find(|plan| same_board(m, plan)) else {
-                        continue;
-                    };
-                    let states = observe_connections(frame, field, &alignment, m, plan, &plans, &matches, |_| false);
-                    if states.contains(&ConnectionState::Conflict) {
-                        self.connections.remove(&plan.board.id);
-                    }
-                    let complete = connections_verified(&states);
-                    let verified = self.connections.get(&plan.board.id).is_some_and(connections_verified);
-                    // A visible, correctly oriented pair gives a fixed
-                    // position even when their other connections are out of view.
-                    let aligned = states.iter().any(|s| matches!(s, ConnectionState::Linked | ConnectionState::Aligned));
-                    let global = origin == Some((m.x - plan.position[0] * SIDE as i32,
-                        m.y - plan.position[1] * SIDE as i32));
-                    if global || complete || aligned || verified || self.identities.contains(&plan.board.id)
-                        || plan.board.connection.is_none()
-                    {
-                        let (x, y) = alignment.point(
-                            m.x - plan.position[0] * SIDE as i32,
-                            m.y - plan.position[1] * SIDE as i32,
-                        );
-                        if global && !states.contains(&ConnectionState::Conflict) {
-                            anchors.insert(0, (x, y, true));
-                        } else {
-                            anchors.push((x, y, complete || aligned));
-                        }
-                    }
-                }
-                let pitch = alignment.pitch();
-                let near = |&(x, y, _): &(f32, f32, bool)| {
-                    tracked.is_some_and(|p| {
-                        (x - p.tx).hypot(y - p.ty) <= pitch * 0.75
-                            && (pitch / (p.scale * unit) - 1.0).abs() < 0.04
-                    })
+            let atlas = self.atlas.get_or_insert_with(|| Arc::new(Atlas::new(&plans, &models)));
+            if let Some(search) = search {
+                search.submit_grid(frame, field, atlas.clone());
+                None
+            } else {
+                frame.grid(field).and_then(|grid| locate_grid(frame, field, &models, &grid, Some(atlas)))
+            }
+        });
+        if let Some((alignment, matches, origin)) = fit {
+            self.next_scan = Some(now + Duration::from_millis(if tracked.is_some() { 200 } else { 55 }));
+            let mut anchors = Vec::new();
+            for m in &matches {
+                let Some(plan) = plans.iter().find(|plan| same_board(m, plan)) else {
+                    continue;
                 };
-                // Prefer a match agreeing with the moving camera. A new,
-                // fully verified match can recover after a large jump.
-                if let Some(&(tx, ty, _)) = anchors.iter().find(|candidate| near(candidate))
-                    .or_else(|| anchors.iter().find(|(_, _, complete)| *complete))
-                    .or_else(|| tracked.is_none().then(|| anchors.first()).flatten())
-                {
-                    let pose = MatchResult {
-                        tx,
-                        ty,
-                        scale: pitch / unit,
-                        locked: true,
-                        view: if field.full { ViewKind::Fullscreen } else { ViewKind::Panel },
-                        clip_rect: Some(field.clip),
-                        ..MatchResult::idle(0.0)
-                    };
-                    self.axis_ratio = alignment.step_x / pitch;
-                    self.pose = Some(pose);
-                    self.motion.seed(frame.pixels, frame.width, frame.height, cursor, pose);
-                    // Use the full scan's evidence before falling back to the
-                    // per-frame lattice whose samples straddle the same nodes.
-                    let observed = Alignment {
-                        x: tx,
-                        y: ty,
-                        step_x: alignment.step_x,
-                        step_y: alignment.step_y,
-                    };
-                    self.node_reference = Some(NodeReference::at(frame, field, &observed));
-                    let col = ((alignment.x - tx) / alignment.step_x).round() as i32;
-                    let row = ((alignment.y - ty) / alignment.step_y).round() as i32;
-                    let corroborated = matches.iter().filter(|m| {
-                        plans.iter().any(|p| same_board(m, p) && p.position.map(|v| v * SIDE as i32)
-                            == [m.x + col, m.y + row])
-                    }).collect::<Vec<_>>();
-                    // A single identifiable board can retain a prior lock when
-                    // the same atlas origin is independently recovered in a crop.
-                    self.atlas_verified = origin == Some((-col, -row))
-                        && (corroborated.len() >= 2 || corroborated.iter()
-                            .any(|m| self.identities.contains(m.board.id)));
-                    let matches: Vec<_> = matches.into_iter().map(|m| Match {
-                        x: m.x + col,
-                        y: m.y + row,
-                        ..m
-                    }).collect();
-                    self.draw(frame, field, build, &plans, &models, &observed, &matches, &mut result);
-                    return result;
+                let states = observe_connections(frame, field, &alignment, m, plan, &plans, &matches, |_| false);
+                if states.contains(&ConnectionState::Conflict) {
+                    self.connections.remove(&plan.board.id);
                 }
+                let complete = connections_verified(&states);
+                let verified = self.connections.get(&plan.board.id).is_some_and(connections_verified);
+                // A visible, correctly oriented pair gives a fixed
+                // position even when their other connections are out of view.
+                let aligned = states.iter().any(|s| matches!(s, ConnectionState::Linked | ConnectionState::Aligned));
+                let global = origin == Some((m.x - plan.position[0] * SIDE as i32,
+                    m.y - plan.position[1] * SIDE as i32));
+                if global || complete || aligned || verified || self.identities.contains(&plan.board.id)
+                    || plan.board.connection.is_none()
+                {
+                    let (x, y) = alignment.point(
+                        m.x - plan.position[0] * SIDE as i32,
+                        m.y - plan.position[1] * SIDE as i32,
+                    );
+                    if global && !states.contains(&ConnectionState::Conflict) {
+                        anchors.insert(0, (x, y, true));
+                    } else {
+                        anchors.push((x, y, complete || aligned));
+                    }
+                }
+            }
+            let pitch = alignment.pitch();
+            let near = |&(x, y, _): &(f32, f32, bool)| {
+                tracked.is_some_and(|p| {
+                    (x - p.tx).hypot(y - p.ty) <= pitch * 0.75
+                        && (pitch / (p.scale * unit) - 1.0).abs() < 0.04
+                })
+            };
+            // Prefer a match agreeing with the moving camera. A new,
+            // fully verified match can recover after a large jump.
+            if let Some(&(tx, ty, _)) = anchors.iter().find(|candidate| near(candidate))
+                .or_else(|| anchors.iter().find(|(_, _, complete)| *complete))
+                .or_else(|| tracked.is_none().then(|| anchors.first()).flatten())
+            {
+                let pose = MatchResult {
+                    tx,
+                    ty,
+                    scale: pitch / unit,
+                    locked: true,
+                    view: if field.full { ViewKind::Fullscreen } else { ViewKind::Panel },
+                    clip_rect: Some(field.clip),
+                    ..MatchResult::idle(0.0)
+                };
+                self.axis_ratio = alignment.step_x / pitch;
+                self.pose = Some(pose);
+                self.motion.seed(frame.pixels, frame.width, frame.height, cursor, pose);
+                // Use the full scan's evidence before falling back to the
+                // per-frame lattice whose samples straddle the same nodes.
+                let observed = Alignment {
+                    x: tx,
+                    y: ty,
+                    step_x: alignment.step_x,
+                    step_y: alignment.step_y,
+                };
+                self.node_reference = Some(NodeReference::at(frame, field, &observed));
+                let col = ((alignment.x - tx) / alignment.step_x).round() as i32;
+                let row = ((alignment.y - ty) / alignment.step_y).round() as i32;
+                let corroborated = matches.iter().filter(|m| {
+                    plans.iter().any(|p| same_board(m, p) && p.position.map(|v| v * SIDE as i32)
+                        == [m.x + col, m.y + row])
+                }).collect::<Vec<_>>();
+                // A single identifiable board can retain a prior lock when
+                // the same atlas origin is independently recovered in a crop.
+                self.atlas_verified = origin == Some((-col, -row))
+                    && (corroborated.len() >= 2 || corroborated.iter()
+                        .any(|m| self.identities.contains(m.board.id)));
+                let matches: Vec<_> = matches.into_iter().map(|m| Match {
+                    x: m.x + col,
+                    y: m.y + row,
+                    ..m
+                }).collect();
+                self.draw(frame, field, build, &plans, &models, &observed, &matches, &mut result);
+                return result;
             }
         }
         // A cropped board may lack enough unique cells for an absolute fit.
