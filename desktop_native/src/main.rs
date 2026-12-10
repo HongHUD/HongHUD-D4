@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 
 mod overlay_states;
+#[path = "../../scripts/perf_settings.rs"]
+mod perf_settings;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use std::{
@@ -177,6 +179,12 @@ fn run() -> Result<()> {
     if old_status.is_file() {
         fs::remove_file(old_status)?;
     }
+    let settings_path = home.join(perf_settings::SETTINGS_FILE);
+    let perf_override = perf_settings::environment_path();
+    let mut perf_enabled = perf_settings::read_preference(&settings_path)
+        .map(|preference| perf_settings::enabled(preference, perf_override.is_some()))
+        .unwrap_or(false);
+    let perf_log = root.join(perf_settings::log_path(&home, perf_override.as_deref()));
     let runtime = update::installation(&root).join("WebView2");
     if runtime.join("msedgewebview2.exe").is_file() {
         std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", &runtime);
@@ -271,6 +279,7 @@ fn run() -> Result<()> {
                     if !ready {return;}
                 }
                 if ready {
+                    ui(&panel,&format!("perfSettings({perf_enabled},{})",json!(perf_log.to_string_lossy())));
                     if engine.root.join("approved").is_file() && update::installation(&engine.root)!=engine.root {
                         let _=fs::write(engine.root.join("ready"),[]);
                     }
@@ -287,6 +296,12 @@ fn run() -> Result<()> {
                             }
                         },Err(e)=>message(&panel,&e.to_string(),false)}
                     }
+                }else if let Some(enabled)=cmd[perf_settings::PREFERENCE_KEY].as_bool(){
+                    let error = match atomic(&settings_path, &json!({(perf_settings::PREFERENCE_KEY): enabled})) {
+                        Ok(()) => { perf_enabled = enabled; None }
+                        Err(error) => Some(format!("无法保存性能遥测设置（{error}）")),
+                    };
+                    ui(&panel,&format!("perfSettings({perf_enabled},{},{})",json!(perf_log.to_string_lossy()),json!(error)));
                 }else if let Some(input)=cmd["import"].as_str(){
                     let (id,variant)=match parse_entry(input){Ok(v)=>v,Err(e)=>{message(&panel,&e.to_string(),false);return;}};
                     let variant=if cmd["choose_plan"]==true {variant} else {Some(variant.unwrap_or(0))};

@@ -373,4 +373,17 @@ $('update-btn').onclick = () => {
   $('update-message').textContent = updateAction === 'install' ? '正在准备更新…' : '正在检查更新…';
   send({update:updateAction});
 };
+$('settings-btn').onclick = () => $('settings').showModal();
+function perfSettings(enabled,path,error) {
+  const check = $('perf-telemetry'), feedback = $('settings-feedback');
+  check.checked = enabled;
+  check.disabled = false;
+  $('perf-log-path').textContent = path;
+  feedback.textContent = error || '';
+  feedback.hidden = !error;
+}
+$('perf-telemetry').onchange = event => {
+  event.target.disabled = true;
+  send({perf_telemetry:event.target.checked});
+};
 send({ready:true});

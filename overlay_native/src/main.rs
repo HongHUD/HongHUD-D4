@@ -17,6 +17,8 @@ mod paragon;
 mod paragon_surface;
 mod rim_dump;
 mod skill_search;
+#[path = "../../scripts/perf_settings.rs"]
+mod perf_settings;
 mod telemetry;
 
 use build_data::BuildData;
@@ -379,6 +381,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .position(|arg| arg == "--desktop")
         .and_then(|pos| args.get(pos + 1))
         .map(PathBuf::from);
+    if let Some(home) = desktop_dir.as_deref().and_then(Path::parent) {
+        telemetry::configure_desktop(home);
+    }
     let hub_dir = desktop_dir
         .as_deref()
         .and_then(Path::parent)
