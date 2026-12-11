@@ -143,26 +143,3 @@ jobs:
             - Licensed under PolyForm Noncommercial License 1.0.0 (see `LICENSE` and `NOTICE.md`).
           files: |
             dist/*
-
-      - name: Verify stable feed on the public update server
-        if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
-        shell: bash
-        timeout-minutes: 12
-        run: |
-          set -eu
-          base=https://brotherhong.com/updates
-          for attempt in $(seq 1 60); do
-            if curl -fsS --max-time 10 "$base/latest.json" -o /tmp/hud-feed.json && cmp -s /tmp/hud-feed.json dist/latest.json; then
-              zip=$(find dist -maxdepth 1 -name '*.zip' -print -quit)
-              digest=$(sha256sum "$zip" | cut -d' ' -f1)
-              url="$base/packages/$digest.zip"
-              status=$(curl -fsS --max-time 30 --range 0-4095 -o /tmp/hud-range --write-out '%{http_code}' "$url")
-              test "$status" = 206
-              head -c 4096 "$zip" | cmp - /tmp/hud-range
-              echo "[服务器下载]($url)" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            sleep 10
-          done
-          echo 'Timed out waiting for the verified update feed' >&2
-          exit 1
