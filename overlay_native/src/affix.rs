@@ -193,7 +193,9 @@ impl AffixScanner {
 
                 let mut worker_timing = None;
                 let _ocr = crate::telemetry::span("equipment_ocr");
-                let result = worker.read_crop(job.crop, job.height, &job.pixels, true).map(|mut response| {
+                let result = worker.read_crop_with_trace(
+                    job.crop, job.height, &job.pixels, true, job.timing.is_some(),
+                ).map(|mut response| {
                     let _match = crate::telemetry::span("ocr_affix_match");
                     if let Some(response) = response.as_mut() {
                         worker_timing = response.timing.take();

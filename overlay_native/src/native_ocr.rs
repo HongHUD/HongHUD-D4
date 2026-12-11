@@ -6,6 +6,8 @@ use std::{error::Error, path::Path, sync::Mutex};
 use unicode_normalization::UnicodeNormalization;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+const EQUIPMENT_DETECTOR_HEIGHT: usize = 1280;
+
 pub(crate) struct OcrWorker {
     detector: Session,
     recognizer: Session,
@@ -98,7 +100,18 @@ impl OcrWorker {
         pixels: &[u8],
         equipment: bool,
     ) -> Result<Option<OcrResponse>> {
-        self.infer_crop(crop, screen_height, pixels, equipment).inspect_err(|error| {
+        self.read_crop_with_trace(crop, screen_height, pixels, equipment, false)
+    }
+
+    pub(crate) fn read_crop_with_trace(
+        &mut self,
+        crop: RectI,
+        screen_height: usize,
+        pixels: &[u8],
+        equipment: bool,
+        trace: bool,
+    ) -> Result<Option<OcrResponse>> {
+        self.infer_crop(crop, screen_height, pixels, equipment, trace).inspect_err(|error| {
             let source = if equipment { "Equipment" } else { "Paragon" };
             telemetry::event(Level::Error, "ocr_inference_failed", format_args!("{source} OCR: {error}"));
         })
@@ -110,24 +123,53 @@ impl OcrWorker {
         screen_height: usize,
         pixels: &[u8],
         equipment: bool,
+        trace: bool,
     ) -> Result<Option<OcrResponse>> {
         let (w, h) = (usize::try_from(crop.w)?, usize::try_from(crop.h)?);
         if w == 0 || h == 0 || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(pixels.len())
         {
             return Err("invalid OCR crop".into());
         }
-        let (dw, dh) = (((w + 16) / 32).max(1) * 32, ((h + 16) / 32).max(1) * 32);
+        let whole = RectI { x: 0, y: 0, w: crop.w, h: crop.h };
+        let region = if equipment { equipment_detector_crop(pixels, w, whole, screen_height) } else { whole };
+        let source_height = if equipment {
+            screen_height.max(EQUIPMENT_DETECTOR_HEIGHT)
+        } else {
+            EQUIPMENT_DETECTOR_HEIGHT
+        };
+        let (dw, dh) = detector_size(region, source_height);
+        let (full_w, full_h) = detector_size(whole, EQUIPMENT_DETECTOR_HEIGHT);
+        // Use the original pass when the smaller tensor would save less than 10%.
+        let reduced = dw * dh * 10 <= full_w * full_h * 9;
+        let (region, dw, dh) = if reduced { (region, dw, dh) } else { (whole, full_w, full_h) };
+        let started = trace.then(std::time::Instant::now);
+        self.detect(pixels, w, region, dw, dh, equipment)?;
+        let detected = started.map(|_| std::time::Instant::now());
+        let mut lines = self.recognize_detected(pixels, w, h, screen_height, equipment)?;
+        let fallback = reduced && !has_footer(&lines, screen_height);
+        if fallback {
+            telemetry::count("ocr_detector_full_fallback");
+            self.detect(pixels, w, whole, full_w, full_h, equipment)?;
+            lines = self.recognize_detected(pixels, w, h, screen_height, equipment)?;
+        }
+        let timing = started.zip(detected).map(|(started, detected)| serde_json::json!({
+            "detector_crop": [region.x, region.y, region.w, region.h],
+            "detector_input": [dw, dh],
+            "full_input": [full_w, full_h],
+            "first_detector_ms": (detected - started).as_secs_f64() * 1000.0,
+            "full_fallback": fallback,
+        }));
+        Ok(Some(OcrResponse { lines, timing }))
+    }
+
+    fn detect(
+        &mut self, pixels: &[u8], pitch: usize, region: RectI, dw: usize, dh: usize, equipment: bool,
+    ) -> Result<()> {
         let det = crate::telemetry::span(if equipment { "ocr_det" } else { "paragon_ocr_det" });
         let len = 3 * dw * dh;
         self.tensor.resize(self.tensor.len().max(len), 0.);
         let tensor = &mut self.tensor[..len];
-        let whole = RectI {
-            x: 0,
-            y: 0,
-            w: crop.w,
-            h: crop.h,
-        };
-        sample(pixels, w, whole, dw, dh, dw, tensor, &mut self.sample_x, &DETECTOR_NORMALIZATION);
+        sample(pixels, pitch, region, dw, dh, dw, tensor, &mut self.sample_x, &DETECTOR_NORMALIZATION);
         let input = TensorRef::from_array_view(([1, 3, dh, dw], &*tensor))?;
         let output = {
             let _infer = crate::telemetry::span(if equipment { "ocr_det_model" } else { "paragon_ocr_det_model" });
@@ -137,17 +179,26 @@ impl OcrWorker {
         if shape.as_ref() != [1, 1, dh as i64, dw as i64] {
             return Err("unexpected detector shape".into());
         }
-        text_regions(map, dw, dh, w, h, &mut self.mask, &mut self.components, &mut self.boxes);
-        drop(output);
+        text_regions(map, dw, dh, region.w as usize, region.h as usize,
+            &mut self.mask, &mut self.components, &mut self.boxes);
+        for rect in &mut self.boxes {
+            rect.x += region.x;
+            rect.y += region.y;
+        }
         drop(det);
+        Ok(())
+    }
 
+    fn recognize_detected(
+        &mut self, pixels: &[u8], w: usize, h: usize, screen_height: usize, equipment: bool,
+    ) -> Result<Vec<OcrLine>> {
         let _rec = crate::telemetry::span(if equipment { "ocr_rec" } else { "paragon_ocr_rec" });
         let mut boxes = std::mem::take(&mut self.boxes);
         let mut lower = std::mem::take(&mut self.lower_boxes);
         let lines = self.recognize(pixels, w, h, screen_height, equipment, &mut boxes, &mut lower);
         self.boxes = boxes;
         self.lower_boxes = lower;
-        Ok(Some(OcrResponse { lines: lines?, timing: None }))
+        lines
     }
 
     fn recognize(
@@ -261,6 +312,42 @@ impl OcrWorker {
         }
         Ok(())
     }
+}
+
+fn detector_size(region: RectI, source_height: usize) -> (usize, usize) {
+    let dimension = |n| {
+        let pixels = n as usize * EQUIPMENT_DETECTOR_HEIGHT / source_height;
+        ((pixels + 16) / 32).max(1) * 32
+    };
+    (dimension(region.w), dimension(region.h))
+}
+
+fn equipment_detector_crop(pixels: &[u8], pitch: usize, card: RectI, screen_height: usize) -> RectI {
+    let scale = |n: usize| (n * screen_height / 1152).max(1);
+    let edge = scale(23);
+    let context = scale(17);
+    let limit = scale(140);
+    let height = card.h as usize;
+    if pitch <= edge * 2 || height <= limit * 2 {
+        return card;
+    }
+    // The locator adds four samples of padding on both sides.
+    // Leave at least half of that padding in the detector input.
+    let inset = (screen_height / 192) as i32;
+    let has_ink = |y: usize| {
+        let row = &pixels[y * pitch * 4..][..pitch * 4];
+        let light = |x: usize| *row[x * 4..x * 4 + 3].iter().max().unwrap();
+        (edge..pitch - edge).filter(|&x| {
+            let value = light(x);
+            value >= 74 && value.saturating_sub(light(x - 2).min(light(x + 2))) >= 26
+        }).take(4).count() == 4
+    };
+    // Find quiet space at the outer edges only. Keep context around the first
+    // and last ink rows.
+    let top = (0..limit).find(|&y| has_ink(y)).unwrap_or(0).saturating_sub(context);
+    let bottom = (height - limit..height).rev().find(|&y| has_ink(y))
+        .map_or(height, |y| (y + context + 1).min(height));
+    RectI { x: inset, y: top as i32, w: card.w - inset * 2, h: (bottom - top) as i32 }
 }
 
 fn has_footer(lines: &[OcrLine], height: usize) -> bool {
@@ -528,6 +615,26 @@ fn text_regions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equipment_detector_trims_only_outer_quiet_rows() {
+        let pitch = 440;
+        let height = 810;
+        let card = RectI { x: 0, y: 0, w: pitch as i32, h: height as i32 };
+        let mut pixels = vec![20; pitch * height * 4];
+        let inset = RectI { x: 6, w: 428, ..card };
+        assert_eq!(equipment_detector_crop(&pixels, pitch, card, 1152), inset);
+
+        for y in [65, 66, 743, 744] {
+            for x in (42..108).step_by(5) {
+                // Red comparison text must also keep the detector edge open.
+                pixels[(y * pitch + x) * 4 + 2] = 150;
+            }
+        }
+        let cropped = equipment_detector_crop(&pixels, pitch, card, 1152);
+        assert_eq!(cropped, RectI { y: 48, h: 714, ..inset });
+        assert_eq!(detector_size(cropped, EQUIPMENT_DETECTOR_HEIGHT), (416, 704));
+    }
 
     #[test]
     fn sampled_pixels_keep_scalar_bilinear_rounding_and_clear_padding() {
