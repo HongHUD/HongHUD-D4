@@ -575,17 +575,11 @@ impl CardTrack {
             }
         }
 
-        let opening = match self.opening.as_mut() {
-            Some(opening) if opening.keeps_track(bounds, size.1) => {
-                opening.observe(frame, size, bounds, now);
-                opening
-            }
-            _ => {
-                self.generation = self.generation.wrapping_add(1);
-                self.opening.insert(OpeningCard::new(frame, size, bounds, now))
-            }
-        };
-        if !opening.confirmed(now) {
+        if !self.opening.as_mut().is_some_and(|opening| opening.observe(frame, size, bounds, now)) {
+            self.generation = self.generation.wrapping_add(1);
+            self.opening = Some(OpeningCard::new(frame, size, bounds, now));
+        }
+        if !self.opening.as_ref().is_some_and(|opening| opening.confirmed(now)) {
             return false;
         }
         if self.cached.take().is_none() {
@@ -681,9 +675,34 @@ impl OpeningCard {
         }
     }
 
-    fn observe(&mut self, frame: &[u8], size: (usize, usize), bounds: RectI, now: Instant) {
+    fn observe(&mut self, frame: &[u8], size: (usize, usize), bounds: RectI, now: Instant) -> bool {
+        let previous = self.bounds;
+        let near_anchor = nearby(self.anchor, bounds, size.1);
+        let band = (size.1 as i32 / 32).max(8);
+        let bottom = bounds.y + bounds.h;
+        let previous_bottom = previous.y + previous.h;
+        if !near_anchor {
+            let overlap = bottom.min(previous_bottom) - bounds.y.max(previous.y);
+            if (bounds.x - previous.x).abs() > band
+                || (bounds.w - previous.w).abs() > band
+                || overlap * 4 < bounds.h.min(previous.h) * 3
+            {
+                return false;
+            }
+        }
+
         let sample = OpeningEdges::sample(frame, size, self.anchor);
-        self.stable = sample.similar(&self.sample, 9) && self.confirmed(now);
+        let unchanged = sample.similar(&self.sample, 9);
+        // A rail fragment can have a different bottom as well as a different
+        // top. Keep its generation only when both bounds cover the same
+        // sampled body and the text at those screen positions survived.
+        if !near_anchor && (bottom - previous_bottom).abs() > band
+            && !(unchanged && sample.inside(previous) && sample.inside(bounds)
+                && sample.shares_text_with(&self.sample))
+        {
+            return false;
+        }
+        self.stable = unchanged && self.confirmed(now);
         if self.stable && self.retry_on_change
             && self.submitted.as_ref().is_some_and(|old| !sample.similar(old, 15))
         {
@@ -692,23 +711,7 @@ impl OpeningCard {
         }
         self.bounds = bounds;
         self.sample = sample;
-    }
-
-    fn keeps_track(&self, bounds: RectI, height: usize) -> bool {
-        if nearby(self.anchor, bounds, height) {
-            return true;
-        }
-        // The locator can alternate between a full rail and a shorter,
-        // overlapping segment when the top part is translucent.
-        let previous = self.bounds;
-        let band = (height as i32 / 32).max(8);
-        let bottom = bounds.y + bounds.h;
-        let previous_bottom = previous.y + previous.h;
-        let overlap = bottom.min(previous_bottom) - bounds.y.max(previous.y);
-        (bounds.x - previous.x).abs() <= band
-            && (bounds.w - previous.w).abs() <= band
-            && (bottom - previous_bottom).abs() <= band
-            && overlap * 4 >= bounds.h.min(previous.h) * 3
+        true
     }
 
     fn confirmed(&self, now: Instant) -> bool {
@@ -722,7 +725,10 @@ impl OpeningCard {
 }
 
 #[derive(Clone)]
-struct OpeningEdges(Vec<u8>);
+struct OpeningEdges {
+    area: RectI,
+    values: Vec<u8>,
+}
 
 impl OpeningEdges {
     fn sample(frame: &[u8], (width, height): (usize, usize), card: RectI) -> Self {
@@ -738,11 +744,31 @@ impl OpeningEdges {
                 edges.push(text_edge(frame, width, x, y, radius).saturating_sub(24));
             }
         }
-        Self(edges)
+        Self {
+            area: RectI {
+                x: left - radius,
+                y: top - radius,
+                w: right - left + 2 * radius,
+                h: bottom - top + 2 * radius,
+            },
+            values: edges,
+        }
+    }
+
+    fn inside(&self, card: RectI) -> bool {
+        self.area.x >= card.x && self.area.x + self.area.w <= card.x + card.w
+            && self.area.y >= card.y && self.area.y + self.area.h <= card.y + card.h
+    }
+
+    fn shares_text_with(&self, previous: &Self) -> bool {
+        self.values.iter().zip(&previous.values)
+            .filter(|&(&a, &b)| a.min(b) >= 32)
+            .take(16)
+            .count() == 16
     }
 
     fn similar(&self, previous: &Self, tolerance: u32) -> bool {
-        let (strength, difference) = self.0.iter().zip(&previous.0)
+        let (strength, difference) = self.values.iter().zip(&previous.values)
             .fold((0u32, 0u32), |(strength, difference), (&a, &b)| {
                 (strength + u32::from(a.max(b)), difference + u32::from(a.abs_diff(b)))
             });
@@ -1708,21 +1734,129 @@ mod tests {
     #[test]
     fn opening_keeps_a_verified_card_when_the_upper_rail_fragments() {
         let bounds = RectI { x: 1395, y: 285, w: 540, h: 896 };
+        let size = (2048, 1440);
+        let frame = vec![32; size.0 * size.1 * 4];
         let now = Instant::now();
-        let opening = OpeningCard {
-            anchor: bounds,
-            bounds,
-            first_seen: now,
-            sample: OpeningEdges(Vec::new()),
-            submitted: None,
-            stable: false,
-            attempts: 1,
-            retry_at: now,
-            retry_on_change: false,
+        let mut opening = OpeningCard::new(&frame, size, bounds, now);
+        assert!(opening.observe(&frame, size, RectI { y: 386, h: 795, ..bounds }, now));
+        assert!(!opening.observe(&frame, size, translated(bounds, (0, 240)), now));
+        assert!(!opening.observe(&frame, size, translated(bounds, (68, 101)), now));
+    }
+
+    fn paint_rail_replay_text(frame: &mut [u8], width: usize, left: usize) {
+        for y in [301, 361, 411, 471, 531, 591] {
+            for x in (left..left + 220).step_by(11) {
+                for dy in 0..12 {
+                    let i = ((y + dy) * width + x) * 4;
+                    frame[i..i + 8].fill(235);
+                }
+            }
+        }
+    }
+
+    fn rail_replay_result(
+        frame: &[u8], size: (usize, usize), bounds: RectI, row: RectI, title: &str,
+    ) -> ScanOutcome {
+        let stamp = content_stamp(frame, size.0, size.1, row, size.1);
+        let view = AffixView {
+            slot: "手套".into(), title: title.into(), rows: vec![row],
+            stats: Vec::new(), weapon_type: None, missing: Vec::new(), unresolved: 0,
+            total: 1, card: bounds, target_index: 0, choices: vec![0], kind_rect: row,
+            title_rect: row, legendary: true, complete: true, header: row,
         };
-        assert!(opening.keeps_track(RectI { y: 386, h: 795, ..bounds }, 1440));
-        assert!(!opening.keeps_track(translated(bounds, (0, 240)), 1440));
-        assert!(!opening.keeps_track(translated(bounds, (68, 101)), 1440));
+        Ok(Some(ScanResult {
+            stamp: TextStamp { source: bounds, regions: vec![(row, stamp)] },
+            views: vec![view], issue: None,
+        }))
+    }
+
+    #[test]
+    fn glove_rail_replay_keeps_the_scan_in_flight() {
+        // Bounds and times from the first hover of the 02-gloves capture.
+        // Only the rail detector's bounds change; the pixels stand in for
+        // the text that was still visible at the same position.
+        let short = RectI { x: 1402, y: 146, w: 533, h: 881 };
+        let long = RectI { x: 1402, y: 78, w: 533, h: 1065 };
+        let first = RectI { x: 1395, y: 180, w: 540, h: 952 };
+        let size = (2560, 1440);
+        let mut frame = vec![32; size.0 * size.1 * 4];
+        paint_rail_replay_text(&mut frame, size.0, 1450);
+        let mut track = CardTrack::default();
+        let start = Instant::now();
+        for (ms, bounds) in [(218, first), (249, long), (281, long)] {
+            track.observe(&frame, size, Some(bounds), false, start + Duration::from_millis(ms));
+        }
+        let generation = track.generation;
+        let opening = track.opening.as_mut().unwrap();
+        assert!(opening.can_scan(start + Duration::from_millis(281)));
+        opening.attempts = 1;
+        opening.submitted = Some(opening.sample.clone());
+        let row = RectI { x: 1444, y: 296, w: 140, h: 24 };
+        let first_reply = rail_replay_result(&frame, size, long, row, "测试手套");
+
+        for (ms, bounds) in [(313, long), (349, short), (376, short), (410, long), (443, long), (478, long)] {
+            track.observe(&frame, size, Some(bounds), false, start + Duration::from_millis(ms));
+            assert_eq!(track.generation, generation, "frame at {ms} ms");
+        }
+        let opening = track.opening.as_ref().unwrap();
+        assert_eq!(opening.first_seen, start + Duration::from_millis(218));
+        assert_eq!(opening.attempts, 1);
+        assert_eq!(opening.bounds, long);
+        assert!(track.apply_scan(first_reply, &frame, size, start + Duration::from_millis(496)));
+        assert_eq!(track.active().unwrap().rows, [row]);
+        assert!(track.opening.is_none());
+    }
+
+    #[test]
+    fn a_replaced_tooltip_drops_its_reply_and_keeps_the_other_cards_identity() {
+        let size = (2560, 1440);
+        let mut frame = vec![32; size.0 * size.1 * 4];
+        let mut scanner = AffixScanner::new(Path::new("."), false);
+        let first = RectI { x: 1395, y: 180, w: 540, h: 952 };
+        let short = RectI { x: 1402, y: 146, w: 533, h: 881 };
+        let long = RectI { x: 1402, y: 78, w: 533, h: 1065 };
+        let offsets = [(0, 0), (-600, 0)];
+        let start = Instant::now();
+        for (card, offset) in scanner.cards.iter_mut().zip(offsets) {
+            paint_rail_replay_text(&mut frame, size.0, (1450 + offset.0) as usize);
+            card.observe(&frame, size, Some(translated(first, offset)), false, start);
+            card.observe(
+                &frame, size, Some(translated(short, offset)), false, start + Duration::from_millis(32),
+            );
+        }
+        let generations = scanner.cards.each_ref().map(|card| card.generation);
+        // Replace the text under the same hovered rail, while the comparison
+        // card still contains the item that its earlier OCR job read.
+        for y in 301..610 {
+            let row = y * size.0 * 4;
+            frame[row + 1450 * 4..row + 1672 * 4].fill(32);
+        }
+        paint_rail_replay_text(&mut frame, size.0, 1454);
+        for (card, offset) in scanner.cards.iter_mut().zip(offsets) {
+            card.observe(
+                &frame, size, Some(translated(long, offset)), false, start + Duration::from_millis(64),
+            );
+        }
+        assert_ne!(scanner.cards[0].generation, generations[0]);
+        assert_eq!(scanner.cards[1].generation, generations[1]);
+
+        let targets = [target("手套", "测试手套", &["力量"])];
+        let (reply, response) = mpsc::channel();
+        scanner.response = response;
+        for (index, offset) in offsets.into_iter().enumerate() {
+            let bounds = translated(long, offset);
+            let row = translated(RectI { x: 1444, y: 296, w: 140, h: 24 }, offset);
+            reply.send(ScanReply {
+                card: index, generation: generations[index], pixels: Vec::new(), timing: None,
+                outcome: rail_replay_result(&frame, size, bounds, row, &format!("卡片 {index}")),
+            }).unwrap();
+            scanner.in_flight = true;
+            assert_eq!(scanner.update(&frame, size, &targets, true, 1990, false, None), index == 1);
+        }
+        assert!(scanner.views()[0].is_none());
+        let comparison = scanner.views()[1].unwrap();
+        assert_eq!(comparison.title, "卡片 1");
+        assert_eq!(comparison.rows, [RectI { x: 844, y: 296, w: 140, h: 24 }]);
     }
 
     #[test]
