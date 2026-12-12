@@ -149,12 +149,23 @@ impl Feedback {
         // The smith's tabs are above the left work area. Prefer the
         // space below them; never move into the bottom action bar.
         let y = focus.y.clamp(52, last_y);
-        let left_y = y.max((height * 19 / 100).min(last_y));
+        let mut left_y = y.max((height * 19 / 100).min(last_y));
         let mut left_x = left - w - gap;
         // A long card can push us over the central hammer and action
         // buttons. Use the outer gutter when the measured text fits.
         if left_x < width * 27 / 100 && gap + w < width * 95 / 1000 && left_x >= gap {
             left_x = gap;
+        }
+        // The inventory leaves the party portraits visible in the left
+        // margin. Fit below them or above them without covering smith tabs.
+        let party_top = height * 38 / 100;
+        let party_end = height * 49 / 100;
+        if left_x < width * 12 / 100 && left_y < party_end && left_y + h > party_top {
+            if party_end <= last_y {
+                left_y = party_end;
+            } else if party_top - h >= height * 19 / 100 {
+                left_y = party_top - h;
+            }
         }
         let x = focus.x.clamp(gap, width - w - gap);
         [
@@ -293,6 +304,8 @@ mod tests {
             let p = f.details((2560, 1440), (223, height)).unwrap();
             assert!(!f.overlaps(p));
             assert!(p.y > 250 && (p.x + p.w < 243 || p.x > 690));
+            assert!(p.x > 300 || p.y > 690 || p.y + p.h < 555);
+            assert!(p.y + p.h <= 1260);
         }
     }
 
