@@ -211,6 +211,10 @@ impl RuneTarget {
         found
     }
 
+    pub(crate) fn goal(&self) -> String {
+        format!("目标符文 {} + {}", self.names[0], self.names[1])
+    }
+
     pub(crate) fn inspect(&self, observed: &[&str]) -> RuneEvidence {
         self.read(observed).unwrap_or_default()
     }
@@ -249,7 +253,7 @@ impl RuneTarget {
             out.rows.push((i, RuneKind::Pair));
             out.details.push(format!("符文 {names} · 供品 {}/{}", condition.offering, effect.offering));
         } else {
-            out.details.push(format!("目标符文 {} + {}", self.names[0], self.names[1]));
+            out.details.push(self.goal());
             out.details.push(format!("实读 {names} · 命中 {}/2", matched.iter().filter(|&&b| b).count()));
         }
         if matched == [false, false] {

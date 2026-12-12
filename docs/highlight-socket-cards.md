@@ -96,3 +96,19 @@ node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-08-socket
 ```powershell
 cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- loose_f8 compact_f8 feedback::tests:: talisman::tests:: offscreen_smith_feedback --include-ignored --test-threads=1 --nocapture
 ```
+
+### 已装卡明示的空插槽
+
+2026-12-12，简中 2560×1440，永恒术士。17 时 17 分起前台 release，选择 [25xA 第 5 套](https://www.d2core.com/d4/planner?bd=25xA&var=5)。原版在第一行“空插槽”处结束属性扫描，F8 没有插槽详情。现在仍在此处停止统计词缀，复用当前卡的 OCR 结果，按行核验文字、金属边缘、黑色孔心及上下间距。只报告实际看到的空孔数。孔和文字均参与缓存验证。空孔不增加词缀、宝石和符文命中数，不推断可执行镶嵌。
+
+| 前台顺序与实图 | F8 攻略目标 | 实读空孔 | 装备命中 |
+| --- | --- | ---: | ---: |
+| [已装八重神像](../overlay_native/tests/fixtures/gems/we-ring.png) | 戒指一 巨型红宝石 +2,625 点火焰抗性 | 1 | 1/5 |
+| 同一戒指，Alt 切戒指二 | 巨型头骨宝石 +2,625 点物理抗性 | 1 | 1/5 |
+| [摩洛克的跳动之焰](../overlay_native/tests/fixtures/gems/we-amulet.png) | 巨型黄宝石 +2,625 点闪电抗性 | 1 | 2/5 |
+| [李奥瑞克的王冠](../overlay_native/tests/fixtures/gems/we-leoric.png) | 巨型蓝宝石 +90 点意力 ×2 | 2 | 3/5 |
+| 头盔不动，换第 1 套 | 策尔 + 加尔 | 2 | 3/4 |
+
+Alt 更换目标时详情同步更新，换物和换变体后自动收起，再开 F8 时没有旧目标。只悬停和切攻略，未镶嵌或换装。未覆盖一个空孔加一个已装、其他分辨率、真实锁孔和手柄。生成样本只保留卡片区域。
+
+仓内单跑 `empty_socket_needs_label_rim_and_dark_centre` 检查错槽、锁定文本、遮挡、重复行与分辨率。用当前 55 份桌面会话和已有实图运行 `affix::gems:: affix::sockets:: gear_runes:: --include-ignored --test-threads=1` 共 16 项通过，含 93 对符文。真实卡重新走定位和 OCR，变更任一孔心或第二行文字时旧结果失效。本轮没有测量悬停耗时。

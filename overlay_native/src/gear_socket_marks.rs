@@ -80,6 +80,20 @@ impl AffixView {
         let Some(Some(target)) = job.vocabulary.sockets.get(self.target_index) else {
             return;
         };
+        if heading.is_none() && gems.start.is_none() {
+            if let Some(gear) = job.targets.get(self.target_index) {
+                let empty = gems::empty_rows(job, lines, self.header, end, &gear.slot);
+                if !empty.is_empty() {
+                    self.sockets.details = match target {
+                        Target::Runes(plan) => vec![plan.goal()],
+                        Target::Gems(plan) => plan.labels(),
+                    };
+                    self.sockets.details.push(format!("可见空插槽 ×{}", empty.len()));
+                    self.sockets.gem_lines = empty;
+                    return;
+                }
+            }
+        }
         let scaled = |n: f32| (n * job.height as f32 / 1152.).round() as i32;
         let left = self.header.x;
         let marker = |r: RectI| {
@@ -155,6 +169,14 @@ impl TextStamp {
                     w: 43,
                     h: 41,
                 };
+                // The first empty label terminates the normal text stamp.
+                // Stamp each additional label as well as the hole itself.
+                if lines[index].text.trim() == "空插槽" {
+                    let local = translated(r, (-job.crop.x, -job.crop.y));
+                    let label = content_stamp(&job.pixels, job.crop.w as usize,
+                        job.crop.h as usize, local, job.height);
+                    self.regions.push((r, label));
+                }
                 let local = translated(icon, (-job.crop.x, -job.crop.y));
                 let stamp = content_stamp(
                     &job.pixels,

@@ -127,16 +127,11 @@ impl Observed {
                 }
             }
         }
-        let wanted: Vec<_> = target
-            .requested
-            .iter()
-            .map(|(_, label)| label.as_str())
-            .collect();
-        describe(&mut result.details, "攻略宝石", &wanted);
+        result.details = target.labels();
         describe(&mut result.details, "宝石效果相符", &matched);
         describe(&mut result.details, "宝石效果不同", &different);
         describe(&mut result.details, "额外同效宝石", &extra);
-        if result.observed.len() < wanted.len() {
+        if result.observed.len() < target.requested.len() {
             result.details.push(
                 if result.observed.is_empty() {
                     "卡内宝石待确认"
@@ -147,6 +142,106 @@ impl Observed {
             );
         }
         result
+    }
+}
+
+// The first empty socket ends the affix body. Only claim the explicitly
+// visible rows. In particular an unknown gem is not evidence of an empty hole.
+pub(super) fn empty_rows(
+    job: &ScanJob,
+    lines: &[Line],
+    header: RectI,
+    end: i32,
+    slot: &str,
+) -> Vec<usize> {
+    let mut rows = Vec::new();
+    if job.height != 1440
+        || job.crop.w <= 0
+        || job.crop.h <= 0
+        || job.pixels.len() != job.crop.w as usize * job.crop.h as usize * 4
+        || !lines
+            .iter()
+            .any(|l| l.rect.y == end && l.text.trim() == "空插槽")
+        || !lines.iter().any(|l| {
+            l.rect.y == header.y
+                && (l.rect.x - header.x).abs() <= 48
+                && matches_slot(&letters(&l.text), slot)
+        })
+    {
+        return rows;
+    }
+    let mut last = None;
+    for (i, line) in lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.text.trim() == "空插槽")
+    {
+        let r = line.rect;
+        if r.y < header.y + header.h
+            || (last.is_none() && r.y != end)
+            || !(27..=39).contains(&(r.x - header.x))
+            || !(76..=94).contains(&r.w)
+            || !(28..=40).contains(&r.h)
+            || r.x + r.w > job.crop.x + job.crop.w
+            || r.y < job.crop.y
+            || r.y + r.h > job.crop.y + job.crop.h
+        {
+            return Vec::new();
+        }
+        let Some((x, y, None)) = socket(job, header.x, r) else {
+            return Vec::new();
+        };
+        if rows.len() == 2
+            || last.is_some_and(|(px, py): (i32, i32)| {
+                (x - px).abs() > 2 || !(37..=45).contains(&(y - py))
+            })
+        {
+            return Vec::new();
+        }
+        let pixel = |x: i32, y: i32| {
+            let k = 4 * ((y - job.crop.y) * job.crop.w + x - job.crop.x) as usize;
+            &job.pixels[k..k + 3]
+        };
+        // A filled or obscured centre fails even with an old OCR label.
+        let dark = (y - 8..=y + 8)
+            .all(|yy| (x - 8..=x + 8).all(|xx| pixel(xx, yy).iter().all(|&v| v < 28)));
+        let label = (0..3).all(|n| {
+            let mut grey = 0;
+            for xx in r.x + n * r.w / 3..r.x + (n + 1) * r.w / 3 {
+                for yy in r.y..r.y + r.h {
+                    let p = pixel(xx, yy);
+                    if (90..=168).contains(&p[1])
+                        && p[0].abs_diff(p[1]) < 10
+                        && p[2].abs_diff(p[1]) < 10
+                    {
+                        grey += 1;
+                        if grey >= 32 {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        });
+        if !dark || !label {
+            return Vec::new();
+        }
+        last = Some((x, y));
+        rows.push(i);
+    }
+    rows
+}
+
+impl GemTarget {
+    pub(super) fn labels(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let wanted: Vec<_> = self
+            .requested
+            .iter()
+            .map(|(_, label)| label.as_str())
+            .collect();
+        describe(&mut lines, "攻略宝石", &wanted);
+        lines
     }
 }
 
@@ -359,6 +454,154 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires ORT and 25xA from D4_IMPORT_EXPORT"]
+    fn empty_socket_cards() {
+        use crate::affix::{finish_scan, AffixScanner};
+        let root = PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let sel: crate::desktop_session::Selection =
+            serde_json::from_slice(&std::fs::read(root.join("25xA-5.json")).unwrap()).unwrap();
+        let build = sel.build.with_item_power();
+        let mut scanner = AffixScanner::new(Path::new("../data"), false);
+        scanner.set_build(&build, vec![]);
+        scanner.select_sockets(&build, sel.variant);
+        let mut worker = OcrWorker::start(Path::new("../data/assets/ocr")).unwrap();
+        for (file, cursor, count, stats, labels) in [
+            ("we-leoric", 1990, 2, 3, &["巨型蓝宝石 +90点意力 ×2"][..]),
+            (
+                "we-amulet",
+                2479,
+                1,
+                2,
+                &["巨型黄宝石 +2,625点闪电抗性"][..],
+            ),
+            (
+                "we-ring",
+                2475,
+                1,
+                1,
+                &[
+                    "巨型红宝石 +2,625点火焰抗性",
+                    "巨型头骨宝石 +2,625点物理抗性",
+                ][..],
+            ),
+        ] {
+            let img = image(&format!("../gems/{file}.png"));
+            let mut job = empty_job(1440);
+            let cards = CardLocator::default()
+                .find::<false>(&img, (2560, 1440), cursor)
+                .unwrap();
+            let crop = cards.hovered;
+            job.crop = crop;
+            job.vocabulary = scanner.vocabulary.clone();
+            job.targets = build.variants[sel.variant].gear_affixes.clone();
+            for y in crop.y..crop.y + crop.h {
+                let start = (y * 2560 + crop.x) as usize * 4;
+                job.pixels
+                    .extend_from_slice(&img[start..start + crop.w as usize * 4]);
+            }
+            let response = worker
+                .read_crop(crop, 1440, &job.pixels, true)
+                .unwrap()
+                .unwrap();
+            let out = finish_scan(&job, Some(response)).unwrap().unwrap();
+            assert_eq!(out.views.len(), labels.len());
+            assert!(out.stamp.matches(&img, (2560, 1440), (0, 0)));
+            for (v, label) in out.views.iter().zip(labels) {
+                let details = v.sockets.group("焦点");
+                println!("{file} {} {details:?}", v.slot);
+                assert_eq!(
+                    details,
+                    [
+                        format!("焦点 · 攻略宝石 · {label}"),
+                        format!("可见空插槽 ×{count}")
+                    ]
+                );
+                assert!(v.sockets.marks.is_empty());
+                assert_eq!(v.stats.len(), stats);
+                assert_eq!(v.sockets.runes, [false; 2]);
+            }
+            if file == "we-leoric" {
+                for (x1, x2, y1, y2, tone) in [
+                    (1450, 1467, 757, 774, 210),
+                    (1450, 1467, 797, 814, 210),
+                    (1478, 1559, 784, 813, 0),
+                ] {
+                    let mut changed = img.clone();
+                    for y in y1..y2 {
+                        changed[(y * 2560 + x1) * 4..(y * 2560 + x2) * 4].fill(tone);
+                    }
+                    assert!(
+                        !out.stamp.matches(&changed, (2560, 1440), (0, 0)),
+                        "{x1} {y1}"
+                    );
+                }
+                scanner.select_sockets(&build, 0);
+                job.vocabulary = scanner.vocabulary.clone();
+                job.targets = build.variants[0].gear_affixes.clone();
+                let response = worker
+                    .read_crop(crop, 1440, &job.pixels, true)
+                    .unwrap()
+                    .unwrap();
+                let switched = finish_scan(&job, Some(response)).unwrap().unwrap();
+                let hints = &switched.views[0].sockets;
+                let details = hints.group("焦点");
+                println!("changed {details:?}");
+                assert!(details[0].starts_with("焦点 · 目标符文 "));
+                assert_eq!(details[1], "可见空插槽 ×2");
+                assert_eq!(hints.runes, [false; 2]);
+                assert!(hints.marks.is_empty());
+                scanner.select_sockets(&build, sel.variant);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_socket_needs_label_rim_and_dark_centre() {
+        let mut job = empty_job(1440);
+        job.crop = RectI {
+            x: 0,
+            y: 0,
+            w: 2560,
+            h: 1440,
+        };
+        job.pixels = image("../gems/we-leoric.png");
+        let header = RectI {
+            x: 1443,
+            y: 232,
+            w: 163,
+            h: 63,
+        };
+        let mut lines = vec![
+            line("暗金头盔", 1444, 232, 107, 29),
+            line("空插槽", 1477, 739, 84, 34),
+            line("空插槽", 1475, 781, 86, 33),
+        ];
+        let read = |j: &ScanJob, l: &[Line]| empty_rows(j, l, header, 739, "头盔");
+        assert_eq!(read(&job, &lines), [1, 2]);
+        assert!(empty_rows(&job, &lines, header, 739, "裤子").is_empty());
+        assert!(empty_rows(&job, &lines, header, 706, "头盔").is_empty());
+        lines.push(line("空插槽", 1475, 781, 86, 33));
+        assert!(read(&job, &lines).is_empty());
+        lines.pop();
+        lines[1].text = "锁定插槽".into();
+        assert!(read(&job, &lines).is_empty());
+        lines[1].text = "空插槽".into();
+        for (x1, x2, y1, y2, tone) in [
+            (1450, 1467, 797, 814, 100),
+            (1440, 1476, 745, 783, 0),
+            (1480, 1560, 784, 813, 0),
+        ] {
+            for y in y1..y2 {
+                job.pixels[(y * 2560 + x1) * 4..(y * 2560 + x2) * 4].fill(tone);
+            }
+            assert!(read(&job, &lines).is_empty());
+            job.pixels = image("../gems/we-leoric.png");
+        }
+        job.height = 1152;
+        assert!(read(&job, &lines).is_empty());
+    }
+
+    #[test]
     fn two_physical_rubies_are_not_one_row_twice() {
         let mut job = empty_job(1440);
         job.pixels = image("pants-rubies.png");
@@ -436,8 +679,18 @@ mod tests {
     fn a_single_ocr_box_can_enclose_the_whole_skull_and_its_value() {
         let mut job = empty_job(1440);
         job.pixels = image("eternal-flail.png");
-        job.crop = RectI { x: 0, y: 0, w: 2560, h: 1440 };
-        let header = RectI { x: 718, y: 176, w: 163, h: 65 };
+        job.crop = RectI {
+            x: 0,
+            y: 0,
+            w: 2560,
+            h: 1440,
+        };
+        let header = RectI {
+            x: 718,
+            y: 176,
+            w: 163,
+            h: 65,
+        };
         let lines = [
             line("先祖 神话暗金剑(劈砍)", 717, 176, 259, 31),
             line("x31%暴击伤害增倍[13-25]%", 746, 555, 354, 29),
