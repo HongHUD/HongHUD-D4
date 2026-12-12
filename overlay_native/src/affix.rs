@@ -602,7 +602,7 @@ impl AffixScanner {
                 changed |= self.clear();
                 self.focus = focus;
             }
-            if focus == rune_item::Focus::Equipment
+            if matches!(focus, rune_item::Focus::Equipment | rune_item::Focus::Worn { .. })
                 || (self.runes.is_some() && matches!(focus, rune_item::Focus::Cell { .. }))
             {
                 changed |= self.observe_frame(frame, size, equipment_tab, cursor_x, now, wheel.is_some());
@@ -674,7 +674,7 @@ impl AffixScanner {
         let crop = self.focus.crop(card.bounds, size.1);
         let target = if let Some(plan) = wheel {
             ScanTarget::Talisman(Arc::clone(plan))
-        } else if self.focus != rune_item::Focus::Equipment {
+        } else if matches!(self.focus, rune_item::Focus::Cell { .. }) {
             let Some(plan) = &self.runes else { return changed };
             ScanTarget::Rune(Arc::clone(plan))
         } else {

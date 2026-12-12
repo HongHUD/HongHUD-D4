@@ -16,6 +16,14 @@ pub(super) enum Focus {
     #[default]
     Equipment,
     Empty,
+    // Paper doll above the selected socketables tab. Keep the slot in
+    // the identity so moving directly between worn pieces revokes it.
+    Worn {
+        x: i32,
+        y: i32,
+        half_w: i32,
+        half_h: i32,
+    },
     Cell {
         x: i32,
         y: i32,
@@ -35,14 +43,6 @@ impl Focus {
         }
         let scale = height as f32 / 1440.;
         let px = |n: f32| (n * scale).round() as i32;
-        // Same right-anchored 11-column grid as the equipment bag. Never
-        // infer a rune from a drawn icon alone, including the selected tab.
-        let Some(column) = (0..11)
-            .map(|i| width as i32 - px(98.0 + i as f32 * 73.5))
-            .find(|cx| (*cx - x).abs() <= px(37.))
-        else {
-            return Self::Empty;
-        };
         let bright = |x: i32, y: i32| {
             if !(0..width as i32).contains(&x) || !(0..height as i32).contains(&y) {
                 return false;
@@ -66,6 +66,45 @@ impl Focus {
                     >= 5
             })
         };
+        // The tab changes only the bag. Worn slots have different spacing
+        // and larger rims. The top edge can be split by a socket ornament.
+        // Require both white sides and the base, never just cursor position.
+        if let Some(y) = y.filter(|&y| y < px(900.)) {
+            if (width, height) == (2560, 1440) {
+                let armor = (0..5).map(|i| (1993, 163 + i * 126, 42., 61.));
+                let jewelry = (0..3).map(|i| (2478, 295 + i * 126, 42., 61.));
+                let weapons = [
+                    (1999, 806, 49., 70.),
+                    (2197, 805, 41., 61.),
+                    (2273, 805, 41., 61.),
+                    (2471, 806, 49., 70.),
+                ];
+                for (cx, cy, half_w, half_h) in armor.chain(jewelry).chain(weapons) {
+                    if (x - cx).abs() <= half_w as i32
+                        && (y - cy).abs() <= half_h as i32
+                        && rail(cx, cy, true, -half_w)
+                        && rail(cx, cy, true, half_w)
+                        && rail(cx, cy, false, half_h)
+                    {
+                        return Self::Worn {
+                            x: cx,
+                            y: cy,
+                            half_w: half_w as i32,
+                            half_h: half_h as i32,
+                        };
+                    }
+                }
+            }
+            return Self::Empty;
+        }
+        // Same right-anchored 11-column grid as the equipment bag. Never
+        // infer a rune from a drawn icon alone, including the selected tab.
+        let Some(column) = (0..11)
+            .map(|i| width as i32 - px(98.0 + i as f32 * 73.5))
+            .find(|cx| (*cx - x).abs() <= px(37.))
+        else {
+            return Self::Empty;
+        };
         for i in 0..3 {
             let row = px(1015.5 + 108.5 * i as f32);
             if y.is_some_and(|v| (v - row).abs() > px(55.)) {
@@ -85,6 +124,16 @@ impl Focus {
     }
 
     pub(super) fn left_cell(self, cursor_x: i32, cursor_y: Option<i32>, height: usize) -> bool {
+        if let Self::Worn {
+            x,
+            y,
+            half_w,
+            half_h,
+        } = self
+        {
+            return (cursor_x - x).abs() > half_w
+                || cursor_y.is_none_or(|v| (v - y).abs() > half_h);
+        }
         let Self::Cell { x, y, .. } = self else {
             return false;
         };
@@ -154,7 +203,7 @@ impl Focus {
     }
 
     pub(super) fn bounds(self, card: RectI, height: usize) -> Option<RectI> {
-        let Self::Cell { x, .. } = self else {
+        let (Self::Cell { x, .. } | Self::Worn { x, .. }) = self else {
             return None;
         };
         let gap = x - card.x - card.w;
@@ -543,6 +592,133 @@ mod tests {
         serde_json::from_value::<BuildData>(raw["build"].clone())
             .unwrap()
             .with_item_power()
+    }
+
+    fn equipped_frame(slot: &str) -> image::RgbaImage {
+        let path = format!("tests/fixtures/gems/equipped-socket-{slot}.png");
+        let mut img = image::open(path).unwrap().into_rgba8();
+        for p in img.pixels_mut() {
+            p.0.swap(0, 2);
+        }
+        img
+    }
+
+    #[test]
+    fn adjacent_weapon_rims_require_the_hovered_white_border() {
+        for (name, x, other) in [("main", 2197, 2273), ("offhand", 2273, 2197)] {
+            let image = equipped_frame(name);
+            let detect = |x| Focus::detect(&image, (2560, 1440), x, Some(805));
+            let focus = detect(x);
+            assert!(matches!(focus, Focus::Worn { x: cx, .. } if x == cx));
+            assert_eq!(detect(other), Focus::Empty);
+            assert!(focus.left_cell(other, Some(805), 1440));
+        }
+    }
+
+    #[test]
+    fn selected_socketables_do_not_disable_the_worn_column() {
+        for (name, cy) in [("helm", 163), ("pants", 541)] {
+            let mut image = equipped_frame(name);
+            let detect =
+                |img: &image::RgbaImage, x, y| Focus::detect(img, (2560, 1440), x, Some(y));
+            let focus = detect(&image, 1995, cy);
+            assert_eq!(
+                focus,
+                Focus::Worn {
+                    x: 1993,
+                    y: cy,
+                    half_w: 42,
+                    half_h: 61
+                },
+                "{name}"
+            );
+            assert_eq!(detect(&image, 1995, cy + 126), Focus::Empty);
+            assert_eq!(detect(&image, 2200, cy), Focus::Empty);
+            assert_eq!(detect(&image, 1995, 1230), Focus::Empty);
+            assert!(focus.left_cell(1873, Some(1012), 1440));
+            assert!(focus.left_cell(1995, Some(cy + 126), 1440));
+            let card = RectI {
+                x: 1390,
+                y: 80,
+                w: 550,
+                h: 1050,
+            };
+            assert_eq!(focus.bounds(card, 1440), Some(card));
+            assert_eq!(focus.crop(card, 1440), card);
+            assert!(focus.bounds(RectI { x: 1200, ..card }, 1440).is_none());
+            for y in cy - 44..=cy + 44 {
+                for x in 1944..1960 {
+                    image.put_pixel(x, y as u32, image::Rgba([0; 4]));
+                }
+            }
+            assert_eq!(detect(&image, 1995, cy), Focus::Empty);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires D4_IMPORT_EXPORT and bundled onnxruntime.dll"]
+    fn hovering_above_gems_reads_equipment_and_clears_on_exit() {
+        let b = build("25BM-5.json");
+        let mut scanner = AffixScanner::new(Path::new("../data"), true);
+        scanner.set_build(&b, vec![]);
+        scanner.select_sockets(&b, 4);
+        let size = (2560, 1440);
+        for (name, x, y, power, rows, detail) in [
+            ("helm", 1995, 166, 789, 5, "策尔 + 加尔 · 供品 300/25"),
+            ("pants", 1988, 542, 762, 1, "宝石效果不同 · +30点力量 ×2"),
+            ("sword-panel", 2472, 802, 850, 3, "莫尼 + 夸 · 供品 100/50"),
+        ] {
+            let img = equipped_frame(name);
+            let update = |s: &mut AffixScanner, x, y, fresh| {
+                s.set_inventory_y(y);
+                s.update(
+                    &img,
+                    size,
+                    &b.variants[4].gear_affixes,
+                    true,
+                    x,
+                    fresh,
+                    None,
+                )
+            };
+            let before = scanner.scans_started();
+            let start = Instant::now();
+            while scanner.views()[0].is_none() {
+                update(&mut scanner, x, y, true);
+                assert!(
+                    start.elapsed() < Duration::from_secs(3),
+                    "{name} {:?} {:?} {:?}",
+                    scanner.focus,
+                    scanner.card_bounds(),
+                    scanner.issue()
+                );
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            let v = scanner.views()[0].unwrap();
+            println!(
+                "{name} {} {:?} {} {:?}",
+                v.slot,
+                v.rows,
+                v.sockets.marks.len(),
+                v.sockets.group("")
+            );
+            assert_eq!(v.power_line.map(|p| p.0), Some(power));
+            assert!(v.rune_summary.is_none());
+            assert_eq!(v.rows.len(), rows);
+            assert!(v.sockets.group("").iter().any(|line| line.contains(detail)));
+            match name {
+                "helm" => assert_eq!(v.sockets.marks.len(), 6),
+                "pants" => assert!(v.sockets.marks.is_empty()),
+                // A separate check is needed for the sword's wrapped descriptions.
+                _ => assert!(!v.sockets.marks.is_empty()),
+            }
+            assert_eq!(scanner.scans_started(), before + 1);
+            if name != "sword-panel" {
+                update(&mut scanner, 1873, 1012, false);
+                assert!(scanner.views()[0].is_none());
+            }
+            scanner.clear();
+        }
     }
 
     #[test]
