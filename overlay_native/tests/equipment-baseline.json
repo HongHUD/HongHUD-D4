@@ -1,0 +1,78 @@
+[
+  {
+    "id": "pants-legacy", "split": "tune",
+    "fixture": "25cq-pants.png", "size": [2560,1600], "cursor_x": 1930,
+    "source": "25Cq 折磨12电暴风雪速刷 · 旧回放 8e28918",
+    "target": {"slot":"裤子","name":"汹涌风暴威能","labels":["点智力","生命上限","护甲值","点全元素抗性"],"unresolved":0},
+    "cards": [
+      {"x":[1270,1865],"rows":[[415,"G4"],[615,"点智力"],[653,"护甲值"],[846,"G4"],[882,"G4"],[948,"G4"],[983,"G4"]]}
+    ]
+  },
+  {
+    "id": "helm", "split": "tune",
+    "fixture": "25cq-helm.png", "size": [2560,1600], "cursor_x": 1930,
+    "source": "25Cq/4 · 1796528933119",
+    "target": {"slot":"头盔","name":"路西昂之冠","labels":["资源消耗减免","点智力","生命上限","护甲值","冷却时间缩减","生命上限（回火）"],"unresolved":0},
+    "cards": [
+      {"x":[1270,1865],"rows":[[425,"点智力"],[465,"生命上限"],[544,"资源消耗减免"]]}
+    ]
+  },
+  {
+    "id": "pants-changed-aspect", "split": "tune",
+    "fixture": "25cq-pants.png", "size": [2560,1600], "cursor_x": 1930,
+    "source": "25Cq/4 · 1796528933119",
+    "target": {"slot":"裤子","name":"法师领主的威能","labels":["点智力","生命上限","护甲值","点全元素抗性","生命上限（回火）"],"unresolved":0},
+    "cards": [
+      {"x":[1270,1865],"rows":[[615,"点智力"],[653,"护甲值"]]}
+    ]
+  },
+  {
+    "id": "helm-wrong-slot", "split": "tune",
+    "fixture": "25cq-helm.png", "size": [2560,1600], "cursor_x": 1930,
+    "source": "25Cq/4 · 1796528933119 · 只选裤子",
+    "target": {"slot":"裤子","name":"法师领主的威能","labels":["点智力","生命上限","护甲值","点全元素抗性","生命上限（回火）"],"unresolved":0},
+    "cards": [
+      {"x":[1270,1865],"rows":[]}
+    ]
+  },
+  {
+    "id": "smith", "split": "holdout",
+    "fixture": "blacksmith-compare.jpg", "size": [1024,576], "cursor_x": 925,
+    "source": "25BM/5 · 1797043679434",
+    "target": {"slot":"胸甲","name":"天堂之力之威能","labels":["怒气回复","生命上限","点全元素抗性","护甲值","护甲值（回火）"],"unresolved":0},
+    "cards": [
+      {"x":[691,903],"rows":[[295,"怒气回复"],[309,"护甲值"]]},
+      {"x":[475,687],"rows":[[295,"生命上限"],[309,"怒气回复"],[324,"护甲值"],[338,"点全元素抗性"]]}
+    ]
+  },
+  {
+    "id": "pad-bag", "split": "holdout",
+    "fixture": "controller-inventory.jpg", "size": [1024,576], "cursor_x": 720,
+    "source": "25BM/6 · 1797043679434 · 仅普通词缀",
+    "target": {"slot":"头盔","name":"勇武的乔里茨的獠牙盔","labels":["点力量","资源上限","冷却时间缩减","资源生成"],"unresolved":0},
+    "cards": [
+      {"x":[432,643],"rows":[[187,"点力量"],[253,"资源生成"]]},
+      {"x":[217,427],"rows":[[174,"点力量"],[188,"资源上限"]]}
+    ]
+  },
+  {
+    "id": "pad-stash", "split": "holdout",
+    "fixture": "controller-stash.jpg", "size": [1024,576], "cursor_x": 38,
+    "source": "25BM/6 · 1797043679434 · 仅第二把剑的类型和普通词缀",
+    "target": {"slot":"剑","name":"拉玛兰迪的杰作","labels":["资源上限","点力量","击中回复生命","暴击伤害增倍"],"unresolved":0},
+    "cards": [
+      {"x":[65,275],"rows":[[77,"G1"]]},
+      {"x":[280,491],"rows":[[77,"G1"],[200,"点力量"],[214,"资源上限"],[228,"暴击伤害增倍"]]}
+    ]
+  },
+  {
+    "id": "smith-wrong-slot", "split": "holdout",
+    "fixture": "blacksmith-compare.jpg", "size": [1024,576], "cursor_x": 925,
+    "source": "25BM/6 · 1797043679434 · 只选头盔",
+    "target": {"slot":"头盔","name":"勇武的乔里茨的獠牙盔","labels":["点力量","资源上限","冷却时间缩减","资源生成","护甲值（回火）"],"unresolved":0},
+    "cards": [
+      {"x":[691,903],"rows":[]},
+      {"x":[475,687],"rows":[]}
+    ]
+  }
+]

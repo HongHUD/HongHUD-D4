@@ -1,6 +1,9 @@
 use super::*;
 use build_data::GearAffixes;
 
+#[path = "equipment_baseline.rs"]
+mod baseline;
+
 const CASES: [(&str, &str, &str); 2] = [
     ("25cq-pants.png", "汹涌风暴骨织裙甲", "裤子"),
     ("25cq-helm.png", "路西昂之冠", "头盔"),

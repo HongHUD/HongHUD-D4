@@ -192,10 +192,12 @@ impl AffixScanner {
                 let opened = started.map(|_| Instant::now());
 
                 let mut worker_timing = None;
+                let mut read_complete = None;
                 let _ocr = crate::telemetry::span("equipment_ocr");
                 let result = worker.read_crop_with_trace(
                     job.crop, job.height, &job.pixels, true, job.timing.is_some(),
                 ).map(|mut response| {
+                    read_complete = opened.map(|_| Instant::now());
                     let _match = crate::telemetry::span("ocr_affix_match");
                     if let Some(response) = response.as_mut() {
                         worker_timing = response.timing.take();
@@ -219,6 +221,13 @@ impl AffixScanner {
                             "ready_ms":dispatch.hover_started.map(|start| elapsed(finished - start)),
                             "copy_ms":dispatch.copy_ms, "queue_ms":elapsed(started - dispatch.queued_at),
                             "startup_ms":elapsed(opened - started), "read_and_match_ms":elapsed(finished - opened),
+                            "ocr_ms":read_complete.map(|at| elapsed(at - opened)),
+                            "match_ms":read_complete.map(|at| elapsed(finished - at)),
+                            "issue":match &outcome {
+                                Ok(Some(result)) => result.issue.map(|issue| format!("{issue:?}")),
+                                Err(issue) => Some(format!("{issue:?}")),
+                                Ok(None) => None,
+                            },
                             "ocr":worker_timing,
                             "result":match &outcome {
                                 Ok(Some(result)) if !result.views.is_empty() => "view",

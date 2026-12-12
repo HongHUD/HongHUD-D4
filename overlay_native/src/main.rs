@@ -571,6 +571,7 @@ fn run_overlay(
 
         let Some(target) = get_foreground_diablo() else {
             if active_target.take().is_some() {
+                if let Some(trace) = &mut affix_trace { trace.end_hover(); }
                 overlay.set_window_active(false);
                 capturer.detach();
                 skill_search.reset();
@@ -817,7 +818,7 @@ fn run_overlay(
                 trace.dispatch(scans, Instant::now());
             }
             if let Some(completion) = affix_scanner.take_scan_trace() {
-                trace.write(completion);
+                trace.completion(completion);
             }
         }
         let affix_views = affix_scanner.views();
@@ -917,10 +918,10 @@ fn run_overlay(
             presented_affix_issue = affix_issue;
             need_redraw = false;
             last_hud_tick = Instant::now();
-            if let (true, Some(trace), Some(view), Some(draw_start)) = (
-                affix_changed, affix_trace.as_mut(), affix_view, draw_start,
+            if let (Some(trace), Some(draw_start)) = (
+                affix_trace.as_mut(), draw_start,
             ) {
-                trace.present(traced_scans, view, draw_start, last_hud_tick, working_set_mb());
+                trace.present(affix_views, draw_start, last_hud_tick, working_set_mb());
             }
             if let (Some(dumper), Some(pixels)) = (rim_dumper.as_mut(), overlay_frame) {
                 dumper.maybe_dump(
