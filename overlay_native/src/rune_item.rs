@@ -8,6 +8,9 @@ use super::{
 use crate::character_class::ClassFrame;
 use std::sync::Arc;
 
+#[path = "gem_item.rs"]
+mod gem_item;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Focus {
     #[default]
@@ -16,6 +19,7 @@ pub(super) enum Focus {
     Cell {
         x: i32,
         y: i32,
+        gem: Option<RectI>,
     },
 }
 
@@ -70,14 +74,18 @@ impl Focus {
             if [-53., 53.].into_iter().all(|d| rail(column, row, false, d))
                 && [-36., 36.].into_iter().all(|d| rail(column, row, true, d))
             {
-                return Self::Cell { x: column, y: row };
+                return Self::Cell {
+                    x: column,
+                    y: row,
+                    gem: gem_item::locate(frame, (width, height), column, row),
+                };
             }
         }
         Self::Empty
     }
 
     pub(super) fn left_cell(self, cursor_x: i32, cursor_y: Option<i32>, height: usize) -> bool {
-        let Self::Cell { x, y } = self else {
+        let Self::Cell { x, y, .. } = self else {
             return false;
         };
         (cursor_x - x).abs() > (height as i32 * 37 / 1440)
@@ -89,7 +97,13 @@ impl Focus {
     // but only in a confirmed, hovered socketables cell. Both tips must be at
     // this cell's offset; a neighbouring card can cover most of the middle.
     pub(super) fn magic_card(self, frame: &[u8], (width, height): (usize, usize)) -> Option<RectI> {
-        let Self::Cell { x, y } = self else {
+        if let Self::Cell {
+            gem: Some(card), ..
+        } = self
+        {
+            return Some(card);
+        }
+        let Self::Cell { x, y, .. } = self else {
             return None;
         };
         let px = |n: i32| (height as i32 * n + 720) / 1440;
@@ -150,7 +164,7 @@ impl Focus {
     }
 
     pub(super) fn crop(self, card: RectI, height: usize) -> RectI {
-        if !matches!(self, Self::Cell { .. }) {
+        if !matches!(self, Self::Cell { gem: None, .. }) {
             return card;
         }
         // Title through the first offering line, excluding footer, shortcuts,
@@ -176,6 +190,7 @@ struct Entry {
 #[derive(Debug)]
 pub(super) struct Plan {
     catalog: Vec<Entry>,
+    gems: gem_item::Catalog,
     incomplete: bool,
 }
 
@@ -202,9 +217,7 @@ impl Plan {
                 }
             })
             .collect();
-        if catalog.is_empty() {
-            return None;
-        }
+        let mut gems = gem_item::Catalog::new(build);
         let mut incomplete = false;
         for (slot, item) in gear {
             if item["sockets"].is_null() || item["sockets"].as_array().is_some_and(Vec::is_empty) {
@@ -218,9 +231,6 @@ impl Plan {
                 incomplete = true;
                 continue;
             }
-            let Some(pair) = s.pair else {
-                continue;
-            };
             let Some((_, target)) = variant
                 .gear_affixes
                 .iter()
@@ -228,6 +238,12 @@ impl Plan {
                 .find(|(i, _)| variant.gear_source(*i).is_some_and(|(key, _)| key == slot))
             else {
                 incomplete = true;
+                continue;
+            };
+            for gem in &s.gems {
+                gems.add(gem.gem.id, s.host, &target.slot);
+            }
+            let Some(pair) = s.pair else {
                 continue;
             };
             for (rune, mate) in [(pair.condition, pair.effect), (pair.effect, pair.condition)] {
@@ -238,8 +254,9 @@ impl Plan {
                 }
             }
         }
-        catalog.iter().any(|r| !r.uses.is_empty()).then_some(Self {
+        (gems.has_targets() || catalog.iter().any(|r| !r.uses.is_empty())).then_some(Self {
             catalog,
+            gems,
             incomplete,
         })
     }
@@ -277,15 +294,7 @@ impl Plan {
             return None;
         }
         let raw = compact(&title.text);
-        let (name, quantity) = if let Some((name, n)) = raw.split_once('(') {
-            let digits = n.strip_suffix(')')?;
-            if !digits.bytes().all(|v| v.is_ascii_digit()) {
-                return None;
-            }
-            (name, Some(digits.parse::<u32>().ok().filter(|v| *v > 0)?))
-        } else {
-            (raw.as_str(), None)
-        };
+        let (name, quantity) = stack(&raw)?;
         let mut evidence = lines.iter().filter_map(|l| {
             if !(scaled(45)..=scaled(142)).contains(&(l.rect.y - role.rect.y))
                 || !(-scaled(12)..=scaled(86)).contains(&(l.rect.x - role.rect.x))
@@ -319,6 +328,18 @@ impl Plan {
     }
 }
 
+fn stack(raw: &str) -> Option<(&str, Option<u32>)> {
+    if let Some((name, n)) = raw.split_once('(') {
+        let digits = n.strip_suffix(')')?;
+        if !digits.bytes().all(|v| v.is_ascii_digit()) {
+            return None;
+        }
+        Some((name, Some(digits.parse::<u32>().ok().filter(|v| *v > 0)?)))
+    } else {
+        Some((raw, None))
+    }
+}
+
 fn compact(s: &str) -> String {
     s.chars()
         .filter(|c| !c.is_whitespace())
@@ -343,7 +364,7 @@ impl AffixScanner {
 
 pub(super) fn finish(job: &ScanJob, lines: &[Line], plan: &Plan) -> ScanOutcome {
     let Some((rune, quantity, [title, role, offer])) = plan.identify(lines, job.height) else {
-        return Err(AffixIssue::ReadFailed);
+        return gem_item::finish(job, lines, plan);
     };
     let label = quantity.map_or_else(|| rune.name.clone(), |n| format!("{} × {n}", rune.name));
     let mut details = vec![
@@ -374,8 +395,45 @@ pub(super) fn finish(job: &ScanJob, lines: &[Line], plan: &Plan) -> ScanOutcome 
     // Reuse the normal positional/content validation. Moving a stack or
     // replacing this card invalidates the result before it is drawn.
     let stamp = TextStamp::new(job, title.rect, lines, 0);
+    publish(
+        job,
+        plan,
+        [title, role],
+        Caption {
+            slot: rune.role,
+            label,
+            rows,
+            summary,
+            details,
+        },
+        stamp,
+    )
+}
+
+struct Caption {
+    slot: &'static str,
+    label: String,
+    rows: Vec<RectI>,
+    details: Vec<String>,
+    summary: String,
+}
+
+fn publish(
+    job: &ScanJob,
+    plan: &Plan,
+    [title, role]: [&Line; 2],
+    caption: Caption,
+    stamp: TextStamp,
+) -> ScanOutcome {
+    let Caption {
+        slot,
+        label,
+        rows,
+        summary,
+        details,
+    } = caption;
     let view = AffixView {
-        slot: rune.role.into(),
+        slot: slot.into(),
         title: label,
         rows,
         rune_summary: Some(summary),
@@ -443,6 +501,7 @@ mod tests {
         };
         let mut plan = Plan {
             catalog: vec![entry()],
+            gems: Default::default(),
             incomplete: false,
         };
         let sample =
@@ -632,7 +691,11 @@ mod tests {
             assert_eq!((card.w, card.h), (552, 340));
             // Most of the stripe still lies under either adjacent column.
             for neighbor in [2021, 2168] {
-                let other = Focus::Cell { x: neighbor, y };
+                let other = Focus::Cell {
+                    x: neighbor,
+                    y,
+                    gem: None,
+                };
                 assert!(other.magic_card(pixels, size).is_none());
             }
             assert!(Focus::Equipment.magic_card(pixels, size).is_none());

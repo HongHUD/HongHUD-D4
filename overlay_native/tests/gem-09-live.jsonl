@@ -1,0 +1,12 @@
+{"run":"before","point":[1872,1122],"scan":18,"card":0,"crop":[1271,607,390,340],"ocr_ms":29.439,"fallback":false,"result":"ReadFailed"}
+{"run":"before","point":[1872,1122],"scan":19,"card":0,"crop":[1271,607,390,340],"ocr_ms":28.402,"fallback":false,"result":"ReadFailed"}
+{"run":"before","point":[1872,1122],"scan":20,"card":0,"crop":[1275,866,390,340],"ocr_ms":53.881,"fallback":false,"result":"ReadFailed"}
+{"run":"before","point":[1872,1122],"scan":21,"card":0,"crop":[1275,866,390,340],"ocr_ms":53.157,"fallback":false,"result":"ReadFailed"}
+{"run":"before","point":[1798,1122],"scan":22,"card":0,"crop":[1207,630,390,340],"ocr_ms":31.243,"fallback":false,"result":"ReadFailed"}
+{"run":"before","point":[1798,1122],"scan":23,"card":0,"crop":[1207,630,390,340],"ocr_ms":30.926,"fallback":false,"result":"ReadFailed"}
+{"run":"after","point":[1725,1122],"scan":10,"card":0,"crop":[1160,690,496,416],"ocr_ms":49.675,"fallback":false,"result":"view","slot":"宝石","rows":0,"row_centers":[],"marks":[],"submit_ms":348.559,"readable_ms":null}
+{"run":"after","point":[1801,1122],"scan":11,"card":0,"crop":[1233,726,496,416],"ocr_ms":42.598,"fallback":false,"result":"view","slot":"宝石","rows":0,"row_centers":[],"marks":[],"submit_ms":305.292,"readable_ms":null}
+{"run":"after","point":[1872,1122],"scan":12,"card":0,"crop":[1306,690,496,416],"ocr_ms":47.198,"fallback":false,"result":"view","slot":"宝石","rows":0,"row_centers":[],"marks":[],"submit_ms":321.049,"readable_ms":null}
+{"run":"after","point":[1801,1122],"scan":13,"card":0,"crop":[1233,726,496,416],"ocr_ms":50.55,"fallback":false,"result":"view","slot":"宝石","rows":0,"row_centers":[],"marks":[],"submit_ms":309.672,"readable_ms":null}
+{"run":"after","point":[1800,1013],"scan":14,"card":0,"crop":[1204,667,390,340],"ocr_ms":40.734,"fallback":false,"result":"view","slot":"仪祭符文","rows":0,"row_centers":[],"marks":[],"submit_ms":311.694,"readable_ms":null}
+{"run":"after","point":[1873,1012],"scan":15,"card":0,"crop":[1278,637,390,340],"ocr_ms":36.898,"fallback":false,"result":"view","slot":"仪祭符文","rows":2,"row_centers":[751,887.5],"marks":[],"submit_ms":314.781,"readable_ms":191.712}
