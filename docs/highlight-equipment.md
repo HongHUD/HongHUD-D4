@@ -265,3 +265,36 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml reci
 2026-12-12。原生 OCR 已读到“勇武的乔里茨的獠”和“牙盔”，倒序取名丢失了上行。现复用同次 OCR，在同一标题带内核对相邻两行的文字尺寸、对齐、距离和唯一上行。单字结尾要求能与上行补全物品类型，如“胸”和“甲”。[已装锤](../overlay_native/tests/fixtures/equipment/eternal-hammer.png)的单字星形误读仍丢弃。首行也纳入卡片指纹，避免只换上行时旧结果继续可见。
 
 [永恒头盔](../overlay_native/tests/fixtures/equipment/eternal-helm.png)对照 25BM 第 3 套，暗金名完整，普通属性 2 行、暗金效果 5 行，实读 47% 在目录 40–50% 内。第 5 套只保留原有 4 行普通属性。隔离对照 8 图 12 侧普通属性、效果、数值和换装差值一致。三个折行标题单独遮上行，修前全部未撤销，修后均在首帧撤销。主仓 debug 复跑 `wrapped_unique`、`equipment_replay::browse::` 和 `affix::sockets::` 含手动项，8 项通过。未新增 OCR，未以调试构建计时判定性能。
+
+## 08 焦点卡首个可读帧到派发
+
+[分段复算](../scripts/check-equipment-opening.cjs)使用 [08 真实整排、回访与整理记录](../overlay_native/tests/equipment-08-sorted.jsonl)。如同 `check-equipment-sort.cjs`，取 46 次悬停中的主流程，跳过 9 次前台重入，剔除冷首侧，按有高亮的 30 个热侧分别计算最近秩。逐侧总提交 P95 为 531.334 ms。首可读按最终标题及首个高亮行的边缘增益至少 85% 追溯，单独零行侧无此观测起点。零行焦点在同组有已装侧命中时仍计入两侧工作衔接。
+
+| ms，P50 / P95 | 焦点 13 侧 | 已装 17 侧 |
+| --- | ---: | ---: |
+| 悬停到首可读 | 220.581 / 289.065 | 222.787 / 306.637 |
+| 首可读到派发 | 37.525 / 77.070 | 107.975 / 123.235 |
+| 派发到工作线程取走 | 0.018 / 0.082 | 27.164 / 65.902 |
+| OCR | 108.205 / 142.048 | 76.945 / 146.140 |
+| 结果就绪到提交 | 16.173 / 32.196 | 17.365 / 30.244 |
+| 首可读到提交 | 177.961 / 204.969 | 250.215 / 304.334 |
+| 悬停到提交 | 392.076 / 467.026 | 473.693 / 559.050 |
+
+各行独立取分位数，不能逐列相加。以已装侧派发时刻加其排队时间再扣除焦点结果就绪时刻，负值取零，估得工作线程在双卡之间空等 P50 / P95 至多约 0.820 / 1.250 ms。派发时间记录于主循环返回后，估值含记录开销。提前排队已装侧很难省下整个排队时长。
+
+### 试验判据和复验
+
+只允许 2560×1440 的焦点装备在首读时提前派发。沿用同位置采样、14 ms 最短确认和 85 ms 截止。从同一候选的两帧里验证边框位置、正文覆盖、近白亮字和强边缘是否整体增亮，局部字形变化、内容过少及单行集中时回到原路径。提前时只向同一个 OCR 工作线程提交当前帧，日志 `scan.scanner.ready` 为 `fade`。已装、单符文、重试、保留代次、旧回包及文字戳核验继续使用原判断。没有新增截图、GPU 工作、OCR 模型或并发任务。
+
+```powershell
+node scripts/check-equipment-sort.cjs
+node scripts/check-equipment-opening.cjs
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml affix::fade_replay:: -- --include-ignored --test-threads=1 --nocapture
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml affix:: -- --test-threads=1
+```
+
+按原回放环境提供 Windows ORT 和包含 `25BM-5.json` 的 `D4_IMPORT_EXPORT`。8 张 [08 原生装备图](../overlay_native/tests/fixtures/equipment)分别与 `inventory-restored.png` 合成 65%、84%、90% 前帧，随后在 +32、+64 ms 放入两张完整原图。沿用 `find::<false>`，旧判据 24/24 在 +64 ms 达标。新判据在三档下分别有 0/8、7/8、6/8 提前到 +32 ms，24/24 保留原本的 +64 ms 路径，冗余重试和已装提前均为 0。另测同一位置换头盔到裤子，不提前派发。25BM 第 5 套用实图跑 Windows OCR，胸甲焦点和已装各 2 行、共 2 次派发。再次提交焦点后直接换永恒裤子，旧胸甲回包未应用，已装无残留，裤子强度实读与目标均为 900。
+
+旧日志没有逐帧原始字形，本试验只验证调度机会、实读及撤销。合成淡入无法证明游戏实际提前了几毫秒。实机需另抓完整 `D4_AFFIX_TRACE`，分别报告提前次数、重试、错卡、首可读后耗时及主流程端到端分位数。本次没有用 02 留出集选参数。
+
+本分支与单枚符文、技能、预览合并后，两个历史脚本通过。release 默认 203 项通过、48 项忽略，淡入三项及职业、技能、插槽、装备等合计 36 项另跑通过。方案配对回放 3 项单独通过。

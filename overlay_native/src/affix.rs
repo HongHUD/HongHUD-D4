@@ -615,7 +615,9 @@ impl AffixScanner {
         let Some((card_index, generation, card)) = self.cards.iter_mut().enumerate()
             .filter(|(i, track)| track.missed_frames == 0 && (!comparison_only || *i == 1))
             .filter_map(|(index, track)| {
-                let card = track.opening.as_mut().filter(|card| card.can_scan(now))?;
+                let card = track.opening.as_mut().filter(|card| {
+                    card.dispatchable(now, index == 0 && self.focus == rune_item::Focus::Equipment)
+                })?;
                 Some((index, track.generation, card))
             })
             .min_by_key(|(_, _, card)| card.attempts)
@@ -659,7 +661,13 @@ impl AffixScanner {
                 card.attempts += 1;
                 card.submitted = Some(card.sample.clone());
                 if let Some(timing) = &mut self.frame_timing {
-                    timing.ready = Some(if card.stable { "stable" } else { "deadline" });
+                    timing.ready = Some(if card.stable {
+                        "stable"
+                    } else if card.faded {
+                        "fade"
+                    } else {
+                        "deadline"
+                    });
                 }
             }
             Err(mpsc::TrySendError::Full(ScanRequest::Read(job, _))) => self.crop_buffer = job.pixels,
@@ -894,6 +902,7 @@ struct OpeningCard {
     sample: OpeningEdges,
     submitted: Option<OpeningEdges>,
     stable: bool,
+    faded: bool,
     attempts: u8,
     retry_at: Instant,
 }
@@ -907,6 +916,7 @@ impl OpeningCard {
             sample: OpeningEdges::sample(frame, size, bounds),
             submitted: None,
             stable: false,
+            faded: false,
             attempts: 0,
             retry_at: now,
         }
@@ -940,6 +950,11 @@ impl OpeningCard {
             return false;
         }
         self.stable = unchanged && self.confirmed(now);
+        self.faded = !unchanged && self.attempts == 0 && self.confirmed(now)
+            && now - self.first_seen < MAX_OPENING_WAIT && near_anchor
+            && (bounds.x - previous.x).abs() <= 16 && (bounds.w - previous.w).abs() <= 24
+            && (bounds.y - previous.y).abs() <= 8 && (bounds.h - previous.h).abs() <= 32
+            && sample.inside(bounds) && sample.finished_fade(&self.sample);
         if let Some(old) = &self.submitted {
             // A new item's body can replace a pending scan at identical
             // coordinates. Keep minor fade/rail variations in the same job.
@@ -958,6 +973,12 @@ impl OpeningCard {
         now - self.first_seen >= Duration::from_millis(14)
     }
 
+    // Early submission is only for the focused equipment tooltip. Keep the
+    // standard path for the comparison, loose socketables and retries.
+    fn dispatchable(&self, now: Instant, focus: bool) -> bool {
+        self.can_scan(now) || (focus && self.faded && self.attempts == 0 && now >= self.retry_at)
+    }
+
     fn can_scan(&self, now: Instant) -> bool {
         self.attempts < MAX_ATTEMPTS && now >= self.retry_at
             && (self.stable || now - self.first_seen >= MAX_OPENING_WAIT)
@@ -968,6 +989,7 @@ impl OpeningCard {
 struct OpeningEdges {
     area: RectI,
     values: Vec<u8>,
+    white: u8,
 }
 
 impl OpeningEdges {
@@ -979,9 +1001,18 @@ impl OpeningEdges {
         let top = (card.y + card.h / 10).max(radius);
         let bottom = (card.y + 4 * card.h / 5).min(height as i32 - radius);
         let mut edges = Vec::new();
+        let mut white = 0u8;
         for y in (top..bottom).step_by(step as usize) {
             for x in (left..right).step_by(step as usize) {
-                edges.push(text_edge(frame, width, x, y, radius).saturating_sub(24));
+                let edge = text_edge(frame, width, x, y, radius).saturating_sub(24);
+                edges.push(edge);
+                if (width, height) == (2560, 1440) && white < 4 && edge >= 48 {
+                    // Native white lettering in the body, not a colored glow.
+                    let p = &frame[(y as usize * width + x as usize) * 4..];
+                    if p[1] >= 230 && p[2] >= p[1] && p[1] >= p[0] && p[2] - p[0] <= 36 {
+                        white += 1;
+                    }
+                }
             }
         }
         Self {
@@ -992,7 +1023,46 @@ impl OpeningEdges {
                 h: bottom - top + 2 * radius,
             },
             values: edges,
+            white,
         }
+    }
+
+    // Two frames can show the same glyphs at different opacities. Consider
+    // only a newly opaque frame for the first read. Never use this test for
+    // keeping a pending scan, accepting a reply or reusing an existing view.
+    fn finished_fade(&self, old: &Self) -> bool {
+        if self.white < 4 || self.area != old.area || self.values.len() != old.values.len() {
+            return false;
+        }
+        // Restore the noise floor removed by sample() for the bright edges
+        // used here. A missing line, motion, or a localized change must not
+        // pass as a uniform gain. Only consider rising contrast.
+        let edges = self.values.iter().zip(&old.values).enumerate()
+            .filter(|(_, (&a, &b))| a.max(b) >= 48)
+            .map(|(i, (&a, &b))| (i, i64::from(a) + 24, i64::from(b) + 24));
+        let (mut current, mut previous, mut count) = (0i64, 0i64, 0usize);
+        let (mut first, mut last) = (self.values.len(), 0);
+        for (i, a, b) in edges.clone() {
+            current += a;
+            previous += b;
+            count += 1;
+            first = first.min(i);
+            last = i;
+        }
+        if count < 80 || last - first < self.values.len() / 4
+            || current * 10 < previous * 11 || current > previous * 2
+        {
+            return false;
+        }
+        let mut error = 0;
+        for (_, a, b) in edges {
+            let residual = (a * previous - b * current).abs();
+            if residual > 32 * previous {
+                return false;
+            }
+            error += residual;
+        }
+        error * 25 <= current * previous
     }
 
     fn inside(&self, card: RectI) -> bool {
@@ -1015,6 +1085,10 @@ impl OpeningEdges {
         strength > 0 && difference * 100 <= strength * tolerance
     }
 }
+
+#[cfg(test)]
+#[path = "affix_fade_replay.rs"]
+mod fade_replay;
 
 fn nearby(a: RectI, b: RectI, height: usize) -> bool {
     (a.x - b.x).abs() <= (height as i32 / 32).max(8)
