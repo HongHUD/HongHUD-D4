@@ -333,6 +333,18 @@ cargo test --release --offline --locked -j1 --manifest-path overlay_native/Cargo
 
 合并后另跑专项 12/12。14 时 36 分，永恒野蛮人 2560×1440 简中键鼠实测 F8 最后一行已明确为「普通词条 · 护甲值未读到」。保持 4/5，+2524 仍亮。F8 并列 +120 相符和 +90 不同。提交 463.589 ms，首个可读帧 186.522 ms。详情框 (1073,273) 宽 317 高 318，不压卡，转到能力页后收起。只核实一件，未通过速度验收。
 
+## 已装神话剑的实读范围
+
+[永恒连枷双卡](../overlay_native/tests/fixtures/equipment/eternal-flail.png)左侧的“先祖 神话暗金剑”对应[25BM 第 1 套](https://www.d2core.com/d4/planner?bd=25BM&var=1)至第 4 套 `gear.13` 的拉玛兰迪的杰作。原槽 `mythic=true`，同键 `1HSword_Unique_Barb_101` 的原始暗金目录 `isMythic=false`。修前只列目标。用一次 CPU OCR 读左卡，六套复用同一批行，前四套各标出 y 中线约 677、707、737、767 的四行，F8 为“拉玛兰迪的杰作 0.65%  卡面 [0.46-0.65]%  目录 0.35–0.50%”。第 5 套要求另一威能，第 6 套同名但未指定升格，均无这四行。效果不计入普通词条。
+
+[暗黑核配装页脚本](https://www.d2core.com/assets/d4-planner.Djl-cZvJ.js)在暗金槽 `mythic` 为真时调用[公共脚本](https://www.d2core.com/assets/index-V0tx-Ooi.js)导出的 `ah`，对随机区间取上界乘 1.3 后按一位小数展示，网页不会给出游戏中印出的两端。此图的两端与目录各乘 1.3 后按两位小数四舍五入相符。下界只有这张实图佐证。匹配时只对单个两位小数的乘法百分比区间做此交叉核对，不补缺失值、不外推其他精度，不从品质推算。要求卡面神话暗金、同名同武器类型、实值、乘号、双端、条件和每秒损失 7% 怒气全部可见。遮住末行“气。”会让该帧的文字指纹失效。
+
+按 [02 环境](highlight-baseline.md)提供 ORT 及含 55 套桌面导出的 `D4_IMPORT_EXPORT`，运行下列命令。55 套共 530 槽，160 件暗金中只有上述 4 槽符合此次范围校验条件。另测错标题、错品级、改代价、缺尾、缺乘号、越界、原生神话与其他精度。以上为离线复验，未测前台显示与性能。
+
+```powershell
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- mythic_sword_range gear_effects:: wrapped_unique eternal_flail compact_f8 --include-ignored --nocapture --test-threads=1
+```
+
 ## 永恒连枷和已装剑的同名差值
 
 2026-12-12，简中键鼠 2560×1440，永恒野蛮人，[25BM 第 5 套](https://www.d2core.com/d4/planner?bd=25BM&var=5)。[实图](../overlay_native/tests/fixtures/equipment/eternal-flail.png)焦点在 (1783,1000)，右侧削骨裂肤者是连枷，左侧已装拉玛兰迪的杰作是剑，强度均为 900。修前回放 F8 显示「同名词条差值待确认」。以下为修后 CPU OCR 与 F8 文字回放，普通命中仍为焦点 2/5、已装 3/5。

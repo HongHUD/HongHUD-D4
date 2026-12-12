@@ -1360,9 +1360,12 @@ impl TextStamp {
         let mut regions = Vec::new();
         for line in lines {
             let rect = line.rect;
-            let short_tail = rect.y < header.y && ending.is_some_and(|c| {
+            // A wrapped mythic effect can end in a single letter plus
+            // punctuation. It is required evidence, unlike a stray bullet.
+            let short_tail = (rect.y < header.y && ending.is_some_and(|c| {
                 c.is_alphabetic() && line.text.trim().strip_prefix(c) == Some("")
-            });
+            })) || (mythic && rect.y >= header.y + header.h
+                && line.text.trim_end().ends_with('。') && line.text.chars().any(char::is_alphabetic));
             if rect.y < header.y - scale(88.0)
                 || rect.y > bottom
                 || rect.x < header.x - scale(9.0)
@@ -2076,7 +2079,14 @@ fn match_core_rows(
             }
         }
         let observed: Vec<_> = body.iter().map(|line| line.text.as_str()).collect();
-        let title_ok = aspect_matches || letters(&view.title) == letters(&target.name);
+        let title_ok = if effects.requires_mythic_weapon() {
+            !view.legendary && letters(&view.title) == letters(&target.name)
+                && view.weapon_type.as_ref().is_some_and(WeaponTypeCheck::matched)
+                && lines.iter().find(|l| l.rect == view.kind_rect)
+                    .is_some_and(|l| l.text.contains("神话暗金"))
+        } else {
+            aspect_matches || letters(&view.title) == letters(&target.name)
+        };
         let two_handed = view.legendary && view.weapon_type.as_ref().is_some_and(|check| {
             check.matched() && matches!(weapon_slot(check.actual),
                 Some(WeaponSlot::TwoHandedBlade | WeaponSlot::TwoHandedBlunt | WeaponSlot::TwoHandedStaff))
@@ -2483,6 +2493,68 @@ mod tests {
                 assert_eq!((v.stats.len(), v.rows.len()), (4, 4));
                 assert!(v.rows.iter().all(|r| r.y + r.h <= 595));
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires packaged ORT and the six variants of D4_IMPORT_EXPORT 25BM"]
+    fn mythic_sword_range_needs_the_equipped_title_grade_and_cost() {
+        let root = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let s: crate::desktop_session::Selection =
+            serde_json::from_slice(&std::fs::read(root.join("25BM-2.json")).unwrap()).unwrap();
+        let build = s.build.with_item_power();
+        let mut image = image::open("tests/fixtures/equipment/eternal-flail.png").unwrap().into_rgba8();
+        for px in image.pixels_mut() { px.0.swap(0, 2); }
+        let size = (2560, 1440);
+        let crop = CardLocator::default().find::<false>(image.as_raw(), size, 1783).unwrap().equipped.unwrap();
+        let mut job = empty_job(size.1);
+        job.card = 1;
+        job.crop = crop;
+        for y in crop.y..crop.y + crop.h {
+            let i = (y as usize * size.0 + crop.x as usize) * 4;
+            job.pixels.extend_from_slice(&image.as_raw()[i..i + 4 * crop.w as usize]);
+        }
+        let mut ocr = OcrWorker::start(Path::new("../data/assets/ocr")).unwrap();
+        let raw = ocr.read_crop(crop, size.1, &job.pixels, true).unwrap().unwrap();
+        let rows = serde_json::to_value(&raw.lines).unwrap();
+        assert_eq!(build.variants.len(), 6);
+        for (i, variant) in build.variants.iter().enumerate() {
+            job.targets = variant.gear_affixes.clone();
+            let lines = serde_json::from_value(rows.clone()).unwrap();
+            let out = finish_scan(&job, Some(OcrResponse { lines, timing: None })).unwrap().unwrap();
+            assert!(out.stamp.matches(image.as_raw(), size, (0, 0)));
+            if i == 0 {
+                let mut hidden = image.as_raw().to_vec();
+                for y in 753..781 {
+                    hidden[(y * size.0 + 753) * 4..(y * size.0 + 792) * 4].fill(0);
+                }
+                assert!(!out.stamp.matches(&hidden, size, (0, 0)));
+                for (visible, wrong) in [("神话暗金", "暗金"), ("拉玛兰迪", "另一把剑"), ("损失7%", "损失6%")] {
+                    let mut lines: Vec<OcrLine> = serde_json::from_value(rows.clone()).unwrap();
+                    let line = lines.iter_mut().find(|l| l.text.contains(visible)).unwrap();
+                    line.text = line.text.replace(visible, wrong);
+                    let bad = finish_scan(&job, Some(OcrResponse { lines, timing: None })).unwrap().unwrap();
+                    assert!(!bad.views.is_empty());
+                    assert!(bad.views.iter().flat_map(|v| &v.rows).all(|r| r.y < 660 || r.y >= 784));
+                }
+            }
+            let mut matches = 0;
+            for v in &out.views {
+                let (slot, item) = variant.gear_source(v.target_index).unwrap();
+                let hit = slot == "13" && i < 4;
+                if hit {
+                    assert_eq!(item["mythic"], true);
+                    assert_eq!(item["key"], "1HSword_Unique_Barb_101");
+                    assert_eq!(v.effect_details[0], "拉玛兰迪的杰作 0.65%  卡面 [0.46-0.65]%  目录 0.35–0.50%");
+                    matches += 1;
+                }
+                for y in [677, 707, 737, 767] {
+                    let painted = v.rows.iter().filter(|r| (r.y..r.y + r.h).contains(&y)).count();
+                    assert_eq!(painted, usize::from(hit), "{i} {slot} {y}");
+                }
+            }
+            assert_eq!(matches, usize::from(i < 4));
+            println!("25BM/{} equipped sword effects={matches}", i + 1);
         }
     }
 

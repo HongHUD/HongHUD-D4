@@ -48,6 +48,7 @@ pub(super) struct Catalog {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Effects<'a> {
+    upgraded: Option<(u32, u32)>,
     pub primary: Option<&'a Effect>,
     pub transfigured: Option<&'a Effect>,
     pub extra: Option<&'a Extra>,
@@ -57,6 +58,7 @@ pub(crate) struct Effects<'a> {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
+    upgraded: Option<(u32, u32)>,
     primary: Option<Effect>,
     transfigured: Option<Effect>,
     extra: Option<Extra>,
@@ -67,6 +69,7 @@ pub(crate) struct Plan {
 impl From<Effects<'_>> for Plan {
     fn from(e: Effects<'_>) -> Self {
         Self {
+            upgraded: e.upgraded,
             primary: e.primary.cloned(), transfigured: e.transfigured.cloned(),
             extra: e.extra.cloned(), set: e.set.cloned(), legacy: e.legacy.cloned(),
         }
@@ -76,6 +79,7 @@ impl From<Effects<'_>> for Plan {
 impl Plan {
     pub(crate) fn effects(&self) -> Effects<'_> {
         Effects {
+            upgraded: self.upgraded,
             primary: self.primary.as_ref(), transfigured: self.transfigured.as_ref(),
             extra: self.extra.as_ref(), set: self.set.as_ref(), legacy: self.legacy.as_ref(),
         }
@@ -106,13 +110,17 @@ impl BuildData {
             }?;
             (effect.key == key && item["name"].as_str()? == effect.name).then_some(effect)
         });
+        // Require an explicit conversion on this slot and a non-mythic
+        // source. Native mythics do not use the unique conversion rule.
+        let upgraded = primary.filter(|_| item["type"] == "uniqueItem" && item["mythic"] == true)
+            .and_then(|e| upgraded_bounds(&e.rule, self.unique_item(&e.key)?));
         let transfigured = item["transfiguredAspect"].as_str().and_then(|k| c.aspect.get(k));
         let key = item["horadric"]["key"].as_str();
         let extra = key.and_then(|key| c.extra.get(key));
         let set = extra.and_then(|e| c.sets.get(&e.set_key));
         let legacy = key.and_then(|k| c.legacy.get(k)).filter(|_| extra.is_none());
         (primary.is_some() || transfigured.is_some() || extra.is_some() || legacy.is_some())
-            .then_some(Effects { primary, transfigured, extra, set, legacy })
+            .then_some(Effects { upgraded, primary, transfigured, extra, set, legacy })
     }
 }
 
@@ -282,6 +290,31 @@ fn interval(s: &str) -> Option<(&str, &str)> {
     (number(a) && number(b)).then_some((a, b))
 }
 
+#[derive(Clone, Copy)]
+enum RollContext { Normal, TwoHanded, Upgraded(u32, u32) }
+
+// Validate the two printed endpoints at source precision. The planner
+// scales a converted unique's upper bound by 1.3. For the observed
+// hundredth-precision roll, both ends must independently agree with that
+// ratio, rounded half up. Never use this result as an observed roll.
+fn upgraded_bounds(rule: &Rule, row: &Value) -> Option<(u32, u32)> {
+    fn scale(s: &str) -> Option<u32> {
+        let (whole, fraction) = s.split_once('.')?;
+        if fraction.len() != 2 { return None; }
+        let units = whole.parse::<u32>().ok()?.checked_mul(100)?
+            .checked_add(fraction.parse().ok()?)?;
+        Some(units.checked_mul(13)?.checked_add(5)? / 10)
+    }
+    if row["isMythic"] != false || !row["affixesDesc"].as_array()?.iter()
+        .filter_map(Value::as_str).any(|s| s.starts_with("{c_unique}") && s.contains("{c_random}"))
+        || rule.intervals.len() != 1 || rule.parts.len() != 2 || !rule.parts[1].starts_with("%⊗") {
+        return None;
+    }
+    let (lo, hi) = interval(rule.intervals[0].strip_prefix('[')?.strip_suffix("]%")?)?;
+    let (lo, hi) = (scale(lo)?, scale(hi)?);
+    (lo < hi).then_some((lo, hi))
+}
+
 #[derive(Clone, Debug)]
 struct Rule {
     parts: Vec<String>,
@@ -334,7 +367,7 @@ impl Rule {
         Some(Self { parts, range, intervals, seal_ranges: None })
     }
 
-    fn matches(&self, body: &str, two_handed: bool) -> Option<Option<String>> {
+    fn matches(&self, body: &str, context: RollContext) -> Option<Option<String>> {
         let mut rest = consume(body, &self.parts[0])?;
         let mut reading = None;
         for (i, part) in self.parts[1..].iter().enumerate() {
@@ -345,6 +378,11 @@ impl Rule {
             // interval can never supply a missing value, sign or percentage.
             let unit = part.find(|c| !matches!(c, '%' | '⊕' | '⊗')).unwrap_or(part.len());
             let (suffix, literal) = part.split_at(unit);
+            let upgraded = matches!(context, RollContext::Upgraded(..));
+            if upgraded && (!rest[n..].starts_with("%⊗[")
+                || !digits.split_once('.').is_some_and(|(_, s)| s.len() == 2)) {
+                return None;
+            }
             if self.seal_ranges.is_some() {
                 // A seal's multiplicative suffix distinguishes it from
                 // other stats bearing the very same set name.
@@ -362,17 +400,23 @@ impl Rule {
                     Some(ranges) => ranges.iter().find(|s| rest.starts_with(s.as_str()))?.as_str(),
                     None => {
                         let base = self.intervals.get(i)?;
-                        if rest.starts_with(base.as_str()) {
+                        if rest.starts_with(base.as_str()) && !upgraded {
                             base.as_str()
                         } else {
                             // Require both printed endpoints. Never scale the
                             // roll or infer a missing interval from the weapon.
-                            if !two_handed || self.intervals.len() != 1 || suffix != "%⊗" {
+                            if self.intervals.len() != 1 || suffix != "%⊗" {
                                 return None;
                             }
                             let (lo, hi) = interval(base.strip_prefix('[')?.strip_suffix("]%")?)?;
-                            let doubled = format!("[{}-{}]%", lo.parse::<f64>().ok()? * 2., hi.parse::<f64>().ok()? * 2.);
-                            let printed = rest.get(..doubled.len()).filter(|s| *s == doubled)?;
+                            let scaled = match context {
+                                RollContext::Normal => return None,
+                                RollContext::TwoHanded => format!("[{}-{}]%",
+                                    lo.parse::<f64>().ok()? * 2., hi.parse::<f64>().ok()? * 2.),
+                                RollContext::Upgraded(a, b) => format!("[{}.{:02}-{}.{:02}]%",
+                                    a / 100, a % 100, b / 100, b % 100),
+                            };
+                            let printed = rest.get(..scaled.len()).filter(|s| *s == scaled)?;
                             reading = Some(format!("{digits}%  卡面 {printed}"));
                             printed
                         }
@@ -388,7 +432,7 @@ impl Rule {
         rest.is_empty().then_some(reading)
     }
 
-    fn find(&self, lines: &[(usize, String)], two_handed: bool) -> Option<Reading> {
+    fn find(&self, lines: &[(usize, String)], context: RollContext) -> Option<Reading> {
         // Full literal evidence across consecutive OCR rows, not keywords
         // shared by a base stat, an implicit affix and a legendary effect.
         let prefix = self.parts[0].split(['⊕', '⊗']).next()?;
@@ -415,7 +459,7 @@ impl Rule {
                     body.push_str(next);
                 }
                 if !body.starts_with(prefix) && !prefix.starts_with(&body) { break; }
-                if let Some(value) = self.matches(&body, two_handed) {
+                if let Some(value) = self.matches(&body, context) {
                     // A break before 减免 must not turn 伤害减免 into 伤害.
                     if self.seal_ranges.is_some() && body.ends_with("伤害")
                         && lines.get(j + 1).is_some_and(|(_, s)| s.starts_with("减免")) {
@@ -433,6 +477,10 @@ impl Rule {
 }
 
 impl Effects<'_> {
+    pub(crate) fn requires_mythic_weapon(&self) -> bool {
+        self.upgraded.is_some()
+    }
+
     fn readings(&self, observed: &[&str], two_handed: bool) -> Vec<(EffectKind, Reading)> {
         // A detached star is a separate box inside a wrapped effect.
         // Keep original OCR indices and never paint the icon or skip prose.
@@ -444,11 +492,15 @@ impl Effects<'_> {
         let mut hits = Vec::new();
         for (kind, effect) in [(EffectKind::Primary, self.primary),
             (EffectKind::Transfigured, self.transfigured), (EffectKind::Legacy, self.legacy)] {
-            let weapon = two_handed && kind == EffectKind::Primary;
-            if let Some(hit) = effect.and_then(|e| e.rule.find(&lines, weapon)) { hits.push((kind, hit)); }
+            let context = match (kind, self.upgraded) {
+                (EffectKind::Primary, Some((a, b))) => RollContext::Upgraded(a, b),
+                (EffectKind::Primary, _) if two_handed => RollContext::TwoHanded,
+                _ => RollContext::Normal,
+            };
+            if let Some(hit) = effect.and_then(|e| e.rule.find(&lines, context)) { hits.push((kind, hit)); }
         }
         if let Some(e) = self.extra {
-            if let Some(hit) = e.rule.find(&lines, false) { hits.push((e.kind, hit)); }
+            if let Some(hit) = e.rule.find(&lines, RollContext::Normal) { hits.push((e.kind, hit)); }
         }
         // Shared text cannot prove which of two requested effects is present.
         let mut used = vec![0; observed.len()];
@@ -595,6 +647,28 @@ mod tests {
     }
 
     #[test]
+    fn converted_unique_checks_source_precision_bounds_unit_and_full_text() {
+        let rule = Rule::compile("施放技能时，伤害提高 [0.15-0.40]%[x]，但每秒损失 3% 怒气。").unwrap();
+        let mut row = json!({"isMythic":false,
+            "affixesDesc":["{c_unique}施放技能时，伤害提高 {c_random}[0.15-0.40]%[x]{/c}，但每秒损失 3% 怒气。{/c}"]});
+        let (a, b) = upgraded_bounds(&rule, &row).unwrap();
+        assert_eq!((a, b), (20, 52));
+        let check = |s: &str| rule.matches(&normalized(s), RollContext::Upgraded(a, b));
+        let good = "施放技能时，伤害提高 0.39%[x][0.20-0.52]%，但每秒损失 3% 怒气。";
+        assert_eq!(check(good).unwrap().unwrap(), "0.39%  卡面 [0.20-0.52]%");
+        assert!(rule.matches(&normalized(good), RollContext::Normal).is_none());
+        for bad in ["0.39%[x]", "0.39%[x][0.15-0.40]%", "0.39%[x][0.19-0.52]%",
+            "0.39%[x][0.20-0.53]%", "0.53%[x][0.20-0.52]%", "0.19%[x][0.20-0.52]%",
+            "0.39%[+][0.20-0.52]%", "0.39%[0.20-0.52]%", "[0.20-0.52]%"] {
+            assert!(check(&good.replace("0.39%[x][0.20-0.52]%", bad)).is_none(), "{bad}");
+        }
+        assert!(check(&good.replace("损失 3%", "损失 2%")).is_none());
+        assert!(check(good.split_once('但').unwrap().0).is_none());
+        row["isMythic"] = json!(true);
+        assert!(upgraded_bounds(&rule, &row).is_none());
+    }
+
+    #[test]
     fn imprinted_helm_keeps_the_roll_separate_from_its_wrapped_interval() {
         let b = build(sample());
         let effects = b.gear_effects(0, 0).unwrap();
@@ -690,6 +764,7 @@ mod tests {
     #[ignore = "requires desktop selections with gearEffects in D4_IMPORT_EXPORT"]
     fn exported_effects_follow_every_original_slot() {
         let root = std::env::var_os("D4_IMPORT_EXPORT").unwrap();
+        let mut upgraded = 0;
         let mut counts = [0; 7];
         for entry in std::fs::read_dir(root).unwrap() {
             let path = entry.unwrap().path();
@@ -721,6 +796,11 @@ mod tests {
                     counts[if h.kind == EffectKind::Seal { 5 } else { 6 }] += 1;
                 }
                 if let Some(e) = effects {
+                    if let Some(bounds) = e.upgraded {
+                        assert_eq!((&*b.bd, slot, bounds), ("25BM", "13", (46, 65)));
+                        assert!(index < 4);
+                        upgraded += 1;
+                    }
                     assert!(e.evidence(&[]).is_empty());
                     assert!(e.detail_lines(&[]).len() <= 4);
                     if b.bd == "25Cq" && index == 3 && slot == "0" {
@@ -754,7 +834,8 @@ mod tests {
             }
             assert_eq!(slots.len(), v.source.as_ref().unwrap().fields["gear"].as_object().unwrap().len());
         }
-        println!("counts={counts:?}");
+        println!("counts={counts:?} converted ranges={upgraded}");
+        assert_eq!(upgraded, 4);
         assert_eq!(counts, [55, 530, 330, 160, 30, 88, 91]);
     }
 }
