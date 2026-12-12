@@ -572,7 +572,11 @@ if (process.env.HONGHUD_PLANNER_FIXTURES) {
     for (const id of builds) test("offline 01 capture " + id, async () => {
         const {sample, result} = await replay(process.env.HONGHUD_PLANNER_FIXTURES, id);
         assert.ok(Buffer.byteLength(JSON.stringify(result)) < 4_000_000);
-        const {source, variants, warplanCatalog, gearEffects, gearMods, classCatalog, gearSockets, charmCatalog, ...build} = result.build;
+        const {source, variants, warplanCatalog, gearEffects, gearMods, classCatalog, gearSockets, charmCatalog, mercenaryCatalog, ...build} = result.build;
+        const merc = require("../../overlay_native/tests/mercenary-11.json");
+        assert.deepEqual(sample.variants.map(v => v.mercenary), merc.plans.find(p => p.bd === id).choices);
+        const hasMercenary = sample.variants.some(v => Object.keys(v.mercenary || {}).length);
+        assert.deepEqual(mercenaryCatalog, hasMercenary ? merc.catalog : undefined);
         assert.equal(classCatalog.char, build.class);
         const choices = new Set(sample.variants.flatMap(v => v.expertise.flat()));
         assert.deepEqual(classCatalog.expertise.map(e => e.key).sort(), [...choices].sort());

@@ -52,6 +52,12 @@ pub fn imported(home: &Path, id: &str, raw: &str) -> Result<Value> {
             issues.push(json!("职业机制的分组或武器分配未确认"));
         }
     }
+    if (0..parsed.variants.len()).any(|i| parsed.mercenary_plan(i).is_some_and(|p| p.incomplete)) {
+        let issues = build["source"]["issues"].as_array_mut().unwrap();
+        if !issues.iter().any(|v| v.as_str().is_some_and(|s| s.starts_with("佣兵"))) {
+            issues.push(json!("佣兵人选、技能分支或援兵时机未确认"));
+        }
+    }
     let (sockets, charms) = parsed.unresolved_inserts();
     for (incomplete, reason) in [(sockets, "装备插孔未完整解析"), (charms, "护身符未完整解析")] {
         if incomplete {

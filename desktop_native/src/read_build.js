@@ -6,7 +6,7 @@
         let json = JSON.stringify(value), bytes = encoder.encode(json).length;
         // The native IPC handler rejects messages >= 4 MB. An optional
         // directory must not displace the author's original choices.
-        for (const [key,label] of [["charmCatalog","护身符"],["gearSockets","装备插孔"]]) {
+        for (const [key,label] of [["mercenaryCatalog","佣兵"],["charmCatalog","护身符"],["gearSockets","装备插孔"]]) {
             if (bytes < 4_000_000 || !value.build?.[key]) continue;
             delete value.build[key];
             value.build.source.issues.push(label+"目录超过导入大小限制");
@@ -214,6 +214,36 @@
             return [...index.values()].filter(row => row && ids.get(row.id) === 1)
                 .map(project).filter(Boolean);
         }
+        async function mercenaryDefinitions() {
+            if (!rawVariants.some(v => populated(v.mercenary))) return;
+            const raw = await lookup("mercenary");
+            // The actual directory spells this table "mecenaries". Node IDs
+            // restart for each member. Resolve skills by key AND owner only.
+            if (![raw?.mecenaries,raw?.skills,raw?.skillTree,raw?.opportunity]
+                .every(rows => Array.isArray(rows) && rows.length)) {
+                issues.add("佣兵目录缺失或格式异常");
+                return;
+            }
+            const byKey = new Map();
+            for (const row of raw.skills) {
+                if (!validText(row?.key)) continue;
+                byKey.set(row.key, byKey.has(row.key) ? null : row);
+            }
+            const members = raw.mecenaries.map(member => {
+                const nodes = raw.skillTree.filter(n => n?.mercenary === member.key).map(n => {
+                    const skill = byKey.get(n.key);
+                    if (!skill || skill.char !== member.key) throw Error("佣兵技能归属未确认");
+                    return {
+                        ...fields(n, ["id","key","section","group","active_rank","total_rank",
+                            "no_interact","global_req","choice","pre_req","left","top"]),
+                        skill:fields(skill,["id","key","char","name","icon","active","ranks"])
+                    };
+                });
+                return {...fields(member,["key","name","typeName"]), nodes};
+            });
+            const opportunities = raw.opportunity.map(o => fields(o,["key","icon","desc"]));
+            return {members, opportunities};
+        }
         async function socketCatalog() {
             const items = rawVariants.flatMap(v => Object.values(v.gear ?? {}));
             const sockets = items.flatMap(item => {
@@ -387,9 +417,10 @@
             needsExpertise ? directory("expertise") : null,
             equipmentEffects().catch(() => { issues.add("装备效果目录不可用"); }),
             socketCatalog().catch(() => { issues.add("装备插孔目录不可用"); }),
-            charmDefinitions().catch(() => { issues.add("护身符目录不可用"); })
+            charmDefinitions().catch(() => { issues.add("护身符目录不可用"); }),
+            mercenaryDefinitions().catch(() => { issues.add("佣兵目录不可用"); })
         ]);
-        const [trees, skills, affix, paragon, warplan, expertise, gearEffects, gearSockets, charmCatalog] = results.map(r => r.value);
+        const [trees, skills, affix, paragon, warplan, expertise, gearEffects, gearSockets, charmCatalog, mercenaryCatalog] = results.map(r => r.value);
 
         // Project only definitions, never a second copy of a variant's choices.
         // A foreign class or duplicate key cannot supply a name or an assignment.
@@ -646,7 +677,7 @@
             catalogs, issues:[...issues]
         };
         post({build:{bd:expected,title:String(build.title || expected),class:build.char,source,variants,affixVocabulary,
-          classCatalog,gearSockets,charmCatalog,
+          classCatalog,gearSockets,charmCatalog,mercenaryCatalog,
           gearMods:Object.keys(gearMods).length ? gearMods : undefined,
           gearEffects, warplanCatalog:warplanCatalog.length ? warplanCatalog : undefined,
           paragonBoards:definitions,paragonCatalogComplete,hubs:hubs.map((h,i)=>({...xy(h.pos),icon:icons[i],

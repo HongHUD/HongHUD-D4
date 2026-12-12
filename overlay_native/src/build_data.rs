@@ -3,6 +3,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
+#[path = "mercenary.rs"]
+pub(crate) mod mercenary;
 #[path = "class_mechanics.rs"]
 pub(crate) mod class_mechanics;
 #[path = "gear_effects.rs"]
@@ -25,6 +27,8 @@ pub struct BuildData {
     pub class_name: String,
     #[serde(rename = "classCatalog", default)]
     pub(crate) class_catalog: serde_json::Value,
+    #[serde(default, rename = "mercenaryCatalog", deserialize_with = "mercenary::read_catalog")]
+    mercenary: mercenary::Catalog,
     #[serde(default)]
     pub hubs: Vec<BuildHub>,
     #[serde(rename = "paragonBoards", default)]

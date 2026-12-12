@@ -298,6 +298,27 @@ fn incomplete_socket_catalog_cannot_replace_a_complete_selection() {
 }
 
 #[test]
+fn mercenary_conflict_keeps_source_and_last_complete_cache() {
+    let home = TestHome::new();
+    let mut v = sample();
+    let raw: Value = serde_json::from_str(include_str!("../../overlay_native/tests/mercenary-11.json")).unwrap();
+    let actual = raw["plans"].as_array().unwrap().iter().find(|p| p["bd"] == "25BM").unwrap();
+    v["mercenaryCatalog"] = raw["catalog"].clone();
+    v["variants"][0]["source"]["mercenary"] = actual["choices"][4].clone();
+    let import = |v: &Value| build_cache::imported(&home.0, "25BM", &json!({"build":v}).to_string()).unwrap();
+    let valid = import(&v);
+    assert!(build_cache::complete(&valid));
+    build_cache::remember(&home.0, &valid, 0).unwrap();
+    v["mercenaryCatalog"] = json!(null);
+    let partial = import(&v);
+    assert!(!build_cache::complete(&partial));
+    assert_eq!(valid["variants"], partial["variants"]);
+    build_cache::remember(&home.0, &partial, 0).unwrap();
+    assert_eq!(build_cache::backup(&home.0), Some((valid, 0)));
+    assert_eq!(build_cache::startup(&home.0), Some((partial, 0)));
+}
+
+#[test]
 fn class_mechanics_conflict_does_not_displace_complete_cache() {
     let home = TestHome::new();
     let mut v = sample();
@@ -373,6 +394,12 @@ fn public_plans_round_trip_through_desktop_selection() {
             let effects = &session["build"]["gearEffects"];
             let gear = &session["build"]["variants"][i]["source"]["gear"];
             let parsed = serde_json::from_value::<build_data::BuildData>(session["build"].clone()).unwrap().with_item_power();
+            let merc = parsed.mercenary_plan(i);
+            assert_eq!(merc.is_none(), matches!((id,n), ("25xz",6) | ("26b0",1..=2)));
+            if let Some(plan) = merc {
+                assert!(!plan.incomplete, "{id} {n}");
+                assert_eq!(plan.selected.len(), 5);
+            }
             assert_eq!(parsed.unresolved_inserts(), (false, false), "{id} {n}");
             for target in 0..parsed.variants[i].gear_affixes.len() {
                 let Some(item) = parsed.gear_sockets(i, target) else { continue; };
