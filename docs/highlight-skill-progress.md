@@ -77,3 +77,7 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bi
 赛季第 4 套之后换德鲁伊 25xz 第 1 套，仅见职业不符，再换回 25BM 第 5 套。悬停踢击时仍为 4/6，腾空斩遮住分类徽记后撤销。16:15:50 退回树页，栏位标签消失。16:17:40 选角时职业、上次命中和问题都清空，16:18:06 永恒城内重新识别职业。16:18:46 打开分配页后原先的 2、3 号标记没有出现。第 5→1→5 套切回后重现 5/6，突刺打击的游戏说明另写「尚未学习」。单凭图标不在栏上不能判断是否已学。
 
 [回放](../overlay_native/src/assignment_replay.rs)使用仓内 [赛季](../overlay_native/tests/fixtures/class/seasonal-assign.png) 和 [永恒](../overlay_native/tests/fixtures/class/eternal-assign.png) 画面，仅保留面板与底栏。以同一个阅读器往返两种底栏并切方案，逐项断言摘要和标签。分配页、场景、反馈及共享状态 26 项通过。实机只覆盖上述键鼠交互，[手柄及其他布局](highlight-input-realms.md)待独立验收。另发现树页突刺打击的文字折行遮图标，旋风斩的标签与相邻小节点相交，当前 19/15 未读出，另立修正。
+
+### 两种导出复算
+
+2026-12-12 将正式桌面会话喂给技能专项时，两个测试只认独立生成器的 `selected`，读取 `variant` 失败。现按同一零基序号读取两种输入，两项冲突或都缺失时报错。只改测试。分别把 `D4_SKILL_EXPORT` 指向两组 55 份文件，保留上文的图片目录，运行 `all_exported_primary_and_branch_keys` 和 `feedback_cost`。两轮各 2 项通过，均得到主节点 419、分支 1225、栏位 320，其中 312 有本地图标。

@@ -747,6 +747,17 @@ mod tests {
         assert_eq!(bar.binding(4), Binding::Unknown);
     }
 
+    // The normal desktop export and the standalone replay generator use
+    // different zero-based keys. Reject missing or conflicting selections.
+    fn selected_index(session: &Value) -> usize {
+        let index = match (session.get("variant"), session.get("selected")) {
+            (Some(i), None) | (None, Some(i)) => i,
+            (Some(i), Some(j)) if i == j => i,
+            _ => panic!("missing or conflicting skill variant index"),
+        };
+        usize::try_from(index.as_u64().expect("skill variant index")).unwrap()
+    }
+
     #[test]
     #[ignore = "requires D4_SKILL_EXPORT with 55 offline sessions"]
     fn all_exported_primary_and_branch_keys() {
@@ -760,7 +771,7 @@ mod tests {
             let b = serde_json::from_value::<BuildData>(value["build"].clone())
                 .unwrap()
                 .with_skill_plans();
-            let idx = value["selected"].as_u64().unwrap() as usize;
+            let idx = selected_index(&value);
             let plan = b.variants[idx].skill_plan.as_deref().unwrap();
             count[0] += 1;
             for node in &b.variants[idx].nodes {
@@ -1036,7 +1047,7 @@ mod tests {
         for file in files {
             let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
             let b: BuildData = serde_json::from_value(v["build"].take()).unwrap();
-            let i = v["selected"].as_u64().unwrap() as usize;
+            let i = selected_index(&v);
             if file.ends_with("25BM-5.json") {
                 selected = Some(builds.len());
             }
