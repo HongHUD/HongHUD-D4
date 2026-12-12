@@ -465,7 +465,7 @@ impl AffixScanner {
     ) -> bool {
         let locate_due = now >= self.next_locate;
         let tracking = self.cards.iter().any(|track| track.cached.is_some());
-        if tracking && !locate_due && now < self.next_verify {
+        if tracking && !locate_due && now < self.next_verify && !self.in_flight {
             return false;
         }
         let verified = self.cards.each_ref().map(|track| track.cached.as_ref().is_some_and(|card| {
@@ -567,7 +567,12 @@ impl CardTrack {
                 return false;
             }
             self.missed_frames = self.missed_frames.saturating_add(1);
-            return self.missed_frames >= 2 && self.clear();
+            // A rail miss alone is harmless (verified above). When neither
+            // the card nor its text survived, do not publish even one more tick.
+            if self.cached.is_some() || self.missed_frames >= 2 {
+                return self.clear();
+            }
+            return self.issue.take().is_some();
         };
         self.missed_frames = 0;
 
@@ -594,18 +599,13 @@ impl CardTrack {
             }
         }
 
-        if !self.opening.as_mut().is_some_and(|opening| opening.observe(frame, size, bounds, now)) {
-            self.generation = self.generation.wrapping_add(1);
-            self.opening = Some(OpeningCard::new(frame, size, bounds, now));
-        }
-        if !self.opening.as_ref().is_some_and(|opening| opening.confirmed(now)) {
+        if self.opening.as_mut().is_some_and(|opening| opening.observe(frame, size, bounds, now)) {
             return false;
         }
-        if self.cached.take().is_none() {
-            return false;
-        }
-        let was_showing_issue = self.issue.take().is_some();
-        self.discard_views() || was_showing_issue
+        self.generation = self.generation.wrapping_add(1);
+        self.opening = Some(OpeningCard::new(frame, size, bounds, now));
+        self.cached = None;
+        self.issue.take().is_some() | self.discard_views()
     }
 
     fn apply_scan(
@@ -622,6 +622,13 @@ impl CardTrack {
         if self.missed_frames > 0 {
             return false;
         }
+        // Failure replies carry no row stamp to align. Do not let them
+        // describe a different card while its new text is settling.
+        if !matches!(outcome, Ok(Some(_))) && opening.submitted.as_ref().is_some_and(|old| {
+            opening.sample.values != old.values && !opening.sample.similar(old, 15)
+        }) {
+            return false;
+        }
         let (issue, result) = match outcome {
             Ok(Some(result)) => (result.issue, Some(result)),
             Ok(None) => (Some(AffixIssue::ReadFailed), None),
@@ -629,9 +636,6 @@ impl CardTrack {
         };
         if let Some(mut result) = result {
             let Some(offset) = result.stamp.align(frame, size, opening.bounds, (0, 0)) else {
-                // The model read a frame that has since changed. Rearm only when
-                // the opening samples also recorded a change.
-                opening.retry_on_change = true;
                 return false;
             };
             if matches!(issue, Some(AffixIssue::ReadFailed | AffixIssue::Incomplete))
@@ -651,8 +655,6 @@ impl CardTrack {
             self.views = result.views;
         } else if opening.attempts < 2 {
             return false;
-        } else {
-            opening.retry_on_change = true;
         }
         let changed = !self.views.is_empty() || self.issue != issue;
         self.issue = issue;
@@ -676,7 +678,6 @@ struct OpeningCard {
     stable: bool,
     attempts: u8,
     retry_at: Instant,
-    retry_on_change: bool,
 }
 
 impl OpeningCard {
@@ -690,7 +691,6 @@ impl OpeningCard {
             stable: false,
             attempts: 0,
             retry_at: now,
-            retry_on_change: false,
         }
     }
 
@@ -722,11 +722,14 @@ impl OpeningCard {
             return false;
         }
         self.stable = unchanged && self.confirmed(now);
-        if self.stable && self.retry_on_change
-            && self.submitted.as_ref().is_some_and(|old| !sample.similar(old, 15))
-        {
-            self.attempts = 0;
-            self.retry_on_change = false;
+        if let Some(old) = &self.submitted {
+            // A new item's body can replace a pending scan at identical
+            // coordinates. Keep minor fade/rail variations in the same job.
+            if sample.values != old.values && !sample.similar(old, 15)
+                && (self.stable || !sample.shares_text_with(old))
+            {
+                return false;
+            }
         }
         self.bounds = bounds;
         self.sample = sample;
@@ -1876,6 +1879,63 @@ mod tests {
         let comparison = scanner.views()[1].unwrap();
         assert_eq!(comparison.title, "卡片 1");
         assert_eq!(comparison.rows, [RectI { x: 844, y: 296, w: 140, h: 24 }]);
+    }
+
+    #[test]
+    fn identical_rect_new_text_rejects_success_and_failure_on_either_side() {
+        let size = (840, 720);
+        let bounds = RectI { x: 75, y: 175, w: 500, h: 535 };
+        let row = RectI { x: 125, y: 296, w: 220, h: 24 };
+        let mut old = vec![32; size.0 * size.1 * 4];
+        let mut new = old.clone();
+        paint_rail_replay_text(&mut old, size.0, 130);
+        paint_rail_replay_text(&mut new, size.0, 134);
+        let mut scanner = AffixScanner::new(Path::new("."), false);
+        let (tx, rx) = mpsc::channel();
+        scanner.response = rx;
+        let targets = [target("手套", "测试手套", &["力量"])];
+        let now = Instant::now();
+        for side in 0..2 {
+            let track = &mut scanner.cards[side];
+            track.observe(&old, size, Some(bounds), false, now);
+            let opening = track.opening.as_mut().unwrap();
+            opening.submitted = Some(opening.sample.clone());
+            opening.attempts = 2;
+            track.issue = Some(AffixIssue::Incomplete);
+            let generation = track.generation;
+            let t = now + Duration::from_millis(32);
+            let revoked = track.observe(&new, size, Some(bounds), false, t)
+                | track.observe(&new, size, Some(bounds), false, t + Duration::from_millis(32));
+            assert!(revoked);
+            assert_ne!(track.generation, generation);
+            assert_eq!(track.opening.as_ref().unwrap().attempts, 0);
+            for outcome in [Err(AffixIssue::ReadFailed), rail_replay_result(&old, size, bounds, row, "旧物品")] {
+                tx.send(ScanReply { card: side, generation, outcome, pixels: vec![], timing: None }).unwrap();
+                scanner.in_flight = true;
+                assert!(!scanner.update(&new, size, &targets, true, 500, false, None));
+                assert!(scanner.cards[side].issue.is_none());
+                assert!(scanner.views()[side].is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn first_unverified_frame_hides_the_old_mark_but_a_rail_miss_alone_does_not() {
+        let size = (840, 720);
+        let bounds = RectI { x: 75, y: 175, w: 500, h: 535 };
+        let row = RectI { x: 125, y: 296, w: 220, h: 24 };
+        let mut frame = vec![32; size.0 * size.1 * 4];
+        paint_rail_replay_text(&mut frame, size.0, 130);
+        let mut track = CardTrack::default();
+        let now = Instant::now();
+        track.observe(&frame, size, Some(bounds), false, now);
+        let result = rail_replay_result(&frame, size, bounds, row, "旧物品");
+        assert!(track.apply_scan(result, &frame, size, now));
+        assert!(!track.observe(&frame, size, None, true, now));
+        assert!(track.active().is_some());
+        frame.fill(32);
+        assert!(track.observe(&frame, size, Some(bounds), false, now));
+        assert!(track.active().is_none());
     }
 
     #[test]

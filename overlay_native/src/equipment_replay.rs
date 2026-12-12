@@ -40,6 +40,38 @@ fn both_25cq_screens_enter_equipment_and_locate_the_tooltip() {
 }
 
 #[test]
+fn resize_occlude_and_restore_do_not_inherit_a_previous_tooltip() {
+    let original = screenshot("25cq-helm.png");
+    let smaller = image::imageops::resize(&original, 1920, 1200, image::imageops::FilterType::Triangle);
+    // Change the size of just the UI at the same framebuffer resolution. An
+    // unsupported independent scale must never inherit the prior location.
+    let mut inset = image::RgbaImage::new(2560, 1600);
+    image::imageops::replace(&mut inset, &smaller, 640, 0);
+    let obscured = image::RgbaImage::new(2560, 1600);
+    let mut locator = affix_card::CardLocator::default();
+    let mut pages = SceneTracker::default();
+    for (image, expected_x) in [
+        (&original, Some(1270)), (&smaller, Some(953)), (&original, Some(1270)),
+        (&inset, None), (&obscured, None), (&original, Some(1270)),
+    ] {
+        let size = (image.width() as usize, image.height() as usize);
+        let frame = paragon::Frame { pixels: image.as_raw(), width: size.0, height: size.1 };
+        let class = ClassFrame::new(frame.pixels, size.0, size.1).unwrap();
+        let observed = scene::classify(&frame, class);
+        pages.observe_frame(observed, Some(class));
+        if expected_x.is_none() { assert_ne!(pages.actionable(), Scene::Equipment); }
+        pages.observe_frame(observed, Some(class));
+        let located = (pages.actionable() == Scene::Equipment).then(|| {
+            locator.find::<false>(frame.pixels, size, (size.0 * 3 / 4) as i32)
+        }).flatten();
+        match expected_x {
+            Some(x) => assert!((located.unwrap().hovered.x - x).abs() <= 20, "{size:?}"),
+            None => assert!(located.is_none()),
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires packaged onnxruntime.dll next to the test executable"]
 fn both_25cq_screens_highlight_matching_affixes() {
     // Targets from 25Cq, 折磨12电暴风雪速刷. Keep the replay independent of live imports.

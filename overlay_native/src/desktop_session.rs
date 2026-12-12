@@ -71,6 +71,7 @@ impl Snapshot {
         } else {
             current.error.as_deref().or(current.affix_issue).or(match current.state {
                 OverlayState::CaptureError => Some("画面捕获失败，请检查游戏显示模式"),
+                OverlayState::RenderError => Some("高亮提交失败，已隐藏旧标记"),
                 OverlayState::ClassMismatch => Some("游戏职业与配装不符，请切换角色或配装"),
                 OverlayState::WaitingParagonClass => Some("尚未确认职业，打开角色面板后再回到巅峰盘"),
                 OverlayState::WaitingParagon => Some("巅峰盘定位中，可缩小视野露出盘边或接门"),
@@ -165,6 +166,34 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_replacement_suspends_the_old_selection_until_a_valid_snapshot() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let dir = std::env::temp_dir().join(format!("honghud-session-{}-{}", std::process::id(), nonce.as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("selection.json");
+        let mut session = DesktopSession::new(dir.clone());
+        let plan = serde_json::json!({
+            "revision":1, "build_key":"a", "variant":0, "visible":true,
+            "build":{"bd":"25BM","title":"test","variants":[{"name":"a","totalPoints":0,"nodes":[]}]}
+        });
+        fs::write(&path, plan.to_string()).unwrap();
+        assert_eq!(session.poll().unwrap().build_key, "a");
+        // A missing file during replacement must also clear the cached mtime.
+        fs::remove_file(&path).unwrap();
+        session.next_poll = Instant::now();
+        assert!(session.poll().is_none() && session.read_failed);
+        fs::write(&path, "{").unwrap();
+        session.next_poll = Instant::now();
+        assert!(session.poll().is_none() && session.read_failed);
+        fs::write(&path, plan.to_string()).unwrap();
+        session.next_poll = Instant::now();
+        assert_eq!(session.poll().unwrap().variant, 0);
+        assert!(!session.read_failed);
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
     fn protocol_serializes_the_shared_state_ids() {
         for &(state, id) in STATE_IDS {
             let snapshot = Snapshot::next(status(state), None);
@@ -201,6 +230,7 @@ mod tests {
 
 pub struct DesktopSession {
     pub stopping: bool,
+    pub read_failed: bool,
     dir: PathBuf,
     selection_modified: Option<std::time::SystemTime>,
     next_poll: Instant,
@@ -212,6 +242,7 @@ impl DesktopSession {
         Self {
             dir,
             stopping: false,
+            read_failed: false,
             selection_modified: None,
             next_poll: Instant::now(),
             last_status: None,
@@ -229,9 +260,16 @@ impl DesktopSession {
             return None;
         }
         match self.read_selection() {
-            Ok(selection) => selection,
+            Ok(selection) => {
+                self.read_failed = false;
+                selection
+            }
             Err(error) => {
-                telemetry::event(Level::Error, "overlay_selection_read_failed", error);
+                if !self.read_failed {
+                    telemetry::event(Level::Error, "overlay_selection_read_failed", error);
+                }
+                self.read_failed = true;
+                self.selection_modified = None;
                 None
             }
         }

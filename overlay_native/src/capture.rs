@@ -172,6 +172,20 @@ pub struct WindowTarget {
     pub height: usize,
 }
 
+impl WindowTarget {
+    pub fn local_pointer(self, x: i32, y: i32) -> (i32, i32) {
+        (x - self.left, y - self.top)
+    }
+
+    pub fn same_surface(self, other: Self) -> bool {
+        (self.hwnd, self.width, self.height) == (other.hwnd, other.width, other.height)
+    }
+}
+
+fn game_title(title: &str) -> bool {
+    matches!(title.trim(), "Diablo IV" | "Diablo® IV" | "暗黑破坏神IV" | "暗黑破坏神 IV" | "暗黑破坏神Ⅳ" | "暗黑破壞神IV" | "暗黑破壞神 IV")
+}
+
 pub fn get_mouse_state() -> (i32, i32, bool) {
     unsafe {
         let mut pt = POINT::default();
@@ -194,7 +208,7 @@ pub fn get_foreground_diablo() -> Option<WindowTarget> {
             return None;
         }
         let title = String::from_utf16_lossy(&buf[..len as usize]);
-        if !title.contains("Diablo IV") && !title.contains("暗黑破坏神") {
+        if !game_title(&title) {
             return None;
         }
         let mut r = RECT::default();
@@ -498,6 +512,28 @@ impl GdiBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_to_a_negative_monitor_preserves_only_window_local_coordinates() {
+        let old = WindowTarget { hwnd: HWND::default(), left: 0, top: 0, width: 1920, height: 1080 };
+        let moved = WindowTarget { left: -1920, top: 100, ..old };
+        assert!(old.same_surface(moved));
+        assert_ne!(old, moved);
+        assert_eq!(old.local_pointer(20, 40), moved.local_pointer(-1900, 140));
+        assert_eq!(moved.local_pointer(20, 40), (1940, -60));
+        assert!(!old.same_surface(WindowTarget { width: 2560, ..old }));
+        assert!(!old.same_surface(WindowTarget { height: 1200, ..old }));
+        assert!(!old.same_surface(WindowTarget { hwnd: HWND(std::ptr::dangling_mut()), ..old }));
+    }
+
+    #[test]
+    fn a_guide_or_launcher_in_the_foreground_is_not_the_game() {
+        assert!(game_title("暗黑破坏神IV"));
+        assert!(game_title("Diablo IV"));
+        for title in ["暗黑破坏神IV 攻略", "Diablo IV – Battle.net", "暗黑破坏神IV - Google Chrome"] {
+            assert!(!game_title(title));
+        }
+    }
 
     #[test]
     fn idle_readbacks_stay_at_96_ms_and_wake_resumes_immediately() {

@@ -117,13 +117,69 @@ pub(crate) fn classify(frame: &Frame<'_>, class: ClassFrame<'_>) -> Scene {
     Scene::Unknown
 }
 
+// These are visual contexts, not permission to equip, sell or salvage. A
+// visible gear column on its own does not identify the left-hand activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EquipmentPanel {
+    Inventory,
+    Stash,
+    Activity,
+    Unspecified,
+}
+
+impl EquipmentPanel {
+    pub(crate) fn detect(class: ClassFrame<'_>) -> Self {
+        if class.activity_panel_visible() {
+            Self::Activity
+        } else if class.equipment_visible() {
+            Self::Inventory
+        } else if class.stash_visible() {
+            Self::Stash
+        } else {
+            Self::Unspecified
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SceneTracker {
     stable: Scene,
     pending: Option<Scene>,
+    panel: Option<EquipmentPanel>,
 }
 
 impl SceneTracker {
+    // Only positive evidence of a different subpanel invalidates card
+    // identity. A tooltip can temporarily cover the tab or the sort button.
+    pub(crate) fn observe_frame(&mut self, scene: Scene, class: Option<ClassFrame<'_>>) {
+        if scene == Scene::Equipment {
+            let panel = class.map(EquipmentPanel::detect).unwrap_or(EquipmentPanel::Unspecified);
+            if panel != EquipmentPanel::Unspecified {
+                if self.panel.is_some_and(|old| old != panel) {
+                    *self = Self::default();
+                }
+                self.panel = Some(panel);
+            }
+        } else {
+            self.panel = None;
+        }
+        self.observe(scene);
+    }
+
+    /// The historical stable page cannot authorize a job or its result on a
+    /// contradictory frame, even if capture stops before the next confirmation.
+    pub(crate) fn actionable(&self) -> Scene {
+        if self.pending.is_some() { Scene::Idle } else { self.stable }
+    }
+
+    pub(crate) fn changing_board_view(&self) -> bool {
+        matches!((self.stable, self.pending), (Scene::Paragon(_), Some(Scene::Paragon(_))))
+    }
+
+    pub(crate) fn obscured(&self) -> bool {
+        self.pending == Some(Scene::Unknown) || self.actionable() == Scene::Unknown
+    }
+
     /// Only call with a fresh capture. A cached frame cannot confirm a change.
     pub(crate) fn observe(&mut self, scene: Scene) {
         if scene == self.stable {
@@ -174,6 +230,43 @@ mod tests {
             for column in x - 19..=x + 19 {
                 paint(pixels, column, row, RED);
             }
+        }
+    }
+
+    #[test]
+    fn contradictory_evidence_revokes_publication_without_waiting_for_a_second_frame() {
+        for next in [Scene::Unknown, Scene::Idle, Scene::CharacterSelection, Scene::SkillTree(ViewKind::Panel)] {
+            let mut tracker = SceneTracker::default();
+            tracker.observe(Scene::Equipment);
+            tracker.observe(Scene::Equipment);
+            assert_eq!(tracker.actionable(), Scene::Equipment);
+            tracker.observe(next);
+            for _unchanged in 0..20 {
+                assert_ne!(tracker.actionable(), Scene::Equipment);
+            }
+            tracker.observe(next);
+            assert_eq!(tracker.actionable(), next);
+        }
+    }
+
+    #[test]
+    fn a_new_equipment_context_must_be_confirmed_even_with_the_same_column() {
+        let mut tracker = SceneTracker::default();
+        for (file, panel) in [
+            ("controller-inventory.jpg", EquipmentPanel::Inventory),
+            ("controller-stash.jpg", EquipmentPanel::Stash),
+            ("blacksmith-compare.jpg", EquipmentPanel::Activity),
+        ] {
+            let mut image = image::open(std::path::Path::new("tests/fixtures").join(file)).unwrap().into_rgba8();
+            for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+            let (w, h) = (image.width() as usize, image.height() as usize);
+            let class = ClassFrame::new(image.as_raw(), w, h);
+            let scene = classify_pixels(image.as_raw(), w, h);
+            tracker.observe_frame(scene, class);
+            assert_eq!(tracker.panel, Some(panel), "{file}");
+            assert_eq!(tracker.actionable(), Scene::Idle);
+            tracker.observe_frame(scene, class);
+            assert_eq!(tracker.actionable(), Scene::Equipment);
         }
     }
 

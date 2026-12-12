@@ -837,7 +837,7 @@ impl Direct2DOverlay {
                 let switch = if view.choices.len() > 1 { " · Alt 切换同部位" } else { "" };
                 format!("{} · {} | {} · 高亮 {} 行{switch} · F8 对照", build.bd, variant.name, view.slot, rows)
             } else if m.locked {
-                format!("{} · {} | 技能树已定位 · F9 显隐", build.bd, variant.name)
+                format!("{} · {} | 技能树已定位 · 显示攻略目标点数 · F9 显隐", build.bd, variant.name)
             } else if let Some(class) = game_class {
                 format!(
                     "洪哥暗黑4助手 · {} | 已识别{} · F9隐藏",

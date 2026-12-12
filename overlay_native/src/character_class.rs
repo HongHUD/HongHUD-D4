@@ -510,6 +510,27 @@ mod tests {
     }
 
     #[test]
+    fn leaving_the_game_clears_class_even_when_the_window_handle_is_reused() {
+        use crate::{update_foreground, WindowTarget};
+        let pixels = hud_with_orb([150, 62, 9]);
+        let target = WindowTarget { hwnd: Default::default(), left: 0, top: 0, width: 2048, height: 1152 };
+        let mut active = None;
+        let mut class = ClassTracker::default();
+        assert!(update_foreground(&mut active, Some(target), &mut class));
+        let frame = ClassFrame::new(&pixels, target.width, target.height).unwrap();
+        let now = Instant::now();
+        class.update(frame, now, false);
+        class.update(frame, now + Duration::from_millis(150), false);
+        assert_eq!(class.confirmed(), Some(Barbarian));
+        let moved = WindowTarget { left: -2048, ..target };
+        assert!(!update_foreground(&mut active, Some(moved), &mut class));
+        assert_eq!(class.confirmed(), Some(Barbarian));
+        assert!(update_foreground(&mut active, None, &mut class));
+        assert!(update_foreground(&mut active, Some(target), &mut class));
+        assert!(class.confirmed().is_none());
+    }
+
+    #[test]
     fn switches_class_without_selection_after_the_new_orb_becomes_visible() {
         let old = hud_with_orb([150, 62, 9]);
         let mut new = hud_with_orb([23, 72, 174]);
