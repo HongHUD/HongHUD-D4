@@ -1,5 +1,6 @@
 // Offline checks of the 01 public SSR inputs and 03 session projections.
-// Optional argument: the original sample directory with dirs.json and exports/.
+// Supply the 01 sample directory to verify the original exports. Optionally
+// add the current D4_IMPORT_EXPORT directory to check new classCatalog rows.
 const assert = require('node:assert/strict');
 const { readFileSync, readdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
@@ -9,9 +10,14 @@ const pick = (object, fields) => Object.fromEntries(fields.filter(k => Object.ha
 const unique = list => new Set(list).size === list.length;
 const fixture = join(__dirname, '../overlay_native/tests/fixtures/class-mechanics.json');
 
-function collect(root) {
+const rules = require('../overlay_native/tests/fixtures/class-arsenal.json');
+const ruleFields = ['char', 'id', 'key', 'name', 'arsenalOptions', 'requirements'];
+
+function collect(root, current) {
     const dirs = read(join(root, 'dirs.json'));
-    const exports = join(root, 'exports');
+    const exports = current || join(root, 'exports');
+    assert.deepEqual(dirs.zhCN_skills.filter(s => s.char === 'Barbarian' && s.arsenalOptions != null)
+        .map(s => pick(s, ruleFields)), rules);
     const plans = [];
     let catalogs;
     const used = new Set();
@@ -34,6 +40,14 @@ function collect(root) {
             assert.equal(source.number, i + 1);
             assert.deepEqual(source.expertise, v.expertise);
             assert.deepEqual(source.equipSkills, v.equipSkills);
+            if (current) {
+                const catalog = session.build.classCatalog;
+                assert.equal(catalog.char, build.class);
+                for (const slot of v.equipSkills.filter(s => s.arsenalOptions != null)) {
+                    const row = resolve(catalog.skills, build.class, slot.key);
+                    assert.deepEqual(pick(row, ruleFields), resolve(rules, build.class, slot.key));
+                }
+            }
             for (const skill of v.equipSkills) if (skill.key) used.add(build.class + '/' + skill.key);
             return pick(source, ['number', 'expertise', 'equipSkills']);
         });
@@ -98,7 +112,10 @@ function checkMechanic(data, char, keys) {
 function verify(data) {
     const count = {variants: 0, flat: 0, nested: 0, empty: 0, skills: 0, unbound: 0, mods: 0,
         baseIcons: 0, selectedIcons: 0, zeroRanks: 0, arsenalMissing: 0, arsenalNull: 0, options: 0};
-    const refs = [], arsenal = [], ambiguous = [];
+    assert.equal(rules.length, 14);
+    assert.equal(new Set(rules.map(r => r.requirements)).size, 6);
+    assert(unique(rules.map(r => r.key)));
+    const refs = [], arsenal = [], ambiguous = [], rulesOnly = [];
     for (const {bd, char, variants} of data.plans) {
         for (const {number, expertise, equipSkills} of variants) {
             count.variants++;
@@ -125,6 +142,14 @@ function verify(data) {
                 count.skills++;
                 if (slot.rank === 0) count.zeroRanks++;
                 const skill = resolve(data.skills, char, slot.key);
+                const rule = rules.find(r => r.char === char && r.key === slot.key);
+                if (slot.arsenalOptions != null || rule) {
+                    assert(rule, location);
+                    assert.deepEqual([skill.id, skill.name], [rule.id, rule.name], location);
+                    assert.deepEqual(slot.arsenalOptions, rule.arsenalOptions, location);
+                    if (slot.arsenal == null) rulesOnly.push([location, slot.key, rule.requirements]);
+                    else assert(rule.arsenalOptions.includes(slot.arsenal), location);
+                }
                 const mods = slot.mods.map(name => {
                     const matches = skill.mods.filter(m => m.engName === name);
                     assert.equal(matches.length, 1);
@@ -148,7 +173,14 @@ function verify(data) {
         unbound: 8, mods: 889, baseIcons: 230, selectedIcons: 90, zeroRanks: 22,
         arsenalMissing: 23, arsenalNull: 301, options: 26});
     assert.deepEqual(ambiguous, ['25At/4/1', '26b0/2/3']);
-    assert.deepEqual(arsenal.map(e => e[1]).sort(), ['auto', 'blunt', 'blunt', 'blunt', 'blunt', 'dual']);
+    assert.deepEqual(arsenal, [
+        ['25BM/1/6', 'blunt'], ['25BM/2/6', 'blunt'], ['25BM/4/6', 'auto'],
+        ['25BM/5/5', 'dual'], ['25BM/5/6', 'blunt'], ['25BM/6/6', 'blunt'],
+    ]);
+    assert.deepEqual(rulesOnly, [
+        ['25BM/3/6', 'barbarian_double_swing', '需要双持型武器'],
+        ['25BM/4/1', 'barbarian_frenzy', '需要双持型武器'],
+    ]);
 
     const variant = (bd, n) => data.plans.find(p => p.bd === bd).variants[n - 1];
     assert.deepEqual(variant('25BM', 5).expertise, ['Barbarian_WeaponExpertise_2HPolearm']);
@@ -164,10 +196,11 @@ function verify(data) {
         variant('25xA', 1).expertise[0], variant('25xA', 5).expertise[1],
     ]));
     assert.throws(() => checkMechanic(data, 'Paladin', ['unknown']));
-    console.log({ ...count, ambiguous, arsenal });
+    console.log({ ...count, ambiguous, arsenal, rulesOnly, directoryRules: rules.length });
 }
 
-const source = process.argv[2] && collect(process.argv[2]);
+const current = process.argv[3] === '--emit' ? undefined : process.argv[3];
+const source = process.argv[2] && collect(process.argv[2], current);
 if (source && process.argv[3] === '--emit') {
     verify(source);
     writeFileSync(fixture, JSON.stringify(source) + '\n');

@@ -425,7 +425,7 @@
         // Project only definitions, never a second copy of a variant's choices.
         // A foreign class or duplicate key cannot supply a name or an assignment.
         function classDefinitions() {
-            const choices = new Set(), bindings = new Set(), learned = new Set();
+            const choices = new Set(), bindings = new Set(), learned = new Set(), arsenal = new Set();
             for (const v of rawVariants) {
                 for (const [reward, points] of Object.entries(v.skill || {})) {
                     if (uint(points) && points > 0) learned.add(reward.split("_", 1)[0]);
@@ -442,8 +442,10 @@
                     else issues.add("职业机制键异常");
                 }
                 if (Array.isArray(v.equipSkills)) for (const slot of v.equipSkills) {
-                    if (typeof slot?.key === "string" && slot.key) bindings.add(slot.key);
-                    else if (slot?.arsenal != null) issues.add("职业机制的技能键异常");
+                    if (typeof slot?.key === "string" && slot.key) {
+                        bindings.add(slot.key);
+                        if (slot.arsenal != null || slot.arsenalOptions != null) arsenal.add(slot.key);
+                    } else if (slot?.arsenal != null) issues.add("职业机制的技能键异常");
                 }
             }
             if (build.char === "Sorcerer") for (const key of choices) bindings.add(key);
@@ -475,6 +477,11 @@
                 expertise:select(choices, expertise, e => fields(e,
                     ["char","key","name","category","group","ranks","keywordSkillId","keywordMode"]), "职业机制"),
                 skills:select(bindings, skills, s => ({...fields(s, ["char","key","id","name","icon"]),
+                    // Keep the skill directory independent from the author's choices.
+                    // Explicit null distinguishes a missing definition from a pre-check v1 cache.
+                    ...(s.char === "Barbarian" && (arsenal.has(s.key) || s.arsenalOptions != null) ? {
+                        arsenalOptions:s.arsenalOptions ?? null, requirements:s.requirements ?? null
+                    } : {}),
                     node:rewards.get(String(s.id)),
                     mods:(Array.isArray(s.mods) ? s.mods : []).filter(m=>typeof m?.engName === "string")
                         .map(m=>({...fields(m, ["id","name","engName","icon"]),

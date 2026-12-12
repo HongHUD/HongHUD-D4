@@ -312,11 +312,13 @@ test("class choices project only referenced definitions and keep the raw weapon 
         {char:"Barbarian",key,name:"长柄武器专精",ranks:10,desc:"private"},
         {char:"Barbarian",key:"other",name:"private"}];
     store.data.zhCN_skills.push({char:"Barbarian", id:99,key:"barbarian_whirlwind", name:"旋风斩",
-        icon:7,mods:[{engName:"Tornado",icon:1,desc:"private"}]});
+        icon:7, arsenalOptions:["auto","dual","blunt","slash"], requirements:"需要装备任意兵器类武器",
+        mods:[{engName:"Tornado",icon:1,desc:"private"}]});
     const {build} = await importBuild(store, "test");
     assert.deepEqual(build.classCatalog, {char:"Barbarian",
         expertise:[{char:"Barbarian",key,name:"长柄武器专精",ranks:10}],
         skills:[{char:"Barbarian",id:99,key:"barbarian_whirlwind",name:"旋风斩",icon:7,
+            arsenalOptions:["auto","dual","blunt","slash"], requirements:"需要装备任意兵器类武器",
             mods:[{engName:"Tornado",icon:1}]}]});
     assert.deepEqual(build.variants[0].source.equipSkills, source.equipSkills);
     store.data.zhCN_expertise.push(store.data.zhCN_expertise[1]);
@@ -330,6 +332,25 @@ test("class choices project only referenced definitions and keep the raw weapon 
     assert.deepEqual(offline.classCatalog.expertise, []);
 });
 
+
+test("weapon definitions come from the directory even when missing or conflicting", async () => {
+    const slot = {key:"barbarian_whirlwind", arsenal:"blunt", arsenalOptions:["auto","dual","blunt","slash"]};
+    const store = planner({equipSkills:[slot, {}, {}, {}, {}, {}]});
+    const row = {char:"Barbarian", key:slot.key, id:206435, name:"旋风斩", icon:3374508764};
+    store.data.zhCN_skills = [row];
+    const project = async () => {
+        const {build} = await importBuild(store, "test");
+        assert.deepEqual(build.variants[0].source.equipSkills[0], slot);
+        return build.classCatalog.skills[0];
+    };
+    const missing = await project();
+    assert.equal(missing.arsenalOptions, null);
+    assert.equal(missing.requirements, null);
+    Object.assign(row, {arsenalOptions:["dual"], requirements:"需要双持型武器"});
+    const conflict = await project();
+    assert.deepEqual(conflict.arsenalOptions, ["dual"]);
+    assert.equal(conflict.requirements, "需要双持型武器");
+});
 
 test("tree rewards, branch names and non-arsenal bar slots are independent of class choices", async () => {
     const first = {key:"barbarian_rallying_cry", icon:12, rank:4, mods:["Longer"]};
@@ -584,6 +605,13 @@ if (process.env.HONGHUD_PLANNER_FIXTURES) {
             const raw = catalogs.zhCN_expertise.find(r => r.char === build.class && r.key === e.key);
             assert.ok(raw);
             for (const [k,v] of Object.entries(e)) assert.deepEqual(v, raw[k]);
+        }
+        for (const slot of sample.variants.flatMap(v => v.equipSkills)) {
+            if (slot.arsenalOptions == null) continue;
+            const directory = catalogs.zhCN_skills.find(s => s.char === build.class && s.key === slot.key);
+            const projected = classCatalog.skills.find(s => s.key === slot.key);
+            assert.deepEqual(projected.arsenalOptions, directory.arsenalOptions);
+            assert.equal(projected.requirements, directory.requirements);
         }
         const items = sample.variants.flatMap(v => Object.values(v.gear));
         for (const kind of ["rune","gem"]) {

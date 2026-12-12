@@ -21,6 +21,7 @@ pub(crate) struct Binding<'a> {
     pub icon: u32,
     pub rank: Option<u32>,
     pub weapon: &'static str,
+    pub requirements: Option<&'a str>, // Original skill rule, absent on older v1 sessions.
 }
 
 #[derive(Debug, Default)]
@@ -174,6 +175,28 @@ fn choices<'a>(class: &str, catalog: &'a Value, source: &'a Value) -> Option<Vec
     Some(rows)
 }
 
+// Simplified Chinese skill rules in catalog 74415. Check the whole set, not just
+// membership: the planner and skill directory must independently allow it.
+fn checked_requirement<'a>(row: &'a Value, slot: Option<&Value>) -> Option<&'a str> {
+    let text = name(&row["requirements"])?;
+    let expected: &[&str] = match text {
+        "需要装备任意兵器类武器" => &["auto", "dual", "blunt", "slash"],
+        "需要劈砍武器" => &["auto", "dual", "slash"],
+        "需要双手武器" => &["auto", "blunt", "slash"],
+        "需要双持型武器" => &["dual"],
+        "需要双手钝击武器" => &["blunt"],
+        "需要钝击武器" => &["auto", "dual", "blunt"],
+        _ => return None,
+    };
+    for source in std::iter::once(row).chain(slot) {
+        let options = source["arsenalOptions"].as_array()?;
+        if options.len() != expected.len() || !expected.iter().all(|key| options.iter().any(|v| v == *key)) {
+            return None;
+        }
+    }
+    Some(text)
+}
+
 fn weapons<'a>(class: &str, catalog: &'a Value, source: &'a Value) -> Option<Vec<Binding<'a>>> {
     let items = source.as_array()?;
     let mut result = Vec::new();
@@ -198,6 +221,11 @@ fn weapons<'a>(class: &str, catalog: &'a Value, source: &'a Value) -> Option<Vec
             _ => return None,
         };
         let row = definition(&catalog["skills"], class, key)?;
+        let requirements = if row.get("arsenalOptions").is_none() && row.get("requirements").is_none() {
+            None // Old v1 imports carry only the author's explicit assignment and options.
+        } else {
+            Some(checked_requirement(row, Some(item))?)
+        };
         let icon = number(&item["icon"])?;
         if number(&row["icon"])? != icon {
             let mods = row["mods"].as_array()?;
@@ -216,6 +244,7 @@ fn weapons<'a>(class: &str, catalog: &'a Value, source: &'a Value) -> Option<Vec
             icon,
             rank: number(&item["rank"]),
             weapon,
+            requirements,
         });
     }
     Some(result)
@@ -234,6 +263,18 @@ impl ClassPlan<'_> {
 }
 
 impl BuildData {
+    // A rule can apply even if the author gave no binding. It cannot establish
+    // a current game selection, nor does it require that the skill is on a bar.
+    pub(crate) fn weapon_requirement(&self, key: &str) -> Option<&str> {
+        if self.source.as_ref()?.version != 1 || self.class_name != "Barbarian"
+            || self.class_catalog["char"] != self.class_name
+        {
+            return None;
+        }
+        let row = definition(&self.class_catalog["skills"], &self.class_name, key)?;
+        checked_requirement(row, None)
+    }
+
     pub(crate) fn class_plan(&self, index: usize) -> Option<ClassPlan<'_>> {
         let source = self.variants.get(index)?.source.as_ref()?;
         let class = self.class_name.as_str();
@@ -353,6 +394,61 @@ mod tests {
             assert!(p.incomplete && p.weapons.is_empty());
             assert_eq!(p.summary().as_deref(), Some("长柄武器专精"));
         }
+    }
+
+    #[test]
+    fn arsenal_rules_are_checked_separately_from_author_choices() {
+        let rows: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/class-arsenal.json")).unwrap();
+        assert_eq!(rows.len(), 14);
+        for row in &rows {
+            assert_eq!(checked_requirement(row, None), row["requirements"].as_str());
+        }
+        let mut raw = sample("25BM");
+        let old = load(raw.clone());
+        assert!(old.class_plan(4).unwrap().weapons.iter().all(|w| w.requirements.is_none()));
+        assert!(old.weapon_requirement("barbarian_whirlwind").is_none());
+        let skills = raw["classCatalog"]["skills"].as_array_mut().unwrap();
+        let whirl = skills.iter().position(|s| s["key"] == "barbarian_whirlwind").unwrap();
+        for skill in skills {
+            if let Some(row) = rows.iter().find(|r| r["key"] == skill["key"]) {
+                assert_eq!(row["id"], skill["id"]);
+                skill["arsenalOptions"] = row["arsenalOptions"].clone();
+                skill["requirements"] = row["requirements"].clone();
+            }
+        }
+        raw["classCatalog"]["skills"][whirl]["arsenalOptions"].as_array_mut().unwrap().reverse();
+        let b = load(raw.clone());
+        assert_eq!(b.weapon_requirement("barbarian_double_swing"), Some("需要双持型武器"));
+        assert_eq!(b.weapon_requirement("barbarian_frenzy"), Some("需要双持型武器"));
+        assert!(b.weapon_requirement("barbarian_war_cry").is_none());
+        for i in 0..6 {
+            let plan = b.class_plan(i).unwrap();
+            assert!(!plan.incomplete);
+            assert_eq!(plan.summary(), old.class_plan(i).unwrap().summary());
+            assert!(plan.weapons.iter().all(|w| w.requirements == Some("需要装备任意兵器类武器")));
+        }
+        for (field, value) in [
+            ("arsenalOptions", json!(["auto", "dual", "blunt"])),
+            ("arsenalOptions", json!(["auto", "dual", "blunt", "blunt"])),
+            ("arsenalOptions", Value::Null),
+            ("requirements", json!("需要双持型武器")),
+            ("requirements", Value::Null),
+        ] {
+            let mut invalid = raw.clone();
+            invalid["classCatalog"]["skills"][whirl][field] = value;
+            let b = load(invalid);
+            assert!(b.weapon_requirement("barbarian_whirlwind").is_none());
+            let plan = b.class_plan(4).unwrap();
+            assert!(plan.incomplete && plan.weapons.is_empty());
+            assert_eq!(plan.summary().as_deref(), Some("长柄武器专精"));
+            assert!(!b.class_plan(2).unwrap().incomplete);
+        }
+        raw["variants"][4]["source"]["equipSkills"][5]["arsenalOptions"] = json!(["blunt"]);
+        let b = load(raw);
+        assert!(b.class_plan(4).unwrap().incomplete);
+        assert_eq!(b.weapon_requirement("barbarian_whirlwind"), Some("需要装备任意兵器类武器"));
+        assert_eq!(b.class_plan(3).unwrap().weapons[0].weapon, "自动");
     }
 
     #[test]

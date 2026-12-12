@@ -1,0 +1,16 @@
+[
+  {"char":"Barbarian","id":206435,"key":"barbarian_whirlwind","name":"旋风斩","arsenalOptions":["auto","dual","blunt","slash"],"requirements":"需要装备任意兵器类武器"},
+  {"char":"Barbarian","id":204662,"key":"barbarian_charge","name":"冲锋","arsenalOptions":["auto","dual","blunt","slash"],"requirements":"需要装备任意兵器类武器"},
+  {"char":"Barbarian","id":196545,"key":"barbarian_leap","name":"腾空斩","arsenalOptions":["auto","dual","blunt","slash"],"requirements":"需要装备任意兵器类武器"},
+  {"char":"Barbarian","id":323105,"key":"barbarian_death_blow","name":"死亡重击","arsenalOptions":["auto","dual","blunt","slash"],"requirements":"需要装备任意兵器类武器"},
+  {"char":"Barbarian","id":215027,"key":"barbarian_rupture","name":"割裂","arsenalOptions":["auto","dual","slash"],"requirements":"需要劈砍武器"},
+  {"char":"Barbarian","id":214786,"key":"barbarian_rend","name":"痛割","arsenalOptions":["auto","dual","slash"],"requirements":"需要劈砍武器"},
+  {"char":"Barbarian","id":210431,"key":"barbarian_flay","name":"剥皮","arsenalOptions":["auto","dual","slash"],"requirements":"需要劈砍武器"},
+  {"char":"Barbarian","id":210919,"key":"barbarian_frenzy","name":"狂乱","arsenalOptions":["dual"],"requirements":"需要双持型武器"},
+  {"char":"Barbarian","id":202484,"key":"barbarian_upheaval","name":"扬石飞沙","arsenalOptions":["auto","blunt","slash"],"requirements":"需要双手武器"},
+  {"char":"Barbarian","id":206504,"key":"barbarian_lunging_strike","name":"突刺打击","arsenalOptions":["auto","dual","blunt","slash"],"requirements":"需要装备任意兵器类武器"},
+  {"char":"Barbarian","id":213673,"key":"barbarian_hammer_of_the_ancients","name":"先祖之锤","arsenalOptions":["blunt"],"requirements":"需要双手钝击武器"},
+  {"char":"Barbarian","id":200765,"key":"barbarian_bash","name":"猛击","arsenalOptions":["auto","dual","blunt"],"requirements":"需要钝击武器"},
+  {"char":"Barbarian","id":208000,"key":"barbarian_double_swing","name":"双重横扫","arsenalOptions":["dual"],"requirements":"需要双持型武器"},
+  {"char":"Barbarian","id":1611316,"key":"barbarian_mighty_throw","name":"蛮力投掷","arsenalOptions":["auto","dual","blunt","slash"],"requirements":"需要装备任意兵器类武器"}
+]

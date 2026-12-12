@@ -87,3 +87,21 @@ cargo test --locked --offline -j1 --manifest-path overlay_native/Cargo.toml offs
 简中 2560 × 1440，在巅峰 266 的永恒野蛮人上从角色页进入“精通”。实机 25BM 第 5 套显示“长柄武器专精 10/10 · 技巧槽已选”，绿色短线在第五行标题下，桌面状态为 `expertise_target`、`Barbarian`，上一页装备详情已消失。仅查看，未更改技巧。
 
 [永恒脱敏实图](../overlay_native/tests/fixtures/class/expertise-eternal.png)七行等级依次为 0、7、4、10、10、10、10。原样本同一位置的单手剑为 10，双手斧为 1。计数器右对齐，个位相比两位起点右移 12 像素。数字与图标下方的徽记仍需独立相符。0 级行标题为暗灰，要求字形吻合且两处都读为 0，不能以部分进度条推定等级。遮徽记、用旧角色单手斧徽记替换后均不发布等级。本分支复跑四项专精和一项离屏绘制，5 项通过，含新旧角色各七行。新补的 0、7 级为实图回放，当前实机攻略只要求长柄。其余级别、不同技巧与锁定样本仍待补。
+
+## 野蛮人技能要求与配装指定武器
+
+[目录切片](../overlay_native/tests/fixtures/class-arsenal.json)来自 01 的简中技能目录 74415，保留 14 个野蛮人技能的 6 种原文要求及允许选项。03 v1 会话沿用 `variants[].source.equipSkills` 内的 `arsenal` 和 `arsenalOptions`。[导入](../desktop_native/src/read_build.js)额外在 `classCatalog.skills[]` 保留引用技能自身的 `requirements` 与 `arsenalOptions`。未提供这两个字段的旧缓存可显示原来明确填写的攻略目标，技能目录要求保持未知。
+
+[校验](../overlay_native/src/class_mechanics.rs)从目录单独查询要求。有明确分配时，职业、原键、图标和攻略选项必须成立，新增目录的选项集须与原文要求及攻略选项集各自相符。只改变选项顺序不影响结果。目录有冲突、重复或残缺时，撤掉该变体武器分配提示，专精仍可独立读取。此核验不表示游戏内已分配或已经装备某类武器。
+
+55 套共 330 个来源栏位，26 个选项值集中在 25BM 的 8 个栏位。第 1、2、5、6 套第 6 栏旋风斩指定双手钝击，第 4 套第 6 栏指定自动，第 5 套第 5 栏突刺打击指定双持。两招的目录原文均为“需要装备任意兵器类武器”。第 3 套第 6 栏双重横扫、第 4 套第 1 栏狂乱的原文均为“需要双持型武器”，唯一候选是双持，但作者未指定分配。两个栏位均不产生攻略分配目标。
+
+2026-12-12 独立副本单线程 debug 验证。桌面 Rust 7 项、浮层 Rust 6 项、Node 44 项通过，含 55 份新会话和 3 个离线 Chromium 窗口尺寸。可在生成当前桌面导出后用下列命令重算。第二条使用 01 旧会话，第三条同时要求新目录原文与选项逐项相符。
+
+```powershell
+node scripts/check-class-mechanics.cjs
+node scripts/check-class-mechanics.cjs "$env:D4_IMPORT_REPLAY"
+node scripts/check-class-mechanics.cjs "$env:D4_IMPORT_REPLAY" "$env:D4_IMPORT_EXPORT"
+cargo test --offline --locked -j1 --manifest-path desktop_native/Cargo.toml -- build_data::class_mechanics:: class_mechanics_conflict public_plans_round_trip_through_desktop_selection --include-ignored --test-threads=1
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- build_data::class_mechanics:: desktop_session::tests::class_mechanics_reach --include-ignored --test-threads=1
+```
