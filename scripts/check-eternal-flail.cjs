@@ -29,3 +29,21 @@ assert.ok(events.slice(events.indexOf(details[1]),events.indexOf(details[2])).ev
 assert.ok(events.slice(events.indexOf(details[2]),events.indexOf(sword)).some(e => e.event === "hidden"));
 console.log("5 scan results, 3 comparisons and 1 detail verified");
 console.table(shown.map(e => ({scan:e.scan,totalMs:e.ms,fromReadableMs:+(e.ms-e.readable_ms).toFixed(3)})));
+// On the same variant 6 -> 13 -> 6 must not dispatch a new OCR job.
+// The log contains comparison rows, not the rendered text. The latter
+// is asserted on the real pair in eternal_flail_f8_both_effects_and_changes.
+if (!process.argv[2]) {
+    const repeat = fs.readFileSync(join(__dirname, "../overlay_native/tests/equipment-08-pair-effect.jsonl"), "utf8")
+        .trim().split(/\r?\n/).map(JSON.parse);
+    const selects = name => repeat.filter(e => e.event === name);
+    assert.deepEqual(selects("scan").map(e => e.scan), [1,2]);
+    assert.deepEqual(selects("scan_done").map(e => [e.scan,e.current_generation,e.result]), [[1,true,"view"],[2,true,"view"]]);
+    const recheck = selects("comparison");
+    assert.deepEqual(recheck.map(e => [e.changes,e.overlap]),
+        [1,2,1].map(i => [details[i].changes,false]));
+    assert.deepEqual(recheck[0].panel, recheck[2].panel);
+    assert.ok(repeat.indexOf(recheck[2]) < repeat.indexOf(selects("hidden")[0]));
+    const pair = selects("present");
+    assert.deepEqual(pair.map(e => [e.card,e.rows,e.power]), [[0,2,[900,900]],[1,4,[900,900]]]);
+    console.table(pair.map(e => ({scan:e.scan,totalMs:e.ms,fromReadableMs:+(e.ms-e.readable_ms).toFixed(3)})));
+}

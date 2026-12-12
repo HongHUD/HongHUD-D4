@@ -1,0 +1,16 @@
+{"event":"hover","point":[2235,1226],"start_ms":21370.901}
+{"event":"hover_end","point":[2235,1226],"presented":[false,false],"ms":4403.562,"scanner_frames":[]}
+{"event":"hover","point":[1782,1000],"start_ms":25782.885}
+{"event":"scan","scan":1,"frame_ms":247.833,"hover_ms":251.016}
+{"event":"scan","scan":2,"frame_ms":316.626,"hover_ms":322.428}
+{"event":"scan_done","scan":1,"card":0,"current_generation":true,"changed":true,"result":"view","crop":[1207,22,544,1373],"queue_ms":0.015,"startup_ms":0,"ocr_ms":141.72,"match_ms":0.469,"ready_ms":392.63}
+{"event":"present","scan":1,"card":0,"ms":422.782,"header_x":1259,"rows":2,"row_centers":[432,467],"socket_marks":[],"slot":"剑 · 优势大师的威能","power":[900,900],"visible_ms":144.256,"readable_ms":212.956,"draw_ms":19.291}
+{"event":"scan_done","scan":2,"card":1,"current_generation":true,"changed":true,"result":"view","crop":[660,0,543,1417],"queue_ms":71.25,"startup_ms":0,"ocr_ms":162.522,"match_ms":0.643,"ready_ms":555.817}
+{"event":"present","scan":2,"card":1,"ms":568.5,"header_x":718,"rows":4,"row_centers":[192.5,498.5,570,640.5],"socket_marks":[],"slot":"剑 · 优势大师的威能","power":[900,900],"visible_ms":176.725,"readable_ms":212.956,"draw_ms":10.254}
+{"event":"comparison","panel":[338,273,310,428],"changes":["词条变化 · 焦点相比已装","减少 65  点力量","减少 13 个百分点  暴击伤害增倍","减少 63 个百分点  暴击伤害"],"overlap":false}
+{"event":"comparison","panel":[330,273,318,466],"changes":["词条变化 · 焦点相比已装","减少 65  点力量","减少 13 个百分点  暴击伤害增倍","减少 35  资源上限","减少 63 个百分点  暴击伤害"],"overlap":false}
+{"event":"comparison","panel":[338,273,310,428],"changes":["词条变化 · 焦点相比已装","减少 65  点力量","减少 13 个百分点  暴击伤害增倍","减少 63 个百分点  暴击伤害"],"overlap":false}
+{"event":"hover_end","point":[1782,1000],"presented":[true,true],"ms":40276.513,"scanner_frames":[{"located":[1207,0,544,1440],"candidate_since_ms":176.735,"started_ms":176.735},{"located":[1207,22,544,1373],"candidate_since_ms":176.735,"started_ms":212.972},{"located":[1207,0,544,1417],"candidate_since_ms":176.735,"started_ms":316.647},{"located":[1207,22,544,1373],"candidate_since_ms":176.735,"started_ms":389.823}]}
+{"event":"hover","point":[2425,1208],"start_ms":66062.442}
+{"event":"hidden"}
+{"event":"hover_end","point":[2425,1208],"presented":[false,false],"ms":6954.155,"scanner_frames":[]}

@@ -530,6 +530,15 @@ impl Effects<'_> {
             reading.rows.iter().map(move |&i| (i, kind))
         }).collect();
         rows.sort_unstable_by_key(|r| r.0);
+        (rows, self.details(&hits))
+    }
+
+    // Same component order and conditions as inspect, without OCR evidence.
+    pub(crate) fn guide_details(&self) -> Vec<String> {
+        self.details(&[])
+    }
+
+    fn details(&self, hits: &[(EffectKind, Reading)]) -> Vec<String> {
         let read = |kind| hits.iter().find(|h| h.0 == kind).map(|h| &h.1);
         let mut out = Vec::new();
         for (kind, effect, label) in [(EffectKind::Primary, self.primary, "目标"),
@@ -561,7 +570,7 @@ impl Effects<'_> {
                 out.push(format!("{prefix} {} {} · 激活未知", set.name, extra.label));
             }
         }
-        (rows, out)
+        out
     }
 }
 

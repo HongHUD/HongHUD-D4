@@ -114,6 +114,26 @@ impl WeaponTypeCheck {
     }
 }
 
+fn paired_effects(focus: &[String], equipped: &[String], guide: Option<&[String]>) -> Vec<String> {
+    // A guide row is replaced in place by its reading. Compare each
+    // component independently so a seal never hides the main effect
+    // and its activation condition stays next to the value.
+    let Some(guide) = guide.filter(|g| g.len() == focus.len() && g.len() == equipped.len()) else {
+        return focus.iter().map(|s| format!("焦点 · {s}"))
+            .chain(equipped.iter().map(|s| format!("已装 · {s}"))).collect();
+    };
+    let mut lines = Vec::with_capacity(guide.len());
+    for ((a, b), target) in focus.iter().zip(equipped).zip(guide) {
+        if a == b {
+            lines.push(if a == target { a.clone() } else { format!("焦点与已装 · {a}") });
+        } else {
+            if a != target { lines.push(format!("焦点 · {a}")); }
+            if b != target { lines.push(format!("已装 · {b}")); }
+        }
+    }
+    lines
+}
+
 impl AffixView {
     // Compare this card with this target. Never count power as an affix.
     pub fn item_power(&self) -> Option<(u32, u32)> {
@@ -134,6 +154,17 @@ impl AffixView {
         (self.power_matches() && x >= 0 && line.h > 4).then_some(RectI {
             x, y: line.y + 2, w, h: line.h - 4,
         })
+    }
+
+    // Only compare evidence for the very same Alt target. The equipped
+    // view can fall back to another slot when there is no such match.
+    pub(crate) fn effect_group(&self, equipped: Option<&Self>, targets: &[GearAffixes]) -> Vec<String> {
+        let Some(other) = equipped else { return self.effect_details.clone() };
+        let guide = targets.get(self.target_index)
+            .filter(|_| self.target_index == other.target_index)
+            .and_then(|target| target.effects.as_deref())
+            .map(|plan| plan.effects().guide_details());
+        paired_effects(&self.effect_details, &other.effect_details, guide.as_deref())
     }
 
     pub fn missing_is_known(&self) -> bool {
@@ -2214,6 +2245,30 @@ mod tests {
             height, pixels: Vec::new(), targets: Vec::new(), core: Vec::new(),
             vocabulary: Arc::default(), timing: None,
         }
+    }
+
+    #[test]
+    fn f8_effects_keep_distinct_rolls_and_shared_conditions_on_the_right_side() {
+        let guide = ["目标 A 40–60%", "目录代价 闪避冷却", "套装 · 计数≥2 · 激活未知", "附加目标 伤害"]
+            .map(str::to_owned);
+        let mut a = guide.clone();
+        let mut b = guide.clone();
+        a[0] = "A 45%  目录 40–60%".into();
+        b[3] = "实读 +18%[x] 伤害".into();
+        assert_eq!(paired_effects(&a, &b, Some(&guide)), [
+            "焦点 · A 45%  目录 40–60%", "目录代价 闪避冷却",
+            "套装 · 计数≥2 · 激活未知", "已装 · 实读 +18%[x] 伤害",
+        ]);
+        b[0] = "A 52%  目录 40–60%".into();
+        assert_eq!(paired_effects(&a, &b, Some(&guide))[..2], [
+            "焦点 · A 45%  目录 40–60%", "已装 · A 52%  目录 40–60%",
+        ]);
+        assert_eq!(paired_effects(&a, &a, Some(&guide))[0], "焦点与已装 · A 45%  目录 40–60%");
+        // Different target or missing component. Do not infer common evidence.
+        assert_eq!(paired_effects(&a[..1], &a[..1], None), [
+            "焦点 · A 45%  目录 40–60%", "已装 · A 45%  目录 40–60%",
+        ]);
+        assert_eq!(paired_effects(&[], &b[..1], Some(&guide)), ["已装 · A 52%  目录 40–60%"]);
     }
 
     pub(super) fn match_rows(view: AffixView, target: &GearAffixes, lines: &[Line], height: usize) -> AffixView {

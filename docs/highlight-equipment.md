@@ -380,3 +380,22 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- e
 - 移到已装剑 (2197, 793)，双卡撤下，单卡 9 行分别为武器类型 1、技能效果 4、普通词条 4。F8 见实值 0.65%、卡面 [0.46-0.65]% 与目录 0.35–0.50%，头骨 ×20% 与攻略 ×28% 分列。未换装或改造。
 
 首对从指针观测起 511.726 / 679.493 ms，从首可读起 209.875 / 377.642 ms。原位切套首帧可读，两侧 174.862 / 364.182 ms。移到单卡 570.212 ms，首可读起 268.765 ms。总时延 4/5 超过 300 ms，可读起 2/5 超过。构建与回归同时进行，仅用于功能核对。
+
+## F8 双卡效果来源
+
+永恒野蛮人装备图 [永恒连枷](../overlay_native/tests/fixtures/equipment/eternal-flail.png)，25BM 第 2 套，2560×1440。原始 OCR 已读到已装剑的实际值，旧 F8 只列焦点上的攻略目标。改用当前 Alt 槽的效果模板逐项核验，在同一项有实读时保留卡片归属和完整区间。两侧实读完全相同才合为「焦点与已装」。不同槽位、缺目录或组件形状不一致时按侧保留。单卡正文沿用已有读数。仅在 F8 详情合并，未新增卡片扫描、识别或状态。
+
+| 25BM/2 | 效果区 | 焦点相比已装 | 已装宝石 |
+| --- | --- | --- | --- |
+| 初始 gear.6 与切回 | 目标 优势大师的威能 40–60%，狂战士炼狱计数≥2、激活未知，附加目标精英伤害，各出现一次 | 力量少 65，暴击伤害增倍少 13 个百分点，暴击伤害少 63 个百分点 | 攻略头骨 x28% 物理伤害增倍，卡面 x20% 效果不同 |
+| Alt 到 gear.13 | 已装 · 拉玛兰迪的杰作 0.65%  卡面 [0.46-0.65]%  目录 0.35–0.50% | 以上三项另加资源上限少 35 | 仍保留两条证据 |
+
+同图 6→13→6 仅启动两次扫描。DirectWrite 排版核对逐组 UTF-16 总数完整、不裁切、不压卡。镜像传入、仅单卡、不同实值、同值、套装条件及目录代价分别断言。复验用已打包的 ORT 和带 gearEffects 的 55 份正式桌面会话目录 `D4_IMPORT_EXPORT`，单线程调试版离线专项 18 项通过。
+
+```powershell
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- overlay::compact_ overlay::eternal_flail_ overlay::loose_f8_ f8_effects_ mythic_sword_range eternal_flail_keeps equipped_sword_skull gear_effects:: imprinted_helm_stops seal_is_tied eternal_equipment_keeps --include-ignored --test-threads=1
+```
+
+16:49 网络恢复后前台 release 复验，重新登录永恒野蛮人，在 (1782, 1000) 悬停同一连枷，F8 打开后按两次 Alt。实机读到焦点与已装 2/4、3/4 → 2/5、4/5 → 2/4、3/4。中间一次左侧 F8 看到已装剑 0.65% 及两个不同区间，换回后这行和资源上限差值一起消失。三次均保留头骨实际与目标差别，移到空格后详情撤销，未换装。
+
+[复测记录](../overlay_native/tests/equipment-08-pair-effect.jsonl)用 `node scripts/check-eternal-flail.cjs` 连同旧样本核对，两次扫描、三次详情均无重叠，三项、四项、三项差值依次正确。日志核对面板和差值，正文由上述实图测试与前台检查核对。焦点和已装首次提交分别 422.782、568.500 ms，首可读起 209.826、355.544 ms，总时延 2/2 超过 300 ms，可读起 1/2 超过。

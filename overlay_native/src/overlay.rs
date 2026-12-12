@@ -306,6 +306,75 @@ fn loose_f8_uses_the_item_kind_and_keeps_quantity_grade_and_pairing_together() {
 }
 
 #[test]
+#[ignore = "requires packaged ORT and D4_IMPORT_EXPORT 25BM/2"]
+fn eternal_flail_f8_both_effects_and_changes() {
+    use crate::affix::AffixScanner;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+    let root = PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+    let selection: crate::desktop_session::Selection =
+        serde_json::from_slice(&std::fs::read(root.join("25BM-2.json")).unwrap()).unwrap();
+    let build = selection.build.with_item_power();
+    let variant = &build.variants[selection.variant];
+    let mut scanner = AffixScanner::new(Path::new("../data"), false);
+    scanner.set_build(&build, build.core_affixes.clone());
+    scanner.select_sockets(&build, selection.variant);
+    let mut image = image::open("tests/fixtures/equipment/eternal-flail.png").unwrap().into_rgba8();
+    for p in image.pixels_mut() { p.0.swap(0, 2); }
+    let start = Instant::now();
+    while !scanner.views().iter().all(Option::is_some) {
+        scanner.update(image.as_raw(), (2560, 1440), &variant.gear_affixes, true, 1783, true, None);
+        assert!(start.elapsed() < Duration::from_secs(20), "{:?}", scanner.issue());
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    for mythic in [false, true, false] {
+        let [Some(focus), Some(worn)] = scanner.views() else { panic!("pair lost") };
+        let groups = Direct2DOverlay::equipment_details(focus, Some(worn), "焦点", &build, variant);
+        let mut changes = vec!["词条变化 · 焦点相比已装", "减少 65  点力量", "减少 13 个百分点  暴击伤害增倍"];
+        if mythic {
+            let actual = "拉玛兰迪的杰作 0.65%  卡面 [0.46-0.65]%  目录 0.35–0.50%";
+            assert_eq!(focus.effect_details, ["目标 拉玛兰迪的杰作 0.35–0.50%"]);
+            assert_eq!(groups[1], [format!("已装 · {actual}")]);
+            assert_eq!(worn.effect_group(Some(focus), &variant.gear_affixes), [format!("焦点 · {actual}")]);
+            assert_eq!(worn.effect_group(None, &variant.gear_affixes), [actual]);
+            changes.push("减少 35  资源上限");
+        } else {
+            assert_eq!(groups[1], ["目标 优势大师的威能 40–60%", "狂战士炼狱 · 计数≥2 · 激活未知", "附加目标 精英伤害"]);
+        }
+        changes.push("减少 63 个百分点  暴击伤害");
+        assert_eq!(groups[2], changes);
+        assert!(groups[3].is_empty());
+        assert_eq!(groups[4], [
+            "已装 · 攻略宝石 · 赫拉迪姆头骨宝石 x28%物理伤害增倍", "宝石效果不同 · x20%物理伤害增倍",
+        ]);
+        let feedback = Feedback { bounds: scanner.card_bounds(), ..Default::default() };
+        unsafe {
+            let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            let font = hud_text_format(&factory).unwrap();
+            let heading = detail_heading(None, true, true);
+            let panel = detail_layout(&factory, &font, feedback, (2560, 1440), heading, &groups).unwrap();
+            assert!(!feedback.overlaps(panel.rect));
+            let visible = groups.iter().filter(|g| !g.is_empty());
+            assert_eq!(panel.blocks.len(), visible.clone().count() + 1);
+            for (block, group) in panel.blocks[1..].iter().zip(visible) {
+                let mut rows = [DWRITE_LINE_METRICS::default(); 32];
+                let mut n = 0;
+                block.layout.GetLineMetrics(Some(&mut rows), &mut n).unwrap();
+                let rows = &rows[..n as usize];
+                assert!(rows.iter().all(|r| !r.isTrimmed.as_bool()));
+                assert_eq!(rows.iter().map(|r| r.length as usize).sum::<usize>(),
+                    group.join("\n").encode_utf16().count());
+                assert!(block.width + 2 * panel.padding <= panel.rect.w);
+            }
+        }
+        assert!(scanner.cycle_comparison());
+    }
+    assert_eq!(scanner.scans_started(), 2);
+}
+
+#[test]
 fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
     use crate::matcher::RectI;
     use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
@@ -1454,7 +1523,8 @@ impl Direct2DOverlay {
         }
         // Preserve related rows together. In particular a partial set or
         // crafting group must not leave a value without its condition.
-        let mut groups = vec![lines, view.effect_details.clone(), comparison, view.sockets.group(role)];
+        let effects = view.effect_group(equipped, &variant.gear_affixes);
+        let mut groups = vec![lines, effects, comparison, view.sockets.group(role)];
         if let Some(other) = equipped { groups.push(other.sockets.group("已装")); }
         groups.push(view.trait_lines(build, variant));
         groups.extend(missing.into_iter().map(|line| vec![line]));
