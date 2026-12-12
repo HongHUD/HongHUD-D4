@@ -12,13 +12,16 @@ pub(crate) struct Feedback {
     pub issue: Option<AffixIssue>,
     pub temper: Option<crate::temper::View>,
     pub mercenary: Option<crate::mercenary_panel::View>,
+    pub talisman: Option<crate::talisman::View>,
 }
 
 impl Feedback {
     pub fn visible_in(self, scene: Scene, enabled: bool, wrong_class: bool) -> bool {
         enabled
             && (self.mercenary.is_none() || (scene == Scene::Mercenary && !wrong_class))
+            && (self.talisman.is_none() || (scene == Scene::Talisman && !wrong_class))
             && match scene {
+                Scene::Talisman => wrong_class || self.talisman.is_some(),
                 Scene::Mercenary => wrong_class || self.mercenary.is_some(),
                 Scene::Temper => wrong_class || self.temper.is_some(),
                 Scene::Equipment => wrong_class || (self.temper.is_none() && !self.empty()),
@@ -29,7 +32,7 @@ impl Feedback {
 
     pub fn empty(self) -> bool {
         self.cards == [CardStatus::Absent; 2] && self.issue.is_none()
-            && self.temper.is_none() && self.mercenary.is_none()
+            && self.temper.is_none() && self.mercenary.is_none() && self.talisman.is_none()
     }
 
     pub fn state(self) -> OverlayState {
@@ -63,6 +66,7 @@ impl Feedback {
 
     pub fn summary_with_power(self, power: [Option<(u32, u32)>; 2]) -> String {
         use CardStatus::*;
+        if let Some(view) = self.talisman { return view.status().to_owned(); }
         if let Some(view) = self.mercenary { return view.summary(); }
         if let Some(view) = self.temper { return view.summary(); }
         if self.cards == [Absent; 2] {

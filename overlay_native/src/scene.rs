@@ -7,6 +7,7 @@ pub(crate) enum Scene {
     Equipment,
     Expertise,
     Mercenary,
+    Talisman,
     Warplan,
     SkillTree(ViewKind),
     Paragon(Field),
@@ -79,6 +80,15 @@ const RULES: &[&[Rule]] = &[
         any: &[],
         exclude: &[],
         detect: |frame| crate::expertise::page(frame).then_some(Scene::Expertise),
+    }, Rule {
+        // A tooltip can cover the wheel but leave the tab selected.
+        // Never dispatch ordinary equipment OCR from the talisman bag.
+        any: &[],
+        exclude: &[],
+        detect: |frame| {
+            if crate::talisman::page(frame) { Some(Scene::Talisman) }
+            else { crate::talisman::tab(frame).then_some(Scene::Unknown) }
+        },
     }, Rule {
         // An unrecognised tab body must not fall through to gear-column OCR.
         any: &[],

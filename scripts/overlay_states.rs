@@ -12,6 +12,8 @@ macro_rules! overlay_states {
             NoAffixTarget => "no_affix_target", "idle", "装备页 · 无对应攻略词条";
             OtherMarks => "other_marks", "neutral", "装备页 · 另有标记，请查看卡片";
             Affixes => "affixes", "active", "装备页 · 已识别目标词条";
+            WaitingTalisman => "waiting_talisman", "idle", "护身符 · 当前方案无可确认的封印或神符";
+            TalismanTargets => "talisman_targets", "active", "护身符 · 已显示攻略目标，已装待核";
             WaitingMercenary => "waiting_mercenary", "idle", "雇佣兵 · 未确认可见状态或攻略目标";
             MercenaryTargets => "mercenary_targets", "active", "雇佣兵 · 已对照可见状态和攻略目标";
             WaitingExpertise => "waiting_expertise", "idle", "武器专精 · 未确认攻略行，请检查方案和遮挡";

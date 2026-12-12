@@ -69,6 +69,9 @@ mod expertise_replay;
 #[cfg(test)]
 #[path = "mercenary_replay.rs"]
 mod mercenary_replay;
+#[cfg(test)]
+#[path = "talisman_replay.rs"]
+mod talisman_replay;
 
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
@@ -140,6 +143,7 @@ pub struct Direct2DOverlay {
     pub num_variants: usize,
     pub affix_style: AffixStyle,
     pub affix_details: bool,
+    pub(crate) talisman_plan: Option<crate::talisman::Plan>,
     pub detail_panel: Option<crate::matcher::RectI>,
     listening_for_alt: bool,
     alt_down: bool,
@@ -593,6 +597,7 @@ impl Direct2DOverlay {
                 rim_records: Vec::new(),
                 affix_style: AffixStyle::default(),
                 affix_details: false,
+                talisman_plan: None,
                 detail_panel: None,
                 listening_for_alt: false,
                 alt_down: false,
@@ -885,7 +890,18 @@ impl Direct2DOverlay {
             self.detail_panel = None;
             let mut hidden_details = 0;
             let mut skill_summary = None;
-            if let Some(view) = feedback.mercenary.filter(|_| self.visible) {
+            if let Some(view) = feedback.talisman.filter(|_| self.visible) {
+                // Two short corners stay outside the lock and the slot frame.
+                for (x, y) in view.lock_centers() {
+                    for (dx, dy, w, h) in [(-26, -32, 13, 3), (-26, -29, 3, 10),
+                                           (13, 29, 13, 3), (23, 19, 3, 10)] {
+                        self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                            left: (x + dx) as f32, top: (y + dy) as f32,
+                            right: (x + dx + w) as f32, bottom: (y + dy + h) as f32,
+                        }, &self.brushes.gold_ring);
+                    }
+                }
+            } else if let Some(view) = feedback.mercenary.filter(|_| self.visible) {
                 use crate::mercenary_panel::Mark;
                 for mark in view.marks().into_iter().flatten() {
                     let color = |matched| if matched { &self.brushes.cyan_ring } else { &self.brushes.gold_ring };
@@ -1077,6 +1093,8 @@ impl Direct2DOverlay {
                     line.push_str(label);
                 }
                 line
+            } else if let Some((view, plan)) = feedback.talisman.zip(self.talisman_plan.as_ref()) {
+                format!("{}  |  {} · {}", plan.summary(view), build.bd, variant.name)
             } else if !feedback.empty() {
                 let switch = affix_view.filter(|v| v.choices.len() > 1)
                     .map(|v| format!("{} · Alt 切换  |  ", single_line(&v.slot, 135)))

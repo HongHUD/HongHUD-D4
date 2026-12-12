@@ -77,7 +77,7 @@ impl Snapshot {
             && old.current.variant == current.variant && old.current.bd == current.bd);
         let recognized = current.visible && current.error.is_none()
             && matches!(current.state, OverlayState::TemperCandidates | OverlayState::Affixes | OverlayState::Locked
-                | OverlayState::ParagonLocked | OverlayState::WarplanTargets | OverlayState::ExpertiseTarget | OverlayState::MercenaryTargets);
+                | OverlayState::ParagonLocked | OverlayState::WarplanTargets | OverlayState::ExpertiseTarget | OverlayState::MercenaryTargets | OverlayState::TalismanTargets);
         let last_match = if recognized { Some(current.state) } else { previous.and_then(|s| s.last_match) };
         let last_problem = if current.state == OverlayState::WaitingGame || !current.visible {
             previous.and_then(|s| s.last_problem.clone())
@@ -91,6 +91,7 @@ impl Snapshot {
                 OverlayState::WaitingTree => Some("技能树正在定位"),
                 OverlayState::TreeUnavailable => Some("技能定位模板不可用"),
                 OverlayState::WaitingEquipment => Some("装备页等待悬停装备"),
+                OverlayState::WaitingTalisman => Some("护身符 · 当前方案无可确认的封印或神符"),
                 OverlayState::WaitingMercenary => Some("雇佣兵 · 未确认可见状态或攻略目标"),
                 OverlayState::WaitingExpertise => Some("武器专精 · 未确认攻略行，请检查方案和遮挡"),
                 OverlayState::WaitingWarplan => Some("请露出战争计划分支标题和节点"),
@@ -308,7 +309,7 @@ mod tests {
             assert_eq!(json["state"], id);
             assert_eq!(json["last_match"].as_str(), match state {
                 OverlayState::TemperCandidates | OverlayState::Affixes | OverlayState::Locked | OverlayState::ParagonLocked
-                | OverlayState::WarplanTargets | OverlayState::ExpertiseTarget | OverlayState::MercenaryTargets => Some(id),
+                | OverlayState::WarplanTargets | OverlayState::ExpertiseTarget | OverlayState::MercenaryTargets | OverlayState::TalismanTargets => Some(id),
                 _ => None,
             });
         }

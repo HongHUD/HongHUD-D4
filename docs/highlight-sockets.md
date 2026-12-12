@@ -40,3 +40,25 @@ cargo test --release --offline --locked --manifest-path overlay_native/Cargo.tom
 ```
 
 本分支与职业目录合并后复验。Node 全部 44 项、桌面默认 25 项、公开方案往返 1 项和浮层 debug 插孔及跨会话 6 项通过。10 份方案载荷 98,464 至 365,646 字节。55 份会话复算与逐套证据一致，25GM 和 26b0 仍为部分导入。
+
+## 赛季护身符轮盘
+
+2026-12-12，简中键鼠 2560×1440，赛季野蛮人。[原生 WGC](../overlay_native/tests/fixtures/talisman)采用相同的护身符页和多种悬停情况。页面依据「角色」字样和三处特征中至少两处确认，分别是被选中的护身符页签、轮盘顶部金色轮廓和右侧铜饰。背包双卡会挡住下方「护身符」文字，不以该行单独判定。仅露出选中页签时暂停提示，避免调起普通装备扫描。离页、方案切换、隐藏和职业冲突均撤销旧状态。
+
+| 悬停画面 | 有依据的锁标 | 显示边界 |
+| --- | --- | --- |
+| [首页](../overlay_native/tests/fixtures/talisman/season-talisman.png)、[右上](../overlay_native/tests/fixtures/talisman/season-talisman-lock.png)、[顶部](../overlay_native/tests/fixtures/talisman/season-talisman-top.png)、[中央](../overlay_native/tests/fixtures/talisman/season-talisman-seal-clean.png) | 右上 (2266,415)、下方 (2088,712) 的锁梁和锁体均可见 | 金色短角标贴近锁外沿，不压图心。只计可见锁，不从绿色、金色边框推断其余位置的实物或激活状态 |
+| [背包双卡](../overlay_native/tests/fixtures/talisman/season-talisman-compare.png) | 两处锁均被全部或部分遮挡，零标记 | 显示“锁定与已装待核”。离屏检查原来两处标记都已撤销 |
+| [第六格长卡](../overlay_native/tests/fixtures/talisman/season-talisman-wide.png) | 两处 | 遮住轮盘顶部，核对页签和右沿 |
+| [第十格封印](../overlay_native/tests/fixtures/talisman/season-talisman-seals.png) | 仅右上 | 遮住页签和下锁，核对轮盘顶部和右沿 |
+
+[攻略摘要](../overlay_native/src/talisman.rs)仅在选择变更时从 `charm_target` 建立。封印与神符分列，神符按套装键汇总，非套装名称分列。25BM 第 5 套为先祖赫拉迪姆封印，攻略神符 6 枚包括狂战士炼狱 ×3、赛斯切隆怒火 ×2、焚炉。第 2 套的三个同图标名称不合并。55 套中 48 套有目标，7 套全空。共核对 48 个封印、270 枚神符。调换来源列表位置不会移动画面锁标，封印目录校验失败时神符仍可显示，缺少版本或有效目标时不沿用旧方案。本轮仅验两处锁形和这一种布局，未验其他锁位、缩放、手柄或永恒轮盘。
+
+将 `D4_IMPORT_EXPORT` 指向 55 份桌面会话，运行下列测试。独立调试副本轮盘专项 5 通过，其中包括离屏 Direct2D 复验。场景、反馈、IPC 常规测试 23 通过、2 忽略，桌面 34 通过、6 忽略。
+
+```powershell
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- talisman --include-ignored --test-threads=1 --nocapture
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- scene:: feedback:: desktop_session:: --test-threads=1
+```
+
+15 时 12 分原版检测实机记录。25BM 第 5 套从已装主手切至护身符时，装备行全部撤下，摘要显示攻略封印和三组神符，两把锁外各有一对角标。移到第九格，摘要保留，两处角标全撤。第六格整页提示意外消失，第十格转为 `equipment_unknown`，误报装备提示框读取失败。补入右侧铜饰后，主仓离屏复测首页、第九格、第六格、第十格，可见锁数依次为 2、0、2、1。仅剩页签和角色字样时隐藏。另验普通装备、佣兵、手柄背包与仓库、战争计划、回火不路由到本页。合入版轮盘专项 5 项和场景、反馈、会话 23 项通过。修后实机与逐卡读数另验。
