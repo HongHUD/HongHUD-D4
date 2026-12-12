@@ -330,6 +330,46 @@ test("class choices project only referenced definitions and keep the raw weapon 
     assert.deepEqual(offline.classCatalog.expertise, []);
 });
 
+
+test("tree rewards, branch names and non-arsenal bar slots are independent of class choices", async () => {
+    const first = {key:"barbarian_rallying_cry", icon:12, rank:4, mods:["Longer"]};
+    const store = planner({skill:{"123":4,"123_501":1,"999":0},
+        equipSkills:[first, {}, {}, {}, {}, {key:"barbarian_war_cry",icon:3}]});
+    store.data.zhCN_skills = [
+        {char:"Barbarian",id:123,key:first.key,icon:1,name:"集结呐喊",
+            mods:[{id:501,name:"延长",engName:"Longer",desc:"private",icon:12}]},
+        {char:"Barbarian",id:456,key:"barbarian_war_cry",icon:3,name:"战吼"},
+        {char:"Barbarian",id:999,key:"unused",icon:4,name:"未选"},
+        {char:"Rogue",id:123,key:first.key,icon:1,name:"异职业"},
+    ];
+    const branch = {id:11,pos:{x:22,y:11},reward:{id:123,mod:501,ranks:1}};
+    store.data.zhCN_skilltree.Barbarian.nodes.push(branch);
+    const project = async () => (await importBuild(store, "test")).build;
+    const source = await project();
+    const catalog = source.classCatalog;
+    assert.equal(catalog.skills.length, 2);
+    assert.deepEqual(catalog.expertise, []);
+    assert.equal(catalog.skills[0].node, 10);
+    assert.deepEqual(catalog.skills[0].mods, [{id:501,name:"延长",engName:"Longer",icon:12,node:11}]);
+    assert.equal(catalog.skills[1].node, undefined);
+    assert.equal(source.variants[0].source.equipSkills[0].rank, 4);
+    store.data.zhCN_skilltree.Barbarian.nodes.push({...branch,id:12});
+    const ambiguous = await project();
+    assert.equal(ambiguous.classCatalog.skills[0].mods[0].node, undefined);
+    assert.equal(ambiguous.variants[0].unmatched, 1);
+    assert.deepEqual(ambiguous.variants[0].nodes.map(n=>n.id), [10]);
+    delete store.data.zhCN_skilltree;
+    const detached = await project();
+    assert.equal(detached.classCatalog.skills[0].key, first.key);
+    assert.equal(detached.classCatalog.skills[0].node, undefined);
+    assert.deepEqual(detached.hubs, []);
+    delete store.data.zhCN_skills;
+    const missing = await project();
+    assert.deepEqual(missing.classCatalog.skills, []);
+    assert.deepEqual(missing.variants[0].source.equipSkills[0], first);
+    assert(missing.source.issues.some(s => s.includes("技能")));
+});
+
 test("one war plan catalog serves all variants, with branch-local IDs and no inferred order", async () => {
     const picks = {Warplans_Helltide:{550:1}, Warplans_BossLair:{550:1}};
     const store = planner({warplan:{}});

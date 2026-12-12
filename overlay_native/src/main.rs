@@ -20,6 +20,7 @@ mod paragon_surface;
 mod rim_dump;
 mod scene;
 mod skill_search;
+mod skill_progress;
 #[path = "../../scripts/diagnostics_log.rs"]
 mod diagnostics_log;
 #[path = "../../scripts/diagnostics_settings.rs"]

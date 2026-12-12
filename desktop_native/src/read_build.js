@@ -149,11 +149,13 @@
             }
             const catalogs = catalogUrls(store.dataUrls);
             const needsSkills = rawVariants.some(v => populated(v.skill));
+            const needsSkillNames = needsSkills || rawVariants.some(v =>
+                Array.isArray(v.equipSkills) && v.equipSkills.some(slot => slot?.key));
             const needsBoards = rawVariants.some(v => Object.values(v.paragon ?? {}).some(b => b && !b.deleted));
             const needsAffix = rawVariants.some(v => Object.values(v.gear ?? {}).some(g => g?.mods?.length));
             const needsWarplan = rawVariants.some(v => populated(v.warplan));
             const needsExpertise = rawVariants.some(v => populated(v.expertise));
-            const needed = [needsExpertise && "expertise", needsSkills && "skilltree", needsSkills && "skills",
+            const needed = [needsExpertise && "expertise", needsSkills && "skilltree", needsSkillNames && "skills",
                 needsAffix && "affix", needsBoards && "paragon", needsWarplan && "warplan"].filter(Boolean);
             if (!clicked && needsSkills && (!cachedDirectory(store, catalogs, "skilltree") ||
                     !cachedDirectory(store, catalogs, "skills"))) {
@@ -392,7 +394,16 @@
         // Project only definitions, never a second copy of a variant's choices.
         // A foreign class or duplicate key cannot supply a name or an assignment.
         function classDefinitions() {
-            const choices = new Set(), bindings = new Set();
+            const choices = new Set(), bindings = new Set(), learned = new Set();
+            for (const v of rawVariants) {
+                for (const [reward, points] of Object.entries(v.skill || {})) {
+                    if (uint(points) && points > 0) learned.add(reward.split("_", 1)[0]);
+                }
+            }
+            for (const row of Array.isArray(skills) ? skills : []) {
+                if (row?.char === build.char && learned.has(String(row.id)) &&
+                    typeof row.key === "string" && row.key) bindings.add(row.key);
+            }
             for (const v of rawVariants) {
                 if (v.expertise != null && !Array.isArray(v.expertise)) issues.add("职业机制格式异常");
                 if (Array.isArray(v.expertise)) for (const key of v.expertise.flat()) {
@@ -400,16 +411,25 @@
                     else issues.add("职业机制键异常");
                 }
                 if (Array.isArray(v.equipSkills)) for (const slot of v.equipSkills) {
-                    if (slot?.arsenal == null) continue;
-                    if (typeof slot.key === "string" && slot.key) bindings.add(slot.key);
-                    else issues.add("职业机制的技能键异常");
+                    if (typeof slot?.key === "string" && slot.key) bindings.add(slot.key);
+                    else if (slot?.arsenal != null) issues.add("职业机制的技能键异常");
                 }
             }
             if (build.char === "Sorcerer") for (const key of choices) bindings.add(key);
             if (!choices.size && !bindings.size) return;
             const fields = (row, keys) => Object.fromEntries(keys.filter(k => Object.hasOwn(row,k))
                 .map(k => [k,row[k]]));
-            const select = (keys, data, project) => {
+            // A positive rank and its optional modifier need the reward's own
+            // node ID. A duplicated reward can never validate another branch.
+            const rewards = new Map();
+            const tree = trees?.[build.char]?.nodes;
+            for (const n of Array.isArray(tree) ? tree : []) {
+                const r = n?.reward;
+                if (!uint(n?.id) || !r?.id || !hasPosition(n)) continue;
+                const key = r.mod == null ? String(r.id) : r.id + "_" + r.mod;
+                rewards.set(key, rewards.has(key) ? undefined : n.id);
+            }
+            const select = (keys, data, project, label) => {
                 const rows = new Map();
                 for (const row of Array.isArray(data) ? data : []) {
                     if (row?.char !== build.char || !keys.has(row.key)) continue;
@@ -417,15 +437,17 @@
                         ? null : project(row));
                 }
                 const found = [...rows.values()].filter(Boolean);
-                if (found.length !== keys.size) issues.add("职业机制目录缺失或键未解析");
+                if (found.length !== keys.size) issues.add(label + "目录缺失或键未解析");
                 return found;
             };
             return {char:build.char,
                 expertise:select(choices, expertise, e => fields(e,
-                    ["char","key","name","category","group","ranks","keywordSkillId","keywordMode"])),
+                    ["char","key","name","category","group","ranks","keywordSkillId","keywordMode"]), "职业机制"),
                 skills:select(bindings, skills, s => ({...fields(s, ["char","key","id","name","icon"]),
+                    node:rewards.get(String(s.id)),
                     mods:(Array.isArray(s.mods) ? s.mods : []).filter(m=>typeof m?.engName === "string")
-                        .map(m=>fields(m, ["engName","icon"]))}))};
+                        .map(m=>({...fields(m, ["id","name","engName","icon"]),
+                            node:rewards.get(s.id + "_" + m.id)}))}), "技能")};
         }
         const classCatalog = classDefinitions();
         const branches = new Map();
@@ -474,6 +496,10 @@
             const r=n?.reward;
             if (!r?.id || !uint(n.id) || !hasPosition(n)) continue;
             const k=r.mod == null ? String(r.id) : r.id+"_"+r.mod;
+            if (nodes.has(k)) {
+                nodes.set(k, null);
+                continue;
+            }
             nodes.set(k, {id:n.id, name:String(meta.get(r.id)?.name || r.power || k), kind:r.mod == null?"skill":r.mod>=2686060809?"major":"minor", maxRanks:uint(r.ranks) ? r.ranks : 1, ...xy(n.pos)});
         }
         const classData=paragon?.[build.char];
@@ -602,7 +628,7 @@
             let unmatched=0, totalPoints=0;
             for(const [key,points] of Object.entries(v.skill || {})){
                 if (points === 0) continue;
-                if (!uint(points) || !uint(totalPoints + points) || !nodes.has(key)) {
+                if (!uint(points) || !uint(totalPoints + points) || !nodes.get(key)) {
                     unmatched++;
                     continue;
                 }

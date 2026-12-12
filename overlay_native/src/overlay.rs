@@ -862,6 +862,7 @@ impl Direct2DOverlay {
             let affix_view = affixes[0].or(affixes[1]);
             self.detail_panel = None;
             let mut hidden_details = 0;
+            let mut skill_summary = None;
             if let Some(view) = feedback.temper.filter(|_| self.visible) {
                 for (x, y, width) in view.lines() {
                     self.d2d_rt.FillRectangle(&D2D_RECT_F {
@@ -945,6 +946,11 @@ impl Direct2DOverlay {
                 let mut records = Vec::new();
                 if let Some(pixels) = frame.filter(|pixels| pixels.len() == target.width * target.height * 4) {
                     let frame = RimFrame { pixels, width: target.width, height: target.height };
+                    let mut progress = crate::skill_progress::SkillFeedback::read(
+                        build, self.variant_idx, game_class.map(|class| class.id()), &frame, m.view,
+                    );
+                    let mut mouse = POINT::default();
+                    let cursor = GetCursorPos(&mut mouse).is_ok().then(|| target.local_pointer(mouse.x, mouse.y));
                     for node in &variant.nodes {
                         let shape = RimShape::for_node(node);
                         let (x, y) = m.canvas_to_screen(node.x, node.y);
@@ -971,9 +977,11 @@ impl Direct2DOverlay {
                             stroke: rim.map(|r| r.stroke_width()).unwrap_or(0.0),
                         });
                         if let Some(rim) = rim {
-                            self.draw_rim(node, m, font_px as f32, rim);
+                            let label = progress.as_mut().and_then(|p| p.inspect(&frame, node, rim, cursor));
+                            self.draw_rim(node, m, font_px as f32, rim, label);
                         }
                     }
+                    skill_summary = progress.and_then(|p| p.summary());
                 }
                 self.rim_records = records;
 
@@ -1044,7 +1052,11 @@ impl Direct2DOverlay {
                     format!("{switch}{summary}{key}  |  {} · {}", build.bd, variant.name)
                 }
             } else if m.locked {
-                if let Some(hint) = build.class_hint(self.variant_idx, game_class.map(|class| class.id())) {
+                let hint = build.class_hint(self.variant_idx, game_class.map(|class| class.id()));
+                if let Some(summary) = skill_summary {
+                    let extra = hint.map(|h| format!(" · 攻略目标 {h}")).unwrap_or_default();
+                    format!("{} · {} | {summary}{extra} · F9 显隐", build.bd, variant.name)
+                } else if let Some(hint) = hint {
                     format!("{} · {} | 技能树已定位 · 攻略目标 {hint} · F9 显隐", build.bd, variant.name)
                 } else {
                     format!("{} · {} | 技能树已定位 · 显示攻略目标点数 · F9 显隐", build.bd, variant.name)
@@ -1358,7 +1370,7 @@ impl Direct2DOverlay {
         }
     }
 
-    unsafe fn draw_rim(&self, node: &SkillNode, m: &MatchResult, font_px: f32, rim: IconRim) {
+    unsafe fn draw_rim(&self, node: &SkillNode, m: &MatchResult, font_px: f32, rim: IconRim, label: Option<String>) {
         let stroke = rim.stroke_width();
         match rim.shape {
             RimShape::Square => {
@@ -1396,7 +1408,7 @@ impl Direct2DOverlay {
         if rim.shape != RimShape::Square {
             return;
         }
-        let label = format!("{} {}/{}", node.name, node.points, node.max_ranks);
+        let label = label.unwrap_or_else(|| format!("{} 目标{}/{}", node.name, node.points, node.max_ranks));
         let bw = (label.chars().count() as f32 * font_px * 0.69 + 14.0).max(55.0);
         let bh = font_px + 5.0;
         let bx = rim.x - bw * 0.5;
