@@ -75,6 +75,7 @@ impl Snapshot {
                 OverlayState::WaitingParagonClass => Some("尚未确认职业，打开角色面板后再回到巅峰盘"),
                 OverlayState::WaitingParagon => Some("巅峰盘定位中，可缩小视野露出盘边或接门"),
                 OverlayState::WaitingTree => Some("技能树正在定位"),
+                OverlayState::TreeUnavailable => Some("技能定位模板不可用"),
                 OverlayState::WaitingEquipment => Some("装备页等待悬停装备"),
                 _ => None,
             }).map(str::to_owned)
@@ -86,6 +87,77 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_build_can_keep_equipment_without_a_tree_or_legacy_fallback() {
+        let data = serde_json::json!({
+            "bd":"25At","class":"Spiritborn","title":"partial",
+            "source":{"version":1,"revision":"123","catalogs":{},"issues":["missing skilltree"]},
+            "variants":[{
+                "name":"test","totalPoints":0,"nodes":[],
+                "gearAffixes":[{"slot":"护符","name":"太阳鸟颈饰","labels":[],"unresolved":0}],
+                "source":{"number":1,"name":"test",
+                    "gear":{"8":{"key":"Amulet_Unique_Spiritborn_100"}},
+                    "charms":[{"key":"Talisman_Charm_Unique_Amulet_Unique_Spiritborn_100"}]}
+            }]
+        });
+        let mut build: BuildData = serde_json::from_value(data).unwrap();
+        build.validate_selection(0).unwrap();
+        assert!(build.validate_selection(1).is_err());
+        let plan = &build.variants[0];
+        assert_eq!(plan.gear_affixes[0].slot, "护符");
+        let original = &plan.source.as_ref().unwrap().fields;
+        assert_ne!(original["gear"]["8"]["key"], original["charms"][0]["key"]);
+        assert!(!original.contains_key("skillOrder"));
+        let assets = std::path::Path::new("../data/assets");
+        for class in ["Spiritborn", "Barbarian"] {
+            build.class_name = class.into();
+            assert!(crate::load_skill_matcher(assets, assets, &build).is_none());
+        }
+        build.variants[0].source.as_mut().unwrap().number = 2;
+        assert!(build.validate_selection(0).is_err());
+        let legacy = BuildData::load(std::path::Path::new("../data/build_25BM.json")).unwrap();
+        assert!(crate::load_skill_matcher(assets, assets, &legacy).is_some());
+    }
+
+    #[test]
+    #[ignore = "requires the desktop round trip in D4_IMPORT_EXPORT"]
+    fn exported_plans_reach_the_overlay_with_their_original_keys() {
+        let root = std::env::var_os("D4_IMPORT_EXPORT").unwrap();
+        let mut ids = std::collections::HashSet::new();
+        let mut partial = 0;
+        for entry in fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "json") { continue; }
+            let selection: Selection = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let build = selection.build;
+            build.validate_selection(selection.variant).unwrap();
+            let meta = build.source.unwrap();
+            assert_eq!(meta.season, Some(16));
+            assert!(meta.catalogs["skilltree"].contains("/74415/"));
+            assert_eq!(!meta.issues.is_empty(), matches!(build.bd.as_str(), "25GM" | "26b0"));
+            partial += usize::from(!meta.issues.is_empty());
+            let plan = &build.variants[selection.variant];
+            let original = plan.source.as_ref().unwrap();
+            let fields = &original.fields;
+            match (build.bd.as_str(), original.number) {
+                ("25BM", 5) => {
+                    assert_eq!(fields["gear"]["0"]["mods"][4]["value"], 2000);
+                    assert_eq!(fields["warplan"]["Warplans_Seasonal_General"]["816"], 25);
+                    assert_eq!(fields["gear"]["0"]["sockets"].as_array().unwrap().len(), 2);
+                    assert!(fields["skillOrder"].is_null());
+                }
+                ("25xz", 1) => {
+                    assert_eq!(fields["skillOrder"].as_array().unwrap().len(), 131);
+                    assert_eq!(fields["skillOrder"][3]["remove"], true);
+                }
+                ("26b0", 2) => assert!(!plan.paragon_topology_complete),
+                _ => {}
+            }
+            assert!(ids.insert((build.bd, original.number)));
+        }
+        assert_eq!((ids.len(), partial), (55, 7));
+    }
 
     fn status(state: OverlayState) -> DesktopStatus {
         DesktopStatus { revision: 1, bd: "25BM".into(), variant: 1, visible: true,

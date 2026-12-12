@@ -21,6 +21,15 @@
       <button id="replace" class="secondary" aria-expanded="false" aria-controls="importer">更换配装</button>
     </div>
   </section>
+  <section id="snapshot" hidden aria-label="配装来源">
+    <span id="snapshot-info" role="status"></span>
+    <button id="refresh" class="quiet">刷新配装</button>
+    <button id="restore" class="quiet" hidden></button>
+    <details id="import-issues" hidden>
+      <summary id="issue-count"></summary>
+      <ul id="issue-list"></ul>
+    </details>
+  </section>
   <section id="importer" class="surface">
     <form id="form">
       <label for="entry">暗黑核编号或分享链接</label>

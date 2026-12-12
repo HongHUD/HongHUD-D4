@@ -1,0 +1,127 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+function panel() {
+  const source = name => fs.readFileSync(path.join(__dirname, '../src/panel.' + name), 'utf8');
+  const make = () => ({
+    children: [], dataset: {},
+    get firstElementChild() { return this.children[0]; },
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    contains() { return false; }, remove() {}, focus() {}, setAttribute() {}, removeAttribute() {}
+  });
+  const elements = Object.fromEntries(Array.from(source('html').matchAll(/ id="([^"]+)"/g), m => [m[1], make()]));
+  const messages = [];
+  const context = {
+    overlayStates: {},
+    Option: function(text, value) { return {text,value}; },
+    document: {getElementById:id => elements[id], createElement:make, querySelectorAll:() => []},
+    window: {matchMedia:() => ({matches:true,addEventListener(){}}),
+      ipc:{postMessage:message => messages.push(JSON.parse(message))}}
+  };
+  vm.runInNewContext(source('js'), context);
+  assert.deepEqual(messages.shift(),{ready:true});
+  return {context, elements, messages};
+}
+
+const legacy = {bd:'25BM', class:'Barbarian', variants:[{name:'开荒', nodes:[]}]};
+
+test('old builds open without a network request and refresh failure keeps the active plan', () => {
+  const {context, elements, messages} = panel();
+  context.show(legacy,0,11,true,null);
+  assert.match(elements['snapshot-info'].textContent,/旧版缓存/);
+  assert.equal(elements.restore.hidden,true);
+  assert.equal(messages.length,0);
+  elements.refresh.onclick();
+  assert.deepEqual(messages.shift(),{refresh:true,build_key:11});
+  assert.equal(elements.variants.disabled,true);
+  context.feedback('网络错误',false,true);
+  assert.equal(elements.variants.disabled,false);
+  assert.equal(elements.variants.value,'0');
+  assert.equal(elements.library.hidden,false);
+  assert.equal(elements.feedback.textContent,'网络错误');
+  elements.recover.onclick();
+  assert.deepEqual(messages.shift(),{variant:0,build_key:11});
+});
+
+test('partial import exposes raw unknown slot as text, leaves skills available and offers a complete backup', () => {
+  const {context, elements, messages} = panel();
+  const issue = '未识别装备部位 <new-slot>';
+  const build = {...legacy, source:{season:16,channel:'ptr',revision:'321',issues:[issue]},
+    variants:[{name:'开荒',nodes:[{name:'突刺打击',points:1,kind:'skill'}]}]};
+  context.show(build,0,13,true,'25Cq');
+  assert.match(elements.source.textContent,/S16.*ptr/);
+  assert.match(elements['snapshot-info'].textContent,/本机缓存.*321/);
+  assert.equal(elements['import-issues'].hidden,false);
+  assert.equal(elements['issue-list'].firstElementChild.textContent,issue);
+  assert.equal(elements['list-title'].textContent,'技能节点');
+  assert.equal(elements.slots.children.length,1);
+  context.browse('gear');
+  assert.match(elements.empty.textContent,/未读到/);
+  assert.equal(elements.restore.hidden,false);
+  assert.match(elements.restore.textContent,/25Cq/);
+  elements.restore.onclick();
+  assert.deepEqual(messages.shift(),{restore:true,build_key:13});
+  context.show({...legacy,source:{revision:'322',issues:[]}},0,14,false,null);
+  assert.equal(elements['import-issues'].hidden,true);
+  assert.equal(elements['issue-list'].children.length,0);
+  assert.equal(elements.restore.hidden,true);
+});
+
+test('duplicate display names remain distinguishable by source position and offer ticket', () => {
+  const {context, elements, messages} = panel();
+  context.show(legacy,0,21,true,null);
+  context.offerPlans(3,'25BM','刷新',['同名','同名'],['技能目录不可用'],true);
+  const [first,second] = elements['offer-options'].children;
+  assert.notEqual(first.textContent,second.textContent);
+  assert.match(elements['offer-note'].textContent,/技能目录不可用.*重新确认/);
+  assert.equal(elements.refresh.disabled,true);
+  second.onclick();
+  assert.deepEqual(messages.shift(),{offer_ticket:3,choose_index:1});
+  context.dismissOffer();
+  assert.equal(elements.refresh.disabled,false);
+  assert.equal(elements.variants.value,'0');
+});
+
+// Opt in after public_plans_round_trip_through_desktop_selection. Playwright is
+// a local verification tool only, not a desktop app or CI dependency.
+if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in Chromium', async t => {
+  const {chromium} = require('playwright-core');
+  const dir = process.env.D4_IMPORT_EXPORT;
+  const browser = await chromium.launch({headless:true});
+  t.after(() => browser.close());
+  const page = await browser.newPage({locale:'zh-CN'});
+  await page.context().setOffline(true);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const read = (name, encoding='utf8') => fs.readFileSync(path.resolve(__dirname, '../src',name), encoding);
+  const css = read('panel.css').replace('__CITADEL__', read('citadel.jpg','base64'));
+  const js = read('panel.js').replace('/* OVERLAY_STATES */','const overlayStates={};window.ipc={postMessage(){}};');
+  await page.setContent(read('panel.html')
+    .replace('__BRAND_ICON__',read('../../brand/variants-3d-open/app-black.svg','base64'))
+    .replace('__WORDMARK__',read('../../brand/variants-3d-open/wordmark.svg','base64'))
+    .replace('__APP_VERSION__','0.0.5').replace('/* PANEL_CSS */',css).replace('/* PANEL_JS */',js));
+  const files = fs.readdirSync(dir).filter(name => /^[a-zA-Z0-9]+-\d+\.json$/.test(name));
+  assert.equal(files.length,55);
+  for (const [width,height] of [[1040,660],[380,480],[760,600]]) {
+    await page.setViewportSize({width,height});
+    for (const file of files) {
+      const session = JSON.parse(fs.readFileSync(path.join(dir,file),'utf8'));
+      const screen = await page.evaluate(({build,variant}) => {
+        show(build,variant,123,true,build.source.issues.length ? '25BM' : null);
+        const main = document.querySelector('main');
+        let overflow = 0;
+        for (const tab of document.querySelectorAll('[role=tab]')) {
+          tab.click();
+          overflow = Math.max(overflow,main.scrollWidth-main.clientWidth,document.body.scrollWidth-innerWidth);
+        }
+        return {overflow,index:Number($('variants').value),partial:!$('import-issues').hidden};
+      },session);
+      assert.deepEqual(screen,{overflow:0,index:session.variant,partial:session.build.source.issues.length>0},file + ' @ ' + width);
+    }
+  }
+  assert.deepEqual(errors,[]);
+});

@@ -67,6 +67,17 @@ impl WorkMode {
     }
 }
 
+// A missing local template disables only skill recognition for this snapshot.
+fn load_skill_matcher(assets: &Path, cache: &Path, build: &BuildData) -> Option<SkillTreeMatcher> {
+    match SkillTreeMatcher::for_build(assets, cache, build) {
+        Ok(matcher) => Some(matcher),
+        Err(error) => {
+            telemetry::event(Level::Warn, "skill_templates_unavailable", error);
+            None
+        }
+    }
+}
+
 // Routing only authorizes a search. A locked pose is the evidence used by the renderer.
 fn update_skill_candidate(
     matcher: &mut SkillTreeMatcher,
@@ -422,7 +433,7 @@ fn run_overlay(
     let (build, mut selection_key, mut revision, initial_variant, visible, style) =
         if let Some(session) = desktop.as_mut() {
             let selected = session.poll().ok_or("无法读取桌面端选择的配装")?;
-            selected.build.validate()?;
+            selected.build.validate_selection(selected.variant)?;
             (selected.build, selected.build_key, selected.revision, selected.variant,
              selected.visible, selected.affix_style)
         } else {
@@ -431,7 +442,7 @@ fn run_overlay(
              0, 0, true, affix::AffixStyle::default())
         };
     let mut build = Arc::new(build);
-    let mut matcher = SkillTreeMatcher::for_build(&assets, &hub_dir, &build)?;
+    let mut matcher = load_skill_matcher(&assets, &hub_dir, &build);
     let mut skill_search = skill_search::SkillSearch::new()?;
     let mut capturer = ScreenCapturer::new(force_gdi);
     let (sw, sh) = primary_screen_size();
@@ -445,7 +456,7 @@ fn run_overlay(
         .or_else(|| std::env::var_os("D4_RIM_DUMP").map(PathBuf::from))
         .and_then(|dir| RimDumper::new(&dir).ok());
     let mut overlay = Direct2DOverlay::new(sw as i32, sh as i32, variant_names)?;
-    overlay.variant_idx = initial_variant.min(build.variants.len() - 1);
+    overlay.variant_idx = initial_variant;
     overlay.visible = visible;
     overlay.affix_style = style;
 
@@ -493,40 +504,26 @@ fn run_overlay(
             capture_pace.wake();
             selection_error = None;
             let core = selected.core_affixes.clone();
-            if selection_key != build_key {
+            if let Err(error) = selected.validate_selection(variant) {
+                selection_error = Some(error.to_owned());
+                overlay.visible = false;
+                need_redraw = true;
+            } else if selection_key != build_key {
                 paragon_guide.clear();
-                let updated = selected
-                    .validate()
-                    .map_err(|e| e.to_owned())
-                    .and_then(|()| {
-                        SkillTreeMatcher::for_build(&assets, &hub_dir, &selected)
-                            .map_err(|e| e.to_string())
-                    });
-                match updated {
-                    Ok(next_matcher) => {
-                        matcher = next_matcher;
-                        build = Arc::new(selected);
-                        selection_key = build_key.clone();
-                        overlay
-                            .set_variants(build.variants.iter().map(|v| v.name.clone()).collect());
-                        active_target = None;
-                        capturer.detach();
-                        overlay.set_window_active(false);
-                        current = MatchResult::idle(0.0);
-                    }
-                    Err(error) => {
-                        telemetry::event(Level::Error, "overlay_build_sync_failed", &error);
-                        selection_error = Some(error);
-                        overlay.visible = false;
-                        need_redraw = true;
-                    }
-                }
+                matcher = load_skill_matcher(&assets, &hub_dir, &selected);
+                build = Arc::new(selected);
+                selection_key = build_key.clone();
+                overlay.set_variants(build.variants.iter().map(|v| v.name.clone()).collect());
+                active_target = None;
+                capturer.detach();
+                overlay.set_window_active(false);
+                current = MatchResult::idle(0.0);
             }
-            if selection_key == build_key {
+            if selection_error.is_none() && variant < build.variants.len() {
                 if overlay.variant_idx != variant {
                     paragon_guide.clear();
                 }
-                overlay.variant_idx = variant.min(build.variants.len() - 1);
+                overlay.variant_idx = variant;
                 overlay.visible = visible;
                 affix_scanner.set_build(&build, core);
                 overlay.affix_style = affix_style;
@@ -575,7 +572,7 @@ fn run_overlay(
                 overlay.set_window_active(false);
                 capturer.detach();
                 skill_search.reset();
-                matcher.reset();
+                if let Some(matcher) = &mut matcher { matcher.reset(); }
                 current = MatchResult::idle(0.0);
                 presented = None;
                 was_dragging = false;
@@ -612,7 +609,7 @@ fn run_overlay(
             (old.hwnd, old.width, old.height) != (target.hwnd, target.width, target.height)
         }) {
             overlay.set_window_active(false);
-            matcher.reset();
+            if let Some(matcher) = &mut matcher { matcher.reset(); }
             current = MatchResult::idle(0.0);
             presented = None;
             skill_search.reset();
@@ -719,7 +716,7 @@ fn run_overlay(
             need_redraw = true;
         }
         if wrong_class && current.locked {
-            matcher.reset();
+            if let Some(matcher) = &mut matcher { matcher.reset(); }
             current = MatchResult::idle(0.0);
         }
         let mut paragon_redraw = false;
@@ -729,7 +726,7 @@ fn run_overlay(
         {
             let active = usable && overlay.visible && !wrong_class;
             let scene = if active { scene_tracker.stable() } else { Scene::Idle };
-            if update_skill_candidate(&mut matcher, &mut current, scene, class_confirmed) {
+            if matcher.as_mut().is_some_and(|m| update_skill_candidate(m, &mut current, scene, class_confirmed)) {
                 skill_search.reset();
                 need_redraw = true;
             }
@@ -741,7 +738,7 @@ fn run_overlay(
                 Scene::Idle | Scene::CharacterSelection | Scene::Unknown => WorkMode::Idle,
             };
             if mode != next_mode {
-                matcher.reset();
+                if let Some(matcher) = &mut matcher { matcher.reset(); }
                 current = MatchResult::idle(0.0);
                 skill_search.reset();
                 was_dragging = false;
@@ -837,11 +834,11 @@ fn run_overlay(
                 .map(|_| affix::AffixIssue::NoTooltip)
         }).filter(|_| has_affix_targets);
         let mut solved_frame = None;
-        if usable && mode == WorkMode::SkillCandidate {
+        if let Some(matcher) = matcher.as_mut().filter(|_| usable && mode == WorkMode::SkillCandidate) {
             if new_frame {
                 skill_search.observe(&frame_bgra, target.width, matcher.view_clip(target.width, target.height));
             }
-            if let Some((matched, pixels)) = skill_search.poll(&mut matcher, Instant::now()) {
+            if let Some((matched, pixels)) = skill_search.poll(matcher, Instant::now()) {
                 current = matched;
                 solved_frame = Some(pixels);
             } else if new_frame && matcher.has_reference() {
@@ -875,12 +872,12 @@ fn run_overlay(
             }
             let following_drag = pressed || drag_settle.check_at.is_some();
             skill_search.submit(
-                &matcher, &frame_bgra, target.width, target.height, cursor,
+                matcher, &frame_bgra, target.width, target.height, cursor,
                 following_drag, !current.locked, Instant::now(),
             );
         } else {
             if !dimensions_match || capture_failed {
-                matcher.reset();
+                if let Some(matcher) = &mut matcher { matcher.reset(); }
                 skill_search.reset();
                 current = MatchResult::idle(0.0);
                 frame_ready = false;
@@ -954,6 +951,7 @@ fn run_overlay(
             match mode {
                 WorkMode::Idle => OverlayState::Idle,
                 WorkMode::Equipment => OverlayState::WaitingEquipment,
+                WorkMode::SkillCandidate if matcher.is_none() => OverlayState::TreeUnavailable,
                 WorkMode::SkillCandidate => OverlayState::WaitingTree,
                 WorkMode::Paragon => OverlayState::WaitingParagon,
             }

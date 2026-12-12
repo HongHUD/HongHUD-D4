@@ -1,0 +1,323 @@
+use super::*;
+
+struct TestHome(PathBuf);
+
+impl TestHome {
+    fn new() -> Self {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("honghud-selection-{}-{nonce}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        fs::create_dir(path.join("session")).unwrap();
+        Self(path)
+    }
+    fn engine(&self) -> Engine {
+        Engine {
+            root: self.0.clone(),
+            home: self.0.clone(),
+            session: self.0.join("session"),
+            child: None,
+            revision: 0,
+            key: 0,
+            saved_variant: None,
+            cache_error: None,
+            start_error: None,
+        }
+    }
+    fn selection(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.0.join("session/selection.json")).unwrap()).unwrap()
+    }
+}
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        for name in [
+            "last.json",
+            "last-complete.json",
+            "session/selection.json",
+            "core-25BM.json",
+        ] {
+            let _ = fs::remove_file(self.0.join(name));
+        }
+        let _ = fs::remove_dir(self.0.join("session"));
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+fn sample() -> Value {
+    json!({
+        "bd":"25BM","class":"Barbarian","title":"同名测试",
+        "source":{"version":1,"revision":"1","season":16,"channel":"ptr","catalogs":{},"issues":[]},
+        "variants":[
+            {"name":"同名","nodes":[],"totalPoints":0,"source":{"number":1,"skill":{"101":1}}},
+            {"name":"同名","nodes":[],"totalPoints":0,"source":{"number":2,"skill":{"102":1}}}
+        ]
+    })
+}
+
+#[test]
+#[ignore = "live public planner, WebView2 and a local D4_IMPORT_PACKAGE with bin and data"]
+fn live_webview_selection_and_overlay_acknowledgement() -> Result<()> {
+    use tao::platform::{run_return::EventLoopExtRunReturn, windows::EventLoopBuilderExtWindows};
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    engine.root = PathBuf::from(std::env::var_os("D4_IMPORT_PACKAGE").ok_or("missing package")?);
+    assert!(engine.root.join("bin/HongHUD-Overlay.exe").is_file());
+    let mut events = EventLoopBuilder::<Action>::with_user_event()
+        .with_any_thread(true)
+        .build();
+    let window = WindowBuilder::new().with_visible(false).build(&events)?;
+    let mut context = WebContext::new(Some(home.0.join("webview")));
+    for (ticket, link) in [
+        "https://www.d2core.com/d4/planner?bd=25BM&var=5",
+        "https://www.d2core.com/d4/planner?bd=25Cq&var=4",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (id, number) = parse_entry(link)?;
+        let ticket = ticket as u64;
+        let _view = planner_view(&mut context, &window, events.create_proxy(), ticket, &id)?;
+        let mut ipc = None;
+        let deadline = Instant::now() + Duration::from_secs(50);
+        events.run_return(|event, _, flow| {
+            if let Event::UserEvent(Action::Import(t, raw)) = event {
+                if ticket == t {
+                    ipc = Some(raw);
+                }
+            }
+            *flow = if ipc.is_some() || Instant::now() >= deadline {
+                ControlFlow::Exit
+            } else {
+                ControlFlow::WaitUntil(deadline)
+            };
+        });
+        let build = build_cache::imported(&home.0, &id, &ipc.ok_or("WebView timeout")?)?;
+        let i = Request::Link(number)
+            .resolve(&build, &Value::Null, 0)?
+            .unwrap();
+        let variant = &build["variants"][i];
+        println!(
+            "{} var={} revision={} issues={} nodes={} gear={} boards={}",
+            id,
+            i + 1,
+            build["source"]["revision"],
+            build["source"]["issues"],
+            variant["nodes"].as_array().unwrap().len(),
+            variant["gearAffixes"].as_array().unwrap().len(),
+            variant["paragon"].as_array().unwrap().len()
+        );
+        assert!(build_cache::complete(&build));
+        assert_eq!(variant["source"]["number"], i + 1);
+        engine.select(&build, i, true)?;
+        assert_eq!(build_cache::startup(&home.0), Some((build.clone(), i)));
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(status) = fs::read(engine.session.join("status.json"))
+                .ok()
+                .and_then(|s| serde_json::from_slice::<Value>(&s).ok())
+                .filter(|s| s["revision"] == engine.revision)
+            {
+                assert_eq!(status["bd"], id);
+                assert_eq!(status["variant"], i);
+                assert!(status["error"].is_null(), "{status}");
+                println!(
+                    "overlay revision={} state={}",
+                    engine.revision, status["state"]
+                );
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("overlay timeout".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_cache_starts_offline_without_assuming_a_revision() {
+    let home = TestHome::new();
+    let legacy: Value = serde_json::from_str(include_str!("../../data/build_25BM.json")).unwrap();
+    atomic(
+        &home.0.join("last.json"),
+        &json!({"build":legacy,"variant":4}),
+    )
+    .unwrap();
+    let (loaded, index) = build_cache::startup(&home.0).unwrap();
+    assert_eq!(index, 4);
+    assert_eq!(loaded, legacy);
+    assert!(!build_cache::complete(&loaded));
+    assert!(build_cache::backup(&home.0).is_none());
+    assert_eq!(
+        Request::Refresh.resolve(&sample(), &loaded, index).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn refresh_does_not_rebind_a_reordered_or_renamed_variant() {
+    let old = sample();
+    assert_eq!(
+        Request::Link(None).resolve(&old, &Value::Null, 0).unwrap(),
+        None
+    );
+    assert!(Request::Link(Some(2))
+        .resolve(&old, &Value::Null, 0)
+        .is_err());
+    assert_eq!(Request::Refresh.resolve(&old, &old, 1).unwrap(), Some(1));
+    let mut next = old.clone();
+    next["variants"][1]["source"]["skill"] = json!({"101":1});
+    next["variants"][0]["source"]["skill"] = json!({"102":1});
+    assert_eq!(Request::Refresh.resolve(&next, &old, 1).unwrap(), None);
+    let mut next = old.clone();
+    next["source"]["revision"] = json!("2");
+    assert_eq!(Request::Refresh.resolve(&next, &old, 1).unwrap(), None);
+    let mut next = old.clone();
+    next["source"]["issues"] = json!(["缺少巅峰盘目录"]);
+    assert_eq!(Request::Refresh.resolve(&next, &old, 1).unwrap(), None);
+}
+
+#[test]
+fn only_the_current_import_ticket_can_complete_once() {
+    let mut pending = Some(Pending {
+        ticket: 5,
+        id: "25BM".into(),
+        request: Request::Refresh,
+        started: Instant::now(),
+    });
+    assert!(Pending::response(&mut pending, 4).is_none());
+    assert_eq!(Pending::response(&mut pending, 5).unwrap().id, "25BM");
+    assert!(Pending::response(&mut pending, 5).is_none());
+}
+
+#[test]
+fn partial_or_failed_import_preserves_the_full_snapshot_and_local_preferences() {
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    let mut full = sample();
+    let ipc = json!({"build":full}).to_string();
+    let imported = build_cache::imported(&home.0, "25BM", &ipc).unwrap();
+    engine.select(&imported, 1, true).unwrap();
+    // No overlay executable in the isolated directory. The selected plan remains usable.
+    assert!(engine.start_error.is_some());
+    assert!(engine.cache_error.is_none());
+    let original = home.selection();
+    for raw in [r#"{"error":"网络错误"}"#, "null", "[]", "{"] {
+        assert!(build_cache::imported(&home.0, "25BM", raw).is_err());
+    }
+    assert!(build_cache::imported(&home.0, "25Cq", &ipc).is_err());
+    assert!(engine.select(&imported, 2, true).is_err());
+    assert_eq!(home.selection(), original);
+    assert_eq!(build_cache::startup(&home.0), Some((full.clone(), 1)));
+
+    let mut partial = full.clone();
+    partial["source"]["issues"] = json!(["未识别装备部位"]);
+    partial["variants"][0]["source"]["gear"] = json!({"future":{"name":"同名","id":42}});
+    engine.select(&partial, 0, true).unwrap();
+    assert_ne!(home.selection()["build_key"], original["build_key"]);
+    assert_eq!(home.selection()["build"], partial);
+    assert_eq!(build_cache::startup(&home.0), Some((partial.clone(), 0)));
+    let key = engine.key;
+    engine.select(&partial, 1, false).unwrap();
+    assert_eq!(engine.key, key);
+    assert_eq!(home.selection()["revision"], 3);
+    assert_eq!(build_cache::startup(&home.0), Some((partial, 1)));
+    assert_eq!(build_cache::backup(&home.0), Some((full.clone(), 1)));
+
+    atomic(&home.0.join("core-25BM.json"), &json!(["护甲值"])).unwrap();
+    full["coreAffixes"] = json!(["护甲值"]);
+    for invalid in [
+        json!([]),
+        json!({"build":full,"variant":9}),
+        json!({"build":{},"variant":0}),
+    ] {
+        atomic(&home.0.join("last.json"), &invalid).unwrap();
+        assert_eq!(build_cache::startup(&home.0), Some((full.clone(), 1)));
+    }
+}
+
+#[test]
+fn invalid_protocol_and_unsafe_cache_ids_are_rejected() {
+    let home = TestHome::new();
+    for (path, value) in [
+        ("/source/version", json!(2)),
+        ("/source/issues", json!(null)),
+        ("/variants/1/source/number", json!(1)),
+        ("/bd", json!("../other")),
+    ] {
+        let mut b = sample();
+        *b.pointer_mut(path).unwrap() = value;
+        let ipc = json!({"build":b,"variant":1});
+        atomic(&home.0.join("last.json"), &ipc).unwrap();
+        assert!(build_cache::startup(&home.0).is_none());
+        assert!(build_cache::imported(&home.0, "25BM", &ipc.to_string()).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires Node and the public planner captures in D4_IMPORT_REPLAY"]
+fn public_plans_round_trip_through_desktop_selection() {
+    let input = std::env::var_os("D4_IMPORT_REPLAY").unwrap();
+    let export = std::env::var_os("D4_IMPORT_EXPORT").map(PathBuf::from);
+    if let Some(output) = &export {
+        fs::create_dir_all(output).unwrap();
+    }
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    let mut total = 0;
+    for id in [
+        "25BM", "25Cq", "25GM", "25xz", "25At", "25Ks", "25xA", "26c7", "26b0", "25I3",
+    ] {
+        let output = Command::new("node")
+            .arg("tests/import_fixture.cjs")
+            .arg(&input)
+            .arg(id)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let ipc = String::from_utf8(output.stdout).unwrap();
+        assert!(ipc.len() < 4_000_000);
+        let build = build_cache::imported(&home.0, id, &ipc).unwrap();
+        let count = build["variants"].as_array().unwrap().len();
+        for n in 1..=count {
+            let url = format!("https://www.d2core.com/d4/planner?bd={id}&var={n}");
+            let (bd, requested) = parse_entry(&url).unwrap();
+            assert_eq!(bd, id);
+            let i = Request::Link(requested)
+                .resolve(&build, &Value::Null, 0)
+                .unwrap()
+                .unwrap();
+            engine.publish(&build, i, n == 1).unwrap();
+            engine.remember(&build, i);
+            assert!(engine.cache_error.is_none());
+            let session = home.selection();
+            assert_eq!(session["build"]["variants"][i]["source"]["number"], n);
+            assert_eq!(session["build"], build);
+            assert_eq!(session["variant"], i);
+            assert_eq!(build_cache::startup(&home.0), Some((build.clone(), i)));
+            if let Some(output) = &export {
+                fs::copy(
+                    home.0.join("session/selection.json"),
+                    output.join(format!("{id}-{n}.json")),
+                )
+                .unwrap();
+            }
+            total += 1;
+        }
+        println!(
+            "{id} variants={count} bytes={} complete={}",
+            ipc.len(),
+            build_cache::complete(&build)
+        );
+    }
+    assert_eq!(total, 55);
+}

@@ -6,6 +6,7 @@ macro_rules! overlay_states {
             WaitingEquipment => "waiting_equipment", "idle", "装备页 · 等待悬停装备";
             Affixes => "affixes", "active", "装备页 · 已识别目标词条";
             WaitingTree => "waiting_tree", "idle", "技能树 · 正在定位";
+            TreeUnavailable => "tree_unavailable", "error", "技能定位模板缺失，请刷新配装或检查安装文件";
             Locked => "locked", "active", "技能树 · 已定位";
             WaitingParagon => "waiting_paragon", "idle", "巅峰盘 · 正在定位";
             ParagonLocked => "paragon_locked", "active", "巅峰盘 · 已定位";

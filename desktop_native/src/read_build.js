@@ -1,54 +1,154 @@
 (async function readBuild(expected, catalog) {
     if (location.origin !== "https://www.d2core.com" || location.pathname !== "/d4/planner" ||
         new URL(location.href).searchParams.get("bd") !== expected) return;
-    const post = value => window.ipc.postMessage(JSON.stringify(value));
-    const deadline = Date.now() + 35000;
-    try {
-        let store, build, tree, skills;
-        do {
+    const encoder = new TextEncoder();
+    const post = value => {
+        const json = JSON.stringify(value);
+        // The native IPC handler rejects messages >= 4 MB.
+        window.ipc.postMessage(encoder.encode(json).length < 4_000_000 ? json :
+            JSON.stringify({error:"配装超过导入大小限制，请选择较小的配装"}));
+    };
+    const issues = new Set();
+    const uint = n => Number.isInteger(n) && n >= 0 && n <= 0xffffffff;
+    const hasPosition = n => Number.isFinite(n?.pos?.x) && Number.isFinite(n?.pos?.y);
+
+    // v1 carries the author's structured choices separately from the lossy display
+    // projections. Missing and null mean unknown. Never infer a threshold, priority
+    // or sequence from a catalog default, object iteration order or a display label.
+    const planFields = ["gear", "charms", "skill", "skillOrder", "equipSkills", "expertise",
+        "paragon", "warplan", "mercenary", "elixirs", "seasonPower", "seasonpower",
+        "bossPower", "construct", "pact", "witch"];
+    function variantSource(v, number) {
+        const source = {number, name:typeof v.name === "string" ? v.name : null};
+        for (const key of planFields) {
+            if (Object.hasOwn(v, key)) source[key] = v[key];
+        }
+        if (Array.isArray(v.filters)) source.filters = v.filters.map(f => ({title:f?.title, config:f?.config}));
+        return source;
+    }
+    async function revisionOf(build, variants) {
+        if (build._updateTime != null && build._updateTime !== "") return String(build._updateTime);
+        const digest = await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify(variants)));
+        return Array.from(new Uint8Array(digest, 0, 8), byte => byte.toString(16).padStart(2, "0")).join("");
+    }
+
+    // The planner also keys the paragon catalog by its full URL. Keep the
+    // revision query on fallback downloads, without carrying arbitrary URL data.
+    function catalogUrls(urls) {
+        const result = {};
+        for (const value of Object.values(urls ?? {})) {
+            if (typeof value !== "string" || !URL.canParse(value)) continue;
+            const url = new URL(value);
+            const match = /^\/data\/d4\/\d+\/([A-Za-z]+)_zhCN\.json$/.exec(url.pathname);
+            if (!match || url.origin !== "https://cloudstorage.d2core.com" || url.username || url.password) continue;
+            for (const key of [...url.searchParams.keys()]) {
+                if (key !== "env" && key !== "v") url.searchParams.delete(key);
+            }
+            url.hash = "";
+            result[match[1]] = url.href;
+        }
+        return result;
+    }
+    const populated = value => Array.isArray(value) ? value.length > 0 :
+        value != null && typeof value === "object" && Object.keys(value).length > 0;
+    function cachedDirectory(store, catalogs, kind) {
+        // The planner can install an empty array/map before the response arrives.
+        return [store.data["zhCN_" + kind], catalogs[kind] && store.data[catalogs[kind]]].find(populated);
+    }
+    async function waitForPlanner() {
+        // Initialization runs before Vue mounts. Hidden WebViews may throttle
+        // timers. Reserve 12 s for parallel downloads within the 50 s desktop timeout.
+        const deadline = Date.now() + 30000;
+        let directoryDeadline, clicked = false;
+        for (;;) {
             await new Promise(resolve => setTimeout(resolve, 250));
-            store = document.querySelector("#app")?.__vue_app__?.config.globalProperties.$store?.state?.ssr;
-            build = store?.data?.["d4_build_" + expected]?.data;
-            if (!build) continue;
-            if (build.deleted || build.is_public === false) throw Error("配装未公开或已删除");
-            tree = store.data.zhCN_skilltree?.[build.char]?.nodes;
-            skills = store.data.zhCN_skills;
-            if (tree && skills) break;
-            document.getElementById("variant-tab-skills")?.click();
-        } while (Date.now() < deadline);
-        if (!tree || !skills) throw Error("未能读取公开配装的技能目录");
-        const icons = catalog.icons[build.char];
-        if (!icons) throw Error("暂未支持这个职业");
-        const hubs = tree.filter(n => n.root === 1 && !n.reward).sort((a,b) => (a.requiredLevel ?? 0)-(b.requiredLevel ?? 0));
-        if (hubs.length !== 6) throw Error("技能树布局已变更");
-        const xy = pos => ({x:Math.round((pos.x*0.1299629623+1277.46)*10)/10,y:Math.round((pos.y*0.2437424455+2558.42)*10)/10});
-        const meta = new Map(skills.filter(s => s.char === build.char).map(s => [s.id,s]));
-        const nodes = new Map();
-        for (const n of tree) {
-            const r=n.reward;
-            if (!r?.id) continue;
-            const k=r.mod == null ? String(r.id) : r.id+"_"+r.mod;
-            nodes.set(k, {id:n.id, name:meta.get(r.id)?.name || r.power || k, kind:r.mod == null?"skill":r.mod>=2686060809?"major":"minor", maxRanks:r.ranks || 1, ...xy(n.pos)});
+            // Both the SSR store and the build can be replaced, not just mutated.
+            const store = document.querySelector("#app")?.__vue_app__?.config?.globalProperties?.$store?.state?.ssr;
+            const build = store?.data?.["d4_build_" + expected]?.data;
+            const now = Date.now();
+            if (build?.deleted || build?.is_public === false) throw Error("配装未公开或已删除");
+            if (!build || typeof build.char !== "string" || !build.char) {
+                if (now >= deadline) throw Error("未能读取公开配装或职业");
+                continue;
+            }
+            if (build.is_public !== true) {
+                if (now >= deadline) throw Error("配装未公开或已删除");
+                continue;
+            }
+            const legacy = [build.gear, build.skill, build.paragon, build.warplan].some(populated);
+            const rawVariants = !build.variants?.length && legacy ? [build] : build.variants;
+            // Keep sparse variants in place, but never promote a list of headings
+            // to the last complete cache when no plan has arrived.
+            if (!Array.isArray(rawVariants) || rawVariants.length > 256 ||
+                rawVariants.some(v => !v || typeof v !== "object" || Array.isArray(v)) ||
+                !rawVariants.some(v => planFields.some(k => populated(v[k])) || (Array.isArray(v.filters) && v.filters.length))) {
+                if (now >= deadline) throw Error("变体数据无效或未加载完成");
+                continue;
+            }
+            const catalogs = catalogUrls(store.dataUrls);
+            const needsSkills = rawVariants.some(v => populated(v.skill));
+            const needsBoards = rawVariants.some(v => Object.values(v.paragon ?? {}).some(b => b && !b.deleted));
+            const needsAffix = rawVariants.some(v => Object.values(v.gear ?? {}).some(g => g?.mods?.length));
+            const needed = [needsSkills && "skilltree", needsSkills && "skills",
+                needsAffix && "affix", needsBoards && "paragon"].filter(Boolean);
+            if (!clicked && needsSkills && (!cachedDirectory(store, catalogs, "skilltree") ||
+                    !cachedDirectory(store, catalogs, "skills"))) {
+                const tab = document.getElementById("variant-tab-skills");
+                if (tab) {
+                    tab.click();
+                    clicked = true;
+                    if (now < deadline) continue;
+                }
+            }
+            directoryDeadline ??= Math.min(now + 3000, deadline);
+            if (now >= directoryDeadline || needed.every(k => catalogs[k] || cachedDirectory(store, catalogs, k))) {
+                return {store, build, rawVariants, catalogs, needsSkills, needsBoards, needsAffix};
+            }
         }
-        async function directory(kind, cached) {
+    }
+    try {
+        const {store, build, rawVariants, catalogs, needsSkills, needsBoards, needsAffix} = await waitForPlanner();
+        async function directory(kind) {
+            const key = "zhCN_" + kind;
+            const cached = cachedDirectory(store, catalogs, kind);
             if (cached) return cached;
-            const base=store.dataUrls?.zhCN_skilltree;
-            if (!base) throw Error("缺少配装目录地址");
-            const url=new URL(kind+"_zhCN.json",base);
-            if (url.origin !== "https://cloudstorage.d2core.com" || !/^\/data\/d4\/\d+\/(affix|paragon)_zhCN\.json$/.test(url.pathname)) throw Error("配装目录地址无效");
-            const response=await fetch(url, {credentials:"omit",signal:AbortSignal.timeout(12000)});
-            if (!response.ok) throw Error("配装目录下载失败 · "+kind);
-            return response.json();
+            if (!catalogs[kind] && !store.dataUrls?.[key] && catalogs.skilltree) {
+                const url = new URL(catalogs.skilltree);
+                url.pathname = url.pathname.replace("skilltree_zhCN.json", kind + "_zhCN.json");
+                catalogs[kind] = url.href;
+            }
+            if (!catalogs[kind]) return null;
+            const response = await fetch(catalogs[kind], {
+                credentials:"omit", redirect:"error", signal:AbortSignal.timeout(12000)
+            });
+            return response.ok ? response.json() : null;
         }
-        const rawVariants=build.variants?.length ? build.variants : [build];
-        const needsBoards=rawVariants.some(v=>Object.values(v.paragon ?? {}).some(b=>b && !b.deleted));
-        const [affix, paragon]=await Promise.all([
-            directory("affix",store.data.zhCN_affix?.affix && store.data.zhCN_affix),
-            needsBoards ? directory("paragon",store.data.zhCN_paragon?.[build.char]?.board && store.data.zhCN_paragon) : null
+        const results = await Promise.allSettled([
+            directory("skilltree"), directory("skills"),
+            needsAffix ? directory("affix") : null, needsBoards ? directory("paragon") : null
         ]);
+        const [trees, skills, affix, paragon] = results.map(r => r.value);
+        const tree = trees?.[build.char]?.nodes;
+        const icons = catalog.icons?.[build.char];
+        let hubs = Array.isArray(tree) ? tree.filter(n => n?.root === 1 && !n.reward)
+            .sort((a,b) => (a.requiredLevel ?? 0)-(b.requiredLevel ?? 0)) : [];
+        if (!Array.isArray(icons) || icons.length !== 6 || !icons.every(uint) ||
+            hubs.length !== 6 || !hubs.every(hasPosition)) {
+            hubs = [];
+            if (needsSkills || !icons) issues.add("技能树目录或职业定位模板不可用");
+        }
+        const xy = pos => ({x:Math.round((pos.x*0.1299629623+1277.46)*10)/10,y:Math.round((pos.y*0.2437424455+2558.42)*10)/10});
+        const meta = new Map((Array.isArray(skills) ? skills : []).filter(s => s?.char === build.char).map(s => [s.id,s]));
+        if (needsSkills && !meta.size) issues.add("技能名称目录不可用");
+        const nodes = new Map();
+        for (const n of Array.isArray(tree) ? tree : []) {
+            const r=n?.reward;
+            if (!r?.id || !uint(n.id) || !hasPosition(n)) continue;
+            const k=r.mod == null ? String(r.id) : r.id+"_"+r.mod;
+            nodes.set(k, {id:n.id, name:String(meta.get(r.id)?.name || r.power || k), kind:r.mod == null?"skill":r.mod>=2686060809?"major":"minor", maxRanks:uint(r.ranks) ? r.ranks : 1, ...xy(n.pos)});
+        }
         const classData=paragon?.[build.char];
-        if (needsBoards && !classData?.board) throw Error("未能读取职业巅峰盘目录");
-        const definitions={}, boards=new Map();
+        const definitions=Object.create(null), boards=new Map();
         const nodeTypes={...paragon?.Generic?.node,...classData?.node};
         function cellType(key) {
             if (!key) return 0;
@@ -58,19 +158,27 @@
             const rarity=nodeTypes[key]?.rarity;
             return [2,3,4].includes(rarity) ? rarity : 1;
         }
-        for (const [id,def] of Object.entries(classData?.board ?? {})) {
+        const boardEntries = Object.entries(classData?.board ?? {});
+        for (const [id,def] of boardEntries) {
+            if (!Array.isArray(def?.data) || def.data.length !== 21 || typeof def.name !== "string" ||
+                !def.data.every(row => typeof row === "string")) continue;
             const grid=def.data.map(row=>row.split(","));
-            if (grid.length!==21 || grid.some(row=>row.length!==21)) throw Error("巅峰盘布局已变更");
+            if (grid.some(row=>row.length!==21)) continue;
             boards.set(id,grid);
             definitions[id]={name:def.name,cells:grid.flat().map(cellType)};
         }
-        function route(raw) {
+        const paragonCatalogComplete = boards.size > 0 && boards.size === boardEntries.length;
+        if (needsBoards && !paragonCatalogComplete) issues.add("巅峰盘目录缺失或布局异常");
+        function route(raw, warn) {
             let complete=true;
             const placed=[];
             for (const [id,b] of Object.entries(raw ?? {}).filter(([,b])=>b && !b.deleted && Object.keys(b).length)
                     .sort((a,b)=>(a[1].index ?? 0)-(b[1].index ?? 0))) {
                 const grid=boards.get(id);
-                if (!grid) { complete=false; continue; }
+                if (!grid || !Array.isArray(b.data) || !Number.isInteger(b.rotate ?? 0)) {
+                    complete=false;
+                    continue;
+                }
                 const rotation=((b.rotate ?? 0)%4+4)%4;
                 function cell(key) {
                     const m=/^(\d{1,2})_(\d{1,2})_(.+)$/.exec(key);
@@ -87,7 +195,13 @@
                 const glyphs=[];
                 for (const [key,glyph] of Object.entries(b.glyph ?? {})) {
                     const socket=cell(key);
-                    if (socket) glyphs.push({cell:socket,name:classData.glyph?.[glyph]?.name ?? glyph,rank:b.glyphRank?.[key] ?? null});
+                    const name = classData.glyph?.[glyph]?.name;
+                    const rank = b.glyphRank?.[key];
+                    if (typeof name !== "string") warn("雕文键未解析");
+                    if (rank != null && !uint(rank)) warn("雕文等级无效");
+                    if (socket && typeof glyph === "string") {
+                        glyphs.push({cell:socket,name:typeof name === "string" ? name : glyph,rank:uint(rank) ? rank : null});
+                    }
                 }
                 const x=b.x ?? 0, y=b.y ?? 0;
                 let connection=null;
@@ -99,37 +213,71 @@
                         if(p.gates.has([10+dy*10,10+dx*10].join(",")) && gates.has([10-dy*10,10-dx*10].join(",")))
                             candidates.push({parent:p.board.id,direction:[dx,dy]});
                     }
+                    // Some builds retain a stale parent after replacing a board.
+                    // Infer a connection only for one unique pair of selected gates.
+                    // The original parent remains available on source.paragon.
                     connection=candidates.find(c=>c.parent===b.parent) ?? (candidates.length===1 ? candidates[0] : null);
                     if(!connection) complete=false;
                 }
                 placed.push({x,y,gates,board:{id,rotation,selected,glyphs,connection}});
             }
+            if (!complete && paragonCatalogComplete) warn("巅峰盘节点或连接未确认");
             return {paragon:placed.map(p=>p.board),paragonTopologyComplete:complete && placed.length>0};
         }
-        const entries=new Map(affix.affix.map(e=>[e.key,e]));
+        const affixes = Array.isArray(affix) ? affix : Array.isArray(affix?.affix) ? affix.affix : [];
+        const entries=new Map(affixes.filter(e=>typeof e?.key === "string").map(e=>[e.key,e]));
+        if (needsAffix && !entries.size) issues.add("装备词缀目录不可用");
         const affixLabel = entry => (typeof entry?.descTpl === "string" ? entry.descTpl : "").replace(/\{\/?(?:c(?:_\w+)?|u|b|i)\}/g,"").replace(/\[[^\]\n]*\{VALUE\d*\}[^\]\n]*\]|\{VALUE\d*\}/gi,"").replace(/^[ +%x×\t-]+|[ +%x×\t-]+$/g,"");
-        const affixVocabulary = [...new Set(affix.affix.map(affixLabel).filter(Boolean))];
-        const targets = gear => Object.entries(gear || {}).flatMap(([slot,item])=>{
-            const weapon=!catalog.slots[slot] && catalog.types[item?.itemType];
-            const part=catalog.slots[slot] || weapon;
-            if (!part || typeof item?.name !== "string") return [];
-            const labels = new Set(); let unresolved=0;
+        const affixVocabulary = [...new Set(affixes.map(affixLabel).filter(Boolean))];
+        // Only observed weapon slots can fall back to an item type. A new slot
+        // containing a familiar weapon is still an unknown assignment.
+        const weaponSlots = new Set(["5", "6", "12", "13"]);
+        const targets = (gear, warn) => Object.entries(gear || {}).flatMap(([slot,item])=>{
+            const weapon=weaponSlots.has(slot) && catalog.types?.[item?.itemType];
+            const part=catalog.slots?.[slot] || weapon;
+            if (typeof part !== "string" || typeof item?.name !== "string") {
+                warn("未识别装备部位或名称 · " + slot);
+                return [];
+            }
+            if (item.mods != null && !Array.isArray(item.mods)) {
+                warn("装备词缀格式异常 · " + slot);
+                return [];
+            }
+            const labels = new Set();
+            let unresolved = (item.mods || []).filter(m => typeof m?.name !== "string").length;
             for (const key of new Set((item.mods || []).map(m=>m?.name).filter(k=>typeof k==="string"))) {
                 const entry=entries.get(key);
                 const label=affixLabel(entry);
                 if (label) labels.add(entry.tempered ? label + "（回火）" : label); else unresolved++;
             }
+            if (unresolved && entries.size) warn("装备词缀键未解析 · " + slot);
             return weapon || labels.size || unresolved || item.name.endsWith("威能") ? [{slot:part,name:item.name,labels:[...labels],unresolved}] : [];
         });
         const variants=rawVariants.map((v,i)=>{
-            const selected=[];let unmatched=0;
+            const source = variantSource(v, i+1);
+            const warn = reason => issues.add("方案 " + source.number + " · " + reason);
+            const selected=[];
+            let unmatched=0, totalPoints=0;
             for(const [key,points] of Object.entries(v.skill || {})){
-                if(!Number.isInteger(points) || points<=0) continue;
-                if(nodes.has(key)) selected.push({...nodes.get(key),points}); else unmatched++;
+                if (points === 0) continue;
+                if (!uint(points) || !uint(totalPoints + points) || !nodes.has(key)) {
+                    unmatched++;
+                    continue;
+                }
+                totalPoints += points;
+                selected.push({...nodes.get(key),points});
             }
-            return {name:v.name || "方案 "+(i+1),nodes:selected,totalPoints:selected.reduce((n,s)=>n+s.points,0),unmatched,gearAffixes:targets(v.gear),...route(v.paragon)};
+            if (unmatched && hubs.length) warn("技能节点未匹配");
+            return {name:source.name || "方案 "+source.number,source,nodes:selected,totalPoints,unmatched,
+                gearAffixes:targets(v.gear, warn),...route(v.paragon, warn)};
         });
-        post({build:{bd:expected,title:build.title || expected,class:build.char,variants,affixVocabulary,paragonBoards:definitions,paragonCatalogComplete:boards.size>0,hubs:hubs.map((h,i)=>({...xy(h.pos),icon:icons[i],
+        const source = {
+            version:1, revision:await revisionOf(build, rawVariants),
+            season:uint(build.season) ? build.season : null,
+            channel:typeof build.d4DataChannel === "string" ? build.d4DataChannel : null,
+            catalogs, issues:[...issues]
+        };
+        post({build:{bd:expected,title:String(build.title || expected),class:build.char,source,variants,affixVocabulary,paragonBoards:definitions,paragonCatalogComplete,hubs:hubs.map((h,i)=>({...xy(h.pos),icon:icons[i],
           distinctive:Object.entries(catalog.icons).every(([k,v])=>k===build.char || v[i]!==icons[i]),unique_icon:Object.values(catalog.icons).flat().filter(id=>id===icons[i]).length===1}))}});
     } catch(error) {post({error:String(error.message || error)});}
 })

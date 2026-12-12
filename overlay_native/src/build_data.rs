@@ -6,6 +6,8 @@ use std::path::Path;
 #[derive(Debug, Clone, Deserialize)]
 pub struct BuildData {
     pub bd: String,
+    #[serde(default)]
+    pub source: Option<BuildSource>,
     #[serde(rename = "coreAffixes", default)]
     pub core_affixes: Vec<String>,
     #[allow(dead_code)]
@@ -21,6 +23,30 @@ pub struct BuildData {
     #[serde(rename = "affixVocabulary", default)]
     pub affix_vocabulary: Vec<String>,
     pub variants: Vec<BuildVariant>,
+}
+
+// v1 describes one public snapshot. The old display projections below are not
+// reversible: e.g. a single label may refer to two different affix keys.
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct BuildSource {
+    pub version: u32,
+    pub revision: String,
+    pub season: Option<u32>,
+    pub channel: Option<String>,
+    pub catalogs: HashMap<String, String>,
+    pub issues: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct VariantSource {
+    pub number: usize,
+    pub name: Option<String>,
+    // Preserve map keys, arrays (including duplicates), null and absent values.
+    // Modules interpret their own fields only when needed, outside the frame loop.
+    #[serde(flatten)]
+    #[allow(dead_code)]
+    pub fields: HashMap<String, serde_json::Value>,
 }
 
 fn default_class() -> String {
@@ -40,6 +66,8 @@ pub struct BuildHub {
 #[derive(Debug, Clone, Deserialize)]
 pub struct BuildVariant {
     pub name: String,
+    #[serde(default)]
+    pub source: Option<VariantSource>,
     #[serde(rename = "totalPoints")]
     #[allow(dead_code)]
     pub total_points: u32,
@@ -129,17 +157,38 @@ impl BuildData {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.variants.is_empty() {
-            return Err("Build has no variants");
+        if !(1..=256).contains(&self.variants.len()) {
+            return Err("配装方案数量无效");
         }
-        if self.hubs.is_empty() && self.class_name != "Barbarian" {
-            return Err("Build has no recognition templates for its class");
+        if let Some(source) = &self.source {
+            if source.version != 1 || source.revision.is_empty() || self.class_name.is_empty() {
+                return Err("配装来源版本无效");
+            }
+            for (index, variant) in self.variants.iter().enumerate() {
+                let original = variant.source.as_ref().ok_or("方案来源缺失")?;
+                if original.number != index + 1
+                    || original
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| !name.is_empty() && name != variant.name)
+                {
+                    return Err("方案顺序或名称不符");
+                }
+            }
+        } else if self.variants.iter().any(|v| v.source.is_some()) {
+            return Err("配装来源缺失");
         }
         if !self.hubs.is_empty()
             && (self.hubs.len() != 6 || !self.hubs.iter().any(|hub| hub.distinctive))
         {
-            return Err("Build has incomplete recognition templates");
+            return Err("技能树定位模板不完整");
         }
+        Ok(())
+    }
+
+    pub fn validate_selection(&self, index: usize) -> Result<(), &'static str> {
+        self.validate()?;
+        self.variants.get(index).ok_or("方案序号越界")?;
         Ok(())
     }
 }

@@ -7,6 +7,7 @@ const classes = {Barbarian:'野蛮人', Druid:'德鲁伊', Necromancer:'死灵�
 const stateId = Object.fromEntries(Object.entries(overlayStates).map(([name, [id]]) => [name, id]));
 const states = Object.fromEntries(Object.values(overlayStates).map(([id, tone, label]) => [id, [tone, label]]));
 let build = null;
+let buildKey = null;
 let variantIndex = 0;
 let offerTicket = null;
 let category = 'gear';
@@ -36,6 +37,7 @@ function updateGuidance() {
   if (!build) return;
   const item = items(category)[choices[category]];
   let next = guidanceStatus;
+  if (!next && !item && !items(category).length) next = emptyText(category);
   if (!next && !item) next = '在游戏中打开对应面板，助手会自动识别。';
   if (!next && category === 'gear') next = '切回游戏，悬停' + item.slot + '，对照装备卡上的青色词条长条。';
   if (!next && category === 'skills') {
@@ -100,7 +102,7 @@ function feedback(text, busy, error = false) {
   $('entry').readOnly = busy;
   $('entry').setAttribute('aria-invalid', String(error));
   $('variants').disabled = busy;
-  $('replace').disabled = busy;
+  $('refresh').disabled = $('restore').disabled = $('replace').disabled = busy;
   $('feedback').textContent = text;
   if (error || busy) editor(true);
 }
@@ -118,13 +120,13 @@ function dismissOffer() {
   feedback('输入暗黑核编号或公开分享链接。',false);
   editor(true,true);
 }
-function offerPlans(ticket,id,title,names) {
+function offerPlans(ticket,id,title,names,issues,refresh) {
   offerTicket = ticket;
   feedback('',false);
   $('importer').hidden = true;
   $('offer').hidden = false;
   $('welcome').hidden = true;
-  $('replace').disabled = $('variants').disabled = true;
+  $('refresh').disabled = $('restore').disabled = $('replace').disabled = $('variants').disabled = true;
   if (!build) {
     $('source').textContent = '暗黑核配装 / ' + id;
     $('headline').textContent = title || id;
@@ -132,9 +134,12 @@ function offerPlans(ticket,id,title,names) {
     $('byline').textContent = '配装已读取，选择方案后开始游戏内高亮。';
   }
   $('offer-title').textContent = id + ' · 选择要使用的方案';
-  $('offer-note').textContent = build ? '选定后替换当前配装，返回可继续使用原方案。' : '这份攻略包含 ' + names.length + ' 套方案。按角色的养成阶段选择，之后可随时切换。';
+  let note = build ? '选定后替换当前配装，返回可继续使用原方案。' : '这份攻略包含 ' + names.length + ' 套方案。按角色的养成阶段选择，之后可随时切换。';
+  if (refresh) note = '刷新后方案内容或顺序可能变化，请重新确认。' + note;
+  if (issues.length) note = '部分导入 · ' + issues[0] + (issues.length > 1 ? ' 等 ' + issues.length + ' 项' : '') + '。' + note;
+  $('offer-note').textContent = note;
   $('offer-options').replaceChildren(...names.map((name,i)=>{
-    const button = node('button',name);
+    const button = node('button',planName(name,i));
     button.onclick = ()=>send({offer_ticket:ticket,choose_index:i});
     return button;
   }));
@@ -143,6 +148,13 @@ function offerPlans(ticket,id,title,names) {
 $('offer-back').onclick = ()=>send({offer_ticket:offerTicket});
 $('offer').onkeydown = e=>{if(e.key==='Escape') $('offer-back').click();};
 function variant() { return build.variants[variantIndex]; }
+function planName(name,index) {
+  return name === '方案 ' + (index + 1) ? name : '第 ' + (index + 1) + ' 套 · ' + name;
+}
+function emptyText(page) {
+  if (!build.source || build.source.issues.length) return '本次未读到可展示的' + pages[page].title + '，请核对攻略或刷新配装。';
+  return pages[page].empty;
+}
 function items(page) { return variant()[pages[page].key] || []; }
 function boardName(id) { return build.paragonBoards?.[id]?.name || id; }
 function skillName(item) {
@@ -242,12 +254,13 @@ function renderDetail() {
         const box = document.createElement('input');
         box.type = 'checkbox';
         box.checked = (build.coreAffixes || []).includes(key);
-        box.onchange = () => send({core_affix:key,checked:box.checked,bd:build.bd});
+        const bd = build.bd, build_key = buildKey;
+        box.onchange = () => send({core_affix:key,checked:box.checked,bd,build_key});
         label.append(box,document.createTextNode(name));
         detail.append(label);
       }
     }
-    else detail.append(node('p','攻略未列出目标词条。'));
+    else if (!item.unresolved) detail.append(node('p',build.source?.issues.length === 0 ? '攻略未列出目标词条。' : '本次未读到目标词条。'));
     if (item.unresolved) detail.append(node('p','另有 ' + item.unresolved + ' 条词条尚未解析。'));
   } else if (category === 'skills') {
     addFacts('攻略投入',[item.points + ' 点']);
@@ -267,7 +280,7 @@ function browse(page) {
   $('list-title').textContent = pages[page].title;
   $('context-hint').textContent = {gear:'Alt 切换同部位目标，F8 展开装备词条对照',skills:'金框 · 技能　青色或绿色轮廓 · 分支',boards:'金色 · 节点　紫色 · 雕文　青色 · 接门'}[page];
   $('empty').hidden = entries.length > 0;
-  $('empty').textContent = pages[page].empty;
+  $('empty').textContent = emptyText(page);
   if (page === 'skills' && variant().unmatched) $('context-hint').textContent += ' · ' + variant().unmatched + ' 个节点未匹配';
   const rows = entries.map((item,index)=>{
     const row = document.createElement('div'), button = document.createElement('button');
@@ -304,19 +317,30 @@ function selected(i) {
   }
   browse(category);
 }
-function show(b,i) {
+function show(b,i,key,cached,backup) {
   const moveFocus = $('importer').contains(document.activeElement) || $('offer').contains(document.activeElement);
   $('offer').hidden = true;
   offerTicket = null;
   build = b;
-  category = 'gear';
+  buildKey = key;
+  category = Object.keys(pages).find(page => b.variants[i][pages[page].key]?.length) || 'gear';
   $('active').hidden = $('library').hidden = $('history').hidden = $('highlight').hidden = false;
   $('welcome').hidden = true;
   $('entry').value = b.bd;
-  $('source').textContent = [classes[b.class] || b.class,b.bd].filter(Boolean).join('  /  ');
+  const source = b.source;
+  $('source').textContent = [classes[b.class] || b.class,b.bd,source?.season != null ? 'S' + source.season : '',source?.channel].filter(Boolean).join('  /  ');
+  $('snapshot').hidden = false;
+  $('snapshot-info').textContent = source ? (cached ? '本机缓存' : '暗黑核') + ' · 修订 ' + source.revision : '旧版缓存 · 来源修订未知';
+  const issues = source?.issues || [];
+  $('import-issues').hidden = !issues.length;
+  $('import-issues').open = false;
+  $('issue-count').textContent = '部分导入 · 查看 ' + issues.length + ' 项未确认内容';
+  $('issue-list').replaceChildren(...issues.map(issue => node('li',issue)));
+  $('restore').hidden = !backup;
+  $('restore').textContent = backup ? '恢复完整缓存 · ' + backup : '';
   $('headline').textContent = b.title || b.bd;
   guidanceStatus = '配装已载入，正在连接识别引擎…';
-  $('variants').replaceChildren(...b.variants.map((v,index)=>new Option(v.name,index)));
+  $('variants').replaceChildren(...b.variants.map((v,index)=>new Option(planName(v.name,index),index)));
   feedback('输入另一个编号或链接，可以更换当前配装。',false);
   selected(i);
   editor(false);
@@ -339,13 +363,19 @@ wide.addEventListener('change',()=>{
   renderDetail();
 });
 $('replace').onclick = () => editor($('importer').hidden, true);
+$('refresh').onclick = () => {
+  $('entry').value = build.bd;
+  feedback('刷新中，当前配装仍然可用。',true);
+  send({refresh:true,build_key:buildKey});
+};
+$('restore').onclick = () => send({restore:true,build_key:buildKey});
 $('form').onsubmit = event => {
   event.preventDefault();
   if ($('go').disabled) return;
   const input = $('entry').value.trim();
   if (!input) {feedback('请输入配装编号或公开分享链接。', false, true); $('entry').focus(); return;}
   feedback('正在读取公开配装与词条目录…', true);
-  send({import:input,choose_plan:true});
+  send({import:input});
 };
 $('importer').onkeydown = event => {
   if (event.key === 'Escape' && build && !$('go').disabled) editor(false, true);
@@ -353,9 +383,9 @@ $('importer').onkeydown = event => {
 $('variants').onchange = event => {
   const requested = Number(event.target.value);
   $('variants').value = String(variantIndex);
-  send({variant:requested});
+  send({variant:requested,build_key:buildKey});
 };
-$('recover').onclick = () => send({variant:variantIndex});
+$('recover').onclick = () => send({variant:variantIndex,build_key:buildKey});
 let updateAction = 'check';
 function updateStatus({state,message}) {
   const button = $('update-btn'), status = $('update-message');
