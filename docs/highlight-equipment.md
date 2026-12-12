@@ -220,3 +220,17 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- t
 ```
 
 主仓复验 release 常规 173 通过、30 忽略。另跑回火四项、铁匠和战争计划离屏各一项、反馈五项、场景九项。桌面 15 通过、4 忽略。尚未验证实机叠加绘制。
+
+## 永恒领域的 900 强度装备
+
+保持 25BM 第 5 套，从赛季独狼换为永恒巅峰 266 野蛮人。实测[换号前后](../overlay_native/tests/equipment-08-realms.jsonl)，先核对双手钉锤与 F8，之后在角色选择页切换。永恒三件强度均独立命中 900。首次实测卡片就绪依次 461.042、505.987、449.561 ms，3/3 超过 300 ms，编译期间采集，不与 02 作性能比较。
+
+| 已装实图 | 25BM 第 5 套逐行标注 | 初次实测及修复 |
+| --- | --- | --- |
+| [暗金头盔](../overlay_native/tests/fixtures/equipment/eternal-helm.png) | 力量 131、护甲 1232、全抗 800、护甲 3000 | 4 行。不同装备，不亮主宰。内部名称仅读到折行后的“牙盔”，不可据此认定具体暗金 |
+| [迪博特的意志](../overlay_native/tests/fixtures/equipment/eternal-pants.png) | 力量 141、怒气回复 5、全抗 448、护甲 2524 | 4 行。底部两颗宝石的 120 和 90 不计入普通力量 |
+| [引导之长者钉锤](../overlay_native/tests/fixtures/equipment/eternal-hammer.png) | 装备名、双手锤、武器伤害 334、力量 720、暴击伤害增倍 33%、暴击几率 7.5%、引导效果两行 | 5 → 8 行。单独换行的亮星曾被识别为“荟”。完整标题在同一标题区左对齐且紧挨方形单字上方时优先采用。宝石 24%、20% 和其他物理增伤不亮 |
+
+[威能匹配](../overlay_native/src/gear_effects.rs)只在同名、同型传奇双手武器且主威能完整匹配时，允许单个乘法百分比的可见区间两端均为目录两倍。仍须实值落在卡面区间内。显示 138%、卡面 [100–140]%、目录 50–70%，不把攻略值当实读值。固定代价、嬗变、套装、不同武器或区间边界有误均不适用此路径。
+
+[原生回放](../overlay_native/src/equipment_browse.rs) `eternal_equipment_keeps_weapon_ranges_separate_from_the_catalog` 两轮均 16/16 行、3/3 强度。冷侧 310.969、280.597 ms，热侧 P50 / P95 分别 174.350 / 197.606、156.983 / 209.027 ms，4 个热侧均在 300 ms 内。release 默认 178 通过、31 忽略，另跑效果 6、整包浏览 4、职业 8、铁匠离屏 1、反馈 5 项。修后实机、星号和品质另验。

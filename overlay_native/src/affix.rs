@@ -1530,6 +1530,21 @@ fn match_tooltip(
                 && line.text.chars().any(char::is_alphabetic)
         })
         .ok_or((AffixIssue::ReadFailed, header))?;
+    // A greater-affix star wrapped onto its own row can be decoded as
+    // one letter. Only recover a full, left-aligned name directly above
+    // the square fragment within the same two-line title band.
+    let title = if letters(&title.text).chars().count() == 1 && title.rect.w <= title.rect.h * 5 / 4 {
+        lines.iter().rev().find(|prev| {
+            let gap = title.rect.y - prev.rect.y;
+            (scaled(21.0)..=scaled(39.0)).contains(&gap)
+                && kind.rect.y - prev.rect.y < scaled(88.0)
+                && (prev.rect.x - power.rect.x).abs() <= scaled(12.0)
+                && prev.rect.w >= 3 * prev.rect.h
+                && letters(&prev.text).chars().count() >= 3
+        }).unwrap_or(title)
+    } else {
+        title
+    };
     let kind_text = letters(kind.text.split(['(', '（', '[', '［', '【']).next().unwrap_or_default());
     let title_text = letters(&title.text);
     let choices = target_choices(&kind_text, &title_text, targets).map_err(|issue| (issue, header))?;
@@ -1716,7 +1731,11 @@ fn match_core_rows(
         }
         let observed: Vec<_> = body.iter().map(|line| line.text.as_str()).collect();
         let title_ok = aspect_matches || letters(&view.title) == letters(&target.name);
-        let (hits, details) = effects.inspect(&observed, title_ok);
+        let two_handed = view.legendary && view.weapon_type.as_ref().is_some_and(|check| {
+            check.matched() && matches!(weapon_slot(check.actual),
+                Some(WeaponSlot::TwoHandedBlade | WeaponSlot::TwoHandedBlunt | WeaponSlot::TwoHandedStaff))
+        });
+        let (hits, details) = effects.inspect(&observed, title_ok, two_handed);
         view.effect_details = details;
         let mut bottom = start;
         for (index, kind) in hits {

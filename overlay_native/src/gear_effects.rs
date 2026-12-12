@@ -328,7 +328,7 @@ impl Rule {
         Some(Self { parts, range, intervals, seal_ranges: None })
     }
 
-    fn matches(&self, body: &str) -> Option<Option<String>> {
+    fn matches(&self, body: &str, two_handed: bool) -> Option<Option<String>> {
         let mut rest = consume(body, &self.parts[0])?;
         let mut reading = None;
         for (i, part) in self.parts[1..].iter().enumerate() {
@@ -353,8 +353,24 @@ impl Rule {
             }
             if rest.starts_with('[') {
                 let printed = match &self.seal_ranges {
-                    Some(ranges) => ranges.iter().find(|s| rest.starts_with(s.as_str()))?,
-                    None => self.intervals.get(i)?,
+                    Some(ranges) => ranges.iter().find(|s| rest.starts_with(s.as_str()))?.as_str(),
+                    None => {
+                        let base = self.intervals.get(i)?;
+                        if rest.starts_with(base.as_str()) {
+                            base.as_str()
+                        } else {
+                            // Require both printed endpoints. Never scale the
+                            // roll or infer a missing interval from the weapon.
+                            if !two_handed || self.intervals.len() != 1 || suffix != "%⊗" {
+                                return None;
+                            }
+                            let (lo, hi) = interval(base.strip_prefix('[')?.strip_suffix("]%")?)?;
+                            let doubled = format!("[{}-{}]%", lo.parse::<f64>().ok()? * 2., hi.parse::<f64>().ok()? * 2.);
+                            let printed = rest.get(..doubled.len()).filter(|s| *s == doubled)?;
+                            reading = Some(format!("{digits}%  卡面 {printed}"));
+                            printed
+                        }
+                    }
                 };
                 rest = rest.strip_prefix(printed)?;
                 let (lo, hi) = interval(printed.strip_prefix('[')?.split_once(']')?.0)?;
@@ -366,7 +382,7 @@ impl Rule {
         rest.is_empty().then_some(reading)
     }
 
-    fn find(&self, lines: &[(usize, String)]) -> Option<Reading> {
+    fn find(&self, lines: &[(usize, String)], two_handed: bool) -> Option<Reading> {
         // Full literal evidence across consecutive OCR rows, not keywords
         // shared by a base stat, an implicit affix and a legendary effect.
         let prefix = self.parts[0].split(['⊕', '⊗']).next()?;
@@ -393,7 +409,7 @@ impl Rule {
                     body.push_str(next);
                 }
                 if !body.starts_with(prefix) && !prefix.starts_with(&body) { break; }
-                if let Some(value) = self.matches(&body) {
+                if let Some(value) = self.matches(&body, two_handed) {
                     // A break before 减免 must not turn 伤害减免 into 伤害.
                     if self.seal_ranges.is_some() && body.ends_with("伤害")
                         && lines.get(j + 1).is_some_and(|(_, s)| s.starts_with("减免")) {
@@ -411,7 +427,7 @@ impl Rule {
 }
 
 impl Effects<'_> {
-    fn readings(&self, observed: &[&str]) -> Vec<(EffectKind, Reading)> {
+    fn readings(&self, observed: &[&str], two_handed: bool) -> Vec<(EffectKind, Reading)> {
         // A detached star is a separate box inside a wrapped effect.
         // Keep original OCR indices and never paint the icon or skip prose.
         let lines: Vec<_> = observed.iter().enumerate()
@@ -422,10 +438,11 @@ impl Effects<'_> {
         let mut hits = Vec::new();
         for (kind, effect) in [(EffectKind::Primary, self.primary),
             (EffectKind::Transfigured, self.transfigured), (EffectKind::Legacy, self.legacy)] {
-            if let Some(hit) = effect.and_then(|e| e.rule.find(&lines)) { hits.push((kind, hit)); }
+            let weapon = two_handed && kind == EffectKind::Primary;
+            if let Some(hit) = effect.and_then(|e| e.rule.find(&lines, weapon)) { hits.push((kind, hit)); }
         }
         if let Some(e) = self.extra {
-            if let Some(hit) = e.rule.find(&lines) { hits.push((e.kind, hit)); }
+            if let Some(hit) = e.rule.find(&lines, false) { hits.push((e.kind, hit)); }
         }
         // Shared text cannot prove which of two requested effects is present.
         let mut used = vec![0; observed.len()];
@@ -436,18 +453,18 @@ impl Effects<'_> {
 
     #[cfg(test)]
     fn evidence(&self, observed: &[&str]) -> Vec<(usize, EffectKind)> {
-        self.inspect(observed, true).0
+        self.inspect(observed, true, false).0
     }
 
     #[cfg(test)]
     fn detail_lines(&self, observed: &[&str]) -> Vec<String> {
-        self.inspect(observed, true).1
+        self.inspect(observed, true, false).1
     }
 
-    pub(crate) fn inspect(&self, observed: &[&str], title_matches: bool)
+    pub(crate) fn inspect(&self, observed: &[&str], title_matches: bool, two_handed: bool)
         -> (Vec<(usize, EffectKind)>, Vec<String>)
     {
-        let mut hits = self.readings(observed);
+        let mut hits = self.readings(observed, two_handed);
         // A seal can match on a different item of the same slot, even
         // when the guide's main aspect or unique item does not match.
         hits.retain(|(kind, _)| *kind != EffectKind::Primary || title_matches);
@@ -550,6 +567,25 @@ mod tests {
             assert!(effects.evidence(invalid).is_empty(), "{invalid:?}");
         }
         assert!(effects.detail_lines(&[]).iter().all(|s| !s.contains("实读") && !s.contains("1%")));
+    }
+
+    #[test]
+    fn doubled_imprint_requires_primary_title_weapon_and_both_endpoints() {
+        let b = build(sample());
+        let mut effects = b.gear_effects(0, 0).unwrap();
+        let text = ["已刻印:引导技能期间,造成的伤", "害提高138%[x][100-140]%。"];
+        assert!(effects.inspect(&text, true, true).0.is_empty()); // transfigured
+        effects.primary = effects.transfigured.take();
+        assert!(effects.inspect(&text, false, true).0.is_empty());
+        assert!(effects.inspect(&text, true, false).0.is_empty());
+        let (rows, details) = effects.inspect(&text, true, true);
+        assert_eq!(rows, [(0, EffectKind::Primary), (1, EffectKind::Primary)]);
+        assert_eq!(details[0], "引导之威能 138%  卡面 [100-140]%  目录 50–70%");
+        for bad in ["138%[x][100-141]%", "138%[x][90-140]%", "141%[x][100-140]%",
+            "138%[+][100-140]%", "138%[x][100-140]", "138%[x][100140]%"] {
+            let body = format!("引导技能期间，造成的伤害提高{bad}。");
+            assert!(effects.inspect(&[&body], true, true).0.is_empty(), "{bad}");
+        }
     }
 
     #[test]

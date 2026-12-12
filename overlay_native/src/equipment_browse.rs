@@ -247,3 +247,52 @@ fn seal_is_tied_to_its_slot_and_is_not_an_ordinary_damage_roll() {
         thread::sleep(Duration::from_millis(2));
     }
 }
+
+#[test]
+#[ignore = "requires packaged ORT and the 25BM-5 desktop session"]
+fn eternal_equipment_keeps_weapon_ranges_separate_from_the_catalog() {
+    let root = PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+    let raw = std::fs::read(root.join("25BM-5.json")).unwrap();
+    let selection: Selection = serde_json::from_slice(&raw).unwrap();
+    let build = selection.build.with_item_power();
+    let targets = &build.variants[selection.variant].gear_affixes;
+    let mut scanner = affix::AffixScanner::new(Path::new("../data"), true);
+    scanner.set_build(&build, vec![]);
+    for (file, slot, anchors, bottom) in [
+        ("equipment/eternal-helm.png", "头盔", &[433,505,540,575][..], 595),
+        ("equipment/eternal-pants.png", "裤子", &[394,429,465,571], 590),
+        ("equipment/eternal-hammer.png", "双手钉锤", &[251,334,639,674,710,816,852,883], 901),
+    ] {
+        let image = screenshot(file);
+        let size = (image.width() as usize, image.height() as usize);
+        let start = Instant::now();
+        let mut next = start;
+        loop {
+            let fresh = Instant::now() >= next;
+            if fresh { next = Instant::now() + STEP; }
+            scanner.update(image.as_raw(), size, targets, true, 1992, fresh, Some(start));
+            if let [Some(v), None] = scanner.views() {
+                let mut centers: Vec<_> = v.rows.iter().map(|r| r.y + r.h/2).collect();
+                centers.sort_unstable();
+                println!("{file} {} {centers:?} {:?} {:?} {:?}", v.title, v.effect_details, v.stats, start.elapsed());
+                assert_eq!(v.slot, slot);
+                assert_eq!(v.item_power(), Some((900,900)));
+                assert_eq!(v.stats.len(), 4);
+                if slot == "双手钉锤" {
+                    assert_eq!(v.title, "引导之长者钉锤");
+                    assert_eq!(v.effect_details[0], "引导之威能 138%  卡面 [100-140]%  目录 50–70%");
+                } else {
+                    assert!(!v.effect_details.iter().any(|s| s.contains("138%")));
+                }
+                assert_eq!(centers.len(), anchors.len());
+                for (y, expected) in centers.iter().zip(anchors) {
+                    assert!((y - expected).abs() <= 8);
+                }
+                assert!(v.rows.iter().all(|r| r.y+r.h <= bottom));
+                break;
+            }
+            assert!(start.elapsed() < WINDOW, "{file} {:?}", scanner.card_status());
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
