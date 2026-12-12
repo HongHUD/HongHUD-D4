@@ -5,12 +5,11 @@ const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const reference = join(__dirname, '../overlay_native/tests/equipment-present.json');
 const hz = 10_000_000;
-// Recovery from the background frame cap contaminated the start of the first
-// run. Keep identical [4,8) seconds in every window, including the control.
-const duration = 4;
-const settle = 4;
+// The first take includes recovery from the background frame cap. Preserve
+// its short [4,8) observation separately. The repeat uses [0,10) throughout.
+const phases = ['off5','on5','off6','on6','off7','on7','off8','on8'];
 const round = n => +n.toFixed(4);
-function extract(dir) {
+function extract(dir,repeat) {
     // These particular exports have neither embedded commas nor embedded newlines.
     function rows(file) {
         const parse = line => line.split(',').map(c=>c.replace(/^"|"$/g,''));
@@ -20,7 +19,7 @@ function extract(dir) {
             return Object.fromEntries(header.map((h,i)=>[h,values[i]]));
         });
     }
-    const all = rows('game.csv');
+    const all = rows(repeat?'game2.csv':'game.csv');
     assert.equal(new Set(all.map(r=>r.ProcessID)).size,1);
     assert(all.every(r=>r.Application==='Diablo IV.exe'));
     const chains = new Map();
@@ -30,9 +29,11 @@ function extract(dir) {
         chains.get(key).push(r);
     }
     const primary = [...chains.values()].sort((a,b)=>b.length-a.length)[0];
-    const windows = rows('frames-windows.csv');
+    const windows = rows(repeat?'repeat-windows.csv':'frames-windows.csv');
+    const duration = repeat ? 10 : 4;
+    const settle = repeat ? 0 : 4;
     const data = {};
-    for (const phase of ['off5','on5','off6','on6']) {
+    for (const phase of repeat ? phases.slice(4) : phases.slice(0,4)) {
         const [start,end] = windows.filter(r=>r.phase===phase);
         assert(start.edge==='begin' && end.edge==='end');
         const lo = +start.qpc + settle*hz;
@@ -59,9 +60,10 @@ function extract(dir) {
 }
 function check(data) {
     const mean = vals=>round(vals.reduce((a,b)=>a+b,0)/vals.length);
-    for (const phase of ['off5','on5','off6','on6']) {
+    for (const phase of phases) {
+        const duration = +phase.at(-1)>=7 ? 10 : 4;
         const {load,ticks,dropped} = data[phase];
-        assert(load.length>=6);
+        assert(load.length>=duration*1.5);
         for (const [game,hud,gpu,vram] of load) {
             assert(game>0 && game<=100 && gpu>=0 && gpu<=100 && vram>0);
             assert(phase.startsWith('on') ? hud>0 && hud<=100 : hud===null);
@@ -69,7 +71,7 @@ function check(data) {
         const m = {samples:load.length, game:mean(load.map(r=>r[0])),
             hud:phase.startsWith('on')?mean(load.map(r=>r[1])):null,
             gpu:mean(load.map(r=>r[2])),peak:Math.max(...load.map(r=>r[3]))};
-        if (phase.endsWith('5')) {
+        if (!phase.endsWith('6')) {
             assert(ticks.every(n=>Number.isSafeInteger(n) && n>0));
             assert(dropped.every(i=>Number.isInteger(i) && i>=0 && i<ticks.length));
             const seconds = ticks.reduce((a,b)=>a+b,0)/hz;
@@ -82,6 +84,7 @@ function check(data) {
         console.error(phase,JSON.stringify(m));
     }
 }
-const data = process.argv[2] ? extract(process.argv[2]) : JSON.parse(readFileSync(reference,'utf8'));
+const data = process.argv[2] ? {...extract(process.argv[2],false),...extract(process.argv[2],true)}
+    : JSON.parse(readFileSync(reference,'utf8'));
 check(data);
 if (process.argv[2]) console.log(JSON.stringify(data));
