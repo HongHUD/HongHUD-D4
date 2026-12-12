@@ -239,8 +239,19 @@ impl OcrWorker {
         self.read_rows(pixels, w, boxes, &mut lines, equipment)?;
         if !lower.is_empty() {
             if has_footer(&lines, screen_height) {
-                for _ in lower.iter() { crate::telemetry::count("ocr_skip_after_footer"); }
-            } else {
+                // A loss heading ends ordinary affixes. Its signed rows
+                // may straddle the split. Keep only nearby red boxes from
+                // this same detection pass, not another full card read.
+                let loss = lines.iter().find(|r| r.text.contains("装备时损失属性"));
+                let count = lower.len();
+                lower.retain(|&r| loss.is_some_and(|title| {
+                    r.y > title.y && r.y <= title.y + 8 * title.h
+                        && r.x >= title.x - 8 && r.x <= title.x + 3 * title.h
+                        && change_ink(pixels, w, r, false)
+                }));
+                for _ in lower.len()..count { crate::telemetry::count("ocr_skip_after_footer"); }
+            }
+            if !lower.is_empty() {
                 self.read_rows(pixels, w, lower, &mut lines, equipment)?;
             }
         }
@@ -348,6 +359,27 @@ fn equipment_detector_crop(pixels: &[u8], pitch: usize, card: RectI, screen_heig
     let bottom = (height - limit..height).rev().find(|&y| has_ink(y))
         .map_or(height, |y| (y + context + 1).min(height));
     RectI { x: inset, y: top as i32, w: card.w - inset * 2, h: (bottom - top) as i32 }
+}
+
+// Only compare the color of the detected text region. Dark brown panels,
+// gold stars and gray affix labels are not positive or negative deltas.
+pub(crate) fn change_ink(pixels: &[u8], pitch: usize, r: RectI, gain: bool) -> bool {
+    if pitch == 0 || r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0
+        || (r.x + r.w) as usize > pitch || (r.y + r.h) as usize > pixels.len() / 4 / pitch {
+        return false;
+    }
+    let mut needed = (r.h / 2).max(6);
+    for y in r.y..r.y + r.h {
+        let start = (y as usize * pitch + r.x as usize) * 4;
+        for pixel in pixels[start..start + r.w as usize * 4].chunks_exact(4) {
+            let (major, minor) = if gain { (pixel[1], pixel[2]) } else { (pixel[2], pixel[1]) };
+            if major >= 120 && minor.max(pixel[0]) < major / 2 {
+                needed -= 1;
+                if needed == 0 { return true; }
+            }
+        }
+    }
+    false
 }
 
 fn has_footer(lines: &[OcrLine], height: usize) -> bool {

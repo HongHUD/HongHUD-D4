@@ -1,6 +1,6 @@
-//! F8 compares two visible rolls. Planner values, tier ranges, base stats
-//! and the game's loss footer are not measurements of either item.
-use super::AffixView;
+//! F8 compares verified rolls and explicit game changes separately.
+//! The loss footer never contributes ordinary affix matches.
+use super::{affix_name, label, letters, translated, AffixView, Line, ScanJob};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Roll {
@@ -128,19 +128,163 @@ impl Roll {
         {
             return None;
         }
-        if diff == 0 {
-            return Some("持平".into());
+        Some(describe(diff, self.percent))
+    }
+}
+
+fn describe(diff: i64, percent: bool) -> String {
+    if diff == 0 {
+        return "持平".into();
+    }
+    let direction = if diff > 0 { "增加" } else { "减少" };
+    let value = diff.abs();
+    let decimal = format!("{}.{:02}", value / 100, value % 100);
+    let number = decimal.trim_end_matches('0').trim_end_matches('.');
+    let unit = if percent { " 个百分点" } else { "" };
+    format!("{direction} {number}{unit}")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Change {
+    pub(super) line: usize,
+    name: String,
+    signed: i64,
+    percent: bool,
+}
+
+impl Change {
+    fn confirmed(&self, focus: &AffixView, equipped: &AffixView) -> bool {
+        if focus.changes.iter().filter(|c| c.name == self.name).count() != 1 {
+            return false;
         }
-        let direction = if diff > 0 { "增加" } else { "减少" };
-        let value = diff.abs();
-        let decimal = format!("{}.{:02}", value / 100, value % 100);
-        let number = decimal.trim_end_matches('0').trim_end_matches('.');
-        let unit = if self.percent { " 个百分点" } else { "" };
-        Some(format!("{direction} {number}{unit}"))
+        let (present, absent) = if self.signed > 0 {
+            (focus, equipped)
+        } else {
+            (equipped, focus)
+        };
+        // No change is derived from a missing stat. A game-supplied change
+        // still needs both cards, the same target and one unambiguous roll.
+        if !absent.missing.iter().any(|s| affix_name(s) == self.name)
+            || absent.stats.iter().any(|s| s.1 == self.name)
+            || present.stats.iter().filter(|s| s.1 == self.name).count() != 1
+        {
+            return false;
+        }
+        self.signed > 0
+            || equipped.rolls.iter().any(|r| {
+                equipped.stats[r.stat].1 == self.name
+                    && r.ranged
+                    && r.reported_change.is_none()
+                    && r.percent == self.percent
+                    && r.hundredths == -self.signed
+            })
     }
 }
 
 impl AffixView {
+    pub(super) fn collect_changes(
+        &mut self,
+        job: &ScanJob,
+        lines: &[Line],
+        targets: &[String],
+        stop: i32,
+    ) {
+        if job.pixels.is_empty() {
+            return;
+        }
+        let colored = |line: &Line, gain| {
+            let local = translated(line.rect, (-job.crop.x, -job.crop.y));
+            crate::native_ocr::change_ink(&job.pixels, job.crop.w as usize, local, gain)
+        };
+        let mut losses = None;
+        let start = self.header.y + self.header.h;
+        let inset = (58.0 * job.height as f32 / 1152.0).round() as i32;
+        for (i, line) in lines.iter().enumerate() {
+            let r = line.rect;
+            if r.y < start || (r.x - self.header.x).abs() > inset {
+                continue;
+            }
+            if line.text.contains("装备时损失属性") && letters(&line.text) == "装备时损失属性"
+            {
+                losses = Some(r);
+                continue;
+            }
+            let loss = if let Some(prev) = losses {
+                if r.y <= prev.y || r.y > prev.y + 2 * prev.h || !colored(line, false) {
+                    break;
+                }
+                losses = Some(r);
+                true
+            } else {
+                if r.y >= stop {
+                    continue;
+                }
+                false
+            };
+            let raw = line.text.trim().trim_start_matches(['。', '·', '•']);
+            if !raw.starts_with('+') {
+                continue;
+            }
+            let name = label(raw);
+            if targets.iter().filter(|s| **s == name).count() != 1 {
+                continue;
+            }
+            let roll = if loss {
+                let Some(roll) = Roll::read(raw, 0) else {
+                    continue;
+                };
+                if roll.ranged || roll.reported_change.is_some() {
+                    continue;
+                }
+                roll
+            } else {
+                // A wrapped delta must close the previous row's opening
+                // parenthesis. Do not join another label or a new stat.
+                let joined;
+                let (text, ink) = if raw.ends_with(['(', '（', '{']) {
+                    let Some(next) = lines.get(i + 1) else {
+                        continue;
+                    };
+                    let n = next.rect;
+                    if n.y < r.y + r.h / 2
+                        || n.y > r.y + 2 * r.h
+                        || n.y >= stop
+                        || (n.x - r.x).abs() > r.h
+                        || !next.text.trim_start().starts_with('+')
+                    {
+                        continue;
+                    }
+                    joined = format!("{}{}", raw, next.text);
+                    (joined.as_str(), next)
+                } else {
+                    (raw, line)
+                };
+                let Some(roll) = Roll::read(text, 0) else {
+                    continue;
+                };
+                if !roll.ranged
+                    || roll.reported_change != Some(roll.hundredths)
+                    || !colored(ink, true)
+                {
+                    continue;
+                }
+                roll
+            };
+            if roll.hundredths > 0 {
+                self.changes.push(Change {
+                    line: i,
+                    name,
+                    percent: roll.percent,
+                    signed: if loss {
+                        -roll.hundredths
+                    } else {
+                        roll.hundredths
+                    },
+                });
+            }
+        }
+    }
+
     pub(super) fn observe_roll(&mut self, raw: &str, name: &str, marked: bool) {
         // Count even a second unmarked occurrence. One normal and one
         // tempered roll must not be paired by order or silently summed.
@@ -159,10 +303,8 @@ impl AffixView {
             .iter()
             .filter(|(_, name, _)| equipped.stats.iter().any(|(_, other, _)| other == name))
             .count();
-        if common == 0 {
-            return;
-        }
         let start = lines.len();
+        let mut compared = 0;
         if self.target_index == equipped.target_index
             && self.slot == equipped.slot
             && self.complete
@@ -170,21 +312,42 @@ impl AffixView {
         {
             for roll in &self.rolls {
                 let name = &self.stats[roll.stat].1;
-                let Some(other) = equipped.rolls.iter().find(|r| equipped.stats[r.stat].1 == *name) else {
+                let Some(other) = equipped
+                    .rolls
+                    .iter()
+                    .find(|r| equipped.stats[r.stat].1 == *name)
+                else {
                     continue;
                 };
                 if let Some(change) = roll.difference(other) {
-                    if lines.len() == start {
-                        lines.push("同名词条 · 焦点相比已装".into());
-                    }
                     lines.push(format!("{change}  {name}"));
+                    compared += 1;
+                }
+            }
+            if self.has_affix_body && equipped.has_affix_body {
+                for change in &self.changes {
+                    if change.confirmed(self, equipped) {
+                        lines.push(format!(
+                            "{}  {}",
+                            describe(change.signed, change.percent),
+                            change.name
+                        ));
+                    }
                 }
             }
         }
-        if lines.len() == start {
+        if lines.len() > start {
+            let header = if lines.len() - start == compared {
+                "同名词条 · 焦点相比已装"
+            } else {
+                "词条变化 · 焦点相比已装"
+            };
+            lines.insert(start, header.into());
+            if compared < common {
+                lines.push("其余同名词条差值待确认".into());
+            }
+        } else if common > 0 {
             lines.push("同名词条差值待确认".into());
-        } else if lines.len() - start - 1 < common {
-            lines.push("其余同名词条差值待确认".into());
         }
     }
 }
@@ -227,6 +390,96 @@ mod tests {
         let mut out = Vec::new();
         focus.append_comparison(equipped, &mut out);
         out
+    }
+
+    #[test]
+    fn only_reported_target_changes_can_supplement_the_verified_pair() {
+        let focus = chest(&[
+            "+1,197 生命上限 [1,016-1,225](",
+            "+1,197)",
+            "+3 怒气回复 [3-4]",
+            "装备时损失属性",
+            "+277 护甲值",
+        ]);
+        let equipped = chest(&["+3 怒气回复 [3-4]", "+277 护甲值 [260-324]", "需要等级 60"]);
+        let before = compare(&focus, &equipped);
+        assert_eq!(before, ["同名词条 · 焦点相比已装", "持平  怒气回复"]);
+        let mut job = ScanJob {
+            crop: RectI {
+                x: 16,
+                y: 92,
+                w: 300,
+                h: 250,
+            },
+            card: 0,
+            height: 1152,
+            generation: 0,
+            pixels: vec![0; 300 * 250 * 4],
+            core: vec![],
+            targets: vec![],
+            vocabulary: Default::default(),
+            timing: None,
+        };
+        let mut lines = [
+            ("+1,197生命上限[1,016-1,225](", 120),
+            ("+1,197)", 144),
+            ("+3怒气回复 [3-4]", 168),
+            ("装备时损失属性:", 194),
+            ("+277护甲值", 218),
+        ]
+        .map(|(s, y)| Line {
+            text: s.into(),
+            number_x: Some(74),
+            rect: RectI {
+                x: 74,
+                y,
+                w: 180,
+                h: 22,
+            },
+        });
+        let read = |job: &ScanJob, lines: &[Line], labels: &[&str]| {
+            let mut result = focus.clone();
+            let targets = labels.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            result.collect_changes(job, lines, &targets, 194);
+            assert_eq!(result.stats, focus.stats);
+            assert_eq!(result.rows, focus.rows);
+            result
+        };
+        let labels = ["生命上限", "怒气回复", "护甲值"];
+        assert_eq!(compare(&read(&job, &lines, &labels), &equipped), before);
+        for (i, channel) in [(1, 1), (4, 2)] {
+            let r = lines[i].rect;
+            for x in r.x..r.x + 20 {
+                let k = ((r.y - job.crop.y) * job.crop.w + x - job.crop.x) as usize;
+                job.pixels[4 * k + channel] = 220;
+            }
+        }
+        let readout = read(&job, &lines, &labels);
+        assert_eq!(
+            compare(&readout, &equipped),
+            [
+                "词条变化 · 焦点相比已装",
+                "持平  怒气回复",
+                "增加 1197  生命上限",
+                "减少 277  护甲值",
+            ]
+        );
+        // A repeated normal/tempered target is ambiguous. A core choice
+        // with no corresponding planner target cannot add a delta either.
+        assert_eq!(
+            compare(&read(&job, &lines, &["护甲值", "护甲值"]), &equipped),
+            before
+        );
+        let mut other = equipped.clone();
+        other.target_index += 1;
+        assert_eq!(compare(&readout, &other), ["同名词条差值待确认"]);
+        lines[4].text = "+276护甲值".into();
+        lines[1].text = "+1,198)".into();
+        assert_eq!(compare(&read(&job, &lines, &labels), &equipped), before);
+        lines[4].text = "+277%护甲值".into();
+        lines[1].text = "+1,197)".into();
+        lines[1].rect.x += 30;
+        assert_eq!(compare(&read(&job, &lines, &labels), &equipped), before);
     }
 
     #[test]
@@ -345,14 +598,101 @@ mod tests {
         loop {
             scanner.update(image.as_raw(), (1024, 576), &targets, true, 925, true, None);
             if let [Some(focus), Some(equipped)] = scanner.views() {
+                let changes = compare(focus, equipped);
                 assert_eq!(
-                    compare(focus, equipped),
-                    ["同名词条 · 焦点相比已装", "增加 1  怒气回复", "减少 382  护甲值"]
+                    &changes[..3],
+                    ["词条变化 · 焦点相比已装", "增加 1  怒气回复", "减少 382  护甲值"]
                 );
+                // Independent visual annotation of the two red rows. Keep
+                // omissions visible without classifying them as zero rolls.
+                let mut missing = vec!["减少 216  点全元素抗性", "减少 388  生命上限"];
+                for change in &changes[3..] {
+                    let i = missing.iter().position(|&known| known == change)
+                        .expect("unexpected or duplicate loss");
+                    missing.remove(i);
+                }
+                println!("smith missing loss rows={missing:?}");
+                assert!(changes.iter().any(|s| s == "减少 216  点全元素抗性"));
                 break;
             }
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ORT and the 25BM-5 D4_IMPORT_EXPORT selection"]
+    fn item_changes_from_game_tooltips() {
+        use crate::affix::AffixScanner;
+        use std::{
+            path::{Path, PathBuf},
+            time::{Duration, Instant},
+        };
+        let root = std::env::var_os("D4_HOVER_IMAGES").map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("tests/fixtures/equipment"));
+        let plan = PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap()).join("25BM-5.json");
+        let selection: crate::desktop_session::Selection =
+            serde_json::from_slice(&std::fs::read(plan).unwrap()).unwrap();
+        let build = selection.build.with_item_power();
+        let targets = &build.variants[selection.variant].gear_affixes;
+        let mut scanner = AffixScanner::new(Path::new("../data"), false);
+        scanner.set_build(&build, build.core_affixes.clone());
+        for (file, cursor) in [("chest-leg.png", 1945), ("chest-rare.png", 2018)] {
+            scanner.clear();
+            let before = scanner.scans_started();
+            let mut image = image::open(root.join(file)).unwrap().into_rgba8();
+            for pixel in image.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            let start = Instant::now();
+            loop {
+                scanner.update(
+                    image.as_raw(),
+                    (2560, 1440),
+                    targets,
+                    true,
+                    cursor,
+                    true,
+                    None,
+                );
+                if let [Some(focus), Some(equipped)] = scanner.views() {
+                    let details = compare(focus, equipped);
+                    println!(
+                        "{file} focus={:?} equipped={:?} details={details:?} ms={:.2}",
+                        focus.stats,
+                        equipped.stats,
+                        start.elapsed().as_secs_f64() * 1000.
+                    );
+                    let expected: &[&str] = if file == "chest-leg.png" {
+                        &[
+                            "词条变化 · 焦点相比已装",
+                            "持平  怒气回复",
+                            "增加 1197  生命上限",
+                            "减少 277  点全元素抗性",
+                        ]
+                    } else {
+                        &[
+                            "词条变化 · 焦点相比已装",
+                            "减少 3  怒气回复",
+                            "减少 277  点全元素抗性",
+                        ]
+                    };
+                    assert_eq!(details, expected, "{file}");
+                    assert_eq!(
+                        focus.stats.len(),
+                        if file == "chest-leg.png" { 2 } else { 0 }
+                    );
+                    assert_eq!(equipped.stats.len(), 2);
+                    assert_eq!(scanner.scans_started() - before, 2);
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(3),
+                    "{file} {:?}",
+                    scanner.issue()
+                );
+                std::thread::sleep(Duration::from_millis(30));
+            }
         }
     }
 }

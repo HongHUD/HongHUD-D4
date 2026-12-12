@@ -69,6 +69,7 @@ pub struct AffixView {
     pub rows: Vec<RectI>,
     pub stats: Vec<(usize, String, bool)>, // Row index, normalized name, core selection.
     rolls: Vec<comparison::Roll>,
+    changes: Vec<comparison::Change>,
     pub weapon_type: Option<WeaponTypeCheck>,
     power_line: Option<(u32, RectI)>,
     power_target: Option<u32>,
@@ -970,7 +971,9 @@ fn finish_scan(job: &ScanJob, response: Option<OcrResponse>) -> ScanOutcome {
         Ok(None) => return Ok(None),
         Err((issue, header)) => (header, Vec::new(), Some(issue)),
     };
-    let stamp = TextStamp::new(job, header, &lines);
+    let change_bottom = views.iter().flat_map(|v| &v.changes)
+        .map(|c| lines[c.line].rect.y).max().unwrap_or(0);
+    let stamp = TextStamp::new(job, header, &lines, change_bottom);
     Ok(Some(ScanResult { stamp, views, issue }))
 }
 
@@ -1003,9 +1006,11 @@ struct TextStamp {
 }
 
 impl TextStamp {
-    fn new(job: &ScanJob, header: RectI, lines: &[Line]) -> Self {
+    fn new(job: &ScanJob, header: RectI, lines: &[Line], change_bottom: i32) -> Self {
         let scale = |n: f32| (n * job.height as f32 / 1152.0).round() as i32;
-        let bottom = tooltip_end(lines, header, job.height).unwrap_or(header.y + scale(430.0));
+        // A stable header alone cannot validate a previous item's loss list.
+        let bottom = tooltip_end(lines, header, job.height).unwrap_or(header.y + scale(430.0))
+            .max(change_bottom);
         // Mythic particles move behind both the name and rarity text. Verify
         // these cards from the item power down through the affix rows.
         let mythic = lines.iter().any(|line| {
@@ -1471,6 +1476,7 @@ fn match_tooltip(
         rows,
         stats: Vec::new(),
         rolls: Vec::new(),
+        changes: Vec::new(),
         weapon_type,
         power_line: read_item_power(&power.text).map(|value| (value, power.rect)),
         power_target: target.item_power,
@@ -1673,6 +1679,9 @@ fn match_core_rows(
         .filter_map(|(name, present)| (!present).then(|| name.clone()))
         .collect();
     view.complete = end.is_some();
+    if view.complete && job.card == 0 {
+        view.collect_changes(job, lines, &target_labels, stop);
+    }
     view
 }
 
@@ -2241,6 +2250,7 @@ mod tests {
             slot: "手套".into(), title: title.into(), rows: vec![row],
             stats: Vec::new(), weapon_type: None, missing: Vec::new(), unresolved: 0,
             rolls: Vec::new(),
+            changes: Vec::new(),
             power_line: None, power_target: None,
             total: 1, card: bounds, target_index: 0, choices: vec![0], kind_rect: row,
             title_rect: row, legendary: true, complete: true, has_affix_body: true, header: row,
@@ -2487,7 +2497,7 @@ mod tests {
             vocabulary: Arc::default(),
             timing: None,
         };
-        let stamp = TextStamp::new(&job, header, &lines);
+        let stamp = TextStamp::new(&job, header, &lines, 0);
         let mut frame = job.pixels;
         frame.resize(size.0 * size.1 * 4, 60);
         let paint = |frame: &mut [u8], x, y| {
