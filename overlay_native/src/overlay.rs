@@ -1,6 +1,6 @@
 use crate::affix::{AffixStyle, AffixView};
 use crate::feedback::{single_line, Feedback};
-use crate::build_data::{class_label, BuildData, SkillNode};
+use crate::build_data::{class_label, BuildData};
 use crate::character_class::CharacterClass;
 use crate::capture::WindowTarget;
 use crate::icon_rim::{IconRim, RimFrame, RimShape};
@@ -54,6 +54,9 @@ use windows::Win32::UI::Input::{
     RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD,
 };
 use windows::Win32::UI::WindowsAndMessaging::WM_INPUT;
+
+#[path = "skill_captions.rs"]
+mod skill_captions;
 
 #[cfg(test)]
 #[path = "feedback_replay.rs"]
@@ -912,7 +915,7 @@ impl Direct2DOverlay {
         let captions = paragon.filter(|_| self.visible)
             .map(|view| view.captions(self.width, self.height)).unwrap_or_default();
 
-        let font_px = (22.0 * m.scale).clamp(11.0, 28.0).round() as i32;
+        let font_px = (18.0 * m.scale).clamp(12.0, 24.0).round() as i32;
         if warplan.is_some() && self.visible {
             self.ensure_skill_font((self.height / 80).clamp(11, 24));
         } else if (paragon.is_some() || feedback.assignment.is_some()) && self.visible {
@@ -1071,6 +1074,7 @@ impl Direct2DOverlay {
                     );
                     let mut mouse = POINT::default();
                     let cursor = GetCursorPos(&mut mouse).is_ok().then(|| target.local_pointer(mouse.x, mouse.y));
+                    let mut labels = skill_captions::Captions::new(build, self.variant_idx, m, target);
                     for node in &variant.nodes {
                         let shape = RimShape::for_node(node);
                         let (x, y) = m.canvas_to_screen(node.x, node.y);
@@ -1098,7 +1102,11 @@ impl Direct2DOverlay {
                         });
                         if let Some(rim) = rim {
                             let label = progress.as_mut().and_then(|p| p.inspect(&frame, node, rim, cursor));
-                            self.draw_rim(node, m, font_px as f32, rim, label);
+                            self.draw_rim(rim);
+                            if rim.shape == RimShape::Square {
+                                let label = label.unwrap_or_else(|| format!("{} 目标{}/{}", node.name, node.points, node.max_ranks));
+                                labels.draw(self, rim, &label);
+                            }
                         }
                     }
                     skill_summary = progress.and_then(|p| p.summary());
@@ -1545,7 +1553,7 @@ impl Direct2DOverlay {
         }
     }
 
-    unsafe fn draw_rim(&self, node: &SkillNode, m: &MatchResult, font_px: f32, rim: IconRim, label: Option<String>) {
+    unsafe fn draw_rim(&self, rim: IconRim) {
         let stroke = rim.stroke_width();
         match rim.shape {
             RimShape::Square => {
@@ -1579,28 +1587,6 @@ impl Direct2DOverlay {
                     &self.brushes.green_ring, stroke, None,
                 );
             }
-        }
-        if rim.shape != RimShape::Square {
-            return;
-        }
-        let label = label.unwrap_or_else(|| format!("{} 目标{}/{}", node.name, node.points, node.max_ranks));
-        let bw = (label.chars().count() as f32 * font_px * 0.69 + 14.0).max(55.0);
-        let bh = font_px + 5.0;
-        let bx = rim.x - bw * 0.5;
-        let by = rim.y - rim.ry - bh - (4.0 * m.scale).max(3.0);
-        let pill = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F { left: bx, top: by, right: bx + bw, bottom: by + bh },
-            radiusX: 3.0,
-            radiusY: 3.0,
-        };
-        self.d2d_rt.FillRoundedRectangle(&pill, &self.brushes.badge_bg);
-        self.d2d_rt.DrawRoundedRectangle(&pill, &self.brushes.gold_ring, 1.0, None);
-        if let Some(ref f) = self.cached_skill_font {
-            let wide: Vec<u16> = label.encode_utf16().collect();
-            self.d2d_rt.DrawText(
-                &wide, f, &pill.rect, &self.brushes.text_gold,
-                D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL,
-            );
         }
     }
 

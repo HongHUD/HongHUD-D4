@@ -81,3 +81,9 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bi
 ### 两种导出复算
 
 2026-12-12 将正式桌面会话喂给技能专项时，两个测试只认独立生成器的 `selected`，读取 `variant` 失败。现按同一零基序号读取两种输入，两项冲突或都缺失时报错。只改测试。分别把 `D4_SKILL_EXPORT` 指向两组 55 份文件，保留上文的图片目录，运行 `all_exported_primary_and_branch_keys` 和 `feedback_cost`。两轮各 2 项通过，均得到主节点 419、分支 1225、栏位 320，其中 312 有本地图标。
+
+### 技能树标签避让
+
+永恒巅峰 266 的侧栏上，原版「突刺打击 目标1/15」分成两行，数字越出底框并压住图标。「旋风斩 目标15/15」还盖到右上方圆形分支。改用 [DirectWrite 实测单行](../overlay_native/src/skill_captions.rs)，同一个布局直接绘制，常规倍率的字号从 20 调到 16 像素。优先贴近图标上方，必要时横移或放在游戏数字之下。保留攻略各节点、枢纽、已排标签和游戏原生等级的空间。没有完整位置时仅画外框。未出现在攻略中的其他分支仍需实机复查。
+
+两张平移前后的原生坐标各测三种文本，微软雅黑粗体下两条目标标签宽 152、146 像素，含加成的长标签宽 219 像素，均为单行 24 像素高。验证边缘放不下、重复占用、换行字符，以及六处排版与相邻节点、等级数字无交集。用 `cargo test --offline --locked --manifest-path overlay_native/Cargo.toml -- skill_captions --test-threads=1`，两项通过。
