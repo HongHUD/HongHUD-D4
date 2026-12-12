@@ -236,8 +236,23 @@ pub(super) fn read_header(header: RectI, lines: &[Line], height: usize) -> Obser
     result
 }
 
+fn temper_name(text: &str) -> Option<&str> {
+    let text = text.trim_end();
+    text.strip_suffix("（回火）").or_else(|| text.strip_suffix("(回火)"))
+}
+
 fn temper_label(text: &str) -> bool {
-    text.trim_end().ends_with("（回火）") || text.trim_end().ends_with("(回火)")
+    temper_name(text).is_some()
+}
+
+// Keep the request category used by pick(). A base value, an implicit
+// or an already matched temper cannot fill the ordinary request.
+fn missing_text(label: &str) -> String {
+    if let Some(name) = temper_name(label) {
+        format!("回火词条 · {name}待确认")
+    } else {
+        format!("普通词条 · {label}未读到")
+    }
 }
 
 // 25Cq, 1600p. Ordinary rows carry a small grey, hollow diamond immediately
@@ -387,6 +402,10 @@ impl AffixView {
         })
     }
 
+    pub(crate) fn missing_lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.missing.iter().filter(|_| self.missing_is_known()).map(|label| missing_text(label))
+    }
+
     pub(crate) fn trait_lines(&self, build: &BuildData, variant: &BuildVariant) -> Vec<String> {
         let mut lines = Vec::new();
         if let Some((label, n)) = self.traits.base {
@@ -400,7 +419,10 @@ impl AffixView {
             lines.push("本件已嬗变".into());
         }
         lines.extend(self.traits.marks.iter().cloned());
-        if self.traits.uncertain_temper || self.missing.iter().any(|s| temper_label(s)) {
+        // Complete cards already name each unread temper in the detail panel.
+        if self.traits.uncertain_temper
+            || (!self.missing_is_known() && self.missing.iter().any(|s| temper_label(s)))
+        {
             lines.push("回火标记待确认".into());
         }
         if let Some(hit) = self.implicit_target(build, variant) {
@@ -674,7 +696,11 @@ mod tests {
                             2231
                         };
                         assert_eq!(view.traits.base, Some(("基础护甲", base)));
-                        assert!(lines.contains(&"回火标记待确认".to_owned()));
+                        let missing: Vec<_> = view.missing_lines().collect();
+                        assert!(missing.contains(&"普通词条 · 护甲值未读到".to_owned()));
+                        assert!(missing.contains(&"回火词条 · 护甲值待确认".to_owned()));
+                        assert_eq!(missing.len(), view.missing.len());
+                        assert!(!lines.contains(&"回火标记待确认".to_owned()));
                         if file == "helm-combo.png" {
                             assert_eq!(view.stats.len(), if base == 1184 { 1 } else { 2 });
                             assert_eq!(view.item_power(), Some((if base == 1184 { 789 } else { 850 }, 900)));
@@ -694,6 +720,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(35));
         }
     }
+    #[test]
+    fn f8_distinguishes_missing_modifiers_without_changing_the_target_count() {
+        for name in ["生命上限", "移动速度", "冷却时间缩减", "暴击几率", "护甲值"] {
+            assert_eq!(missing_text(name), format!("普通词条 · {name}未读到"));
+            for suffix in ["（回火）", "(回火) "] {
+                assert_eq!(missing_text(&format!("{name}{suffix}")), format!("回火词条 · {name}待确认"));
+            }
+        }
+    }
+
     #[test]
     fn indestructible_needs_the_catalog_and_a_standalone_row_on_the_same_weapon() {
         // Actual 25BM/1 catalog fragment, synthetic OCR coordinates. No live
@@ -745,6 +781,8 @@ mod tests {
             read("祖父", "神话双手剑", &["不可摧毁", "不可摧毁", "需要等级 60"]),
         ] {
             assert!(invalid.implicit_marker(&build, variant, 1.0).is_none());
+            assert!(invalid.trait_lines(&build, variant).contains(&"攻略固有 · 不可摧毁待核".into()));
+            assert!(invalid.missing_lines().next().is_none());
         }
         raw["gearEffects"]["uniqueItem"][key]["implicits"] = serde_json::json!(["Other"]);
         let wrong = parse(raw);
@@ -935,8 +973,14 @@ mod eternal_tests {
                     assert!(lines.contains(&format!("本件品质 {quality}（+25） · 已嬗变")));
                     assert!(lines.iter().any(|s| s.starts_with("攻略强化 1 · ")));
                     let pants = base == 2505;
-                    assert_eq!(lines.contains(&"回火标记待确认".into()), !pants);
+                    let missing: Vec<_> = view.missing_lines().collect();
+                    println!("{file} F8 missing={missing:?}");
+                    assert_eq!(view.total, 5);
+                    assert_eq!(view.total - view.unresolved - view.missing.len(), 4);
+                    assert_eq!(missing.len(), 1);
                     if pants {
+                        assert_eq!(missing, ["普通词条 · 护甲值未读到"]);
+                        assert!(!lines.contains(&"回火标记待确认".into()));
                         assert!(view.missing.contains(&"护甲值".into()));
                         assert!(!view.missing.contains(&"护甲值（回火）".into()));
                         assert!(lines.contains(&"攻略回火 · 护甲值 2000".into()));

@@ -298,3 +298,18 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml affi
 旧日志没有逐帧原始字形，本试验只验证调度机会、实读及撤销。合成淡入无法证明游戏实际提前了几毫秒。实机需另抓完整 `D4_AFFIX_TRACE`，分别报告提前次数、重试、错卡、首可读后耗时及主流程端到端分位数。本次没有用 02 留出集选参数。
 
 本分支与单枚符文、技能、预览合并后，两个历史脚本通过。release 默认 203 项通过、48 项忽略，淡入三项及职业、技能、插槽、装备等合计 36 项另跑通过。方案配对回放 3 项单独通过。
+
+### F8 区分同名普通词条和回火
+
+[25BM 第 5 套](https://www.d2core.com/d4/planner?bd=25BM&var=5) 裤子的 `gear.3.mods` 同时列出普通护甲 `X2_Armor_Greater` 2500 和回火护甲 `Tempered_Generic_Armor_Tier3` 2000。回放[迪博特的意志](../overlay_native/tests/fixtures/equipment/eternal-pants.png)，基础护甲 2505 不占词条，带防御图形的 +2524 仅命中回火。F8 维持 4/5，分别显示“本件回火 · 护甲值 +2524”“攻略回火 · 护甲值 2000”“普通词条 · 护甲值未读到”。未读到仅说明当前卡片未读出该目标。
+
+- [胸甲稀有双卡](../overlay_native/tests/fixtures/equipment/chest-rare.png)、[胸甲传奇双卡](../overlay_native/tests/fixtures/equipment/chest-leg.png)和[头盔双卡](../overlay_native/tests/fixtures/equipment/helm-combo.png)两侧都没有读到这两个护甲目标。普通和回火各保留一项，分列“普通词条 · 护甲值未读到”“回火词条 · 护甲值待确认”。卡片或来源不完整时不列缺项。固有“不可摧毁”仍按目录独立核对，不占普通或回火目标。
+- 55 套会话共 2505 个命名目标，2025 条普通、480 条回火。同槽同名的两类目标共 196 组，含生命上限 116、移动速度 39、冷却时间缩减 29、暴击几率 6、护甲值 6。用同一 DirectWrite 字体、分组和布置规则，逐槽模拟 501 组所有词条均未读出的画面。1024×576 双卡与 2560×1440 单卡分别有 66、8 条自然换行，最多 3、2 行，未截字或压卡。这是离线版面检查，未经修后实机目视验收。
+- release 默认测试 209 通过、49 忽略。另以 `D4_IMPORT_EXPORT` 指向 55 套导出目录，以下专项 12 项全部通过。
+
+```powershell
+$env:D4_EQUIPMENT_WGC = (Resolve-Path overlay_native/tests/fixtures/equipment).Path
+cargo test --release --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- affix::traits:: compact_f8 --include-ignored --nocapture --test-threads=1
+```
+
+合并后另跑专项 12/12。14 时 36 分，永恒野蛮人 2560×1440 简中键鼠实测 F8 最后一行已明确为「普通词条 · 护甲值未读到」。保持 4/5，+2524 仍亮。F8 并列 +120 相符和 +90 不同。提交 463.589 ms，首个可读帧 186.522 ms。详情框 (1073,273) 宽 317 高 318，不压卡，转到能力页后收起。只核实一件，未通过速度验收。

@@ -294,6 +294,23 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
                     assert_eq!(block.count, group.len());
                 }
             }
+            let armor = vec![
+                vec!["裤子   目标词条 4/5".into(), "基础护甲 2505".into()],
+                vec!["本件回火 · 护甲值 +2524".into(), "攻略回火 · 护甲值 2000".into()],
+                vec!["普通词条 · 护甲值未读到".into()],
+                vec!["回火词条 · 冷却时间缩减待确认".into()],
+                vec!["攻略固有 · 不可摧毁待核".into()],
+            ];
+            let fit = detail_layout(&factory, &font, feedback, screen, &armor).unwrap();
+            assert!(!feedback.overlaps(fit.rect));
+            assert_eq!(fit.blocks.len(), armor.len() + 1);
+            for (block, group) in fit.blocks[1..].iter().zip(&armor) {
+                let mut rows = [DWRITE_LINE_METRICS::default(); 4];
+                let mut count = 0;
+                block.layout.GetLineMetrics(Some(&mut rows), &mut count).unwrap();
+                assert_eq!(count as usize, group.len());
+                assert!(rows[..count as usize].iter().all(|row| !row.isTrimmed.as_bool()));
+            }
             let mut overflow = groups.clone();
             overflow.push(vec!["过长".repeat(200), "制作候选 · 老练持久".into()]);
             let brief = detail_layout(&factory, &font, feedback, screen, &overflow).unwrap();
@@ -1261,7 +1278,7 @@ impl Direct2DOverlay {
                 format!("{}   {count}", view.slot)
             });
             if view.missing_is_known() {
-                missing.extend(view.missing.iter().map(|name| format!("未读到  {name}")));
+                missing.extend(view.missing_lines());
                 if view.missing.is_empty() && view.unresolved == 0 {
                     lines.push("目标词条名已齐 · 数值待核对".into());
                 }
