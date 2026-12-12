@@ -295,7 +295,22 @@ fn score_templates(
     }
 }
 
+const ICON_SCORE: f32 = 0.72;
+
 fn icon_at(frame: &RimFrame<'_>, choices: &[Template], x: f32, y: f32, size: f32) -> Option<u32> {
+    let (icon, score) = icon_candidate::<false>(frame, choices, x, y, size)?;
+    (score >= ICON_SCORE).then_some(icon)
+}
+
+// Both samplers require an unambiguous winner. The area check only samples
+// the original centre, never an additional grid of shifted candidates.
+fn icon_candidate<const AREA: bool>(
+    frame: &RimFrame<'_>,
+    choices: &[Template],
+    x: f32,
+    y: f32,
+    size: f32,
+) -> Option<(u32, f32)> {
     let (mut best, mut runner_up, mut icon) = (0.0_f32, 0.0_f32, None);
     let step = size / 52.;
     if size < 24.
@@ -308,12 +323,26 @@ fn icon_at(frame: &RimFrame<'_>, choices: &[Template], x: f32, y: f32, size: f32
     }
     for dy in [-step, 0., step] {
         for dx in [-step, 0., step] {
+            if AREA && (dx != 0. || dy != 0.) {
+                continue;
+            }
             let mut pixels = [0.0; 256];
             for (i, value) in pixels.iter_mut().enumerate() {
                 let sx = (x + dx + ((i % 16) as f32 - 7.5) * size / 16.) as usize;
                 let sy = (y + dy + ((i / 16) as f32 - 7.5) * size / 16.) as usize;
-                let p = &frame.pixels[4 * (sy * frame.width + sx)..];
-                *value = 0.299 * p[2] as f32 + 0.587 * p[1] as f32 + 0.114 * p[0] as f32;
+                let luma = |x, y| {
+                    let p = &frame.pixels[4 * (y * frame.width + x)..];
+                    0.299 * p[2] as f32 + 0.587 * p[1] as f32 + 0.114 * p[0] as f32
+                };
+                *value = if AREA {
+                    let mut sum = 0.;
+                    for v in sy - 1..=sy + 1 {
+                        sum += luma(sx - 1, v) + luma(sx, v) + luma(sx + 1, v);
+                    }
+                    sum / 9.
+                } else {
+                    luma(sx, sy)
+                };
             }
             let mean = pixels.iter().sum::<f32>() / 256.;
             let norm = pixels
@@ -339,7 +368,8 @@ fn icon_at(frame: &RimFrame<'_>, choices: &[Template], x: f32, y: f32, size: f32
             score_templates(choices, &pixels, mean, record);
         }
     }
-    icon.filter(|_| best >= 0.72 && best - runner_up >= 0.10)
+    icon.filter(|_| best - runner_up >= 0.10)
+        .map(|id| (id, best))
 }
 
 fn observe_bar(frame: &RimFrame<'_>, class: &str, view: ViewKind) -> Bar {
@@ -354,19 +384,41 @@ fn observe_bar(frame: &RimFrame<'_>, class: &str, view: ViewKind) -> Bar {
         return Bar::default();
     };
     let scale = frame.height as f32 / 1152.;
+    let x = |i: usize| frame.width as f32 * 0.5 + (i as f32 - 2.5) * 67.35 * scale;
+    let y = frame.height as f32 - 79.5 * scale;
+    let mut retry = [None; 6];
     let measured: [Option<u32>; 6] = std::array::from_fn(|i| {
-        let x = frame.width as f32 * 0.5 + (i as f32 - 2.5) * 67.35 * scale;
-        let y = frame.height as f32 - 79.5 * scale;
-        icon_at(frame, templates, x, y, 52. * scale)
+        let (icon, score) = icon_candidate::<false>(frame, templates, x(i), y, 52. * scale)?;
+        if score < ICON_SCORE {
+            retry[i] = Some(icon);
+            return None;
+        }
+        Some(icon)
     });
     // A duplicated or solitary match is insufficient evidence for an action bar.
-    let unique =
+    let mut unique =
         measured.map(|id| id.filter(|&v| measured.iter().filter(|&&k| k == Some(v)).count() == 1));
-    if unique.iter().flatten().count() >= 3 {
-        Bar(unique)
-    } else {
-        Bar::default()
+    if unique.iter().flatten().count() < 3 {
+        return Bar::default();
     }
+    // Fine outlines in a greyed-out icon can alias a point sample. On an
+    // already confirmed bar, accept only the same unique winner from a 3x3
+    // area sample with the full confidence and runner-up thresholds.
+    if (frame.width, frame.height) == (2560, 1440) {
+        for (i, candidate) in retry.iter().enumerate() {
+            let Some(icon) = *candidate else { continue };
+            if measured.contains(candidate) || retry.iter().filter(|k| *k == candidate).count() != 1
+            {
+                continue;
+            }
+            if icon_candidate::<true>(frame, templates, x(i), y, 52. * scale)
+                .is_some_and(|(id, score)| id == icon && score >= ICON_SCORE)
+            {
+                unique[i] = Some(icon);
+            }
+        }
+    }
+    Bar(unique)
 }
 
 // Native 1440p, normal zoom. These are the complete 13-row text masks
@@ -1170,6 +1222,50 @@ mod tests {
                 Some(label)
             );
         }
+    }
+
+    #[test]
+    fn warlock_bar_recovers_fine_lines_but_keeps_unknown_slots() {
+        let img = read_image("eternal-warlock-tree");
+        let f = frame(&img);
+        let icons = templates("Warlock").unwrap();
+        let x = 1280. + 2.5 * 67.35 * 1.25;
+        assert_eq!(icon_at(&f, icons, x, 1340.625, 65.), None);
+        let observe = |img: &image::RgbaImage| observe_bar(&frame(img), "Warlock", ViewKind::Panel);
+        let bar = observe(&img);
+        assert_eq!(
+            bar.0,
+            [
+                Some(333689995),
+                None,
+                Some(3723320970),
+                Some(2615849514),
+                Some(3666030594),
+                Some(19873807)
+            ]
+        );
+        assert_eq!(bar.binding(4019329760), Binding::Unknown);
+        assert_eq!(
+            observe(&read_image("warlock-sixth")).binding(19873807),
+            Binding::Unknown
+        );
+        let mut masked = img.clone();
+        for y in 1306..1376 {
+            for x in 1198..1360 {
+                masked.put_pixel(x, y, image::Rgba([0; 4]));
+            }
+        }
+        // Two strict matches cannot enlist a retry to make a third.
+        assert_eq!(observe(&masked), Bar::default());
+        let mut duplicate = img.clone();
+        for y in 1306..1376 {
+            for x in 1119..1189 {
+                duplicate.put_pixel(x, y, *img.get_pixel(x + 337, y));
+            }
+        }
+        let bar = observe(&duplicate);
+        assert_eq!(bar.binding(19873807), Binding::Unknown);
+        assert_eq!(bar.binding(333689995), Binding::Equipped(1));
     }
 
     #[test]

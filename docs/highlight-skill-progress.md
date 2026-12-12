@@ -111,3 +111,11 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bi
 [脱敏树页](../overlay_native/tests/fixtures/class/eternal-warlock-tree.png)另有 23/15、41/15。四个新增读数只接受蓝色分子，每个数字和斜杠单独核对。仅 6/15 有实图支持更细的未点亮边框。复现红框 41/15 十位被遮后误读成 1/15，现返回未知，同时保留野蛮人的蓝色 1/15。逐字遮挡 19 次、分子改白 4 次均不能得出读数。另验[悬停魔指利爪](../overlay_native/tests/fixtures/class/warlock-claws.png)挡住邻居分母、[炽焰尖啸](../overlay_native/tests/fixtures/class/warlock-fortyone.png)和[第六格](../overlay_native/tests/fixtures/class/warlock-sixth.png)。未覆盖的字号、分辨率和等级仍待核验。
 
 `cargo test --offline --locked --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- skill_progress::tests:: --include-ignored --test-threads=1` 配合本机导出、原图和锚点缓存 12 项通过。仓内可单跑 `warlock_real_badges_and_occluded_digits`。
+
+### 术士技能栏第六格
+
+2026-12-12，2560×1440 简中键鼠。第六格悬停标题“恶鬼轰击”，未悬停时图标为灰色细线。原点采样得分 0.68629，中心 3×3 均值采样得分 0.79872。核对具体绑定时，先有三个不重复的严格命中才复查弱格。两种采样都要求首选领先至少 0.10，首选相同且复查达到 0.72，重复候选或被悬停白框遮住的格子仍保留未知。单图标判职业另验，绑定的完整性不能由职业推断。
+
+十张实图 60 格，原有 48 格不变，补回 5 格，另 7 格待确认。25xA 第 5、7 套同位数由 1 变 2，第 6 套由 0 变 1，其他五套不变。前台 release 实测同一术士和第 5 套，重新进入前台后摘要从“1/6 同位 · 5 项待确认”变成“2/6 同位 · 4 项待确认”。没有声称任何技能未装。第二格是召唤阿博迪安，目录只有机制和等级均不同的命令阿博迪安，不能互换。
+
+合入版单线程 `skill_progress::tests:: --include-ignored` 13 项通过。仓内可单跑 `warlock_bar_recovers_fine_lines_but_keeps_unknown_slots`。独立 debug 对照进程交替 80 次，术士底栏 P50/P95 从 3.916/4.636 到 3.941/4.820 ms，野蛮人从 3.587/4.554 到 3.754/4.610 ms，仅供评估额外开销，不含抓屏绘制。
