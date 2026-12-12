@@ -113,6 +113,14 @@ jobs:
           clean: false
           persist-credentials: false
           path: source
+      - name: Read player-facing feature summary from the tagged source
+        id: highlights
+        shell: pwsh
+        run: |
+          $notes = (Get-Content -Raw -Encoding utf8 -LiteralPath source/docs/release-highlights.md).Trim()
+          if (!$notes) { throw 'Missing release highlights' }
+          $delimiter = [guid]::NewGuid().ToString('N')
+          "notes<<$delimiter`n$notes`n$delimiter" >> $env:GITHUB_OUTPUT
       - name: Sign stable update feed
         if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
         shell: pwsh
@@ -132,10 +140,10 @@ jobs:
 
             本版两个 HongHUD 程序均未签名，可通过随附的 SHA-256 文件校验 ZIP。商店签名版可从 [Microsoft Store](https://apps.microsoft.com/detail/9NJB0SHCMS8P) 安装。
 
+            ${{ steps.highlights.outputs.notes }}
+
             ### 使用说明
             - 完整解压 ZIP 后双击 `HongHUD-D4.exe`（默认使用 Windows 系统自带 WebView2 运行时）。
-            - 支持暗黑核公开配装导入，以及游戏内技能树、巅峰盘和装备词条实时高亮。
-            - 快捷键：`Alt` 切换同部位目标，`F8` 展开对照，`F9` 显示/隐藏标记。
             - 仅通过 Windows 画面捕获与本机离线 OCR 工作，不读取游戏内存、不注入进程。
 
             ### English Summary

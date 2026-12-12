@@ -3,7 +3,11 @@ include!("../../scripts/overlay_states.rs");
 macro_rules! panel_states {
     ($($state:ident => $wire:literal, $tone:literal, $label:literal;)*) => {
         pub fn script() -> String {
-            let states = serde_json::json!({$(stringify!($state): [$wire, $tone, $label]),*});
+            // Serialize each entry separately to keep the JSON macro's
+            // recursion depth independent of the number of scenes.
+            let states = serde_json::Value::Object([
+                $((stringify!($state).to_owned(), serde_json::json!([$wire, $tone, $label]))),*
+            ].into_iter().collect());
             format!("const overlayStates = {states};\n")
         }
 

@@ -1,0 +1,14 @@
+{"available":0,"branch":"Warplans_Undercity","draw":19138,"event":"present","grab":6897,"level":2,"located":true,"nodes":[[560,1790,753,null,1,null],[562,1989,529,null,1,null],[563,2189,529,1,1,null],[688,2289,641,1,1,null],[690,2389,754,null,1,null],[692,1890,640,null,1,null],[705,2289,865,null,1,null]],"planned":true,"untilDraw":133,"us":26562849,"variant":2}
+{"event":"press","us":33955853}
+{"event":"hide","us":33963767}
+{"available":0,"branch":"Warplans_General","draw":12697,"event":"present","grab":4987,"level":3,"located":true,"nodes":[[562,1868,548,1,3,null],[755,1726,856,null,3,null],[758,2185,1076,null,3,null],[771,1756,690,1,1,null]],"planned":true,"untilDraw":350,"us":34075590,"variant":2}
+{"available":0,"branch":"Warplans_General","draw":15258,"event":"present","grab":3413,"level":3,"located":true,"nodes":[[562,1868,548,1,3,null],[755,1726,856,0,3,null],[758,2185,1076,null,3,null],[771,1756,690,1,1,null]],"planned":true,"untilDraw":269,"us":40855445,"variant":2}
+{"event":"press","us":47444966}
+{"event":"hide","us":47446049}
+{"available":0,"branch":"Warplans_Whispers","draw":20830,"event":"present","grab":4355,"level":1,"located":true,"nodes":[[551,2089,1090,null,1,null],[560,2389,913,null,1,null],[562,2289,481,null,1,null],[692,2389,585,null,1,null],[712,2169,583,null,1,null],[734,2239,750,null,1,null],[736,2164,913,null,1,null]],"planned":true,"untilDraw":237,"us":47569918,"variant":2}
+{"available":0,"branch":"Warplans_Whispers","draw":12619,"event":"present","grab":5335,"level":1,"located":true,"nodes":[[560,2389,913,null,1,null],[562,2289,481,null,1,null],[692,2389,585,null,1,null],[712,2171,583,null,1,true],[734,2239,750,null,1,null],[736,2164,913,null,1,null]],"planned":true,"untilDraw":371,"us":55396211,"variant":2}
+{"event":"press","us":61759754}
+{"event":"hide","us":61761435}
+{"available":0,"branch":"Warplans_Undercity","draw":14839,"event":"present","grab":13294,"level":2,"located":true,"nodes":[[560,1790,753,null,1,null],[562,1989,529,null,1,null],[563,2189,529,1,1,null],[688,2289,641,1,1,null],[690,2389,754,null,1,null],[692,1890,640,null,1,null],[705,2289,865,null,1,null]],"planned":true,"untilDraw":177,"us":61890809,"variant":2}
+{"event":"press","us":69749159}
+{"event":"hide","us":69750158}

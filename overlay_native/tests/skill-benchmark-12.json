@@ -1,0 +1,187 @@
+{
+  "protocol": "310afc9, release single-thread, each round 64 batches of 12 panel / 48 full / 55 full snapshots per batch. Nearest rank. All times in microseconds. Each row is P50/P95 of batch means. Prepare covers 55 snapshots (not batched).",
+  "rows": [
+    {
+      "file": "cycle-01-before.log",
+      "prepare": "21.200/38.600",
+      "panel": "266.575/320.533",
+      "full": "28.508/32.271",
+      "all": "51.040/62.573"
+    },
+    {
+      "file": "cycle-02-after.log",
+      "prepare": "311.200/543.300",
+      "panel": "255.550/357.725",
+      "full": "0.240/0.250",
+      "all": "0.635/0.985"
+    },
+    {
+      "file": "cycle-03-lanes-core.log",
+      "prepare": "334.400/528.400",
+      "panel": "198.642/238.442",
+      "full": "0.223/0.237",
+      "all": "0.422/0.809"
+    },
+    {
+      "file": "cycle-04-after.log",
+      "prepare": "312.400/549.500",
+      "panel": "217.917/349.708",
+      "full": "0.142/0.233",
+      "all": "0.347/0.887"
+    },
+    {
+      "file": "cycle-05-lanes-core.log",
+      "prepare": "294.000/541.700",
+      "panel": "189.075/228.383",
+      "full": "0.223/0.237",
+      "all": "0.435/0.904"
+    },
+    {
+      "file": "cycle-06-before.log",
+      "prepare": "23.200/43.900",
+      "panel": "322.333/415.133",
+      "full": "26.835/31.690",
+      "all": "58.580/76.169"
+    },
+    {
+      "file": "cycle-07-lanes-core.log",
+      "prepare": "311.100/578.700",
+      "panel": "160.167/226.200",
+      "full": "0.146/0.271",
+      "all": "0.355/0.840"
+    },
+    {
+      "file": "cycle-08-before.log",
+      "prepare": "19.400/45.200",
+      "panel": "267.000/394.158",
+      "full": "26.340/31.315",
+      "all": "50.856/72.529"
+    },
+    {
+      "file": "cycle-09-after.log",
+      "prepare": "249.300/557.600",
+      "panel": "231.658/346.025",
+      "full": "0.223/0.233",
+      "all": "0.416/0.929"
+    },
+    {
+      "file": "cycle-10-after.log",
+      "prepare": "320.200/578.400",
+      "panel": "228.100/314.425",
+      "full": "0.192/0.233",
+      "all": "0.382/0.875"
+    },
+    {
+      "file": "cycle-11-before.log",
+      "prepare": "20.500/47.400",
+      "panel": "277.375/399.950",
+      "full": "28.375/32.354",
+      "all": "54.265/69.440"
+    },
+    {
+      "file": "cycle-12-lanes-core.log",
+      "prepare": "337.000/588.200",
+      "panel": "198.900/250.150",
+      "full": "0.233/0.292",
+      "all": "0.573/1.216"
+    },
+    {
+      "file": "cycle-13-before.log",
+      "prepare": "24.800/48.500",
+      "panel": "288.383/388.558",
+      "full": "28.613/34.131",
+      "all": "54.649/65.885"
+    },
+    {
+      "file": "cycle-14-lanes-core.log",
+      "prepare": "367.900/671.300",
+      "panel": "207.733/263.575",
+      "full": "0.242/0.265",
+      "all": "0.635/0.867"
+    },
+    {
+      "file": "cycle-15-after.log",
+      "prepare": "347.800/599.300",
+      "panel": "242.750/325.367",
+      "full": "0.229/0.240",
+      "all": "0.525/0.844"
+    },
+    {
+      "file": "cycle-16-lanes-core.log",
+      "prepare": "347.400/643.600",
+      "panel": "141.367/212.342",
+      "full": "0.142/0.237",
+      "all": "0.247/0.691"
+    },
+    {
+      "file": "cycle-17-after.log",
+      "prepare": "234.500/424.300",
+      "panel": "252.192/380.883",
+      "full": "0.206/0.275",
+      "all": "0.398/1.096"
+    },
+    {
+      "file": "cycle-18-before.log",
+      "prepare": "15.800/27.000",
+      "panel": "246.250/402.492",
+      "full": "22.537/31.067",
+      "all": "42.327/68.871"
+    }
+  ],
+  "result": {
+    "before": {
+      "prepare": [
+        20.5,
+        43.9
+      ],
+      "panel": [
+        267,
+        394.158
+      ],
+      "full": [
+        26.835,
+        31.69
+      ],
+      "all": [
+        51.04,
+        68.871
+      ]
+    },
+    "after": {
+      "prepare": [
+        311.2,
+        549.5
+      ],
+      "panel": [
+        231.658,
+        346.025
+      ],
+      "full": [
+        0.206,
+        0.233
+      ],
+      "all": [
+        0.398,
+        0.887
+      ]
+    },
+    "lanes-core": {
+      "prepare": [
+        334.4,
+        578.7
+      ],
+      "panel": [
+        189.075,
+        228.383
+      ],
+      "full": [
+        0.223,
+        0.237
+      ],
+      "all": [
+        0.422,
+        0.84
+      ]
+    }
+  }
+}

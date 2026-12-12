@@ -1,5 +1,6 @@
-use crate::affix::{AffixIssue, AffixStyle, AffixView};
-use crate::build_data::{class_label, BuildData, SkillNode};
+use crate::affix::{AffixStyle, AffixView};
+use crate::feedback::{single_line, Feedback};
+use crate::build_data::{class_label, BuildData};
 use crate::character_class::CharacterClass;
 use crate::capture::WindowTarget;
 use crate::icon_rim::{IconRim, RimFrame, RimShape};
@@ -19,7 +20,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
@@ -53,6 +54,30 @@ use windows::Win32::UI::Input::{
     RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD,
 };
 use windows::Win32::UI::WindowsAndMessaging::WM_INPUT;
+
+#[path = "skill_captions.rs"]
+mod skill_captions;
+
+#[cfg(test)]
+#[path = "feedback_replay.rs"]
+mod feedback_replay;
+
+#[cfg(test)]
+#[path = "warplan_replay.rs"]
+mod warplan_replay;
+
+#[cfg(test)]
+#[path = "expertise_replay.rs"]
+mod expertise_replay;
+#[cfg(test)]
+#[path = "mercenary_replay.rs"]
+mod mercenary_replay;
+#[cfg(test)]
+#[path = "talisman_replay.rs"]
+mod talisman_replay;
+#[cfg(test)]
+#[path = "assignment_replay.rs"]
+mod assignment_replay;
 
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
@@ -99,6 +124,52 @@ struct CachedBrushes {
     hud_idle: ID2D1SolidColorBrush,
 }
 
+// A bound DC keeps its DIB until a new bitmap is selected. Keep the full
+// transparent backing store for UpdateLayeredWindow, but avoid another
+// full-surface render/readback for short equipment cards. The first short
+// frame after full-height content still clears the entire old image.
+#[derive(Default)]
+struct EquipmentDc {
+    bound: i32,
+    lower_clear: bool,
+}
+
+impl EquipmentDc {
+    fn binding(&mut self, height: i32, upper_only: Option<bool>) -> Option<i32> {
+        let Some(upper_only) = upper_only else {
+            *self = Self::default();
+            return Some(height);
+        };
+        let rows = if upper_only && self.lower_clear { height * 3 / 5 } else { height };
+        let changed = self.bound != rows;
+        self.bound = rows;
+        self.lower_clear = upper_only;
+        changed.then_some(rows)
+    }
+}
+
+#[test]
+fn a_short_equipment_frame_clears_lower_marks_before_reusing_the_top() {
+    let mut dc = EquipmentDc::default();
+    let small = Some(true);
+    let tall = Some(false);
+    assert_eq!(dc.binding(1440, small), Some(1440));
+    assert_eq!(dc.binding(1440, small), Some(864));
+    assert_eq!(dc.binding(1440, small), None);
+    assert_eq!(dc.binding(1440, tall), Some(1440));
+    assert_eq!(dc.binding(1440, small), None);
+    assert_eq!(dc.binding(1440, small), Some(864));
+    assert_eq!(dc.binding(1440, None), Some(1440));
+    assert_eq!(dc.binding(576, small), Some(576));
+}
+
+fn card_markers<'a>(
+    view: &'a AffixView, build: &BuildData, variant: &crate::build_data::BuildVariant, scale: f32,
+) -> impl Iterator<Item = crate::matcher::RectI> + 'a {
+    [view.power_marker(scale), view.implicit_marker(build, variant, scale)]
+        .into_iter().flatten().chain(view.sockets.marks.iter().map(|(r, _)| *r))
+}
+
 pub struct Direct2DOverlay {
     hwnd: HWND,
     width: i32,
@@ -107,6 +178,7 @@ pub struct Direct2DOverlay {
     bitmap: HBITMAP,
     _d2d_factory: ID2D1Factory,
     dc_target: ID2D1DCRenderTarget,
+    equipment_dc: EquipmentDc,
     d2d_rt: ID2D1RenderTarget,
     dwrite_factory: IDWriteFactory,
     hud_font: IDWriteTextFormat,
@@ -124,6 +196,8 @@ pub struct Direct2DOverlay {
     pub num_variants: usize,
     pub affix_style: AffixStyle,
     pub affix_details: bool,
+    pub(crate) talisman_plan: Option<std::sync::Arc<crate::talisman::Plan>>,
+    pub detail_panel: Option<crate::matcher::RectI>,
     listening_for_alt: bool,
     alt_down: bool,
     alt_tap: bool,
@@ -140,6 +214,302 @@ unsafe extern "system" fn wnd_proc(
         return LRESULT(windows::Win32::UI::WindowsAndMessaging::HTTRANSPARENT as i32 as isize);
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe fn hud_text_format(factory: &IDWriteFactory) -> windows::core::Result<IDWriteTextFormat> {
+    let font = factory.CreateTextFormat(
+        w!("Microsoft YaHei"), None, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL, 13.0, w!("zh-CN"),
+    )?;
+    let _ = font.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    let _ = font.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    Ok(font)
+}
+
+struct DetailBlock {
+    layout: IDWriteTextLayout,
+    width: i32,
+    height: i32,
+    count: usize,
+}
+
+struct DetailPanel {
+    rect: crate::matcher::RectI,
+    padding: i32,
+    blocks: Vec<DetailBlock>,
+}
+
+fn detail_heading(loose_slot: Option<&str>, paired: bool, has_stats: bool) -> &'static str {
+    match (loose_slot, paired, has_stats) {
+        (Some("宝石"), _, _) => "宝石对照",
+        (Some(_), _, _) => "符文对照",
+        (None, true, true) => "焦点对照 · 双线核心 单线推荐",
+        (None, false, true) => "装备对照 · 双线核心 单线推荐",
+        (None, true, false) => "焦点对照",
+        (None, false, false) => "装备对照",
+    }
+}
+
+// Measured layouts are also the exact objects drawn. Never cut a line
+// between the name and its value, a cost, or an activation qualifier.
+unsafe fn detail_layout(
+    factory: &IDWriteFactory, font: &IDWriteTextFormat, feedback: Feedback,
+    screen: (i32, i32), heading: &str, groups: &[Vec<String>],
+) -> Result<DetailPanel, usize> {
+    let total: usize = groups.iter().map(Vec::len).sum();
+    let (w, h) = feedback.detail_space(screen).ok_or(total)?;
+    let padding = (screen.1 / 128).clamp(8, 12);
+    let width = (w - 2 * padding) as f32;
+    let measure = |text: &str, count| -> Option<DetailBlock> {
+        let wide: Vec<_> = text.encode_utf16().collect();
+        let layout = factory.CreateTextLayout(&wide, font, width, h as f32).ok()?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        layout.GetMetrics(&mut metrics).ok()?;
+        if metrics.width > width || metrics.height <= 0.0 || metrics.height > h as f32 {
+            return None;
+        }
+        let height = metrics.height.ceil() as i32 + 3;
+        layout.SetMaxHeight(height as f32).ok()?;
+        Some(DetailBlock { layout, width: metrics.width.ceil() as i32, height, count })
+    };
+    let header = measure(heading, 0).ok_or(total)?;
+    let mut height = header.height + 2 * padding;
+    let mut blocks = vec![header];
+    let mut hidden = total;
+    for group in groups {
+        // All remaining rows still count, even after the last available line.
+        if h - height < 13 { break; }
+        if group.is_empty() || group.len() > (h / 13) as usize || group.iter().any(|s| s.len() > 1024) {
+            continue;
+        }
+        let mut text = String::new();
+        for line in group {
+            if !text.is_empty() { text.push('\n'); }
+            text.extend(line.chars().map(|c| if c.is_control() { ' ' } else { c }));
+        }
+        let Some(block) = measure(&text, group.len()) else { continue };
+        if height + block.height <= h {
+            height += block.height;
+            hidden -= block.count;
+            blocks.push(block);
+        }
+    }
+    while hidden != 0 {
+        if hidden == total { return Err(total); }
+        let footer = measure(&format!("另有 {hidden} 条未展示"), hidden).ok_or(total)?;
+        if height + footer.height <= h {
+            height += footer.height;
+            blocks.push(footer);
+            break;
+        }
+        let last = blocks.pop().ok_or(total)?;
+        hidden += last.count;
+        height -= last.height;
+    }
+    let width = blocks.iter().map(|b| b.width).max().unwrap_or(0) + 2 * padding;
+    let rect = feedback.details(screen, (width, height)).ok_or(total)?;
+    Ok(DetailPanel { rect, padding, blocks })
+}
+
+
+#[test]
+fn loose_f8_uses_the_item_kind_and_keeps_quantity_grade_and_pairing_together() {
+    use crate::matcher::RectI;
+    use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+    assert_eq!(detail_heading(None, false, false), "装备对照");
+    assert_eq!(detail_heading(None, true, false), "焦点对照");
+    assert!(detail_heading(None, true, true).contains("双线核心"));
+    unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+        let font = hud_text_format(&factory).unwrap();
+        for (slot, expected, lines) in [
+            ("宝石", "宝石对照", vec!["背包 · 无瑕的紫宝石 × 2 · 需要等级 20".into(),
+                "品阶不同 · 攻略赫拉迪姆紫宝石".into(), "仅核对背包卡 · 镶嵌状态未知".into()]),
+            ("仪祭符文", "符文对照", vec!["背包 · 莫尼 × 2 · 仪祭符文".into(), "获得 100 份供品".into(),
+                "方案 · 双手剑 · 搭配夸".into(), "仅确认背包单枚 · 镶嵌状态未知".into()]),
+            ("祈告符文", "符文对照", vec!["背包 · 兹克 × 4 · 祈告符文".into(),
+                "需要 200 份供品".into(), "本方案未指定该符文".into()]),
+        ] {
+            let heading = detail_heading(Some(slot), false, false);
+            assert_eq!(heading, expected);
+            let groups = std::slice::from_ref(&lines);
+            let feedback = Feedback {
+                bounds: [Some(RectI { x: 216, y: 100, w: 608, h: 368 }), None],
+                ..Default::default()
+            };
+            let panel = detail_layout(&factory, &font, feedback, (1024, 576), heading, groups).unwrap();
+            assert!(!feedback.overlaps(panel.rect));
+            assert_eq!(panel.blocks.len(), 2);
+            let body = &panel.blocks[1];
+            assert_eq!(body.count, lines.len());
+            let mut metrics = [DWRITE_LINE_METRICS::default(); 12];
+            let mut count = 0;
+            body.layout.GetLineMetrics(Some(&mut metrics), &mut count).unwrap();
+            let rows = &metrics[..count as usize];
+            assert!(rows.iter().all(|r| !r.isTrimmed.as_bool()));
+            assert_eq!(rows.iter().map(|r| r.length).sum::<u32>() as usize, lines.join("\n").encode_utf16().count());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires packaged ORT and D4_IMPORT_EXPORT 25BM/2"]
+fn eternal_flail_f8_both_effects_and_changes() {
+    use crate::affix::AffixScanner;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+    let root = PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+    let selection: crate::desktop_session::Selection =
+        serde_json::from_slice(&std::fs::read(root.join("25BM-2.json")).unwrap()).unwrap();
+    let build = selection.build.with_item_power();
+    let variant = &build.variants[selection.variant];
+    let mut scanner = AffixScanner::new(Path::new("../data"), false);
+    scanner.set_build(&build, build.core_affixes.clone());
+    scanner.select_sockets(&build, selection.variant);
+    let mut image = image::open("tests/fixtures/equipment/eternal-flail.png").unwrap().into_rgba8();
+    for p in image.pixels_mut() { p.0.swap(0, 2); }
+    let start = Instant::now();
+    while !scanner.views().iter().all(Option::is_some) {
+        scanner.update(image.as_raw(), (2560, 1440), &variant.gear_affixes, true, 1783, true, None);
+        assert!(start.elapsed() < Duration::from_secs(20), "{:?}", scanner.issue());
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    for mythic in [false, true, false] {
+        let [Some(focus), Some(worn)] = scanner.views() else { panic!("pair lost") };
+        let groups = Direct2DOverlay::equipment_details(focus, Some(worn), "焦点", &build, variant);
+        let mut changes = vec!["词条变化 · 焦点相比已装", "减少 65  点力量", "减少 13 个百分点  暴击伤害增倍"];
+        if mythic {
+            let actual = "拉玛兰迪的杰作 0.65%  卡面 [0.46-0.65]%  目录 0.35–0.50%";
+            assert_eq!(focus.effect_details, ["目标 拉玛兰迪的杰作 0.35–0.50%"]);
+            assert_eq!(groups[1], [format!("已装 · {actual}")]);
+            assert_eq!(worn.effect_group(Some(focus), &variant.gear_affixes), [format!("焦点 · {actual}")]);
+            assert_eq!(worn.effect_group(None, &variant.gear_affixes), [actual]);
+            changes.push("减少 35  资源上限");
+        } else {
+            assert_eq!(groups[1], ["目标 优势大师的威能 40–60%", "狂战士炼狱 · 计数≥2 · 激活未知", "附加目标 精英伤害"]);
+        }
+        changes.push("减少 63 个百分点  暴击伤害");
+        assert_eq!(groups[2], changes);
+        assert!(groups[3].is_empty());
+        assert_eq!(groups[4], [
+            "已装 · 攻略宝石 · 赫拉迪姆头骨宝石 x28%物理伤害增倍", "宝石效果不同 · x20%物理伤害增倍",
+        ]);
+        let feedback = Feedback { bounds: scanner.card_bounds(), ..Default::default() };
+        unsafe {
+            let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            let font = hud_text_format(&factory).unwrap();
+            let heading = detail_heading(None, true, true);
+            let panel = detail_layout(&factory, &font, feedback, (2560, 1440), heading, &groups).unwrap();
+            assert!(!feedback.overlaps(panel.rect));
+            let visible = groups.iter().filter(|g| !g.is_empty());
+            assert_eq!(panel.blocks.len(), visible.clone().count() + 1);
+            for (block, group) in panel.blocks[1..].iter().zip(visible) {
+                let mut rows = [DWRITE_LINE_METRICS::default(); 32];
+                let mut n = 0;
+                block.layout.GetLineMetrics(Some(&mut rows), &mut n).unwrap();
+                let rows = &rows[..n as usize];
+                assert!(rows.iter().all(|r| !r.isTrimmed.as_bool()));
+                assert_eq!(rows.iter().map(|r| r.length as usize).sum::<usize>(),
+                    group.join("\n").encode_utf16().count());
+                assert!(block.width + 2 * panel.padding <= panel.rect.w);
+            }
+        }
+        assert!(scanner.cycle_comparison());
+    }
+    assert_eq!(scanner.scans_started(), 2);
+}
+
+#[test]
+fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
+    use crate::matcher::RectI;
+    use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+    unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+        let font = hud_text_format(&factory).unwrap();
+        let heading = detail_heading(None, true, true);
+        let groups = vec![
+            vec!["物品强度 850   目标 900".into(), "头盔   目标词条 2/5".into()],
+            vec!["主宰的威能 100%  目录 100–150%".into(), "目录代价 闪避的冷却时间增加 100%".into(),
+                "赛斯切隆怒火 · 计数≥2 · 激活未知".into(), "实读 +18%[x] 伤害".into()],
+            vec!["词条变化 · 焦点相比已装".into(), "增加 1197  生命上限".into(), "减少 277  全元素抗性".into()],
+            vec!["攻略回火 · 生命上限 1500".into(), "制作候选 · 老练持久".into()],
+            vec!["路西昂之冠 6.0%  目录 5.0–7.5%".into()],
+        ];
+        let rail = |x, w, h| Some(RectI { x, y: 0, w, h });
+        for (screen, bounds) in [
+            ((1024, 576), [rail(432, 212, 516), rail(217, 212, 516)]),
+            ((1024, 576), [rail(512, 288, 516), rail(217, 288, 516)]),
+            ((2560, 1440), [rail(1207, 551, 1057), rail(675, 536, 862)]),
+        ] {
+            let feedback = Feedback { bounds, ..Default::default() };
+            let panel = detail_layout(&factory, &font, feedback, screen, heading, &groups).unwrap();
+            let rect = panel.rect;
+            assert!(!feedback.overlaps(rect));
+            assert!(rect.y >= 52 && rect.y + rect.h <= screen.1 * 7 / 8);
+            assert_eq!(panel.blocks.len(), groups.len() + 1);
+            for (block, group) in panel.blocks[1..].iter().zip(&groups) {
+                let mut rows = [DWRITE_LINE_METRICS::default(); 32];
+                let mut count = 0;
+                block.layout.GetLineMetrics(Some(&mut rows), &mut count).unwrap();
+                let rows = &rows[..count as usize];
+                assert!(rows.iter().all(|r| !r.isTrimmed.as_bool()));
+                assert_eq!(rows.iter().map(|r| r.length as usize).sum::<usize>(),
+                    group.join("\n").encode_utf16().count());
+                assert!(block.width + 2 * panel.padding <= rect.w);
+                assert!(rows.iter().map(|r| r.height).sum::<f32>() <= block.height as f32);
+            }
+            if screen.1 == 1440 {
+                let mut inserts = groups.clone();
+                inserts.push(vec!["焦点 · 攻略宝石 · 赫拉迪姆红宝石 +120点力量 ×2".into(),
+                    "宝石效果相符 · +120点力量".into(), "宝石效果不同 · +90点力量".into()]);
+                inserts.push(vec!["已装 · 符文 策尔 + 加尔 · 供品 300/25".into(),
+                    "条件 施放5个技能后会陷入3秒的疲惫状态（1次）".into(),
+                    "实读 暴击几率提高24%，持续5秒，最多可提高10%".into(),
+                    "目录基础 2% · 冷却1秒".into(), "溢出 获得多层效果".into()]);
+                let both = detail_layout(&factory, &font, feedback, screen, heading, &inserts).unwrap();
+                assert!(!feedback.overlaps(both.rect));
+                assert_eq!(both.blocks.len(), inserts.len() + 1);
+                for (block, group) in both.blocks[1..].iter().zip(&inserts) {
+                    assert_eq!(block.count, group.len());
+                }
+            }
+            let armor = vec![
+                vec!["裤子   目标词条 4/5".into(), "基础护甲 2505".into()],
+                vec!["本件回火 · 护甲值 +2524".into(), "攻略回火 · 护甲值 2000".into()],
+                vec!["普通词条 · 护甲值未读到".into()],
+                vec!["回火词条 · 冷却时间缩减待确认".into()],
+                vec!["攻略固有 · 不可摧毁待核".into()],
+            ];
+            let fit = detail_layout(&factory, &font, feedback, screen, heading, &armor).unwrap();
+            assert!(!feedback.overlaps(fit.rect));
+            assert_eq!(fit.blocks.len(), armor.len() + 1);
+            for (block, group) in fit.blocks[1..].iter().zip(&armor) {
+                let mut rows = [DWRITE_LINE_METRICS::default(); 4];
+                let mut count = 0;
+                block.layout.GetLineMetrics(Some(&mut rows), &mut count).unwrap();
+                assert_eq!(count as usize, group.len());
+                assert!(rows[..count as usize].iter().all(|row| !row.isTrimmed.as_bool()));
+            }
+            let mut overflow = groups.clone();
+            overflow.push(vec!["过长".repeat(200), "制作候选 · 老练持久".into()]);
+            let brief = detail_layout(&factory, &font, feedback, screen, heading, &overflow).unwrap();
+            assert_eq!(brief.blocks.len(), groups.len() + 2);
+            assert_eq!(brief.blocks.last().unwrap().count, 2);
+            assert_eq!(brief.blocks.iter().map(|b| b.count).sum::<usize>(), 14);
+            assert!(!feedback.overlaps(brief.rect));
+            overflow.extend((0..80).map(|i| vec![format!("未读到  目标词条 {i}")]));
+            let brief = detail_layout(&factory, &font, feedback, screen, heading, &overflow).unwrap();
+            let (footer, shown) = brief.blocks.split_last().unwrap();
+            assert_eq!(footer.count, 94 - shown.iter().map(|b| b.count).sum::<usize>());
+            assert!(brief.rect.y + brief.rect.h <= screen.1 * 7 / 8);
+        }
+        let blocked = Feedback {
+            bounds: [rail(5, 510, 576), rail(520, 500, 576)], ..Default::default()
+        };
+        assert_eq!(detail_layout(&factory, &font, blocked, (1024, 576), heading, &groups).err(), Some(12));
+    }
 }
 
 impl Direct2DOverlay {
@@ -271,8 +641,40 @@ impl Direct2DOverlay {
         width: i32,
         height: i32,
         variant_names: Vec<String>,
-
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let layer = Self::layer(width, height, variant_names)?;
+        let hwnd = layer.hwnd;
+        unsafe {
+            let hinst = GetModuleHandleW(None)?;
+            let _ = RegisterHotKey(hwnd, HK_AFFIX_DETAILS, MOD_NOREPEAT, VK_F8.0 as u32);
+            let _ = RegisterHotKey(hwnd, HK_TOGGLE, MOD_NOREPEAT, VK_F9.0 as u32);
+            let _ = RegisterHotKey(hwnd, HK_QUIT, HOT_KEY_MODIFIERS(0), VK_F10.0 as u32);
+            let vks = [VK_1, VK_2, VK_3, VK_4, VK_5];
+            for (i, vk) in vks.iter().enumerate() {
+                let _ = RegisterHotKey(hwnd, HK_VAR_BASE + i as i32, MOD_ALT, vk.0 as u32);
+            }
+
+            // Add Windows System Tray Icon
+            let mut nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: TRAY_ID,
+                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+                uCallbackMessage: WM_TRAYICON,
+                hIcon: LoadIconW(hinst, PCWSTR(1usize as *const u16))?,
+                ..Default::default()
+            };
+            let tip: Vec<u16> = "洪哥暗黑4助手 (右键菜单 · F9隐藏 · F10退出)"
+                .encode_utf16()
+                .collect();
+            let n = tip.len().min(nid.szTip.len() - 1);
+            nid.szTip[..n].copy_from_slice(&tip[..n]);
+            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        }
+        Ok(layer)
+    }
+
+    fn layer(width: i32, height: i32, variant_names: Vec<String>) -> Result<Self, Box<dyn std::error::Error>> {
         let num_variants = variant_names.len();
         unsafe {
             let hinst = GetModuleHandleW(None)?;
@@ -308,13 +710,6 @@ impl Direct2DOverlay {
                 None,
             )?;
 
-            let _ = RegisterHotKey(hwnd, HK_AFFIX_DETAILS, MOD_NOREPEAT, VK_F8.0 as u32);
-            let _ = RegisterHotKey(hwnd, HK_TOGGLE, HOT_KEY_MODIFIERS(0), VK_F9.0 as u32);
-            let _ = RegisterHotKey(hwnd, HK_QUIT, HOT_KEY_MODIFIERS(0), VK_F10.0 as u32);
-            let vks = [VK_1, VK_2, VK_3, VK_4, VK_5];
-            for (i, vk) in vks.iter().enumerate() {
-                let _ = RegisterHotKey(hwnd, HK_VAR_BASE + i as i32, MOD_ALT, vk.0 as u32);
-            }
 
             let screen_dc = GetDC(HWND::default());
             let mem_dc = CreateCompatibleDC(screen_dc);
@@ -348,34 +743,7 @@ impl Direct2DOverlay {
             let brushes = Self::brushes_for(&rt)?;
 
             let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let hud_font = dwrite_factory.CreateTextFormat(
-                w!("Microsoft YaHei"),
-                None,
-                DWRITE_FONT_WEIGHT_BOLD,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                13.0,
-                w!("zh-CN"),
-            )?;
-            let _ = hud_font.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            let _ = hud_font.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-
-            // Add Windows System Tray Icon
-            let mut nid = NOTIFYICONDATAW {
-                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                hWnd: hwnd,
-                uID: TRAY_ID,
-                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
-                uCallbackMessage: WM_TRAYICON,
-                hIcon: LoadIconW(hinst, PCWSTR(1usize as *const u16))?,
-                ..Default::default()
-            };
-            let tip: Vec<u16> = "洪哥暗黑4助手 (右键菜单 · F9隐藏 · F10退出)"
-                .encode_utf16()
-                .collect();
-            let n = tip.len().min(nid.szTip.len() - 1);
-            nid.szTip[..n].copy_from_slice(&tip[..n]);
-            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+            let hud_font = hud_text_format(&dwrite_factory)?;
 
             Ok(Self {
                 hwnd,
@@ -385,6 +753,7 @@ impl Direct2DOverlay {
                 bitmap,
                 _d2d_factory: d2d_factory,
                 dc_target: d2d_rt,
+                equipment_dc: EquipmentDc::default(),
                 d2d_rt: rt,
                 dwrite_factory,
                 hud_font,
@@ -403,6 +772,8 @@ impl Direct2DOverlay {
                 rim_records: Vec::new(),
                 affix_style: AffixStyle::default(),
                 affix_details: false,
+                talisman_plan: None,
+                detail_panel: None,
                 listening_for_alt: false,
                 alt_down: false,
                 alt_tap: false,
@@ -617,6 +988,7 @@ impl Direct2DOverlay {
             SelectObject(self.mem_dc, bitmap);
             let _ = DeleteObject(self.bitmap);
             self.bitmap = bitmap;
+            self.equipment_dc = EquipmentDc::default();
             self.width = width;
             self.height = height;
         }
@@ -627,10 +999,23 @@ impl Direct2DOverlay {
         self.board_target_active
     }
 
+    // Offscreen replays own the destination and have no live foreground.
+    #[cfg(test)]
     pub fn render(
         &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
-        paragon: Option<&ParagonView>, affixes: [Option<&AffixView>; 2], affix_issue: Option<AffixIssue>,
+        paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
+        expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
+    ) -> bool {
+        self.render_if(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class, || true)
+    }
+
+    pub fn render_if(
+        &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
+        paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
+        expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
+        game_class: Option<CharacterClass>,
+        mut authorize: impl FnMut() -> bool,
     ) -> bool {
         if self
             .resize_surface(target.width as i32, target.height as i32)
@@ -640,39 +1025,57 @@ impl Direct2DOverlay {
         }
         self.select_board_target(self.visible && paragon.and_then(|v| v.marks.first())
             .is_some_and(|m| m.pitch >= target.height as f32 * 0.054), target);
-        if self.draw(build, m, target, frame, paragon, affixes, affix_issue, game_class) {
+        if self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class, &mut authorize) {
             return true;
         }
         if self.board_target_active && self.board_unavailable {
             self.select_board_target(true, target);
-            return self.draw(build, m, target, frame, paragon, affixes, affix_issue, game_class);
+            return self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class, &mut authorize);
         }
         false
     }
 
     fn draw(
         &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
-        paragon: Option<&ParagonView>, affixes: [Option<&AffixView>; 2], affix_issue: Option<AffixIssue>,
+        paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
+        expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
+        authorize: &mut impl FnMut() -> bool,
     ) -> bool {
         self.rim_records.clear();
+        let captions = paragon.filter(|_| self.visible)
+            .map(|view| view.captions(self.width, self.height)).unwrap_or_default();
 
-        let font_px = (22.0 * m.scale).clamp(11.0, 28.0).round() as i32;
-        if paragon.is_some() && self.visible {
+        let font_px = (18.0 * m.scale).clamp(12.0, 24.0).round() as i32;
+        if warplan.is_some() && self.visible {
+            self.ensure_skill_font((self.height / 80).clamp(11, 24));
+        } else if (paragon.is_some() || feedback.assignment.is_some()) && self.visible {
             self.ensure_skill_font(15);
         } else if self.visible && m.locked {
             self.ensure_skill_font(font_px);
         }
 
         unsafe {
-            let rect = RECT {
-                left: 0,
-                top: 0,
-                right: self.width,
-                bottom: self.height,
-            };
-            if !self.board_target_active && self.dc_target.BindDC(self.mem_dc, &rect).is_err() {
-                return false;
+            if !self.board_target_active {
+                // Only the equipment route supplies card bounds. F8 and all
+                // other pages keep their normal full-height drawing path.
+                let upper = (!self.affix_details && !m.locked && feedback.bounds.iter().any(Option::is_some))
+                    .then(|| {
+                        let bottom = self.height * 3 / 5;
+                        let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
+                        let variant = &build.variants[self.variant_idx];
+                        bottom >= 52 && affixes.into_iter().flatten().all(|view| {
+                            view.rows.iter().copied().chain(card_markers(view, build, variant, scale))
+                                .all(|r| r.y + r.h + 2 <= bottom)
+                        })
+                    });
+                if let Some(bottom) = self.equipment_dc.binding(self.height, upper) {
+                    let rect = RECT { left: 0, top: 0, right: self.width, bottom };
+                    if self.dc_target.BindDC(self.mem_dc, &rect).is_err() {
+                        self.equipment_dc = EquipmentDc::default();
+                        return false;
+                    }
+                }
             }
             self.d2d_rt.BeginDraw();
             self.d2d_rt.Clear(Some(&D2D1_COLOR_F {
@@ -685,7 +1088,62 @@ impl Direct2DOverlay {
             let variant = &build.variants[self.variant_idx];
 
             let affix_view = affixes[0].or(affixes[1]);
-            if let Some(view) = paragon.filter(|_| self.visible) {
+            self.detail_panel = None;
+            let mut hidden_details = 0;
+            let mut skill_summary = None;
+            if let Some(view) = feedback.arsenal.filter(|_| self.visible) {
+                // Leave the option, the automatic label and the wheel hint unobstructed.
+                let brush = if view.matched { &self.brushes.green_ring } else { &self.brushes.gold_ring };
+                self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                    left: (view.x - 14) as f32, top: (view.y + 15) as f32,
+                    right: (view.x + 14) as f32, bottom: (view.y + 18) as f32,
+                }, brush);
+            } else if let Some(view) = feedback.assignment.filter(|_| self.visible) {
+                for (x, slot) in view.marks(variant) {
+                    self.draw_label(&format!("目标{slot}"), crate::matcher::RectI {
+                        x: x - 26, y: 1282, w: 52, h: 20,
+                    }, &self.brushes.gold_ring);
+                }
+            } else if let Some(view) = feedback.talisman.filter(|_| self.visible) {
+                for row in affixes.into_iter().flatten().filter(|v| v.talisman_summary.is_some())
+                    .flat_map(|v| &v.rows)
+                {
+                    self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                        left: row.x as f32, top: row.y as f32,
+                        right: (row.x + row.w) as f32, bottom: (row.y + row.h) as f32,
+                    }, &self.brushes.cyan_ring);
+                }
+                // Two short corners stay outside the lock and the slot frame.
+                for (x, y) in view.lock_centers() {
+                    for (dx, dy, w, h) in [(-26, -32, 13, 3), (-26, -29, 3, 10),
+                                           (13, 29, 13, 3), (23, 19, 3, 10)] {
+                        self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                            left: (x + dx) as f32, top: (y + dy) as f32,
+                            right: (x + dx + w) as f32, bottom: (y + dy + h) as f32,
+                        }, &self.brushes.gold_ring);
+                    }
+                }
+            } else if let Some(view) = feedback.mercenary.filter(|_| self.visible) {
+                use crate::mercenary_panel::Mark;
+                for mark in view.marks().into_iter().flatten() {
+                    let color = |matched| if matched { &self.brushes.cyan_ring } else { &self.brushes.gold_ring };
+                    match mark {
+                        Mark::Line { x, y, w, matched } => self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                            left: x as f32, top: y as f32, right: (x + w) as f32, bottom: (y + 3) as f32,
+                        }, color(matched)),
+                        Mark::Ring { x, y, radius, matched } => self.d2d_rt.DrawEllipse(&D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: x as f32, y: y as f32 },
+                            radiusX: radius as f32, radiusY: radius as f32,
+                        }, color(matched), 2., None),
+                    }
+                }
+            } else if let Some(view) = feedback.temper.filter(|_| self.visible) {
+                for (x, y, width) in view.lines() {
+                    self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                        left: x as f32, top: y as f32, right: (x + width) as f32, bottom: (y + 3) as f32,
+                    }, &self.brushes.gold_ring);
+                }
+            } else if let Some(view) = paragon.filter(|_| self.visible) {
                 let c = view.clip;
                 self.d2d_rt.PushAxisAlignedClip(
                     &D2D_RECT_F {
@@ -697,9 +1155,8 @@ impl Direct2DOverlay {
                 for (mark, position) in view.visible_marks(self.width, self.height) {
                     self.draw_paragon_mark(mark, position);
                 }
-                // Draw captions above every node, including nodes on adjacent boards.
-                for (mark, position) in view.visible_marks(self.width, self.height).filter(|(m, _)| m.label.is_some()) {
-                    self.draw_paragon_label(mark, position);
+                for &(text, rect) in &captions.placed {
+                    self.draw_label(text, rect, &self.brushes.violet_ring);
                 }
                 self.d2d_rt.PopAxisAlignedClip();
                 for rect in &view.controls {
@@ -714,6 +1171,17 @@ impl Direct2DOverlay {
                         &self.brushes.gold_ring, 3.0, None,
                     );
                 }
+            } else if let Some(((x, y, width), matched)) = expertise.map(|v| (v.line(), v.matched()))
+                .or_else(|| feedback.shards.map(|v| (v.line(), v.matched()))).filter(|_| self.visible)
+            {
+                let brush = if matched { &self.brushes.green_ring } else { &self.brushes.gold_ring };
+                self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                    left: x as f32, top: y as f32, right: (x + width) as f32, bottom: (y + 3) as f32,
+                }, brush);
+            } else if let Some(view) = warplan.filter(|_| self.visible) {
+                for mark in &view.marks {
+                    self.draw_warplan_mark(mark);
+                }
             } else if self.visible && affix_view.is_some() {
                 if let [Some(a), Some(b)] = affixes {
                     let (left,right) = if a.tooltip_header().x < b.tooltip_header().x { (a,b) } else { (b,a) };
@@ -725,10 +1193,13 @@ impl Direct2DOverlay {
                     }
                 }
                 for view in affixes.into_iter().flatten() {
-                    self.draw_affixes(view);
+                    self.draw_affixes(view, build, variant);
                 }
                 if let Some(view) = affixes[0].filter(|_| self.affix_details) {
-                    self.draw_affix_details(view);
+                    match self.draw_affix_details(view, affixes[1], feedback, build, variant) {
+                        Ok(panel) => self.detail_panel = Some(panel),
+                        Err(hidden) => hidden_details = hidden,
+                    }
                 }
             } else if paragon.is_none() && self.visible && m.locked && variant.unmatched == 0 {
                 let mut pushed_clip = false;
@@ -748,13 +1219,21 @@ impl Direct2DOverlay {
                 let mut records = Vec::new();
                 if let Some(pixels) = frame.filter(|pixels| pixels.len() == target.width * target.height * 4) {
                     let frame = RimFrame { pixels, width: target.width, height: target.height };
+                    let mut progress = crate::skill_progress::SkillFeedback::read(
+                        build, self.variant_idx, game_class.map(|class| class.id()), &frame, m.view,
+                    );
+                    let mut mouse = POINT::default();
+                    let cursor = GetCursorPos(&mut mouse).is_ok().then(|| target.local_pointer(mouse.x, mouse.y));
+                    let mut labels = skill_captions::Captions::new(build, self.variant_idx, m, target);
                     for node in &variant.nodes {
                         let shape = RimShape::for_node(node);
                         let (x, y) = m.canvas_to_screen(node.x, node.y);
                         let nominal = shape.nominal_rim(x, y, m.scale);
                         let visible = node_in_view(nominal, m.clip_rect, target);
                         let located = if visible {
-                            frame.locate_skill(shape, x, y, m.scale)
+                            frame.locate_skill(shape, x, y, m.scale).or_else(|| {
+                                progress.as_ref()?.recover_square(&frame, node, x, y, m.scale)
+                            })
                         } else {
                             None
                         };
@@ -774,9 +1253,15 @@ impl Direct2DOverlay {
                             stroke: rim.map(|r| r.stroke_width()).unwrap_or(0.0),
                         });
                         if let Some(rim) = rim {
-                            self.draw_rim(node, m, font_px as f32, rim);
+                            let label = progress.as_mut().and_then(|p| p.inspect(&frame, node, rim, cursor));
+                            self.draw_rim(rim);
+                            if rim.shape == RimShape::Square {
+                                let label = label.unwrap_or_else(|| format!("{} 目标{}/{}", node.name, node.points, node.max_ranks));
+                                labels.draw(self, rim, &label);
+                            }
                         }
                     }
+                    skill_summary = progress.and_then(|p| p.summary());
                 }
                 self.rim_records = records;
 
@@ -812,13 +1297,17 @@ impl Direct2DOverlay {
             }
 
 
-            let status = if !self.visible {
-                format!("洪哥暗黑4助手 · {} | 已隐藏 (F9显示 · F10退出)", variant.name)
-            } else if let Some(class) = game_class.filter(|class| class.id() != build.class_name) {
+            let status = if let Some(class) = game_class.filter(|class| class.id() != build.class_name) {
                 format!("游戏角色是{}，当前配装适用于{}", class_label(class.id()), build.class_label())
+            } else if let Some(view) = feedback.shards {
+                format!("{}  |  {} · {}", view.summary(build, self.variant_idx), build.bd, variant.name)
+            } else if let Some(view) = expertise {
+                format!("{}  |  {} · {}", view.summary(), build.bd, variant.name)
+            } else if let Some(view) = warplan {
+                format!("{}  |  {} · {}", view.summary(build), build.bd, variant.name)
             } else if let Some(view) = paragon {
                 let count = view.visible_marks(self.width, self.height).count();
-                if view.needs_class_confirmation {
+                let mut line = if view.needs_class_confirmation {
                     format!(
                         "{} · {} | 查看游戏资源球或打开装备栏确认职业",
                         build.bd, variant.name
@@ -829,15 +1318,49 @@ impl Direct2DOverlay {
                     format!("{} · {} | 巅峰盘定位中 · 缩小视野，露出盘边或接门", build.bd, variant.name)
                 } else {
                     format!("{} · {} | {} · {} 个标记", build.bd, variant.name, view.boards.join(" / "), count)
+                };
+                if let Some(label) = captions.summary {
+                    line.push_str(" | ");
+                    line.push_str(label);
                 }
-            } else if let Some(issue) = affix_issue.filter(|_| !m.locked || affix_view.is_some()) {
-                issue.message().into()
-            } else if let Some(view) = affix_view {
-                let rows: usize = affixes.iter().flatten().map(|card| card.rows.len()).sum();
-                let switch = if view.choices.len() > 1 { " · Alt 切换同部位" } else { "" };
-                format!("{} · {} | {} · 高亮 {} 行{switch} · F8 对照", build.bd, variant.name, view.slot, rows)
+                line
+            } else if let Some(view) = feedback.arsenal {
+                format!("{}  |  {} · {}", view.summary, build.bd, variant.name)
+            } else if let Some(summary) = feedback.assignment.and_then(|v| v.summary(variant)) {
+                format!("{summary}  |  {} · {}", build.bd, variant.name)
+            } else if let Some((view, plan)) = feedback.talisman.zip(self.talisman_plan.as_ref()) {
+                let cards = affixes.map(|v| v.and_then(|card| card.talisman_summary.as_deref()));
+                let status = plan.card_summary(view, cards, feedback.cards, feedback.issue);
+                format!("{status}  |  {} · {}", build.bd, variant.name)
+            } else if self.detail_panel.is_some() && affix_view.is_some_and(|v| v.rune_summary.is_some()) {
+                // A loose item is a single atomic group. Only suppress its
+                // duplicate summary if the whole panel actually fits.
+                format!("F8 收起  |  {} · {}", build.bd, variant.name)
+            } else if !feedback.empty() {
+                let switch = affix_view.filter(|v| v.choices.len() > 1)
+                    .map(|v| format!("{} · Alt 切换  |  ", single_line(&v.slot, 135)))
+                    .unwrap_or_default();
+                let summary = affix_view.and_then(|v| v.rune_summary.clone()).unwrap_or_else(||
+                    feedback.summary_with_power(affixes.map(|view| view.and_then(AffixView::item_power))));
+                if hidden_details > 0 {
+                    // Keep the count ahead of the bounded status text. A
+                    // visible panel has its own single omission notice.
+                    format!("F8 未展示 {hidden_details} 条  |  {switch}{summary}  |  {} · {}", build.bd, variant.name)
+                } else {
+                    let key = if self.affix_details { " · F8 收起" }
+                        else if affixes[0].is_some() { " · F8 对照" } else { "" };
+                    format!("{switch}{summary}{key}  |  {} · {}", build.bd, variant.name)
+                }
             } else if m.locked {
-                format!("{} · {} | 技能树已定位 · F9 显隐", build.bd, variant.name)
+                let hint = build.class_hint(self.variant_idx, game_class.map(|class| class.id()));
+                if let Some(summary) = skill_summary {
+                    let extra = hint.map(|h| format!(" · 攻略目标 {h}")).unwrap_or_default();
+                    format!("{} · {} | {summary}{extra} · F9 显隐", build.bd, variant.name)
+                } else if let Some(hint) = hint {
+                    format!("{} · {} | 技能树已定位 · 攻略目标 {hint} · F9 显隐", build.bd, variant.name)
+                } else {
+                    format!("{} · {} | 技能树已定位 · 显示攻略目标点数 · F9 显隐", build.bd, variant.name)
+                }
             } else if let Some(class) = game_class {
                 format!(
                     "洪哥暗黑4助手 · {} | 已识别{} · F9隐藏",
@@ -848,7 +1371,8 @@ impl Direct2DOverlay {
                 format!("洪哥暗黑4助手 · {} | 等待识别游戏职业 · F9隐藏", variant.name)
             };
 
-            let wide: Vec<u16> = status.encode_utf16().collect();
+            let status = single_line(&status, self.width - 68);
+            let mut wide: Vec<u16> = status.encode_utf16().collect();
             // CJK glyphs are much wider than the old 9.2px guess, which wrapped the
             // status line mid-word. Measure the real advance with DirectWrite.
             let text_w = self
@@ -865,45 +1389,70 @@ impl Direct2DOverlay {
                     }
                 })
                 .unwrap_or_else(|| status.chars().count() as f32 * 13.0);
-            let pill_w = (text_w + 40.0).clamp(320.0, 1400.0);
-            let pill_rect = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: 14.0,
-                    top: 12.0,
-                    right: 14.0 + pill_w,
-                    bottom: 40.0,
-                },
-                radiusX: 6.0,
-                radiusY: 6.0,
-            };
-            self.d2d_rt
-                .FillRoundedRectangle(&pill_rect, &self.brushes.hud_bg);
-            self.d2d_rt
-                .DrawRoundedRectangle(&pill_rect, &self.brushes.hud_border, 1.2, None);
-            let fg = if (m.locked || paragon.is_some_and(|p| p.visible_marks(self.width, self.height).next().is_some() || !p.controls.is_empty())
-                || affixes.into_iter().flatten().any(|view| !view.rows.is_empty())) && self.visible
-            {
-                &self.brushes.hud_locked
-            } else {
-                &self.brushes.hud_idle
-            };
-            let trect = D2D_RECT_F {
-                left: 24.0,
-                top: 12.0,
-                right: 14.0 + pill_w - 8.0,
-                bottom: 40.0,
-            };
-            self.d2d_rt.DrawText(
-                &wide,
-                &self.hud_font,
-                &trect,
-                fg,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
+            let mut pill_w = (text_w + 40.0).clamp(160.0, (self.width - 28).max(160) as f32);
+            let (mut top, mut bottom) = (12.0, 40.0);
+            if let Some((x, available)) = feedback.status_space(
+                (self.width, self.height), pill_w.ceil() as i32,
+            ) {
+                let left = x as f32;
+                if pill_w > available as f32 {
+                    let key = if hidden_details > 0 { format!(" F8另{hidden_details}条") }
+                        else if self.affix_details { " F8收起".into() }
+                        else if affixes[0].is_some() { " F8对照".into() }
+                        else { String::new() };
+                    let compact = feedback.comparison_status(
+                        available, affixes.map(|v| v.and_then(AffixView::item_power)), &key,
+                        affix_view.is_some_and(|v| v.choices.len() > 1),
+                    );
+                    wide = compact.encode_utf16().collect();
+                    pill_w = available as f32;
+                    (top, bottom) = (4.0, 48.0);
+                }
+                let pill_rect = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left,
+                        top,
+                        right: left + pill_w,
+                        bottom,
+                    },
+                    radiusX: 6.0,
+                    radiusY: 6.0,
+                };
+                self.d2d_rt
+                    .FillRoundedRectangle(&pill_rect, &self.brushes.hud_bg);
+                self.d2d_rt
+                    .DrawRoundedRectangle(&pill_rect, &self.brushes.hud_border, 1.2, None);
+                let fg = if (m.locked || paragon.is_some_and(|p| p.visible_marks(self.width, self.height).next().is_some() || !p.controls.is_empty())
+                    || affixes.into_iter().flatten().any(|view| !view.rows.is_empty()
+                        || !view.sockets.marks.is_empty() || view.power_matches())) && self.visible
+                {
+                    &self.brushes.hud_locked
+                } else {
+                    &self.brushes.hud_idle
+                };
+                let trect = D2D_RECT_F {
+                    left: left + 10.0,
+                    top,
+                    right: left + pill_w - 8.0,
+                    bottom,
+                };
+                self.d2d_rt.DrawText(
+                    &wide,
+                    &self.hud_font,
+                    &trect,
+                    fg,
+                    if top == 4.0 { windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP }
+                    else { D2D1_DRAW_TEXT_OPTIONS_NONE },
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
 
             if self.d2d_rt.EndDraw(None, None).is_err() {
+                self.equipment_dc = EquipmentDc::default();
                 self.board_unavailable = self.board_target_active;
+                return false;
+            }
+            if !authorize() {
                 return false;
             }
             if self.board_target_active {
@@ -972,8 +1521,14 @@ impl Direct2DOverlay {
         }
     }
 
-    unsafe fn draw_affixes(&self, view: &AffixView) {
+    unsafe fn draw_affixes(&self, view: &AffixView, build: &BuildData, variant: &crate::build_data::BuildVariant) {
         let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
+        for r in card_markers(view, build, variant, scale) {
+            self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                left: r.x as f32, top: r.y as f32,
+                right: (r.x + r.w) as f32, bottom: (r.y + r.h) as f32,
+            }, &self.brushes.cyan_ring);
+        }
         for (index,row) in view.rows.iter().enumerate() {
             let core = view.stats.iter().any(|(i,_,core)| *i == index && *core);
             let brush = if core { &self.brushes.gold_ring } else { &self.brushes.cyan_ring };
@@ -992,16 +1547,24 @@ impl Direct2DOverlay {
                 &D2D_RECT_F { left, top: top + 2.0, right: left + 3.0 * scale, bottom: bottom - 2.0 },
                 brush,
             );
+            if core {
+                self.d2d_rt.FillRectangle(
+                    &D2D_RECT_F { left: left - 5.0 * scale, top: top + 2.0, right: left - 2.0 * scale, bottom: bottom - 2.0 },
+                    brush,
+                );
+            }
         }
     }
 
-    unsafe fn draw_affix_details(&self, view: &AffixView) {
-        let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
-        let card = view.card;
-        let left = card.x as f32;
-        let top = card.y as f32;
-        let right = left + card.w as f32;
+    fn equipment_details(
+        view: &AffixView, equipped: Option<&AffixView>, role: &str,
+        build: &BuildData, variant: &crate::build_data::BuildVariant,
+    ) -> Vec<Vec<String>> {
         let mut lines = Vec::new();
+        let mut missing = Vec::new();
+        if let Some((actual, target)) = view.item_power() {
+            lines.push(format!("物品强度 {actual}   目标 {target}"));
+        }
         if let Some(check) = &view.weapon_type {
             if check.matched() {
                 lines.push(format!("类型命中  {}", check.expected));
@@ -1010,7 +1573,7 @@ impl Direct2DOverlay {
                 lines.push(format!("当前类型  {}", check.actual));
             }
         }
-        if view.total > 0 || view.weapon_type.is_none() {
+        if view.total > 0 {
             let matched = view.total - view.missing.len() - view.unresolved;
             let count = format!("目标词条 {matched}/{}", view.total);
             lines.push(if view.weapon_type.is_some() {
@@ -1019,9 +1582,9 @@ impl Direct2DOverlay {
                 format!("{}   {count}", view.slot)
             });
             if view.missing_is_known() {
-                lines.extend(view.missing.iter().map(|name| format!("缺少  {name}")));
+                missing.extend(view.missing_lines());
                 if view.missing.is_empty() && view.unresolved == 0 {
-                    lines.push("目标词条已齐".into());
+                    lines.push("目标词条名已齐 · 数值待核对".into());
                 }
             } else {
                 lines.push("其余词条待确认".into());
@@ -1029,26 +1592,82 @@ impl Direct2DOverlay {
             if view.unresolved > 0 {
                 lines.push(format!("{} 条目标词条名称待确认", view.unresolved));
             }
+        } else if view.weapon_type.is_none() {
+            lines.push("未提供可对照的目标词条".into());
         }
-        let line_height = (25.0 * scale).max(22.0);
-        let padding = (12.0 * scale).max(9.0);
+        let mut comparison = Vec::new();
+        if let Some(other) = equipped {
+            view.append_comparison(other, &mut comparison);
+        }
+        // Preserve related rows together. In particular a partial set or
+        // crafting group must not leave a value without its condition.
+        let effects = view.effect_group(equipped, &variant.gear_affixes);
+        let mut groups = vec![lines, effects, comparison, view.sockets.group(role)];
+        if let Some(other) = equipped { groups.push(other.sockets.group("已装")); }
+        groups.push(view.trait_lines(build, variant));
+        groups.extend(missing.into_iter().map(|line| vec![line]));
+        groups
+    }
+
+    unsafe fn draw_affix_details(
+        &self, view: &AffixView, equipped: Option<&AffixView>, feedback: Feedback,
+        build: &BuildData, variant: &crate::build_data::BuildVariant,
+    ) -> Result<crate::matcher::RectI, usize> {
+        let loose = view.rune_summary.as_ref().map(|_| view.slot.as_str());
+        let paired = equipped.is_some() || feedback.bounds[1].is_some();
+        let has_stats = !view.stats.is_empty() || equipped.is_some_and(|other| !other.stats.is_empty());
+        let heading = detail_heading(loose, paired, has_stats);
+        let equipment;
+        let groups = if loose.is_some() {
+            std::slice::from_ref(&view.effect_details)
+        } else {
+            let role = if paired { "焦点" } else { "本件" };
+            equipment = Self::equipment_details(view, equipped, role, build, variant);
+            equipment.as_slice()
+        };
+        let DetailPanel { rect, padding, blocks } = detail_layout(
+            &self.dwrite_factory, &self.hud_font, feedback, (self.width, self.height), heading, groups,
+        )?;
         let background = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F { left, top, right, bottom: top + 2.0 * padding + lines.len() as f32 * line_height },
+            rect: D2D_RECT_F {
+                left: rect.x as f32, top: rect.y as f32,
+                right: (rect.x + rect.w) as f32, bottom: (rect.y + rect.h) as f32,
+            },
             radiusX: 5.0,
             radiusY: 5.0,
         };
         self.d2d_rt.FillRoundedRectangle(&background, &self.brushes.hud_bg);
         self.d2d_rt.DrawRoundedRectangle(&background, &self.brushes.hud_border, 1.0, None);
-        for (index, line) in lines.iter().enumerate() {
-            let row_top = top + padding + line_height * index as f32;
-            let bounds = D2D_RECT_F { left: left + padding, top: row_top, right: right - padding, bottom: row_top + line_height };
-            let text: Vec<u16> = line.encode_utf16().collect();
-            self.d2d_rt.DrawText(
-                &text, &self.hud_font, &bounds,
+        let mut y = rect.y + padding;
+        for (index, block) in blocks.iter().enumerate() {
+            self.d2d_rt.DrawTextLayout(
+                D2D_POINT_2F { x: (rect.x + padding) as f32, y: y as f32 }, &block.layout,
                 if index == 0 { &self.brushes.hud_locked } else { &self.brushes.hud_idle },
-                D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
+            y += block.height;
         }
+        Ok(rect)
+    }
+
+    unsafe fn draw_warplan_mark(&self, mark: &crate::warplan::WarplanMark) {
+        let Some(font) = &self.cached_skill_font else { return };
+        let (x, y) = (mark.x as f32, mark.y as f32);
+        let radius = mark.radius as f32;
+        let px = self.cached_font_px as f32;
+        let brush = if mark.met() { &self.brushes.green_ring } else { &self.brushes.gold_ring };
+        let ring = D2D1_ELLIPSE { point: D2D_POINT_2F { x, y }, radiusX: radius, radiusY: radius };
+        self.d2d_rt.DrawEllipse(&ring, brush, (radius / 12.0).max(1.5), None);
+        let text = mark.badge();
+        let width = (text.chars().count() as f32 * 0.78 + 0.85) * px;
+        let top = y - radius - px * 1.25;
+        let badge = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: x - width * 0.5, top, right: x + width * 0.5, bottom: top + px * 1.25 },
+            radiusX: 4.0, radiusY: 4.0,
+        };
+        self.d2d_rt.FillRoundedRectangle(&badge, &self.brushes.badge_bg);
+        let wide: Vec<_> = text.encode_utf16().collect();
+        self.d2d_rt.DrawText(&wide, font, &badge.rect, brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
     }
 
     unsafe fn draw_paragon_mark(&self, mark: &Mark, (x, y): (f32, f32)) {
@@ -1075,25 +1694,25 @@ impl Direct2DOverlay {
         }
     }
 
-    unsafe fn draw_paragon_label(&self, mark: &Mark, (x, y): (f32, f32)) {
-        if let (Some(label), Some(font)) = (&mark.label, &self.cached_skill_font) {
-            let width = label.chars().map(|c| if c.is_ascii() { 9.6 } else { 16.0 }).sum::<f32>() + 14.0;
-            let width = width.max(56.0);
-            let top = y + mark.pitch * 0.395 + 2.0;
+    unsafe fn draw_label(&self, label: &str, rect: crate::matcher::RectI, brush: &ID2D1SolidColorBrush) {
+        if let Some(font) = &self.cached_skill_font {
             let pill = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: x - width * 0.5, top, right: x + width * 0.5, bottom: top + 21.0 },
+                rect: D2D_RECT_F {
+                    left: rect.x as f32, top: rect.y as f32,
+                    right: (rect.x + rect.w) as f32, bottom: (rect.y + rect.h) as f32,
+                },
                 radiusX: 4.0,
                 radiusY: 4.0,
             };
             self.d2d_rt.FillRoundedRectangle(&pill, &self.brushes.badge_bg);
-            self.d2d_rt.DrawRoundedRectangle(&pill, &self.brushes.violet_ring, 1.0, None);
+            self.d2d_rt.DrawRoundedRectangle(&pill, brush, 1.0, None);
             let wide: Vec<u16> = label.encode_utf16().collect();
-            self.d2d_rt.DrawText(&wide, font, &pill.rect, &self.brushes.violet_ring,
-                                 D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            self.d2d_rt.DrawText(&wide, font, &pill.rect, brush,
+                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
 
-    unsafe fn draw_rim(&self, node: &SkillNode, m: &MatchResult, font_px: f32, rim: IconRim) {
+    unsafe fn draw_rim(&self, rim: IconRim) {
         let stroke = rim.stroke_width();
         match rim.shape {
             RimShape::Square => {
@@ -1127,28 +1746,6 @@ impl Direct2DOverlay {
                     &self.brushes.green_ring, stroke, None,
                 );
             }
-        }
-        if rim.shape != RimShape::Square {
-            return;
-        }
-        let label = format!("{} {}/{}", node.name, node.points, node.max_ranks);
-        let bw = (label.chars().count() as f32 * font_px * 0.69 + 14.0).max(55.0);
-        let bh = font_px + 5.0;
-        let bx = rim.x - bw * 0.5;
-        let by = rim.y - rim.ry - bh - (4.0 * m.scale).max(3.0);
-        let pill = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F { left: bx, top: by, right: bx + bw, bottom: by + bh },
-            radiusX: 3.0,
-            radiusY: 3.0,
-        };
-        self.d2d_rt.FillRoundedRectangle(&pill, &self.brushes.badge_bg);
-        self.d2d_rt.DrawRoundedRectangle(&pill, &self.brushes.gold_ring, 1.0, None);
-        if let Some(ref f) = self.cached_skill_font {
-            let wide: Vec<u16> = label.encode_utf16().collect();
-            self.d2d_rt.DrawText(
-                &wide, f, &pill.rect, &self.brushes.text_gold,
-                D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL,
-            );
         }
     }
 
@@ -1194,6 +1791,31 @@ impl Drop for Direct2DOverlay {
             let _ = DestroyWindow(self.hwnd);
             let _ = DeleteDC(self.mem_dc);
             let _ = DeleteObject(self.bitmap);
+        }
+    }
+}
+
+#[test]
+fn compact_comparison_status_fits_above_details() {
+    use crate::affix::CardStatus::*;
+    unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+        let font = hud_text_format(&factory).unwrap();
+        for w in [176, 182, 402] {
+            for status in [Reading, NoTarget, NoMatch, Unknown, MarkedOnly,
+                Matched { hits: 2, total: 4, uncertain: false },
+                Matched { hits: 2, total: 4, uncertain: true }]
+            {
+                let f = Feedback { cards: [status; 2], ..Default::default() };
+                let text = f.comparison_status(w, [Some((850, 900)); 2], " F8另12条", true);
+                assert!(text.contains("焦点") && text.contains("已装") && text.contains("F8另12条"));
+                let wide: Vec<_> = text.encode_utf16().collect();
+                let layout = factory.CreateTextLayout(&wide, &font, (w - 18) as f32, 44.).unwrap();
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut metrics).unwrap();
+                assert_eq!(metrics.lineCount, 2, "{text}");
+                assert!(metrics.height <= 44. && metrics.width <= (w - 18) as f32);
+            }
         }
     }
 }

@@ -1,0 +1,24 @@
+[
+  {"point":[2246,1231],"cards":[]},
+  {"point":[1871,1015],"cards":[
+    [0,"头盔",1289,[326,427],{"power":[850,900],"sockets":[]}],
+    [1,"头盔",748,[149,326,468,500,530],{"power":[789,900],"sockets":[["Rune(Pair)",564],["Rune(Condition)",598],["Rune(Condition)",629],["Rune(Effect)",658],["Rune(Effect)",689],["Rune(Overflow)",718]]}]
+  ]},
+  {"point":[1993,159],"hidden":true,"cards":[
+    [0,"头盔",1400,[203,380,523,554,584],{"power":[789,900],"sockets":[["Rune(Pair)",618],["Rune(Condition)",652],["Rune(Condition)",682],["Rune(Effect)",712],["Rune(Effect)",743],["Rune(Overflow)",772]]}]
+  ]},
+  {"point":[1993,413],"hidden":true,"cards":[[0,"手套",1400,[474,510],{"power":[836,900],"sockets":[]}]]},
+  {"point":[1945,1015],"hidden":true,"cards":[
+    [0,"胸甲",1360,[523,588],{"power":[850,900],"sockets":[]}],
+    [1,"胸甲",820,[483,519],{"power":[850,900],"sockets":[]}]
+  ]},
+  {"point":[2018,1012],"hidden":true,"cards":[
+    [0,"胸甲",1435,[],{"power":[850,900],"sockets":[]}],
+    [1,"胸甲",895,[679,714],{"power":[850,900],"sockets":[]}]
+  ]},
+  {"point":[1871,1015],"hidden":true,"cards":[
+    [0,"头盔",1289,[326,427],{"power":[850,900],"sockets":[]}],
+    [1,"头盔",748,[149,326,468,500,530],{"power":[789,900],"sockets":[["Rune(Pair)",564],["Rune(Condition)",598],["Rune(Condition)",629],["Rune(Effect)",658],["Rune(Effect)",689],["Rune(Overflow)",718]]}]
+  ]},
+  {"point":[2441,1206],"hidden":true,"cards":[]}
+]

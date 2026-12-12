@@ -188,16 +188,87 @@ impl CardLocator {
         } else {
             (other, strongest)
         };
+        // A controller can move focus without moving the Windows pointer.
+        // Prefer a unique equipped banner, otherwise keep the mouse rule.
+        let top = left.top.min(right.top);
+        let banners = (self.equipped_banner(left, top), self.equipped_banner(right, top));
         let left = self.crop(left, (width, height));
         let right = self.crop(right, (width, height));
-        // Stash tooltips open to the right of the slot. Inventory tooltips
-        // open to its left. The card nearest the slot is the hovered item.
-        let (hovered, equipped) = if cursor_x < (left.x + left.w + right.x) / 2 {
+        let focus_left = match banners {
+            (true, false) => false,
+            (false, true) => true,
+            _ => cursor_x < (left.x + left.w + right.x) / 2,
+        };
+        let (hovered, equipped) = if focus_left {
             (left, right)
         } else {
             (right, left)
         };
         Some(LocatedCards { hovered, equipped: Some(equipped) })
+    }
+
+    // A short non-set charm and its tall equipped comparison share a
+    // footer rather than a header. Only on the wheel, reuse the same rail
+    // candidates and require a unique banner and a cursor by the short card.
+    pub(crate) fn find_talisman(
+        &mut self,
+        frame: &[u8],
+        size: (usize, usize),
+        cursor_x: i32,
+    ) -> Option<LocatedCards> {
+        let cards = self.find::<false>(frame, size, cursor_x)?;
+        if cards.equipped.is_some() {
+            return Some(cards);
+        }
+        let best = *self.candidates.iter().max_by_key(|c| c.score)?;
+        let rows = self.ys.len();
+        let from_bottom = |c: Candidate| RectI {
+            y: (rows - c.bottom) as i32,
+            ..c.bounds()
+        };
+        let pair = self.candidates.iter().copied().filter_map(|other| {
+            let (left, right) = if best.left < other.left { (best, other) } else { (other, best) };
+            let gap = cursor_x - (right.right * size.1 / rows) as i32;
+            (right.top > left.top + rows / 16
+                && (0..=size.1 as i32 / 10).contains(&gap)
+                && is_left_comparison(from_bottom(left), from_bottom(right), rows))
+            .then_some((left, right))
+        }).max_by_key(|(left, right)| left.score + right.score);
+        if let Some((left, right)) = pair {
+            if self.equipped_banner(left, left.top) && !self.equipped_banner(right, right.top) {
+                return Some(LocatedCards {
+                    hovered: self.crop(right, size),
+                    equipped: Some(self.crop(left, size)),
+                });
+            }
+        }
+        Some(cards)
+    }
+
+    fn equipped_banner(&self, card: Candidate, top: usize) -> bool {
+        // The pale "已装备" strip spans the card above its body. Check both
+        // flanks against the dark trim and require lettering in the middle.
+        // Work in the existing sample grid, including when a rail starts late.
+        let width = card.right - card.left;
+        let cols = self.xs.len();
+        let trim = ((width + 10) / 20).max(2);
+        let start = top.saturating_sub(width / 4).max(trim);
+        let end = (top + width / 4).min(self.ys.len().saturating_sub(trim));
+        (start..end).any(|y| {
+            let row = y * cols + card.left;
+            let bright = [20, 25, 30, 70, 75, 80].into_iter().filter(|&percent| {
+                let i = row + width * percent / 100;
+                let wing = self.gray[i - 2 * cols].min(self.gray[i + 2 * cols]);
+                let border = self.gray[i - trim * cols].max(self.gray[i + trim * cols]);
+                wing >= 105 && wing.saturating_sub(border) >= 35
+            }).count();
+            if bright < 5 {
+                return false;
+            }
+            let center = &self.gray[row + width * 2 / 5..row + width * 3 / 5];
+            center.iter().filter(|&&v| v < 95).count() >= 3
+                && center.iter().filter(|&&v| v >= 115).count() >= 4
+        })
     }
 
     fn crop(&self, best: Candidate, (width, height): (usize, usize)) -> RectI {
@@ -508,6 +579,68 @@ mod tests {
         let stash = CardLocator::default().find::<false>(&frame, SIZE, 110).unwrap();
         assert_eq!(stash.hovered, equipped);
         assert_eq!(stash.equipped, Some(card.hovered));
+    }
+
+    fn fixture(name: &str) -> image::RgbaImage {
+        let mut image = image::open(std::path::Path::new("tests/fixtures").join(name))
+            .unwrap().into_rgba8();
+        for pixel in image.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        image
+    }
+
+    fn check_focus(locator: &mut CardLocator, image: &image::RgbaImage, focus_left: bool) {
+        let size = (image.width() as usize, image.height() as usize);
+        for cursor in [0, size.0 as i32 - 1] {
+            let cards = locator.find::<false>(image, size, cursor).expect("missing focus card");
+            let equipped = cards.equipped.expect("missing equipped card");
+            assert_eq!(cards.hovered.x < equipped.x, focus_left, "{size:?} {cursor}: {cards:?}");
+        }
+    }
+
+    #[test]
+    fn a_single_equipped_banner_overrides_an_unrelated_cursor_on_either_side() {
+        // Build pairs from the tuning split's single equipped tooltips. Remove
+        // just one banner so neither the title nor card contents reveal focus.
+        for (name, strip) in [("25cq-helm.png", 101..180), ("25cq-pants.png", 291..370)] {
+            let mut pair = fixture(name);
+            let size = (pair.width() as usize, pair.height() as usize);
+            let (left, right, width) = (662, 1268, 600);
+            for row in pair.as_mut().chunks_exact_mut(size.0 * 4) {
+                row.copy_within(right * 4..(right + width) * 4, left * 4);
+            }
+            let mut locator = CardLocator::default();
+            for focus in [left, right] {
+                let mut frame = pair.clone();
+                for y in strip.clone() {
+                    let start = (y * size.0 + focus) * 4;
+                    frame.as_mut()[start..start + width * 4].fill(30);
+                }
+                check_focus(&mut locator, &frame, focus == left);
+                let small = image::imageops::resize(
+                    &frame, pair.width() / 2, pair.height() / 2, image::imageops::FilterType::Triangle,
+                );
+                check_focus(&mut locator, &small, focus == left);
+            }
+            // Conflicting evidence is insufficient to override the mouse.
+            for (cursor, focus_left) in [(0, true), (size.0 as i32 - 1, false)] {
+                let cards = locator.find::<false>(&pair, size, cursor).unwrap();
+                assert_eq!(cards.hovered.x < cards.equipped.unwrap().x, focus_left);
+            }
+        }
+    }
+
+    #[test]
+    fn controller_focus_does_not_follow_the_mouse_in_the_holdout() {
+        let mut locator = CardLocator::default();
+        check_focus(&mut locator, &fixture("controller-inventory.jpg"), false);
+        check_focus(&mut locator, &fixture("controller-stash.jpg"), true);
+
+        let smith = fixture("blacksmith-compare.jpg");
+        let size = (smith.width() as usize, smith.height() as usize);
+        let cards = locator.find::<false>(&smith, size, 925).unwrap();
+        assert!(cards.hovered.x > cards.equipped.unwrap().x);
     }
 
     #[test]

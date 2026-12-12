@@ -1,0 +1,153 @@
+diff --git a/overlay_native/Cargo.toml b/overlay_native/Cargo.toml
+--- a/overlay_native/Cargo.toml
++++ b/overlay_native/Cargo.toml
+@@ -19,7 +19,7 @@
+ serde_json = "1"
+
+ [dependencies]
+-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-31"] }
++ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-31", "cuda"] }
+ unicode-normalization = "0.1"
+ image = { version = "0.25", default-features = false, features = ["webp", "jpeg", "png"] }
+ serde = { version = "1", features = ["derive"] }
+diff --git a/overlay_native/src/affix.rs b/overlay_native/src/affix.rs
+--- a/overlay_native/src/affix.rs
++++ b/overlay_native/src/affix.rs
+@@ -150,6 +150,7 @@
+ type ScanOutcome = Result<Option<ScanResult>, AffixIssue>;
+
+ pub struct AffixScanner {
++    join: thread::JoinHandle<()>,
+     core: Vec<String>,
+     request: SyncSender<ScanJob>,
+     response: Receiver<ScanReply>,
+@@ -168,13 +169,19 @@
+ }
+
+ impl AffixScanner {
++    pub fn close_measurement(self) {
++        drop(self.request);
++        self.join.join().unwrap();
++    }
++    pub fn busy(&self) -> bool { self.in_flight }
++
+     pub fn new(data_dir: &Path, trace: bool) -> Self {
+         let (request, jobs) = mpsc::sync_channel::<ScanJob>(1);
+         let (results, response) = mpsc::channel();
+         let unavailable = Arc::new(OnceLock::new());
+         let worker_unavailable = Arc::clone(&unavailable);
+         let assets = data_dir.join("assets/ocr");
+-        thread::spawn(move || {
++        let join = thread::spawn(move || {
+             crate::background::lower_priority();
+             let mut engine = None;
+             for job in jobs {
+@@ -217,7 +224,11 @@
+                     .map(|(((dispatch, started), opened), finished)| {
+                         let elapsed = |span: Duration| span.as_secs_f64() * 1000.0;
+                         let trace = serde_json::json!({
+-                            "event":"scan_done", "scan":dispatch.scan, "card":job.card,
++                            "crop_bgra_digest": ({
++                                let mut h=std::collections::hash_map::DefaultHasher::new();
++                                std::hash::Hasher::write(&mut h,&job.pixels);
++                                format!("{:016x}",std::hash::Hasher::finish(&h))
++                            }), "event":"scan_done", "scan":dispatch.scan, "card":job.card,
+                             "ready_ms":dispatch.hover_started.map(|start| elapsed(finished - start)),
+                             "copy_ms":dispatch.copy_ms, "queue_ms":elapsed(started - dispatch.queued_at),
+                             "startup_ms":elapsed(opened - started), "read_and_match_ms":elapsed(finished - opened),
+@@ -260,6 +271,7 @@
+             }
+         });
+         Self {
++            join,
+             request,
+             core: Vec::new(),
+             response,
+diff --git a/overlay_native/src/equipment_baseline.rs b/overlay_native/src/equipment_baseline.rs
+--- a/overlay_native/src/equipment_baseline.rs
++++ b/overlay_native/src/equipment_baseline.rs
+@@ -135,6 +135,7 @@
+     scanner.clear();
+     let mut sides: Vec<_> = case.cards.iter().map(|_| Observation::default()).collect();
+     let mut dispatched = Vec::new();
++    let mut traces = Vec::new();
+     let initial_scan = scanner.scans_started();
+     let start = Instant::now();
+     let mut next = start;
+@@ -173,6 +174,7 @@
+             }
+         }
+         if let Some(t) = scanner.take_scan_trace() {
++            traces.push(t.clone());
+             let n = t["scan"].as_u64().unwrap();
+             let i = t["card"].as_u64().unwrap() as usize;
+             if n > initial_scan && i < sides.len() {
+@@ -209,6 +211,17 @@
+         }
+         thread::sleep(Duration::from_millis(2));
+     }
++    let mut late = Vec::new();
++    // No new dispatches past the 1200 ms budget. Preserve the timeout and
++    // drain a late cold job to avoid counting the same stall on every screen.
++    while scanner.busy() && start.elapsed() < Duration::from_secs(15) {
++        scanner.update(pixels, (width,height), std::slice::from_ref(&case.target),
++                       true,case.cursor_x,false,Some(start));
++        if let Some(t) = scanner.take_scan_trace() {late.push(t);}
++        thread::sleep(Duration::from_millis(2));
++    }
++    assert!(!scanner.busy());
++    println!("DETAIL {}",json!({"id":case.id,"scans":traces,"late":late}));
+     sides
+ }
+
+@@ -277,6 +290,7 @@
+             );
+         }
+     }
++    scanner.close_measurement();
+     println!(
+         "BASELINE {}",
+         json!({"split":split,"cold":cold.report(),"warm":warm.report(),
+diff --git a/overlay_native/src/native_ocr.rs b/overlay_native/src/native_ocr.rs
+--- a/overlay_native/src/native_ocr.rs
++++ b/overlay_native/src/native_ocr.rs
+@@ -43,6 +43,14 @@
+
+ fn inference_threads(cores: usize) -> usize {
+     (cores / 4).clamp(1, 4)
++}
++
++impl Drop for OcrWorker {
++    fn drop(&mut self) {
++        if std::env::var_os("D4_EXPERIMENT_PROFILE").is_some() {
++            println!("PROFILE det={} rec={}", self.detector.end_profiling().unwrap(),self.recognizer.end_profiling().unwrap());
++        }
++    }
+ }
+
+ impl OcrWorker {
+@@ -74,10 +82,22 @@
+             .with_inter_threads(1)?
+             .with_intra_op_spinning(false)?
+             .with_inter_op_spinning(false)?;
++        if std::env::var_os("D4_EXPERIMENT_CUDA").is_some() {
++            options = options.with_execution_providers([
++                ort::ep::CUDA::default()
++                    .with_conv_algorithm_search(ort::ep::cuda::ConvAlgorithmSearch::Heuristic)
++                    .build()
++                    .error_on_failure(),
++            ])?;
++        }
++        let mut det_options = options.clone();
++        if let Some(dir) = std::env::var_os("D4_EXPERIMENT_PROFILE") {
++            det_options = det_options.with_profiling(Path::new(&dir).join("det"))?;
++            options = options.with_profiling(Path::new(&dir).join("rec"))?;
++        }
+         let dictionary = std::fs::read_to_string(assets.join("tiny_dict.txt"))?;
+         Ok(Self {
+-            detector: options
+-                .clone()
++            detector: det_options
+                 .commit_from_file(assets.join("tiny_det.onnx"))?,
+             recognizer: options.commit_from_file(assets.join("tiny_rec.onnx"))?,
+             alphabet: std::iter::once(String::new())

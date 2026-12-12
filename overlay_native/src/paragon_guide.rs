@@ -9,7 +9,7 @@ use crate::build_data::{ParagonBoard, ParagonConnection};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ mod preview_tracking;
 use preview_tracking::{PreviewMask, PreviewTrack};
 
 struct NameJob {
-    stamp: u64,
+    generation: u64,
     crop: RectI,
     height: i32,
     pixels: Vec<u8>,
@@ -28,14 +28,17 @@ struct NameJob {
 struct NameReader {
     input: SyncSender<NameJob>,
     output: Receiver<(u64, Option<String>)>,
+    generation: u64,
+    stamp: Option<u64>,
     running: bool,
-    last: Option<(u64, Option<String>, Instant)>,
+    changed: bool,
+    last: Option<(Option<String>, Instant)>,
 }
 
 impl NameReader {
     fn new(assets: PathBuf) -> Self {
         let (input, jobs) = mpsc::sync_channel::<NameJob>(1);
-        let (results, output) = mpsc::channel();
+        let (results, output) = mpsc::sync_channel(1);
         thread::spawn(move || {
             crate::background::lower_priority();
             let mut worker = None;
@@ -57,21 +60,60 @@ impl NameReader {
                         .map(|line| line.text)
                         .collect::<String>()
                 });
-                if results.send((job.stamp, text)).is_err() {
+                if results.send((job.generation, text)).is_err() {
                     break;
                 }
             }
         });
-        Self {
-            input,
-            output,
-            running: false,
-            last: None,
+        Self::with_channels(input, output)
+    }
+
+    fn with_channels(input: SyncSender<NameJob>, output: Receiver<(u64, Option<String>)>) -> Self {
+        Self { input, output, generation: 0, stamp: None, running: false, changed: false, last: None }
+    }
+
+    fn invalidate(&mut self) {
+        if self.stamp.take().is_some() {
+            self.generation = self.generation.wrapping_add(1);
+        }
+        self.last = None;
+        self.changed = false;
+        // Keep the single flight occupied until its reply has actually drained.
+    }
+
+    fn poll(&mut self) {
+        if !self.running { return; }
+        match self.output.try_recv() {
+            Ok((generation, text)) => {
+                self.running = false;
+                if generation == self.generation {
+                    self.last = Some((text, Instant::now()));
+                }
+                // If the title changed during OCR, wake once to submit the current
+                // title even when WGC has stopped supplying new frames.
+                self.changed = self.stamp.is_some();
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.running = false;
+                self.invalidate();
+            }
         }
     }
 
-    fn title(&mut self, frame: &Frame<'_>, crop: RectI) -> Option<&str> {
+    fn retry_due(&self) -> bool {
+        self.last.as_ref().is_some_and(|(text, time)| {
+            text.is_none() && time.elapsed() >= Duration::from_secs(1)
+        })
+    }
+
+    fn needs_update(&self) -> bool {
+        self.changed || self.retry_due()
+    }
+
+    fn title(&mut self, frame: &Frame<'_>, crop: RectI, board: &str, controller: bool) -> Option<&str> {
         let mut stamp = DefaultHasher::new();
+        (frame.width, frame.height, crop.x, crop.y, crop.w, crop.h, board, controller).hash(&mut stamp);
         for y in crop.y..crop.y + crop.h {
             for x in crop.x..crop.x + crop.w {
                 let (r, g, b) = frame.rgb(x as usize, y as usize);
@@ -79,14 +121,13 @@ impl NameReader {
             }
         }
         let stamp = stamp.finish();
-        if let Ok((key, text)) = self.output.try_recv() {
-            self.last = Some((key, text, Instant::now()));
-            self.running = false;
+        if self.stamp != Some(stamp) {
+            self.invalidate();
+            self.stamp = Some(stamp);
         }
-        let recent = self.last.as_ref().is_some_and(|(key, text, time)| {
-            *key == stamp && (text.is_some() || time.elapsed() < Duration::from_secs(1))
-        });
-        if !self.running && !recent {
+        self.changed = false;
+        if !self.running && (self.last.is_none() || self.retry_due()) {
+            self.last = None;
             let mut pixels = Vec::with_capacity((crop.w * crop.h * 4) as usize);
             for y in crop.y..crop.y + crop.h {
                 let start = (y as usize * frame.width + crop.x as usize) * 4;
@@ -95,18 +136,14 @@ impl NameReader {
             self.running = self
                 .input
                 .try_send(NameJob {
-                    stamp,
+                    generation: self.generation,
                     crop,
                     height: frame.height as i32,
                     pixels,
                 })
                 .is_ok();
         }
-        self.last
-            .as_ref()
-            .filter(|(key, _, _)| *key == stamp)?
-            .1
-            .as_deref()
+        self.last.as_ref()?.0.as_deref()
     }
 }
 
@@ -126,6 +163,9 @@ fn title_matches(text: &str, name: &str) -> bool {
                     .all(|c| c.is_ascii_digit())
         })
 }
+
+#[path = "paragon_compact.rs"]
+mod compact;
 
 // Node tooltips use two long metal rails and a flat, dark text area. Look for
 // both rails at the same height before masking any of the underlying grid.
@@ -177,23 +217,28 @@ fn hover_card(frame: &Frame<'_>, cursor: (f32, f32)) -> Option<RectI> {
                     // Follow its neutral horizontal metal edge across the card.
                     let limit = (b + h / 10).min(h - offset - 1);
                     let footer = (b + 2 * step..=limit).rev().find(|&y| {
-                        let edge = |x: i32| {
-                            if !(0..w).contains(&x) { return false; }
+                        let edge = |j: i32, y: i32| {
+                            let x = l + width * j / 21;
+                            if !(0..w).contains(&x) || !(0..h - offset).contains(&y) { return false; }
                             let x = x as usize;
                             let (r, g, blue) = frame.rgb(x, y as usize);
                             let (_, below, _) = frame.rgb(x, (y + offset) as usize);
                             g >= 32.0 && r <= g + 10.0 && (g - blue).abs() < 24.0 && g - below > 10.0
                         };
-                        // A board rail can cross the whole tooltip and continue outside it.
-                        let outside = [-2, -1, 22, 23].iter().filter(|&&j| edge(l + width * j / 21)).count();
-                        outside < 3 && (1..=20).filter(|j| edge(l + width * j / 21)).count() >= 16
+                        if (1..=20).filter(|&j| edge(j, y)).count() < 16 { return false; }
+                        // A board seam may extend past just one side of the
+                        // card. Its brightest row can vary by a pixel.
+                        let continues = |a, b| {
+                            (-1..=1).any(|dy| edge(a, y + dy) && edge(b, y + dy))
+                        };
+                        !continues(-2, -1) && !continues(22, 23)
                     }).unwrap_or(b);
                     return Some(RectI { x: l-offset, y: t-step, w: width+2*offset, h: footer-t+2*step });
                 }
             }
         }
     }
-    None
+    compact::compact_card(frame, cx, cy)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -542,6 +587,17 @@ fn preview_title_covers(frame: &Frame<'_>, x: f32, y: f32) -> bool {
     (x - frame.width as f32 * 0.5).abs() < h * 0.225 && (h * 0.098..=h * 0.168).contains(&y)
 }
 
+fn square_preview(alignment: &Alignment, col: i32, row: i32) -> (f32, f32, f32) {
+    // The rim fit estimates separate axis steps. The preview track needs a
+    // square lattice. Preserve the fitted centre when averaging the steps,
+    // otherwise the full scale discrepancy accumulates at the far gate.
+    let mid = (SIDE / 2) as i32;
+    let (cx, cy) = alignment.point(col + mid, row + mid);
+    let pitch = alignment.pitch();
+    let radius = mid as f32 * pitch;
+    (cx - radius, cy - radius, pitch)
+}
+
 fn preview_model<'a>(
     frame: &Frame<'_>,
     models: &'a [Rotated<'a>],
@@ -582,8 +638,8 @@ fn preview_model<'a>(
         let (_, model, col, row) = best.filter(|(score, ..)| score - second > 0.11)?;
         let matched = Match { x: col, y: row, board: model, score: 0.0 };
         let alignment = super::refine_grid_visible(frame, field, grid, &[matched], |x,y,m| mask.visible(frame,x,y,m));
-        let (x, y) = alignment.point(col, row);
-        Some((model, x, y, alignment.pitch()))
+        let (x, y, pitch) = square_preview(&alignment, col, row);
+        Some((model, x, y, pitch))
     };
     let sample_board = |x, y, pitch| {
         let grid = Grid {
@@ -721,11 +777,12 @@ pub struct ParagonGuide {
     search: Option<ParagonSearch>,
     left_pressed: bool,
     refund_pressed: bool,
-    reader: Option<NameReader>,
+    reader: NameReader,
     last_portals: Vec<Portal>,
     last_cursor: (f32, f32),
     source: Option<Portal>,
     modal_open: bool,
+    picker_controller: Option<bool>,
     missing_since: Option<Instant>,
     portals_seen: Option<Instant>,
     next_controller_scan: Option<Instant>,
@@ -735,16 +792,21 @@ pub struct ParagonGuide {
 
 impl ParagonGuide {
     pub fn new(data: &Path) -> Self {
+        Self::with_reader(NameReader::new(data.join("assets/ocr")))
+    }
+
+    fn with_reader(reader: NameReader) -> Self {
         Self {
             tracking: ParagonTracking::default(),
             search: None,
             left_pressed: false,
             refund_pressed: false,
-            reader: Some(NameReader::new(data.join("assets/ocr"))),
+            reader,
             last_portals: Vec::new(),
             last_cursor: (0.0, 0.0),
             source: None,
             modal_open: false,
+            picker_controller: None,
             missing_since: None,
             portals_seen: None,
             next_controller_scan: None,
@@ -772,17 +834,20 @@ impl ParagonGuide {
                 search.invalidate();
                 search.build = build.clone();
                 search.variant = variant;
+                self.clear_modal();
             }
         }
     }
 
     pub fn poll_background(&mut self) {
+        self.reader.poll();
         if let Some(search) = &mut self.search {
             search.poll();
         }
     }
 
     pub fn invalidate_background(&mut self) {
+        self.reader.invalidate();
         if let Some(search) = self.search.as_mut().filter(|search| search.scene.is_some()) {
             search.invalidate();
         }
@@ -797,9 +862,11 @@ impl ParagonGuide {
     }
 
     fn clear_modal(&mut self) {
+        self.reader.invalidate();
         self.last_portals.clear();
         self.source = None;
         self.modal_open = false;
+        self.picker_controller = None;
         self.missing_since = None;
         self.portals_seen = None;
         self.next_controller_scan = None;
@@ -808,7 +875,7 @@ impl ParagonGuide {
     }
 
     pub fn needs_update(&self) -> bool {
-        self.reader.as_ref().is_some_and(|reader| reader.running)
+        self.reader.needs_update()
             || self.search.as_ref().is_some_and(|search| search.result.is_some())
             || self.tracking.settle_at.is_some_and(|time| Instant::now() >= time)
     }
@@ -880,6 +947,9 @@ impl ParagonGuide {
         }
         self.left_pressed = left_pressed;
         let mode = modal(frame, field);
+        if !matches!(mode, Some(Modal::Picker { .. })) {
+            self.reader.invalidate();
+        }
         if let Some(search) = &mut self.search {
             search.observe(frame, field, mode);
         }
@@ -921,6 +991,14 @@ impl ParagonGuide {
             clip: field.clip,
             ..ParagonView::default()
         };
+        if let Modal::Picker { controller, .. } = mode {
+            // A mouse gate is under the pointer. A controller gate is at
+            // screen centre. A matching board name cannot transfer that proof.
+            if self.picker_controller.is_some_and(|old| old != controller) {
+                self.clear_modal();
+            }
+            self.picker_controller = Some(controller);
+        }
         if !self.modal_open {
             self.tracking.clear();
             self.modal_open = true;
@@ -965,14 +1043,14 @@ impl ParagonGuide {
             } => {
                 self.preview_track = None;
                 let Some(target) = target else {
+                    self.reader.invalidate();
                     result.instruction = Some("从配装高亮的关口打开选盘".into());
                     return result;
                 };
                 let name = &build.paragon_boards[&target.id].name;
                 let matches = self
                     .reader
-                    .as_mut()
-                    .and_then(|reader| reader.title(frame, title))
+                    .title(frame, title, &target.id, controller)
                     .is_some_and(|text| title_matches(text, name));
                 if matches {
                     result.controls.extend([title, preview]);
@@ -1030,6 +1108,7 @@ impl ParagonGuide {
                 // Once the layout is matched, the guide supplies every cell.
                 // Fog may hide individual rims in either half of the preview.
                 let mut highlight = |board, matched: &Match<'_>| {
+                    result.label_boards.push(super::labels::LabelBoard::new(matched, &alignment));
                     draw_selected(frame, preview_field, board, matched, &alignment, &mut result.marks,
                         |x, y, _| !preview_title_covers(frame, x, y), |_, _, _, _| None);
                 };
@@ -1052,7 +1131,7 @@ impl ParagonGuide {
                 }
                 if turns > 0 {
                     result.controls.push(rotate);
-                    result.instruction = Some(format!("「{name}」再点 {turns} 次「旋转面板」"));
+                    result.instruction = Some(format!("「{name}」还需旋转面板 {turns} 次"));
                     return result;
                 }
                 let [dx, dy] = SIDES[side];
@@ -1069,10 +1148,10 @@ impl ParagonGuide {
                     if existing.is_some() {
                         result.controls.push(attach);
                         result.instruction =
-                            Some(format!("「{name}」方向和接门一致，点击「附接面板」"));
+                            Some(format!("「{name}」方向和接门一致，可选择「附接面板」"));
                     } else {
                         result.instruction =
-                            Some(format!("「{name}」方向正确，拖动预览露出相邻盘以确认接入"));
+                            Some(format!("「{name}」方向正确，移动视图露出相邻盘以确认接入"));
                     }
                 } else {
                     result.instruction = Some(format!("「{name}」方向正确，先解锁连接关口"));
@@ -1086,6 +1165,266 @@ impl ParagonGuide {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn square_preview_preserves_the_measured_centre_after_cropping() {
+        for (col, row) in [(0, 0), (-5, 3), (11, -8)] {
+            let fit = Alignment { x: 70.0, y: 95.0, step_x: 39.8, step_y: 40.2 };
+            let (x, y, pitch) = square_preview(&fit, col, row);
+            let (cx, cy) = fit.point(col + 10, row + 10);
+            assert_eq!(pitch, 40.0);
+            assert!((x + pitch * 10.0 - cx).abs() < 0.001);
+            assert!((y + pitch * 10.0 - cy).abs() < 0.001);
+            for (gx, gy) in [(0, 10), (10, 0), (20, 10), (10, 20)] {
+                let (tx, ty) = fit.point(col + gx, row + gy);
+                assert!((x + pitch * gx as f32 - tx).hypot(y + pitch * gy as f32 - ty) < 2.01);
+            }
+        }
+    }
+
+    #[test]
+    fn hover_footer_stops_at_the_card_even_when_one_end_of_a_seam_is_hidden() {
+        for (start, end, footer) in [(410, 632, true), (365, 632, false), (410, 680, false)] {
+            let mut pixels = vec![20; 1024 * 576 * 4];
+            for y in 150..290 {
+                for x in 410..632 {
+                    let at = (y * 1024 + x) * 4;
+                    pixels[at..at + 3].fill(if !(412..630).contains(&x) { 95 } else { 36 });
+                }
+            }
+            for x in start..end {
+                // Slight vertical variation outside the card mimics the
+                // changing contrast of the board behind a translucent cloud.
+                let y = if (410..632).contains(&x) { 330 } else { 331 };
+                let at = (y * 1024 + x) * 4;
+                pixels[at..at + 3].fill(95);
+            }
+            let frame = Frame { pixels: &pixels, width: 1024, height: 576 };
+            let card = hover_card(&frame, (500.0, 250.0)).unwrap();
+            assert_eq!(card.y + card.h >= 330, footer);
+            assert!(card.y + card.h >= 290);
+        }
+    }
+
+    const TITLE: RectI = RectI { x: 1, y: 1, w: 6, h: 4 };
+
+    fn delayed_picker() -> (ParagonGuide, Receiver<NameJob>, SyncSender<(u64, Option<String>)>) {
+        let (input, jobs) = mpsc::sync_channel(1);
+        let (results, output) = mpsc::sync_channel(1);
+        (ParagonGuide::with_reader(NameReader::with_channels(input, output)), jobs, results)
+    }
+
+    #[test]
+    fn closed_picker_drains_late_title_without_waking_the_board() {
+        let (mut guide, jobs, results) = delayed_picker();
+        let frame = Frame { pixels: &[0; 16 * 8 * 4], width: 16, height: 8 };
+        assert_eq!(guide.reader.title(&frame, TITLE, "board", false), None);
+        let old = jobs.try_recv().unwrap();
+        guide.poll_background();
+        assert!(!guide.needs_update(), "in-flight OCR must not busy-spin the board");
+        guide.clear_modal();
+        results.send((old.generation, Some("旧盘".into()))).unwrap();
+        guide.poll_background();
+        assert!(!guide.reader.running && !guide.needs_update());
+        assert_eq!(guide.reader.title(&frame, TITLE, "board", false), None);
+        let new = jobs.try_recv().unwrap();
+        assert_ne!(old.generation, new.generation);
+        results.send((new.generation, Some("新盘".into()))).unwrap();
+        guide.poll_background();
+        assert!(guide.needs_update());
+        assert_eq!(guide.reader.title(&frame, TITLE, "board", false), Some("新盘"));
+        assert!(!guide.needs_update());
+        assert!(jobs.try_recv().is_err());
+        guide.clear();
+        assert_eq!(guide.reader.title(&frame, TITLE, "board", false), None);
+    }
+
+    #[test]
+    fn same_pixels_after_reopening_reject_old_reply_and_schedule_only_latest_title() {
+        let (mut guide, jobs, results) = delayed_picker();
+        let frame = Frame { pixels: &[0; 16 * 8 * 4], width: 16, height: 8 };
+        guide.reader.title(&frame, TITLE, "one", false);
+        let old = jobs.try_recv().unwrap();
+        guide.clear_modal();
+        guide.reader.title(&frame, TITLE, "two", true);
+        guide.reader.title(&frame, TITLE, "one", false);
+        assert!(jobs.try_recv().is_err());
+        results.send((old.generation, Some("旧盘".into()))).unwrap();
+        guide.poll_background();
+        assert!(guide.needs_update(), "a still picker needs one refresh after cancellation");
+        assert_eq!(guide.reader.title(&frame, TITLE, "one", false), None);
+        let new = jobs.try_recv().unwrap();
+        assert_ne!(old.generation, new.generation);
+        assert!(!guide.needs_update());
+        results.send((new.generation, Some("当前盘".into()))).unwrap();
+        guide.poll_background();
+        assert_eq!(guide.reader.title(&frame, TITLE, "one", false), Some("当前盘"));
+        assert_eq!(guide.reader.title(&frame, TITLE, "one", true), None);
+        assert!(jobs.try_recv().is_ok());
+    }
+
+    #[test]
+    fn refund_press_and_release_discard_the_old_pose_and_in_flight_grid() {
+        let mut cells = vec![1; SIDE * SIDE];
+        cells[0] = super::super::START;
+        let build: Arc<BuildData> = Arc::new(serde_json::from_value(serde_json::json!({
+            "bd":"test", "title":"test", "paragonCatalogComplete":true,
+            "paragonBoards":{"root":{"name":"起始盘","cells":cells}},
+            "variants":[{"name":"test","totalPoints":0,"nodes":[],"paragonTopologyComplete":true,
+                "paragon":[{"id":"root","rotation":0,"selected":[[10,10]],"glyphs":[]}]}]
+        })).unwrap());
+        let size = (SIDE + 1) * 32;
+        let center = size / 2;
+        let mut pixels = vec![0; size * size * 4];
+        for y in center - 14..=center + 14 {
+            for x in center - 14..=center + 14 {
+                let radius = (x.abs_diff(center) as f32).hypot(y.abs_diff(center) as f32);
+                if (radius - 12.0).abs() < 1.1 {
+                    let i = (y * size + x) * 4;
+                    pixels[i..i + 3].fill(255);
+                }
+            }
+        }
+        // Keep exactly the same visible rim throughout, including after refund.
+        // Pixel matching alone would accept a reply captured before the press.
+        let frame = Frame { pixels: &pixels, width: size, height: size };
+        let field = Field { clip: RectI { x: 0, y: 0, w: size as i32, h: size as i32 }, full: true };
+        let solved = || Solution::Grid(Some(GridSolution {
+            alignment: Alignment { x: 32., y: 32., step_x: 32., step_y: 32. },
+            matches: vec![(0, 0, "root".into(), 0, 1.)],
+            origin: Some((0, 0)),
+        }));
+        let update = |guide: &mut ParagonGuide, pressed| {
+            let cursor = (center as f32, size as f32 * 0.972);
+            guide.update(&frame, field, &build, &build.variants[0], true, cursor, pressed)
+        };
+        let (mut guide, _, _) = delayed_picker();
+        guide.enable_background(build.clone(), 0).unwrap();
+        let search = guide.search.as_mut().unwrap();
+        search.observe(&frame, field, None);
+        search.result = Some(solved());
+        assert_eq!(update(&mut guide, false).marks.len(), 1);
+
+        let (started, entered) = mpsc::channel();
+        let (finish, wait) = mpsc::channel();
+        guide.search.as_mut().unwrap().worker.submit(move |_| {
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+            solved()
+        });
+        entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        for pressed in [true, false] {
+            assert!(update(&mut guide, pressed).marks.is_empty());
+            assert!(guide.tracking.pose.is_none() && guide.tracking.connections.is_empty());
+        }
+        finish.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !guide.search.as_ref().unwrap().worker.ready() {
+            guide.poll_background();
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(!guide.needs_update());
+        assert!(update(&mut guide, false).marks.is_empty());
+        guide.search.as_mut().unwrap().result = Some(solved());
+        assert_eq!(update(&mut guide, false).marks.len(), 1, "fresh evidence must recover");
+    }
+
+    #[test]
+    fn failed_title_retries_after_backoff_and_a_stopped_worker_cannot_keep_waking() {
+        let (mut guide, jobs, results) = delayed_picker();
+        let frame = Frame { pixels: &[0; 16 * 8 * 4], width: 16, height: 8 };
+        guide.reader.title(&frame, TITLE, "one", false);
+        results.send((jobs.try_recv().unwrap().generation, None)).unwrap();
+        guide.poll_background();
+        guide.reader.title(&frame, TITLE, "one", false);
+        assert!(!guide.needs_update() && jobs.try_recv().is_err());
+        guide.reader.last.as_mut().unwrap().1 -= Duration::from_secs(2);
+        assert!(guide.needs_update());
+        guide.reader.title(&frame, TITLE, "one", false);
+        assert!(jobs.try_recv().is_ok() && !guide.needs_update());
+        drop(results);
+        guide.poll_background();
+        assert!(!guide.reader.running && !guide.needs_update());
+    }
+
+    #[test]
+    fn controller_picker_cannot_reuse_a_mouse_gate_without_a_visible_board() {
+        let selection: crate::desktop_session::Selection = serde_json::from_str(
+            include_str!("../tests/fixtures/paragon/25bm-v5.json")).unwrap();
+        let build = &selection.build;
+        let variant = &build.variants[selection.variant];
+        let (mut guide, jobs, results) = delayed_picker();
+        let mut image = image::open("tests/fixtures/paragon/eternal-paragon-center.png").unwrap().into_rgba8();
+        for p in image.pixels_mut() { p.0.swap(0, 2); }
+        let (w, h) = (2560usize, 1440usize);
+        let cursor = (2094., 663.);
+        let update = |guide: &mut ParagonGuide, pixels: &[u8]| {
+            let frame = Frame { pixels, width: w, height: h };
+            let class = crate::ClassFrame::new(pixels, w, h).unwrap();
+            let crate::scene::Scene::Paragon(field) = crate::scene::classify(&frame, class)
+                else { panic!("expected a board or picker"); };
+            guide.update(&frame, field, build, variant, true, cursor, false)
+        };
+        let board = update(&mut guide, image.as_raw());
+        assert_eq!(board.portals.len(), 1);
+        // Same screen, same pointer. Neither picker shows a centred board.
+        let picker = |controller| {
+            let mut pixels = vec![0; w*h*4];
+            let mut paint = |cx: usize, cy: usize, dx, dy, bgr: [u8;3]| {
+                for y in cy-dy..=cy+dy {
+                    for x in cx-dx..=cx+dx {
+                        let i = (y*w+x)*4;
+                        pixels[i..i+3].copy_from_slice(&bgr);
+                    }
+                }
+            };
+            paint(2119, 163, 336, 10, [200;3]);
+            if controller {
+                paint(2017,1260,12,12,[63,188,237]);
+                paint(2155,1260,12,12,[55,48,224]);
+            } else {
+                for x in [2019,2217] {
+                    paint(x,1256,84,24,[40,40,170]);
+                }
+            }
+            pixels
+        };
+        let mouse = picker(false);
+        let pad = picker(true);
+        update(&mut guide, &mouse);
+        let title = jobs.try_recv().unwrap();
+        results.send((title.generation,Some("血怒".into()))).unwrap();
+        guide.poll_background();
+        let first = update(&mut guide, &mouse);
+        assert_eq!(first.controls.len(), 2);
+        let handed = update(&mut guide, &pad);
+        assert!(handed.controls.is_empty());
+        if let Ok(next) = jobs.try_recv() {
+            results.send((next.generation, Some("血怒".into()))).unwrap();
+            guide.poll_background();
+        }
+        let again = update(&mut guide, &pad);
+        assert!(again.controls.is_empty() && guide.source.is_none(),
+            "controller has no centred gate but got {:?} {:?}", again.instruction, again.controls);
+        // Isolate the return transition by supplying a solved gate. Only the
+        // picker artwork and title reply are simulated; this is not a test of
+        // the controller lattice solver or of physical input.
+        guide.source = board.portals.first().cloned();
+        update(&mut guide, &pad);
+        let next = jobs.try_recv().unwrap();
+        results.send((next.generation, Some("血怒".into()))).unwrap();
+        guide.poll_background();
+        let confirmed = update(&mut guide, &pad);
+        assert!(confirmed.instruction.as_deref().unwrap().contains("按 Y 预览"));
+        let [_, preview] = confirmed.controls.as_slice() else { panic!("expected name and Y action") };
+        // Keep a 3px stroke outside the Y badge and away from B.
+        assert!(preview.x + 3 < 2017 - 12 && preview.y + 3 < 1260 - 12);
+        assert!(preview.x + preview.w - 3 > 2017 + 12 && preview.y + preview.h - 3 > 1260 + 12);
+        assert!(preview.x + preview.w + 3 < 2155 - 12);
+        let back = update(&mut guide, &mouse);
+        assert!(back.controls.is_empty() && guide.source.is_none());
+    }
 
     #[test]
     fn controller_picker_requires_both_action_badges_and_the_panel_header() {
@@ -1150,9 +1489,12 @@ mod tests {
                 Modal::Picker { name, preview, controller } => {
                     assert!(controller);
                     let deadline = Instant::now() + Duration::from_secs(5);
-                    while guide.needs_update() && Instant::now() < deadline {
+                    while guide.reader.running && Instant::now() < deadline {
                         thread::sleep(Duration::from_millis(15));
-                        view = update(&mut guide, variant);
+                        guide.poll_background();
+                        if guide.needs_update() {
+                            view = update(&mut guide, variant);
+                        }
                     }
                     assert_eq!(view.controls, [name, preview]);
                 }

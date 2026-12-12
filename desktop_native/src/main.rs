@@ -1,5 +1,12 @@
 #![windows_subsystem = "windows"]
 
+mod build_cache;
+// A snapshot must be readable by the overlay before it can replace the cache.
+#[allow(dead_code)]
+#[path = "../../overlay_native/src/build_data.rs"]
+mod build_data;
+#[cfg(test)]
+mod selection_tests;
 mod diagnostics;
 #[path = "../../scripts/diagnostics_log.rs"]
 mod diagnostics_log;
@@ -7,6 +14,7 @@ mod diagnostics_log;
 mod diagnostics_settings;
 mod overlay_states;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use build_cache::Request;
 use diagnostics::Diagnostics;
 use diagnostics_log::Level;
 use serde_json::{json, Value};
@@ -37,16 +45,22 @@ enum Action {
     Import(u64, String),
 }
 
+struct Pending {
+    ticket: u64,
+    id: String,
+    request: Request,
+    started: Instant,
+}
+
+impl Pending {
+    fn response(slot: &mut Option<Self>, ticket: u64) -> Option<Self> {
+        slot.take_if(|request| request.ticket == ticket)
+    }
+}
+
 fn parse_entry(s: &str) -> Result<(String, Option<usize>)> {
     let s = s.trim();
-    let valid = |id: &str| {
-        !id.is_empty()
-            && id.len() <= 32
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-    };
-    if valid(s) {
+    if build_cache::valid_id(s) {
         return Ok((s.into(), None));
     }
     let url = Url::parse(s).map_err(|_| "请输入暗黑核配装编号或公开分享链接")?;
@@ -61,8 +75,10 @@ fn parse_entry(s: &str) -> Result<(String, Option<usize>)> {
             .find(|(key, _)| key == k)
             .map(|(_, v)| v.into_owned())
     };
-    let id = query("bd").filter(|v| valid(v)).ok_or("缺少配装编号")?;
-    let index = query("var").and_then(|v| v.parse::<usize>().ok()).map(|n| n.saturating_sub(1));
+    let id = query("bd").filter(|v| build_cache::valid_id(v)).ok_or("缺少配装编号")?;
+    let index = query("var").map(|v| {
+        v.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).ok_or("方案编号必须从 1 开始")
+    }).transpose()?;
     Ok((id, index))
 }
 
@@ -73,12 +89,18 @@ fn planner_links_number_variants_from_one() {
     for (number, index) in [(1, 0), (5, 4)] {
         assert_eq!(parse_entry(&format!("{link}&var={number}")).unwrap(), ("25BM".into(), Some(index)));
     }
+    for invalid in ["", "0", "-1", "五"] {
+        assert!(parse_entry(&format!("{link}&var={invalid}")).is_err());
+    }
 }
 
-fn atomic(path: &Path, data: &Value) -> io::Result<()> {
+fn atomic_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("pending");
-    fs::write(&tmp, serde_json::to_vec(data)?)?;
+    fs::write(&tmp, data)?;
     fs::rename(tmp, path)
+}
+fn atomic(path: &Path, data: &Value) -> io::Result<()> {
+    atomic_bytes(path, &serde_json::to_vec(data)?)
 }
 struct Engine {
     root: PathBuf,
@@ -88,18 +110,30 @@ struct Engine {
     revision: u64,
     key: u64,
     saved_variant: Option<usize>,
+    cache_error: Option<io::Error>,
+    start_error: Option<io::Error>,
 }
 impl Engine {
-    fn select(&mut self, b: &Value, i: usize, new: bool) -> Result<()> {
+    fn publish(&mut self, b: &Value, i: usize, new: bool) -> Result<()> {
         if i >= b["variants"].as_array().ok_or("配装缺少变体")?.len() {
             return Err("变体不存在".into());
         }
-        self.revision += 1;
-        if new {
-            self.key = self.revision;
-        }
-        let s = json!({"revision":self.revision,"build_key":self.key.to_string(),"build":b,"variant":i,"visible":true,"affix_style":"wash"});
+        let revision = self.revision + 1;
+        let key = if new { revision } else { self.key };
+        let s = json!({"revision":revision,"build_key":key.to_string(),"build":b,"variant":i,"visible":true,"affix_style":"wash"});
         atomic(&self.session.join("selection.json"), &s)?;
+        self.revision = revision;
+        self.key = key;
+        Ok(())
+    }
+    fn select(&mut self, b: &Value, i: usize, new: bool) -> Result<()> {
+        self.publish(b, i, new)?;
+        self.remember(b, i);
+        // Keep the imported plans browsable and restartable even if the engine is absent.
+        self.start_error = self.ensure_running().err();
+        Ok(())
+    }
+    fn ensure_running(&mut self) -> io::Result<()> {
         if self
             .child
             .as_mut()
@@ -123,13 +157,12 @@ impl Engine {
                     .spawn()?,
             );
         }
-        self.remember(b, i)?;
         Ok(())
     }
-    fn remember(&mut self, build: &Value, variant: usize) -> io::Result<()> {
-        atomic(&self.home.join("last.json"), &json!({"build":build,"variant":variant}))?;
+    fn remember(&mut self, build: &Value, variant: usize) {
+        // A disk error must not roll the panel back after the overlay has switched.
         self.saved_variant = Some(variant);
-        Ok(())
+        self.cache_error = build_cache::remember(&self.home, build, variant).err();
     }
     fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
@@ -155,15 +188,44 @@ fn ui(panel: &WebView, js: &str) {
     let _ = panel.evaluate_script(js);
 }
 fn message(panel: &WebView, s: &str, busy: bool) {
-ui(panel, &format!("feedback({},{busy},{})", json!(s), !busy));
+    ui(panel, &format!("feedback({},{busy},{})", json!(s), !busy));
 }
-fn show(panel: &WebView, b: &Value, i: usize) {
-    ui(panel, &format!("show({b},{i})"));
+fn show(panel: &WebView, engine: &Engine, b: &Value, i: usize, cached: bool) {
+    let backup = if build_cache::complete(b) { None } else {
+        build_cache::backup(&engine.home).map(|(previous, _)| previous["bd"].clone())
+    };
+    let class_hints = json!(build_cache::class_hints(b));
+    ui(panel, &format!("show({b},{i},{},{cached},{},{class_hints})", engine.key, json!(backup)));
 }
 fn build_error(diagnostics: &mut Diagnostics, panel: &WebView, error: impl std::fmt::Display) {
     diagnostics.record(Level::Error, "desktop_build_sync_failed", &error);
     message(panel, &error.to_string(), false);
 }
+
+fn planner_view(
+    context: &mut WebContext,
+    window: &tao::window::Window,
+    tx: tao::event_loop::EventLoopProxy<Action>,
+    ticket: u64,
+    id: &str,
+) -> wry::Result<WebView> {
+    let source = format!("{}({},{})", include_str!("read_build.js"), json!(id), include_str!("catalog.json"));
+    let url = format!("https://www.d2core.com/d4/planner?bd={id}");
+    WebViewBuilder::new_with_web_context(context)
+        .with_url(&url)
+        .with_navigation_handler(|s| Url::parse(&s).is_ok_and(|u| {
+            u.scheme() == "https" && u.host_str() == Some("www.d2core.com") && u.path() == "/d4/planner"
+        }))
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_initialization_script(source)
+        .with_ipc_handler(move |r| {
+            if r.uri().host() == Some("www.d2core.com") && r.body().len() < 4_000_000 {
+                let _ = tx.send_event(Action::Import(ticket, r.body().clone()));
+            }
+        })
+        .build(window)
+}
+
 fn run() -> Result<()> {
     let root = std::env::current_exe()?
         .parent()
@@ -241,11 +303,13 @@ fn run() -> Result<()> {
         revision: 0,
         key: 0,
         saved_variant: None,
+        cache_error: None,
+        start_error: None,
     };
     let mut updating = false;
     let mut current = Value::Null;
     let mut seq = 0u64;
-    let mut pending = None::<(String, Option<usize>, Instant)>;
+    let mut pending = None::<Pending>;
     let mut offered = None::<Value>;
     let mut remote = None::<WebView>;
     let mut next_status = Instant::now();
@@ -279,6 +343,7 @@ fn run() -> Result<()> {
             }
             Event::UserEvent(Action::Panel(raw))=>{
                 let Ok(cmd)=serde_json::from_str::<Value>(&raw) else{return;};
+                if cmd.get("build_key").is_some() && cmd["build_key"]!=engine.key {return;}
                 let ready=cmd["ready"]==true;
                 if ready || cmd["update"].is_string() {
                     if update::configured() && !updating {
@@ -294,44 +359,47 @@ fn run() -> Result<()> {
                     if engine.root.join("approved").is_file() && update::installation(&engine.root)!=engine.root {
                         let _=fs::write(engine.root.join("ready"),[]);
                     }
-                    if let Some(input)=startup.take(){let _=proxy.send_event(Action::Panel(json!({"import":input}).to_string()));}
-                    else if let Some(saved)=fs::read(home.join("last.json")).ok().and_then(|v|serde_json::from_slice::<Value>(&v).ok()){
-                        let b=&saved["build"];let i=saved["variant"].as_u64().unwrap_or(0) as usize;
-                        match engine.select(b,i,true){Ok(())=>{
-                            current=b.clone();show(&panel,b,i);
-                            if b.get("paragonBoards").is_none() {
-                                if let Some(id)=b["bd"].as_str().filter(|id|parse_entry(id).is_ok()) {
-                                    let url=format!("https://www.d2core.com/d4/planner?bd={id}&var={}", i + 1);
-                                    let _=proxy.send_event(Action::Panel(json!({"import":url}).to_string()));
-                                }
-                            }
-                        },Err(e)=>build_error(&mut diagnostics,&panel,e)}
+                    // Load offline first. Never use a cached index to fetch a newer revision.
+                    if let Some((b,i))=build_cache::startup(&home) {
+                        match engine.select(&b,i,true) {
+                            Ok(())=>{show(&panel,&engine,&b,i,true);current=b;},
+                            Err(e)=>build_error(&mut diagnostics,&panel,e)
+                        }
                     }
+                    if let Some(input)=startup.take(){let _=proxy.send_event(Action::Panel(json!({"import":input}).to_string()));}
                 }else if cmd.get(diagnostics_settings::ENABLED_KEY).is_some() || cmd.get(diagnostics_settings::MAX_MB_KEY).is_some(){
                     let error = diagnostics.update(&cmd);
                     ui(&panel,&format!("diagnosticsSettings({})",diagnostics.panel_state(error)));
-                }else if let Some(input)=cmd["import"].as_str(){
-                    let (id,variant)=match parse_entry(input){Ok(v)=>v,Err(e)=>{message(&panel,&e.to_string(),false);return;}};
-                    let variant=if cmd["choose_plan"]==true {variant} else {Some(variant.unwrap_or(0))};
+                }else if cmd["restore"]==true && pending.is_none() && offered.is_none() {
+                    let Some((b,i))=build_cache::backup(&home) else{
+                        message(&panel,"完整缓存已不可用，当前配装保持不变。",false);
+                        return;
+                    };
+                    match engine.select(&b,i,true) {
+                        Ok(())=>{show(&panel,&engine,&b,i,true);current=b;},
+                        Err(e)=>build_error(&mut diagnostics,&panel,e)
+                    }
+                }else if cmd["refresh"]==true || cmd["import"].is_string(){
+                    let (id,request)=if cmd["refresh"]==true {
+                        let Some(id)=current["bd"].as_str() else{return;};
+                        (id.to_owned(),Request::Refresh)
+                    }else{
+                        match parse_entry(cmd["import"].as_str().unwrap()){
+                            Ok((id,index))=>(id,Request::Link(index)),
+                            Err(e)=>{message(&panel,&e.to_string(),false);return;}
+                        }
+                    };
                     offered=None;
                     seq+=1; let ticket=seq;
                     remote.take();
-                    let source=format!("{}({},{})",include_str!("read_build.js"),json!(&id), include_str!("catalog.json"));
-                    let url=format!("https://www.d2core.com/d4/planner?bd={id}");
-                    let tx=proxy.clone();
-                    let view=WebViewBuilder::new_with_web_context(&mut context).with_url(&url)
-                        .with_navigation_handler(move |s|Url::parse(&s).is_ok_and(|u|u.scheme()=="https" && u.host_str()==Some("www.d2core.com") && u.path()=="/d4/planner"))
-                        .with_new_window_req_handler(|_,_|NewWindowResponse::Deny)
-                        .with_initialization_script(source)
-                        .with_ipc_handler(move |r|{if r.uri().host()==Some("www.d2core.com") && r.body().len()<4_000_000{let _=tx.send_event(Action::Import(ticket,r.body().clone()));}})
-                        .build(&remote_window);
-                    match view{Ok(view)=>{remote=Some(view);pending=Some((id,variant,Instant::now()));message(&panel,"正在读取公开配装与词条目录…",true);},
+                    let view=planner_view(&mut context,&remote_window,proxy.clone(),ticket,&id);
+                    match view{Ok(view)=>{remote=Some(view);pending=Some(Pending{ticket,id,request,started:Instant::now()});message(&panel,"正在读取公开配装与词条目录…",true);},
                         Err(e)=>{pending=None;build_error(&mut diagnostics,&panel,e);}}
                 }else if cmd["offer_ticket"].as_u64()==Some(seq){
                     if let Some(b)=offered.take(){
                         if let Some(i)=cmd["choose_index"].as_u64().map(|n|n as usize) {
                             match engine.select(&b,i,true) {
-                                Ok(())=>{show(&panel,&b,i);current=b;},
+                                Ok(())=>{show(&panel,&engine,&b,i,false);current=b;},
                                 Err(e)=>{ui(&panel,"dismissOffer()");build_error(&mut diagnostics,&panel,e);}
                             }
                         }else{ui(&panel,"dismissOffer()");}
@@ -363,33 +431,33 @@ fn run() -> Result<()> {
                     }
                 }
             }
-            Event::UserEvent(Action::Import(ticket,raw)) if ticket==seq=>{
-                let Some((id,requested,_))=pending.take() else{return;};
+            Event::UserEvent(Action::Import(ticket,raw))=>{
+                let Some(Pending{id,request,..})=Pending::response(&mut pending,ticket) else{return;};
                 remote.take();
                 let result=(||->Result<()> {
-                    let mut data:Value=serde_json::from_str(&raw)?;
-                    if let Some(e)=data["error"].as_str(){return Err(e.to_owned().into());}
-                    if let Ok(bytes)=fs::read(home.join(format!("core-{id}.json"))) {
-                        if let Ok(keys)=serde_json::from_slice::<Vec<String>>(&bytes){data["build"]["coreAffixes"]=json!(keys);}
-                    }
-                    let b=&data["build"]; if b["bd"]!=id{return Err("配装编号校验失败".into());}
-                    let count=b["variants"].as_array().ok_or("缺少变体")?.len();
-                    if count==0 || count>256 {return Err("变体数量无效".into());}
-                    if requested.is_none() && count>1 {
+                    let b=build_cache::imported(&home,&id,&raw)?;
+                    let Some(i)=request.resolve(&b,&current,engine.saved_variant.unwrap_or(0))? else{
                         let names:Vec<_>=b["variants"].as_array().unwrap().iter().map(|v|&v["name"]).collect();
-                        offered=Some(b.clone());
-                        ui(&panel,&format!("offerPlans({ticket},{},{},{})",json!(id),b["title"],json!(names)));
+                        ui(&panel,&format!("offerPlans({ticket},{},{},{},{},{})",json!(id),b["title"],json!(names),b["source"]["issues"],matches!(request,Request::Refresh)));
+                        offered=Some(b);
                         return Ok(());
-                    }
-                    let i=requested.unwrap_or(0).min(count-1);
-                    engine.select(b,i,true)?;
-                    current=b.clone();show(&panel,b,i);Ok(())
+                    };
+                    engine.select(&b,i,true)?;
+                    show(&panel,&engine,&b,i,false);current=b;Ok(())
                 })();
                 if let Err(e)=result{build_error(&mut diagnostics,&panel,e);}
             }
             Event::MainEventsCleared if Instant::now()>=next_status=>{
                 next_status=Instant::now()+Duration::from_millis(400);
-                if pending.as_ref().is_some_and(|v|v.2.elapsed()>Duration::from_secs(50)){
+                if let Some(e)=engine.start_error.take() {
+                    diagnostics.record(Level::Error,"desktop_overlay_start_failed",&e);
+                    ui(&panel,&format!("stopped({})",json!(format!("识别引擎启动失败（{e}）"))));
+                }
+                if let Some(e)=engine.cache_error.take() {
+                    diagnostics.record(Level::Error,"desktop_variant_save_failed",&e);
+                    message(&panel,"配装已生效，但未能保存到本机。请检查存储空间和写入权限。",false);
+                }
+                if pending.as_ref().is_some_and(|v|v.started.elapsed()>Duration::from_secs(50)){
                     pending=None;remote.take();
                     diagnostics.record(Level::Warn,"desktop_import_timeout","Build import timed out");
                     message(&panel,"读取超时，请检查网络和配装公开状态后重试。",false);
@@ -400,13 +468,11 @@ fn run() -> Result<()> {
                     ui(&panel,&format!("stopped({})",json!(format!("识别引擎已退出（{exit}）"))));
                 }
                 if engine.child.is_none(){return;}
-                if let Some(s)=fs::read(engine.session.join("status.json")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).filter(|s|s["revision"]==engine.revision){
+                if let Some(s)=fs::read(engine.session.join("status.json")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).filter(|s|s["revision"]==engine.revision && s["bd"]==current["bd"]){
                     if let Some(i)=s["variant"].as_u64().map(|n|n as usize) {
-                        if current["variants"].get(i).is_some() && engine.saved_variant!=Some(i) {
+                        if s["error"].is_null() && current["variants"].get(i).is_some() && engine.saved_variant!=Some(i) {
                             // Also persist variants chosen by the overlay hotkey or tray.
-                            if let Err(e)=engine.remember(&current,i){
-                                diagnostics.record(Level::Error,"desktop_variant_save_failed",e);
-                            }
+                            engine.remember(&current,i);
                         }
                     }
                     let js=format!("runtime({s})");

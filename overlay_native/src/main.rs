@@ -3,12 +3,15 @@
 mod native_ocr;
 mod affix;
 mod affix_card;
+mod arsenal;
 mod affix_trace;
 mod background;
 mod build_data;
 mod capture;
 mod character_class;
 mod desktop_session;
+mod feedback;
+mod temper;
 mod icon_rim;
 mod matcher;
 mod motion;
@@ -18,11 +21,19 @@ mod paragon_surface;
 mod rim_dump;
 mod scene;
 mod skill_search;
+mod skill_progress;
 #[path = "../../scripts/diagnostics_log.rs"]
 mod diagnostics_log;
 #[path = "../../scripts/diagnostics_settings.rs"]
 mod diagnostics_settings;
 mod telemetry;
+mod expertise;
+use expertise::soul_shards;
+mod mercenary_panel;
+mod talisman;
+mod warplan;
+mod warplan_display;
+mod warplan_trace;
 
 use build_data::BuildData;
 use capture::{
@@ -52,17 +63,83 @@ use windows::Win32::UI::HiDpi::{
 enum WorkMode {
     #[default]
     Idle,
+    Temper,
     Equipment,
     SkillCandidate,
     Paragon,
+    Warplan,
+    Expertise,
+    SoulShards,
+    Mercenary,
+    Talisman,
+    Assignment,
 }
 
 impl WorkMode {
     fn capture_scene(self) -> CaptureScene {
         match self {
             Self::Idle => CaptureScene::Idle,
-            Self::Equipment => CaptureScene::Equipment,
+            Self::Temper | Self::Assignment => CaptureScene::Warplan,
+            Self::Equipment | Self::Talisman => CaptureScene::Equipment,
             Self::SkillCandidate | Self::Paragon => CaptureScene::Tree,
+            Self::Warplan | Self::Expertise | Self::SoulShards | Self::Mercenary => CaptureScene::Warplan,
+        }
+    }
+}
+
+// Retrying every event-loop tick on device loss can starve the game. Hide
+// immediately and only clear the error after a successful presentation.
+#[derive(Default)]
+struct Presentation {
+    retry_at: Option<Instant>,
+    cancelled: bool,
+    reattach: bool,
+}
+
+impl Presentation {
+    fn ready(&self, now: Instant) -> bool {
+        self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    // Run after EndDraw, before either presentation backend. A move only
+    // invalidates screen coordinates. Even a short observed focus loss
+    // invalidates the session, including a return to the same HWND.
+    fn authorize(&mut self, expected: WindowTarget, latest: Option<WindowTarget>) -> bool {
+        self.cancelled = latest != Some(expected);
+        self.reattach = latest.is_none_or(|w| !w.same_surface(expected));
+        !self.cancelled
+    }
+
+    fn record(&mut self, submitted: bool, now: Instant) {
+        self.retry_at = (!submitted).then(|| now + Duration::from_millis(100));
+    }
+}
+
+// The HWND usually survives focus loss and a character switch. Never carry
+// class evidence across an interval that we did not observe.
+fn update_foreground(
+    active: &mut Option<WindowTarget>,
+    next: Option<WindowTarget>,
+    class: &mut ClassTracker,
+) -> bool {
+    let previous = std::mem::replace(active, next);
+    if previous.map(|window| window.hwnd) != next.map(|window| window.hwnd) {
+        *class = ClassTracker::default();
+    }
+    match (previous, next) {
+        (Some(previous), Some(next)) => !previous.same_surface(next),
+        (None, None) => false,
+        _ => true,
+    }
+}
+
+// A missing local template disables only skill recognition for this snapshot.
+fn load_skill_matcher(assets: &Path, cache: &Path, build: &BuildData) -> Option<SkillTreeMatcher> {
+    match SkillTreeMatcher::for_build(assets, cache, build) {
+        Ok(matcher) => Some(matcher),
+        Err(error) => {
+            telemetry::event(Level::Warn, "skill_templates_unavailable", error);
+            None
         }
     }
 }
@@ -185,18 +262,72 @@ mod tests {
     use super::*;
 
     #[test]
-    fn war_plans_stays_idle() {
-        assert_panel_idle("war-plans.png");
+    #[ignore = "release timing while Diablo IV remains in foreground"]
+    fn foreground_recheck_cost() {
+        let target = get_foreground_diablo().expect("focus Diablo IV before measuring");
+        let mut layer = Presentation::default();
+        for round in 1..=2 {
+            let mut costs = Vec::with_capacity(200);
+            for _ in 0..200 {
+                thread::sleep(Duration::from_millis(10));
+                let start = Instant::now();
+                let accepted = layer.authorize(target, get_foreground_diablo());
+                costs.push(start.elapsed().as_nanos());
+                assert!(accepted, "target changed, discard this run");
+            }
+            costs.sort_unstable();
+            eprintln!("foreground {round} n=200 p50={} p95={} max={} ns", costs[99], costs[189], costs[199]);
+        }
+    }
+
+    #[test]
+    fn window_change_during_draw_cancels_the_submission() {
+        use windows::Win32::Foundation::HWND;
+        let a = WindowTarget { hwnd: HWND(std::ptr::dangling_mut()), left: 0, top: 0, width: 2560, height: 1440 };
+        let moved = WindowTarget { left: -2560, ..a };
+        let mut presentation = Presentation::default();
+        for next in [None, Some(WindowTarget { hwnd: HWND::default(), ..a }),
+                     Some(WindowTarget { width: 1920, ..a })] {
+            assert!(!presentation.authorize(a, next));
+            assert!(presentation.cancelled && presentation.reattach);
+            // The normal foreground poll now sees the initial surface again.
+            // Without remembering the interruption, the queued frame survives.
+            let mut active = Some(a);
+            assert!(!update_foreground(&mut active, Some(a), &mut ClassTracker::default()));
+            assert!(std::mem::take(&mut presentation.reattach));
+            assert!(presentation.retry_at.is_none());
+        }
+        assert!(!presentation.authorize(a, Some(moved)));
+        assert!(presentation.cancelled && !presentation.reattach);
+        assert!(presentation.authorize(moved, Some(moved)));
+        assert!(!presentation.cancelled && !presentation.reattach);
+    }
+
+    #[test]
+    fn failed_submission_stays_unpublished_until_retry_succeeds() {
+        let mut layer = Presentation::default();
+        let now = Instant::now();
+        layer.record(false, now);
+        assert!(!layer.ready(now + Duration::from_millis(99)));
+        assert!(layer.ready(now + Duration::from_millis(100)));
+        assert!(layer.retry_at.is_some());
+        layer.record(true, now + Duration::from_millis(100));
+        assert_eq!(layer.retry_at, None);
+    }
+
+    #[test]
+    fn war_plans_use_a_separate_guide() {
+        assert_panel_scene("war-plans.png", Scene::Warplan);
     }
 
     #[test]
     fn spirit_brazier_stays_idle() {
-        assert_panel_idle("spirit-brazier.png");
+        assert_panel_scene("spirit-brazier.png", Scene::Idle);
     }
 
     #[test]
     fn blacksmith_salvage_stays_idle() {
-        assert_panel_idle("blacksmith-salvage.png");
+        assert_panel_scene("blacksmith-salvage.png", Scene::Idle);
     }
 
     #[test]
@@ -220,7 +351,7 @@ mod tests {
         assert!(cards.equipped.is_some(), "should locate both comparison cards");
     }
 
-    fn assert_panel_idle(file: &str) {
+    fn assert_panel_scene(file: &str, expected: Scene) {
         let mut image = image::open(Path::new("tests/fixtures").join(file)).unwrap().into_rgba8();
         for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
         let frame = paragon::Frame {
@@ -229,7 +360,7 @@ mod tests {
             height: image.height() as usize,
         };
         let class = ClassFrame::new(frame.pixels, frame.width, frame.height).unwrap();
-        assert_eq!(scene::classify(&frame, class), Scene::Idle, "{file}");
+        assert_eq!(scene::classify(&frame, class), expected, "{file}");
     }
 
     #[test]
@@ -422,7 +553,7 @@ fn run_overlay(
     let (build, mut selection_key, mut revision, initial_variant, visible, style) =
         if let Some(session) = desktop.as_mut() {
             let selected = session.poll().ok_or("无法读取桌面端选择的配装")?;
-            selected.build.validate()?;
+            selected.build.validate_selection(selected.variant)?;
             (selected.build, selected.build_key, selected.revision, selected.variant,
              selected.visible, selected.affix_style)
         } else {
@@ -430,8 +561,8 @@ fn run_overlay(
             (BuildData::load(&data_dir.join("build_25BM.json"))?, String::from("builtin"),
              0, 0, true, affix::AffixStyle::default())
         };
-    let mut build = Arc::new(build);
-    let mut matcher = SkillTreeMatcher::for_build(&assets, &hub_dir, &build)?;
+    let mut build = Arc::new(build.with_item_power().with_class_hints().with_skill_plans());
+    let mut matcher = load_skill_matcher(&assets, &hub_dir, &build);
     let mut skill_search = skill_search::SkillSearch::new()?;
     let mut capturer = ScreenCapturer::new(force_gdi);
     let (sw, sh) = primary_screen_size();
@@ -445,14 +576,15 @@ fn run_overlay(
         .or_else(|| std::env::var_os("D4_RIM_DUMP").map(PathBuf::from))
         .and_then(|dir| RimDumper::new(&dir).ok());
     let mut overlay = Direct2DOverlay::new(sw as i32, sh as i32, variant_names)?;
-    overlay.variant_idx = initial_variant.min(build.variants.len() - 1);
+    overlay.variant_idx = initial_variant;
     overlay.visible = visible;
     overlay.affix_style = style;
 
     let mut frame_bgra = Vec::new();
     let mut current = MatchResult::idle(0.0);
     let mut presented: Option<(WindowTarget, MatchResult)> = None;
-    let mut presented_affix_issue = None;
+    let mut presentation = Presentation::default();
+    let mut presented_feedback = feedback::Feedback::default();
     let mut active_target: Option<WindowTarget> = None;
     let mut need_redraw = false;
     let mut last_hud_tick = Instant::now();
@@ -464,8 +596,22 @@ fn run_overlay(
     let mut frame_ready = false;
     let mut selection_error = None;
     let mut paragon_view = None;
+    let mut expertise_view = None;
+    let mut warplan_view: Option<warplan::WarplanView> = None;
+    let mut warplan_departure = None;
+    let mut warplan_trace = warplan_trace::Trace::open();
+    let mut has_guidance = build.has_guidance(&build.variants[initial_variant]);
+    let mut recipes = temper::Plan::new(&build, &build.variants[initial_variant]);
+    let mut temper = None;
+    let mut shard_plan = soul_shards::Plan::new(&build, initial_variant);
+    let mut shards = None;
+    let mut mercenary_plan = mercenary_panel::Plan::new(&build, initial_variant);
+    let mut mercenary = None;
+    overlay.talisman_plan = talisman::Plan::new(&build, initial_variant).map(Arc::new);
+    let mut talisman = None;
+    let (mut assignment, mut arsenal) = (None, None);
+    let mut assignment_reader = skill_progress::assignment::Reader::default();
     let mut class_tracker = ClassTracker::default();
-    let mut class_window = None;
     let mut scene_tracker = SceneTracker::default();
     let mut mode = WorkMode::Idle;
     let mut last_state = None;
@@ -474,10 +620,12 @@ fn run_overlay(
     paragon_guide.enable_background(build.clone(), overlay.variant_idx)?;
     let mut affix_scanner = affix::AffixScanner::new(data_dir, affix_trace.is_some());
     affix_scanner.set_build(&build, build.core_affixes.clone());
+    affix_scanner.select_sockets(&build, overlay.variant_idx);
     let mut traced_scans = 0;
     let mut affix_help_until = None;
 
     loop {
+        let mut reset_context = false;
         if let Some(Selection {
             revision: next,
             build_key,
@@ -493,55 +641,46 @@ fn run_overlay(
             capture_pace.wake();
             selection_error = None;
             let core = selected.core_affixes.clone();
-            if selection_key != build_key {
-                paragon_guide.clear();
-                let updated = selected
-                    .validate()
-                    .map_err(|e| e.to_owned())
-                    .and_then(|()| {
-                        SkillTreeMatcher::for_build(&assets, &hub_dir, &selected)
-                            .map_err(|e| e.to_string())
-                    });
-                match updated {
-                    Ok(next_matcher) => {
-                        matcher = next_matcher;
-                        build = Arc::new(selected);
-                        selection_key = build_key.clone();
-                        overlay
-                            .set_variants(build.variants.iter().map(|v| v.name.clone()).collect());
-                        active_target = None;
-                        capturer.detach();
-                        overlay.set_window_active(false);
-                        current = MatchResult::idle(0.0);
-                    }
-                    Err(error) => {
-                        telemetry::event(Level::Error, "overlay_build_sync_failed", &error);
-                        selection_error = Some(error);
-                        overlay.visible = false;
-                        need_redraw = true;
-                    }
-                }
+            if let Err(error) = selected.validate_selection(variant) {
+                selection_error = Some(error.to_owned());
+                overlay.visible = false;
+                reset_context = true;
+                need_redraw = true;
+            } else if selection_key != build_key || selected.class_name != build.class_name
+                || selected.bd != build.bd
+                || selected.source.as_ref().map(|s| &s.revision) != build.source.as_ref().map(|s| &s.revision) {
+                reset_context = true;
+                matcher = load_skill_matcher(&assets, &hub_dir, &selected);
+                build = Arc::new(selected.with_item_power().with_class_hints().with_skill_plans());
+                selection_key = build_key.clone();
+                overlay.set_variants(build.variants.iter().map(|v| v.name.clone()).collect());
             }
-            if selection_key == build_key {
-                if overlay.variant_idx != variant {
-                    paragon_guide.clear();
-                }
-                overlay.variant_idx = variant.min(build.variants.len() - 1);
+            if selection_error.is_none() && variant < build.variants.len() {
+                reset_context |= overlay.variant_idx != variant;
+                overlay.variant_idx = variant;
                 overlay.visible = visible;
                 affix_scanner.set_build(&build, core);
                 overlay.affix_style = affix_style;
                 overlay.affix_details = false;
-                affix_scanner.clear();
+                affix_scanner.select_sockets(&build, variant);
                 affix_help_until = None;
                 need_redraw = true;
             }
         }
 
         if desktop.as_ref().is_some_and(|d| d.stopping) { break; }
+        if desktop.as_ref().is_some_and(|d| d.read_failed) && selection_error.is_none() {
+            selection_error = Some("无法读取最新配装，已暂停高亮".to_owned());
+            reset_context = true;
+        }
         let prior_variant = overlay.variant_idx;
         let cards = affix_scanner.views();
         let primary = cards[0].or(cards[1]);
-        let event = overlay.poll_events(primary.is_some(), primary.is_some_and(|v| v.choices.len() > 1));
+        let has_details = mode == WorkMode::Equipment && cards[0].is_some();
+        let event = match overlay.poll_events(has_details, primary.is_some_and(|v| v.choices.len() > 1)) {
+            OverlayEvent::AffixHelp if mode != WorkMode::Equipment => OverlayEvent::None,
+            event => event,
+        };
         match event {
             OverlayEvent::Quit => break,
             OverlayEvent::Changed | OverlayEvent::AffixHelp => need_redraw = true,
@@ -553,41 +692,68 @@ fn run_overlay(
             paragon_guide.invalidate_background();
             capture_pace.wake();
         }
+        if selection_error.is_some() {
+            overlay.visible = false;
+        }
         if prior_variant != overlay.variant_idx {
-            paragon_guide.clear();
-            affix_scanner.clear();
-            affix_help_until = None;
-            overlay.affix_details = false;
+            reset_context = true;
+            affix_scanner.select_sockets(&build, overlay.variant_idx);
         }
         paragon_guide.set_context(&build, overlay.variant_idx);
         let variant = &build.variants[overlay.variant_idx];
         let has_affix_targets = !variant.gear_affixes.is_empty();
-        if (variant.unmatched != 0 || variant.nodes.is_empty())
-            && variant.paragon.is_empty()
-            && variant.gear_affixes.is_empty()
+        if reset_context {
+            has_guidance = build.has_guidance(variant);
+            recipes = temper::Plan::new(&build, variant);
+            shard_plan = soul_shards::Plan::new(&build, overlay.variant_idx);
+            mercenary_plan = mercenary_panel::Plan::new(&build, overlay.variant_idx);
+            overlay.talisman_plan = talisman::Plan::new(&build, overlay.variant_idx).map(Arc::new);
+        }
+        if !has_guidance && shard_plan.is_none() && mercenary_plan.is_none() && overlay.talisman_plan.is_none()
+            && !skill_progress::assignment::available(variant)
         {
             overlay.visible = false;
         }
 
-        let Some(target) = get_foreground_diablo() else {
-            if active_target.take().is_some() {
-                overlay.set_window_active(false);
-                capturer.detach();
-                skill_search.reset();
-                matcher.reset();
-                current = MatchResult::idle(0.0);
-                presented = None;
-                was_dragging = false;
-                drag_settle = DragSettle::default();
-                frame_ready = false;
-                paragon_view = None;
-                paragon_guide.clear();
-                scene_tracker = SceneTracker::default();
-                mode = WorkMode::Idle;
-                affix_scanner.clear();
-                affix_help_until = None;
-                overlay.affix_details = false;
-            }
+        let foreground = get_foreground_diablo();
+        let reattach = std::mem::take(&mut presentation.reattach);
+        if reattach {
+            capturer.detach();
+            class_tracker = ClassTracker::default();
+        }
+        let surface_changed = update_foreground(&mut active_target, foreground, &mut class_tracker) || reattach;
+        if reset_context || surface_changed {
+            if let Some(trace) = &mut affix_trace { trace.end_hover(); }
+            overlay.set_window_active(false);
+            if let Some(trace) = &mut warplan_trace { trace.hide(); }
+            if let Some(matcher) = &mut matcher { matcher.reset(); }
+            current = MatchResult::idle(0.0);
+            presented = None;
+            presented_feedback = feedback::Feedback::default();
+            skill_search.reset();
+            capture_pace.wake();
+            was_dragging = false;
+            drag_settle = DragSettle::default();
+            equipment_pointer = None;
+            frame_ready = false;
+            paragon_view = None;
+            expertise_view = None;
+            shards = None;
+            mercenary = None;
+            talisman = None;
+            (assignment, arsenal) = (None, None);
+            assignment_reader = Default::default();
+            warplan_view = None;
+            warplan_departure = None;
+            paragon_guide.clear();
+            scene_tracker = SceneTracker::default();
+            mode = WorkMode::Idle;
+            affix_scanner.clear();
+            affix_help_until = None;
+            overlay.affix_details = false;
+        }
+        let Some(target) = foreground else {
+            if surface_changed { capturer.detach(); }
             note_state(&mut last_state, OverlayState::WaitingGame);
             if let Some(desktop) = &mut desktop {
                 desktop.publish(DesktopStatus {
@@ -598,6 +764,7 @@ fn run_overlay(
                     state: OverlayState::WaitingGame,
                     error: selection_error.clone(),
                     game_class: None,
+                    reset_character: false,
                     affix_issue: affix_scanner.issue().filter(|_| has_affix_targets)
                         .map(affix::AffixIssue::message),
                 });
@@ -607,43 +774,35 @@ fn run_overlay(
             continue;
         };
 
-        if active_target.is_none_or(|old| {
-            (old.hwnd, old.width, old.height) != (target.hwnd, target.width, target.height)
-        }) {
-            overlay.set_window_active(false);
-            matcher.reset();
-            current = MatchResult::idle(0.0);
-            presented = None;
-            skill_search.reset();
-            capture_pace.wake();
-            was_dragging = false;
-            drag_settle = DragSettle::default();
-            frame_ready = false;
-            paragon_view = None;
-            paragon_guide.clear();
-            scene_tracker = SceneTracker::default();
-            mode = WorkMode::Idle;
-            affix_scanner.clear();
-            affix_help_until = None;
-            overlay.affix_details = false;
-        }
-        if class_window != Some(target.hwnd) {
-            class_window = Some(target.hwnd);
-            class_tracker = ClassTracker::default();
-        }
-        active_target = Some(target);
         capturer.attach_window(target);
 
         let (x, y, pressed) = get_mouse_state();
+        let (x, y) = target.local_pointer(x, y);
         let button_changed = pressed != drag_settle.pressed;
+        if mode == WorkMode::Warplan && button_changed && pressed {
+            if let Some(trace) = &mut warplan_trace { trace.press(); }
+            if let Some(view) = warplan_view.as_ref().filter(|v| v.leaving(x, y, target.width, target.height)) {
+                warplan_departure = Some((view.branch.clone(), Instant::now() + Duration::from_millis(200)));
+                warplan_view = None;
+                overlay.set_window_active(false);
+                if let Some(trace) = &mut warplan_trace { trace.hide(); }
+            }
+        }
         let moved_during_drag = (pressed || drag_settle.pressed)
             && (button_changed || drag_settle.cursor != Some((x, y)));
         let now = Instant::now();
+        if mode == WorkMode::Warplan && drag_settle.cursor != Some((x, y)) {
+            capture_pace.expedite_confirmation(now);
+        }
         drag_settle.update((x, y), pressed, now);
-        if mode == WorkMode::Equipment {
+        if matches!(mode, WorkMode::Equipment | WorkMode::Talisman) {
             if button_changed || equipment_pointer.is_none_or(|(px, py)| x.abs_diff(px).max(y.abs_diff(py)) > 5) {
                 equipment_pointer = Some((x, y));
-                capture_pace.activity(now, CaptureScene::Equipment);
+                if (mode == WorkMode::Equipment && has_affix_targets) || talisman.is_some() {
+                    capture_pace.equipment_hover(now);
+                } else {
+                    capture_pace.activity(now, CaptureScene::Equipment);
+                }
             }
         } else if moved_during_drag {
             capture_pace.activity(now, mode.capture_scene());
@@ -653,7 +812,7 @@ fn run_overlay(
         }
         let sampled = capture_pace.ready(now);
         let (status, grab_timing) = if sampled {
-            let grab_start = affix_trace.as_ref().map(|_| Instant::now());
+            let grab_start = (affix_trace.is_some() || warplan_trace.is_some()).then(Instant::now);
             let _grab = telemetry::span(if mode == WorkMode::Idle {
                 "capture_grab_idle"
             } else {
@@ -675,7 +834,7 @@ fn run_overlay(
             let status = if capture_failed { CaptureStatus::Error } else { CaptureStatus::Unchanged };
             (status, None)
         };
-        let cursor = ((x - target.left) as f32, (y - target.top) as f32);
+        let cursor = (x as f32, y as f32);
         let dimensions_match = (target.width, target.height) == (capturer.width, capturer.height);
         let new_frame = matches!(status, CaptureStatus::NewFrame) && dimensions_match;
         if new_frame {
@@ -687,7 +846,7 @@ fn run_overlay(
             height: target.height,
         };
         let usable = frame_ready && dimensions_match && !matches!(status, CaptureStatus::Error);
-        let previous_class = class_tracker.confirmed();
+        let previous_class = expertise::confirmed(class_tracker.confirmed(), scene_tracker.actionable());
         if !usable {
             scene_tracker = SceneTracker::default();
         } else if new_frame {
@@ -696,17 +855,17 @@ fn run_overlay(
                 let _page = telemetry::span("page_probe");
                 class_frame.map_or(Scene::Unknown, |class| scene::classify(&frame, class))
             };
-            scene_tracker.observe(observed);
+            scene_tracker.observe_frame(observed, class_frame);
             if let Some(class) = class_frame {
                 let _probe = telemetry::span("class_probe");
                 class_tracker.update(
                     class,
                     Instant::now(),
-                    scene_tracker.stable() == Scene::CharacterSelection,
+                    scene_tracker.stable().ends_character(),
                 );
             }
         }
-        let game_class = class_tracker.confirmed();
+        let game_class = expertise::confirmed(class_tracker.confirmed(), scene_tracker.actionable());
         let class_confirmed = game_class.is_some_and(|class| class.id() == build.class_name);
         let wrong_class = game_class.is_some() && !class_confirmed;
         if game_class != previous_class {
@@ -714,48 +873,129 @@ fn run_overlay(
             need_redraw = true;
         }
         if wrong_class && current.locked {
-            matcher.reset();
+            if let Some(matcher) = &mut matcher { matcher.reset(); }
             current = MatchResult::idle(0.0);
         }
         let mut paragon_redraw = false;
         paragon_guide.poll_background();
-        if new_frame || need_redraw || !usable || (mode == WorkMode::Paragon && paragon_guide.needs_update())
+        if new_frame || need_redraw || !usable
+            || (mode == WorkMode::Paragon && (button_changed || paragon_guide.needs_update()))
             || drag_settle.ready(Instant::now())
         {
-            let active = usable && overlay.visible && !wrong_class;
-            let scene = if active { scene_tracker.stable() } else { Scene::Idle };
-            if update_skill_candidate(&mut matcher, &mut current, scene, class_confirmed) {
+            let active = usable && overlay.visible && !wrong_class && selection_error.is_none();
+            let scene = if active { scene_tracker.actionable() } else { Scene::Idle };
+            if matcher.as_mut().is_some_and(|m| update_skill_candidate(m, &mut current, scene, class_confirmed)) {
                 skill_search.reset();
                 need_redraw = true;
             }
             let next_mode = match scene {
+                Scene::Temper => WorkMode::Temper,
                 Scene::Equipment => WorkMode::Equipment,
+                Scene::Warplan => WorkMode::Warplan,
+                Scene::Expertise => WorkMode::Expertise,
+                Scene::SoulShards => WorkMode::SoulShards,
+                Scene::Mercenary => WorkMode::Mercenary,
+                Scene::Talisman => WorkMode::Talisman,
+                Scene::Assignment => WorkMode::Assignment,
                 Scene::SkillTree(_) => WorkMode::SkillCandidate,
                 Scene::Paragon(_) => WorkMode::Paragon,
-                Scene::Unknown if mode == WorkMode::Paragon && paragon_guide.fading(cursor) => WorkMode::Paragon,
-                Scene::Idle | Scene::CharacterSelection | Scene::Unknown => WorkMode::Idle,
+                // Carry the selected gate across the board -> picker animation,
+                // but never draw the old board or accept its background reply.
+                _ if active && mode == WorkMode::Paragon && (scene_tracker.changing_board_view()
+                    || (scene_tracker.obscured() && paragon_guide.fading(cursor))) => WorkMode::Paragon,
+                Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => WorkMode::Idle,
             };
             if mode != next_mode {
-                matcher.reset();
+                if mode == WorkMode::Assignment { assignment_reader = Default::default(); }
+                if let Some(matcher) = &mut matcher { matcher.reset(); }
                 current = MatchResult::idle(0.0);
                 skill_search.reset();
                 was_dragging = false;
                 drag_settle = DragSettle::default();
                 equipment_pointer = None;
                 paragon_view = None;
+                expertise_view = None;
+                warplan_view = None;
+                warplan_departure = None;
                 paragon_guide.clear();
                 affix_scanner.clear();
                 affix_help_until = None;
                 overlay.affix_details = false;
-                // Remove the old layer when switching pages.
-                if mode != WorkMode::Idle {
-                    let _render = telemetry::span("render");
-                    overlay.render(&build, &current, target, None, None, [None; 2], None, game_class);
-                }
+                // Revoke the old layer immediately without submitting an extra empty frame.
+                if mode != WorkMode::Idle { overlay.set_window_active(false); }
+                if let Some(trace) = &mut warplan_trace { trace.hide(); }
                 mode = next_mode;
                 capture_pace.wake();
                 capture_pace.activity(now, mode.capture_scene());
                 need_redraw = true;
+            }
+            if mode == WorkMode::Expertise {
+                let _probe = telemetry::span("expertise_probe");
+                let next = expertise::read(&frame, &build, overlay.variant_idx, game_class);
+                if next != expertise_view {
+                    expertise_view = next;
+                    need_redraw = true;
+                    capture_pace.activity(now, mode.capture_scene());
+                }
+            }
+            if mode == WorkMode::Warplan {
+                let _probe = telemetry::span("warplan_probe");
+                let next = warplan::read(&frame, &build, variant);
+                let transitioning = warplan_departure.as_ref().is_some_and(|(old, until)| {
+                    now < *until && (next.branch.is_none() || *old == next.branch)
+                });
+                if !transitioning {
+                    warplan_departure = None;
+                    if warplan_view.as_ref().is_none_or(|last| !last.same_display(&next)) {
+                        warplan_view = Some(next);
+                        need_redraw = true;
+                        capture_pace.activity(now, CaptureScene::Warplan);
+                    }
+                }
+            }
+            let views = if mode == WorkMode::Assignment {
+                let _probe = telemetry::span("assignment_probe");
+                assignment_reader.views(&frame, &build, overlay.variant_idx, game_class.map(|class| class.id()))
+            } else { (None, None) };
+            if (assignment, arsenal) != views {
+                (assignment, arsenal) = views;
+                need_redraw = true;
+                if assignment.is_some() || arsenal.is_some() {
+                    capture_pace.activity(now, mode.capture_scene());
+                }
+            }
+            let wheel = if mode == WorkMode::Talisman {
+                let _probe = telemetry::span("talisman_probe");
+                overlay.talisman_plan.as_ref().and_then(|plan| plan.read(&frame))
+            } else { None };
+            if talisman != wheel {
+                talisman = wheel;
+                need_redraw = true;
+                if talisman.is_some() { capture_pace.activity(now, mode.capture_scene()); }
+            }
+            let shard_view = if mode == WorkMode::SoulShards {
+                let _probe = telemetry::span("soul_shards_probe");
+                shard_plan.and_then(|plan| plan.read(&frame, game_class))
+            } else { None };
+            if shards != shard_view {
+                shards = shard_view;
+                need_redraw = true;
+                capture_pace.activity(now, mode.capture_scene());
+            }
+            let roster = if mode == WorkMode::Mercenary {
+                let _probe = telemetry::span("mercenary_probe");
+                mercenary_plan.as_ref().and_then(|plan| plan.read(&frame))
+            } else { None };
+            if mercenary != roster {
+                mercenary = roster;
+                need_redraw = true;
+                if mercenary.is_some() { capture_pace.activity(now, mode.capture_scene()); }
+            }
+            let rows = if mode == WorkMode::Temper { recipes.read(&frame) } else { None };
+            if rows != temper {
+                temper = rows;
+                need_redraw = true;
+                if temper.is_some() { capture_pace.activity(now, mode.capture_scene()); }
             }
             if mode == WorkMode::Paragon {
                 paragon_guide.set_composited(overlay.composited_board());
@@ -777,11 +1017,18 @@ fn run_overlay(
             }
         }
         let scanning_affixes = mode == WorkMode::Equipment && has_affix_targets;
+        let wheel_plan = overlay.talisman_plan.as_ref().filter(|_| talisman.is_some());
+        let scanning_cards = scanning_affixes || wheel_plan.is_some();
         let had_affix = affix_scanner.views().iter().any(Option::is_some);
         let trace_hover = affix_trace.as_mut().and_then(|trace| {
-            trace.observe_pointer(cursor, (target.width, target.height), scanning_affixes)
+            trace.observe_pointer(cursor, (target.width, target.height), scanning_cards)
         });
-        let affix_changed = if scanning_affixes {
+        let affix_changed = if let Some(plan) = wheel_plan {
+            affix_scanner.update_talisman(
+                &frame_bgra, (target.width, target.height), plan, cursor.0 as i32, new_frame, trace_hover,
+            )
+        } else if scanning_affixes {
+            affix_scanner.set_inventory_y(cursor.1 as i32);
             affix_scanner.update(
                 &frame_bgra, (target.width, target.height), &variant.gear_affixes,
                 true, cursor.0 as i32, new_frame, trace_hover,
@@ -789,8 +1036,24 @@ fn run_overlay(
         } else {
             false
         };
-        if scanning_affixes && new_frame && (affix_changed || affix_scanner.capture_activity(now)) {
-            capture_pace.activity(now, CaptureScene::Equipment);
+        if scanning_cards && new_frame {
+            if scanning_affixes && affix_scanner.equipment_hover_empty()
+                && capture_pace.recover_equipment_hover(now)
+            {
+                if let (Some(trace), Some(hover)) = (&mut affix_trace, trace_hover) {
+                    trace.write(serde_json::json!({
+                        "event":"hover_recovered",
+                        "ms":now.saturating_duration_since(hover).as_secs_f64() * 1000.0
+                    }));
+                }
+            }
+            if let Some(ocr_ready) = capture_pace.equipment_hover_started()
+                .and_then(|hover| affix_scanner.hovered_card_ocr_ready(hover))
+            {
+                capture_pace.observe_equipment_hover(now, ocr_ready);
+            } else if affix_changed || affix_scanner.capture_activity(now) {
+                capture_pace.equipment_scan_activity(now);
+            }
         }
         if let Some(trace) = affix_trace.as_mut() {
             trace.capture(
@@ -807,15 +1070,15 @@ fn run_overlay(
                 trace.dispatch(scans, Instant::now());
             }
             if let Some(completion) = affix_scanner.take_scan_trace() {
-                trace.write(completion);
+                trace.completion(completion);
             }
         }
         let affix_views = affix_scanner.views();
-        let affix_view = affix_views[0].or(affix_views[1]);
+        let cards = if scanning_cards { affix_scanner.card_status() } else { Default::default() };
         if affix_views[0].is_none() {
             overlay.affix_details = false;
         }
-        if !scanning_affixes || affix_view.is_some() {
+        if !scanning_affixes || cards != [affix::CardStatus::Absent; 2] {
             affix_help_until = None;
         } else if matches!(event, OverlayEvent::AffixHelp) {
             affix_help_until = Some(Instant::now() + Duration::from_secs(4));
@@ -824,13 +1087,27 @@ fn run_overlay(
             affix_help_until
                 .filter(|&until| Instant::now() < until)
                 .map(|_| affix::AffixIssue::NoTooltip)
-        }).filter(|_| has_affix_targets);
+        }).filter(|_| scanning_affixes);
+        let feedback = if scanning_affixes {
+            feedback::Feedback {
+                cards,
+                bounds: affix_scanner.card_bounds(),
+                issue: affix_issue,
+                ..Default::default()
+            }
+        } else {
+            feedback::Feedback {
+                temper, mercenary, talisman, assignment, arsenal, shards, cards,
+                issue: wheel_plan.and_then(|_| affix_scanner.issue()),
+                ..Default::default()
+            }
+        };
         let mut solved_frame = None;
-        if usable && mode == WorkMode::SkillCandidate {
+        if let Some(matcher) = matcher.as_mut().filter(|_| usable && mode == WorkMode::SkillCandidate) {
             if new_frame {
                 skill_search.observe(&frame_bgra, target.width, matcher.view_clip(target.width, target.height));
             }
-            if let Some((matched, pixels)) = skill_search.poll(&mut matcher, Instant::now()) {
+            if let Some((matched, pixels)) = skill_search.poll(matcher, Instant::now()) {
                 current = matched;
                 solved_frame = Some(pixels);
             } else if new_frame && matcher.has_reference() {
@@ -864,12 +1141,12 @@ fn run_overlay(
             }
             let following_drag = pressed || drag_settle.check_at.is_some();
             skill_search.submit(
-                &matcher, &frame_bgra, target.width, target.height, cursor,
+                matcher, &frame_bgra, target.width, target.height, cursor,
                 following_drag, !current.locked, Instant::now(),
             );
         } else {
             if !dimensions_match || capture_failed {
-                matcher.reset();
+                if let Some(matcher) = &mut matcher { matcher.reset(); }
                 skill_search.reset();
                 current = MatchResult::idle(0.0);
                 frame_ready = false;
@@ -889,28 +1166,77 @@ fn run_overlay(
         let hud_due = current.locked && last_hud_tick.elapsed() >= Duration::from_millis(250);
         // Refresh the held layer at submission, including ticks between game captures.
         if let Some(view) = paragon_view.as_mut().filter(|_| usable && overlay.visible) {
-            let (x, y, down) = if pressed { get_mouse_state() } else { (x, y, false) };
-            let latest = ((x - target.left) as f32, (y - target.top) as f32);
+            let (latest, down) = if pressed {
+                let (x, y, down) = get_mouse_state();
+                let (x, y) = target.local_pointer(x, y);
+                ((x as f32, y as f32), down)
+            } else { (cursor, false) };
             paragon_redraw |= paragon_guide.refresh_display(view, latest, down);
         }
-        let draw_start = affix_trace.as_ref().map(|_| Instant::now());
-        let rendered = (need_redraw || changed || hud_due || paragon_redraw || affix_changed
-            || presented_affix_issue != affix_issue) && {
+        let draw_start = (affix_trace.is_some() || warplan_trace.is_some()).then(Instant::now);
+        let show = warplan_departure.is_none()
+            && (mode != WorkMode::Expertise || expertise_view.is_some())
+            && feedback.visible_in(scene_tracker.actionable(), overlay.visible && usable, wrong_class);
+        let dirty = show && (need_redraw || changed || hud_due || paragon_redraw || affix_changed
+            || presented_feedback.cards != feedback.cards || presented_feedback.issue != feedback.issue
+            || (overlay.affix_details && overlay.detail_panel.is_some_and(|p| feedback.overlaps(p))));
+        if !show {
+            overlay.set_window_active(false);
+            presentation = Presentation::default();
+            presented = None;
+            need_redraw = false;
+        }
+        if dirty && presentation.ready(Instant::now()) {
             let _render = telemetry::span("render");
-            overlay.render(
-                &build, &current, target, overlay_frame, paragon_view.as_ref(),
-                affix_views, affix_issue, game_class,
-            )
-        };
-        if rendered {
+            let submitted = overlay.render_if(
+                &build, &current, target, overlay_frame, paragon_view.as_ref(), warplan_view.as_ref(),
+                expertise_view, affix_views, feedback, game_class,
+                || presentation.authorize(target, get_foreground_diablo()),
+            );
+            if std::mem::take(&mut presentation.cancelled) {
+                // A target change is not a graphics failure. Never publish
+                // feedback or a successful timing for this rejected frame.
+                overlay.set_window_active(false);
+                if let Some(trace) = &mut warplan_trace { trace.hide(); }
+                presented = None;
+                need_redraw = true;
+                continue;
+            }
+            presentation.record(submitted, Instant::now());
+            if !submitted {
+                overlay.set_window_active(false);
+                if let Some(trace) = &mut warplan_trace { trace.hide(); }
+                presented = None;
+            } else if let (Some(trace), Some(view), Some(start)) =
+                (&mut warplan_trace, &warplan_view, draw_start)
+            {
+                trace.submitted(view, overlay.variant_idx, grab_timing.filter(|_| new_frame), start);
+            }
+        }
+        if dirty && presentation.retry_at.is_none() {
             presented = Some((target, current));
-            presented_affix_issue = affix_issue;
+            presented_feedback = feedback;
             need_redraw = false;
             last_hud_tick = Instant::now();
-            if let (true, Some(trace), Some(view), Some(draw_start)) = (
-                affix_changed, affix_trace.as_mut(), affix_view, draw_start,
+            if let (Some(trace), Some(draw_start)) = (
+                affix_trace.as_mut(), draw_start,
             ) {
-                trace.present(traced_scans, view, draw_start, last_hud_tick, working_set_mb());
+                trace.present(affix_views, draw_start, last_hud_tick, working_set_mb());
+                if let (Some(panel), [Some(_), None]) = (overlay.detail_panel, affix_views) {
+                    trace.write(serde_json::json!({
+                        "event": "single_detail", "panel": [panel.x, panel.y, panel.w, panel.h],
+                        "overlap": feedback.overlaps(panel),
+                    }));
+                }
+                if let (Some(panel), [Some(focus), Some(equipped)]) = (overlay.detail_panel, affix_views) {
+                    // Opt-in diagnostic only. Never log the raw tooltip or item name.
+                    let mut comparison = Vec::new();
+                    focus.append_comparison(equipped, &mut comparison);
+                    trace.write(serde_json::json!({
+                        "event": "comparison", "panel": [panel.x, panel.y, panel.w, panel.h],
+                        "overlap": feedback.overlaps(panel), "changes": comparison,
+                    }));
+                }
             }
             if let (Some(dumper), Some(pixels)) = (rim_dumper.as_mut(), overlay_frame) {
                 dumper.maybe_dump(
@@ -923,7 +1249,9 @@ fn run_overlay(
                 );
             }
         }
-        let state = if wrong_class {
+        let state = if presentation.retry_at.is_some() {
+            OverlayState::RenderError
+        } else if wrong_class && show {
             OverlayState::ClassMismatch
         } else if let Some(view) = &paragon_view {
             if view.needs_class_confirmation {
@@ -933,8 +1261,8 @@ fn run_overlay(
             } else {
                 OverlayState::ParagonLocked
             }
-        } else if affix_view.is_some() {
-            OverlayState::Affixes
+        } else if scanning_affixes {
+            feedback.state()
         } else if current.locked {
             OverlayState::Locked
         } else if matches!(status, CaptureStatus::Error) {
@@ -942,9 +1270,24 @@ fn run_overlay(
         } else {
             match mode {
                 WorkMode::Idle => OverlayState::Idle,
+                WorkMode::Temper if temper.is_some() => OverlayState::TemperCandidates,
+                WorkMode::Temper => OverlayState::WaitingTemper,
                 WorkMode::Equipment => OverlayState::WaitingEquipment,
+                WorkMode::SkillCandidate if matcher.is_none() => OverlayState::TreeUnavailable,
                 WorkMode::SkillCandidate => OverlayState::WaitingTree,
                 WorkMode::Paragon => OverlayState::WaitingParagon,
+                WorkMode::Expertise if expertise_view.is_some() => OverlayState::ExpertiseTarget,
+                WorkMode::Expertise => OverlayState::WaitingExpertise,
+                WorkMode::SoulShards if shards.is_some() => OverlayState::SoulShardTarget,
+                WorkMode::SoulShards => OverlayState::WaitingSoulShards,
+                WorkMode::Mercenary if mercenary.is_some() => OverlayState::MercenaryTargets,
+                WorkMode::Mercenary => OverlayState::WaitingMercenary,
+                WorkMode::Talisman if talisman.is_some() => OverlayState::TalismanTargets,
+                WorkMode::Talisman => OverlayState::WaitingTalisman,
+                WorkMode::Assignment if arsenal.is_some() => OverlayState::ArsenalTarget,
+                WorkMode::Assignment if assignment.is_some() => OverlayState::AssignmentTargets,
+                WorkMode::Assignment => OverlayState::WaitingAssignment,
+                WorkMode::Warplan => warplan_view.as_ref().map_or(OverlayState::WaitingWarplan, warplan::WarplanView::state),
             }
         };
         note_state(&mut last_state, state);
@@ -957,6 +1300,7 @@ fn run_overlay(
                 state,
                 error: selection_error.clone(),
                 game_class: game_class.map(|class| class.id()),
+                reset_character: scene_tracker.stable().ends_character(),
                 affix_issue: affix_issue.map(affix::AffixIssue::message),
             });
         }

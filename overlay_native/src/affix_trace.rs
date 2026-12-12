@@ -9,10 +9,13 @@ const STEP: usize = 2;
 
 pub struct AffixTrace {
     output: File,
+    epoch: Instant,
     pointer: Option<(i32, i32)>,
     hover: Option<Instant>,
-    finished: bool,
-    presented_scan: Option<u64>,
+    last_dispatch: u64,
+    before_hover: u64,
+    pending: [Option<u64>; 2],
+    presented: [bool; 2],
     frames: VecDeque<Sample>,
 }
 
@@ -34,14 +37,21 @@ impl AffixTrace {
             .append(true)
             .open(path)
             .ok()?;
-        Some(Self {
+        Some(Self::with_output(output))
+    }
+
+    fn with_output(output: File) -> Self {
+        Self {
             output,
+            epoch: Instant::now(),
             pointer: None,
             hover: None,
-            finished: false,
-            presented_scan: None,
+            last_dispatch: 0,
+            before_hover: 0,
+            pending: [None; 2],
+            presented: [false; 2],
             frames: VecDeque::with_capacity(48),
-        })
+        }
     }
 
     pub fn write(&mut self, value: serde_json::Value) {
@@ -56,26 +66,38 @@ impl AffixTrace {
     ) -> Option<Instant> {
         let point = (cursor.0 as i32, cursor.1 as i32);
         if !active || tooltip_crop(size.0, size.1, point).is_none() {
-            self.pointer = None;
-            self.hover = None;
-            self.frames.clear();
-        } else if self.pointer.is_none_or(|(x, y)| {
-            (point.0 - x).abs().max((point.1 - y).abs()) > 5
-        }) {
-            if self.hover.is_some() && !self.finished && !self.frames.is_empty() {
-                self.write(serde_json::json!({
-                    "event":"hover_without_new_highlight", "point":self.pointer,
-                    "scanner_frames":self.frames.iter().filter_map(|f| f.scanner.as_ref()).collect::<Vec<_>>(),
-                }));
-            }
+            self.end_hover();
+        } else if self
+            .pointer
+            .is_none_or(|(x, y)| (point.0 - x).abs().max((point.1 - y).abs()) > 5)
+        {
+            self.end_hover();
             // The pointer is used for latency measurement only.
             self.pointer = Some(point);
-            self.hover = Some(Instant::now());
-            self.frames.clear();
-            self.finished = false;
-            self.write(serde_json::json!({"event":"hover", "point":[point.0,point.1]}));
+            let now = Instant::now();
+            self.hover = Some(now);
+            self.before_hover = self.last_dispatch;
+            self.presented = [false; 2];
+            // A scene interruption can split a stationary hover. Preserve
+            // the actual gap, including frames that had no valid scene.
+            self.write(serde_json::json!({
+                "event":"hover", "point":[point.0,point.1], "start_ms":millis(now - self.epoch)
+            }));
         }
-        self.hover.filter(|_| !self.finished)
+        self.hover.filter(|t| t.elapsed() <= Duration::from_secs(2))
+    }
+
+    pub fn end_hover(&mut self) {
+        if let Some(hover) = self.hover.take() {
+            let point = self.pointer.take();
+            self.write(serde_json::json!({
+                "event":"hover_end", "point":point, "ms":millis(hover.elapsed()),
+                "presented":self.presented,
+                "scanner_frames":self.frames.iter().filter_map(|f| f.scanner.as_ref()).collect::<Vec<_>>(),
+            }));
+            self.pending = [None; 2];
+            self.frames.clear();
+        }
     }
 
     pub fn capture(
@@ -89,7 +111,9 @@ impl AffixTrace {
         let (Some(hover), Some((began, at))) = (self.hover, grabbed) else {
             return;
         };
-        if self.finished || at.saturating_duration_since(hover) > Duration::from_secs(2) {
+        if self.presented == [true; 2]
+            || at.saturating_duration_since(hover) > Duration::from_secs(2)
+        {
             return;
         }
         let (width, height) = size;
@@ -121,6 +145,7 @@ impl AffixTrace {
     }
 
     pub fn dispatch(&mut self, scan: u64, now: Instant) {
+        self.last_dispatch = scan;
         let since_hover = |at: Instant| {
             self.hover
                 .map(|hover| millis(at.saturating_duration_since(hover)))
@@ -132,9 +157,35 @@ impl AffixTrace {
         }));
     }
 
+    // Another card can already be queued in the tick that delivers this reply.
+    // Attribute the render to the applied scan, never the latest dispatch.
+    pub fn completion(&mut self, value: serde_json::Value) {
+        if let (Some(scan), Some(card @ 0..=1)) = (value["scan"].as_u64(), value["card"].as_u64()) {
+            if scan > self.before_hover && value["changed"] == true && value["result"] == "view" {
+                self.pending[card as usize] = Some(scan);
+            }
+        }
+        self.write(value);
+    }
+
     pub fn present(
         &mut self,
-        scan: u64,
+        views: [Option<&AffixView>; 2],
+        draw_start: Instant,
+        presented: Instant,
+        rss: f64,
+    ) {
+        for (card, view) in views.into_iter().enumerate() {
+            if let (Some(scan), Some(view)) = (self.pending[card].take(), view) {
+                self.presented[card] = true;
+                self.record_view((card, scan), view, draw_start, presented, rss);
+            }
+        }
+    }
+
+    fn record_view(
+        &mut self,
+        (card, scan): (usize, u64),
         view: &AffixView,
         draw_start: Instant,
         presented: Instant,
@@ -143,22 +194,17 @@ impl AffixTrace {
         let Some(hover) = self.hover else {
             return;
         };
-        if self.finished || view.rows.is_empty() || self.presented_scan == Some(scan) {
-            return;
-        }
-        self.presented_scan = Some(scan);
-        self.finished = true;
         let since_hover = |at: Instant| millis(at.saturating_duration_since(hover));
         let mut observed = None;
         let mut readable = None;
-        if let Some(reference) = self.frames.back() {
+        if let (Some(reference), Some(first)) = (self.frames.back(), view.rows.first()) {
             // Track the eventual header and first marked line in earlier captures.
             // A gain below 1 is expected while the tooltip fades in.
             let regions = [
                 view.tooltip_header(),
                 RectI {
-                    w: view.rows[0].w.min(200),
-                    ..view.rows[0]
+                    w: first.w.min(200),
+                    ..*first
                 },
             ];
             let points: Vec<_> = regions
@@ -187,13 +233,22 @@ impl AffixTrace {
         }
         self.write(serde_json::json!({
             "event":"present", "scan":scan, "slot":view.slot, "rows":view.rows.len(),
+            "card":card, "header_x":view.tooltip_header().x, "power":view.item_power(),
             "row_centers":view.rows.iter().map(|r| r.y as f32 + r.h as f32 / 2.0).collect::<Vec<_>>(),
+            "socket_marks":view.sockets.marks.iter().map(|(r, kind)| {
+                (format!("{kind:?}"), r.x, r.y, r.w, r.h)
+            }).collect::<Vec<_>>(),
             "ms":since_hover(presented), "draw_ms":millis(presented - draw_start),
             "visible_ms":observed, "readable_ms":readable, "working_set_mib":rss,
             "frames":self.frames.iter().map(|f| [since_hover(f.at), f.grab_ms]).collect::<Vec<_>>(),
             "scanner_frames":self.frames.iter().filter_map(|f| f.scanner.as_ref()).collect::<Vec<_>>(),
         }));
-        self.frames.clear();
+    }
+}
+
+impl Drop for AffixTrace {
+    fn drop(&mut self) {
+        self.end_hover();
     }
 }
 
@@ -235,4 +290,43 @@ impl Sample {
 
 fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn applied_scan_belongs_to_its_own_side_and_hover() {
+        let path = std::env::temp_dir().join(format!("honghud-trace-{}.jsonl", std::process::id()));
+        {
+            let mut trace = AffixTrace::with_output(File::create(&path).unwrap());
+            let size = (2560, 1440);
+            let hover = trace.observe_pointer((2018.0, 1013.0), size, true).unwrap();
+            trace.dispatch(1, hover);
+            trace.dispatch(2, hover);
+            let reply = |scan, card, changed| {
+                json!({
+                    "scan":scan, "card":card, "changed":changed, "result":"view"
+                })
+            };
+            trace.completion(reply(1, 1, true));
+            trace.completion(reply(2, 0, false));
+            assert_eq!(trace.pending, [None, Some(1)]);
+            trace.observe_pointer((1722.0, 1011.0), size, true).unwrap();
+            trace.completion(reply(2, 0, true));
+            assert_eq!(trace.pending, [None; 2]);
+            trace.dispatch(3, Instant::now());
+            trace.completion(reply(3, 0, true));
+            assert_eq!(trace.pending, [Some(3), None]);
+        }
+        let log = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(log.matches("hover_end").count(), 2);
+        let starts: Vec<_> = log.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter_map(|event| event["start_ms"].as_f64()).collect();
+        assert_eq!(starts.len(), 2);
+        assert!(starts[1] >= starts[0]);
+    }
 }

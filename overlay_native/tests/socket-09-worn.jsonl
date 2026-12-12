@@ -1,0 +1,8 @@
+{"run":"worn","point":[2472,802],"scan":1,"card":0,"crop":[1871,262,536,1114],"ocr_ms":131.552,"fallback":false,"result":"view","slot":"双手剑","rows":3,"row_centers":[474.5,714,749.5],"marks":[["Rune(Pair)",1908,808,4,25]],"submit_ms":289.489,"readable_ms":0}
+{"run":"worn","point":[1873,1012],"scan":2,"card":0,"crop":[1278,637,390,340],"ocr_ms":33.197,"fallback":false,"result":"view","slot":"仪祭符文","rows":2,"row_centers":[751,887.5],"marks":[],"submit_ms":291.759,"readable_ms":216.917}
+{"run":"worn","point":[1995,166],"scan":3,"card":0,"crop":[1402,33,533,1144],"ocr_ms":107.898,"fallback":false,"result":"view","slot":"头盔","rows":5,"row_centers":[203.5,522.5,554,584,380],"marks":[["Rune(Pair)",1434,606,4,24],["Rune(Condition)",1434,640,4,25],["Rune(Condition)",1434,669,4,26],["Rune(Effect)",1434,699,4,27],["Rune(Effect)",1434,731,4,24],["Rune(Overflow)",1434,760,4,24]],"submit_ms":402.26,"readable_ms":212.245}
+{"run":"worn","point":[1988,542],"scan":4,"card":0,"crop":[1383,221,544,1076],"ocr_ms":107.27,"fallback":false,"result":"view","slot":"裤子","rows":1,"row_centers":[647],"marks":[],"submit_ms":369.892,"readable_ms":212.238}
+{"run":"worn","point":[1996,813],"scan":5,"card":0,"crop":[1387,371,540,1005],"ocr_ms":79.945,"fallback":false,"result":"view","slot":"双手钉锤","rows":4,"row_centers":[583.5,787,823,893.5],"marks":[],"submit_ms":314.714,"readable_ms":184.433}
+{"run":"before","point":[1995,166],"presented":[false,false],"hover_ms":30239.96}
+{"run":"worn","point":[2193,800],"presented":[false,false],"hover_ms":53852.813}
+{"run":"worn","point":[2273,797],"presented":[false,false],"hover_ms":37405.705}

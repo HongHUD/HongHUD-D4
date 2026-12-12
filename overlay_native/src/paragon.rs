@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 #[path = "paragon_guide.rs"]
 mod guide;
 pub use guide::ParagonGuide;
+#[path = "paragon_labels.rs"]
+mod labels;
 
 const SIDE: usize = 21;
 const GATE: u8 = 6;
@@ -46,6 +48,7 @@ pub struct ParagonView {
     hover_rect: Option<RectI>,
     full_board: bool,
     portals: Vec<Portal>,
+    label_boards: Vec<labels::LabelBoard>,
 }
 
 impl ParagonView {
@@ -73,16 +76,12 @@ impl ParagonView {
             return None;
         }
         if let Some(card) = self.hover_rect {
-            let radius = mark.pitch * 0.48;
-            let reach = radius.max(
-                mark.label
-                    .as_ref()
-                    .map_or(0.0, |s| s.chars().count() as f32 * 8.0 + 7.0),
-            );
-            let below = radius + if mark.label.is_some() { 24.0 } else { 0.0 };
-            if x + reach >= card.x as f32
-                && x - reach <= (card.x + card.w) as f32
-                && y + below >= card.y as f32
+            // Captions can move independently. Never discard a visible
+            // gate or glyph because its old caption position is covered.
+            let radius = if mark.kind == MarkKind::Gate { mark.pitch * 0.5 + 1.0 } else { mark.pitch * 0.48 };
+            if x + radius >= card.x as f32
+                && x - radius <= (card.x + card.w) as f32
+                && y + radius >= card.y as f32
                 && y - radius <= (card.y + card.h) as f32
             {
                 return None;
@@ -580,6 +579,14 @@ impl<'a> Rotated<'a> {
         Self { id, rotation, cells }
     }
 
+    fn occupied_rows(&self) -> [u32; SIDE] {
+        std::array::from_fn(|y| {
+            (0..SIDE).fold(0, |bits, x| {
+                bits | (u32::from(self.cells[y * SIDE + x] != 0) << x)
+            })
+        })
+    }
+
     fn has_gate(&self, side: usize) -> bool {
         let (x, y) = gate_cell(side);
         self.cells[y as usize * SIDE + x as usize] == GATE
@@ -967,11 +974,7 @@ impl Atlas {
                     .iter()
                     .find(|m| m.id == plan.board.id && m.rotation == plan.board.rotation)
                     .unwrap();
-                let rows = std::array::from_fn(|y| {
-                    (0..SIDE).fold(0, |bits, x| {
-                        bits | (u32::from(model.cells[y * SIDE + x] != 0) << x)
-                    })
-                });
+                let rows = model.occupied_rows();
                 (plan.position.map(|v| v * SIDE as i32), rows)
             })
             .collect();
@@ -1765,7 +1768,9 @@ impl ParagonTracking {
                 continue;
             }
             let before = result.marks.len();
-            draw_board(frame, field, build, plans, plan, &m, alignment, &states, result);
+            // Cached connections can keep the board registered while panning.
+            // Only the current frame can say whether an exit is usable.
+            draw_board(frame, field, build, plans, plan, &m, alignment, &observed, result);
             if verified || result.marks.len() > before {
                 result.boards.push(build.paragon_boards[&plan.board.id].name.clone());
                 if !verified {
@@ -1845,23 +1850,24 @@ fn draw_board(
     plan: &PlannedBoard<'_>,
     m: &Match<'_>,
     alignment: &Alignment,
-    states: &[ConnectionState; 4],
+    observed: &[ConnectionState; 4],
     result: &mut ParagonView,
 ) {
     let pitch = alignment.pitch();
+    result.label_boards.push(labels::LabelBoard::new(m, alignment));
     draw_selected(frame, field, plan.board, m, alignment, &mut result.marks,
         |x, y, kind| frame.shows_rim(x, y, pitch, kind == MarkKind::Gate, field), |c, r, x, y| {
-        let (side, active, next) = states.iter().enumerate().find_map(|(side, state)| {
+        let (side, active, next) = observed.iter().enumerate().find_map(|(side, state)| {
             let ConnectionState::Pending(active) = state else { return None };
             if gate_cell(side) != (c, r) { return None; }
             Some((side, *active, plans[plan.neighbors[side]?].board))
         })?;
         result.portals.push(Portal { target: next.id.clone(), side, x, y, pitch });
         let name = &build.paragon_boards[&next.id].name;
-        if active {
-            result.instruction.get_or_insert_with(|| format!("关口已解锁，可接入「{name}」"));
-        }
-        Some(name.clone())
+        // Keep the cue on its gate so it disappears with the mark. Multiple
+        // exits never compete for the HUD or replace a positioning hint.
+        let status = if active { "可接入" } else { "待解锁" };
+        Some(format!("{status}·{name}"))
     });
 }
 
@@ -1881,19 +1887,24 @@ fn draw_selected(
         if !field.covers(x, y, frame) {
             continue;
         }
-        let (kind, label) = match m.board.cells[r * SIDE + c] {
-            GATE => (MarkKind::Gate, gate_label(c as i32, r as i32, x, y)),
-            SOCKET => {
-                let label = board.glyphs.iter().find(|glyph| glyph.cell == *cell).map(|glyph| {
-                    glyph.rank.map_or_else(|| glyph.name.clone(), |rank| format!("{} Lv.{rank}", glyph.name))
-                });
-                (MarkKind::Glyph, label)
-            }
-            _ => (MarkKind::Node, None),
+        let kind = match m.board.cells[r * SIDE + c] {
+            GATE => MarkKind::Gate,
+            SOCKET => MarkKind::Glyph,
+            _ => MarkKind::Node,
         };
+        // gate_label also records where the picker was opened. Never publish
+        // an invisible gate as a possible source.
         if !visible(x, y, kind) {
             continue;
         }
+        let label = match kind {
+            MarkKind::Gate => gate_label(c as i32, r as i32, x, y),
+            MarkKind::Glyph => board.glyphs.iter().find(|glyph| glyph.cell == *cell).map(|glyph| {
+                glyph.rank.map_or_else(|| format!("目标·{}", glyph.name),
+                    |rank| format!("目标·{} {rank}级", glyph.name))
+            }),
+            MarkKind::Node => None,
+        };
         marks.push(Mark { x: x + 0.5, y: y + 0.5, pitch, kind, label });
     }
 }
@@ -1901,6 +1912,34 @@ fn draw_selected(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eternal_zoom_shows_a_planner_glyph_only_after_class_confirmation() {
+        let selection: crate::desktop_session::Selection =
+            serde_json::from_str(include_str!("../tests/fixtures/paragon/25bm-v5.json")).unwrap();
+        let build = &selection.build;
+        let variant = &build.variants[selection.variant];
+        let mut pixels = image::open("tests/fixtures/paragon/eternal-zoom.png").unwrap().into_rgba8();
+        assert_eq!(pixels.dimensions(), (2560, 1440));
+        for pixel in pixels.pixels_mut() { pixel.0.swap(0, 2); }
+        let f = Frame { pixels: pixels.as_raw(), width: 2560, height: 1440 };
+        let class = crate::ClassFrame::new(f.pixels, f.width, f.height).unwrap();
+        let crate::scene::Scene::Paragon(field) = crate::scene::classify(&f, class) else {
+            panic!("expected the Eternal side panel");
+        };
+        let mut guide = ParagonGuide::new(std::path::Path::new("../data"));
+        let mut solve = |confirmed| guide.update(&f, field, build, variant, confirmed, (2094.,636.), false);
+        assert!(solve(false).marks.is_empty());
+        let view = solve(true);
+        let shown: Vec<_> = view.visible_marks(2560, 1440).collect();
+        let glyphs: Vec<_> = shown.iter().filter(|(m, _)| m.kind == MarkKind::Glyph).collect();
+        assert_eq!(glyphs.len(), 1);
+        let (glyph, (x, y)) = glyphs[0];
+        assert_eq!(glyph.label.as_deref(), Some("目标·利用 150级"));
+        assert!((x - 2276.).hypot(y - 434.) <= 3., "glyph ({x}, {y})");
+        println!("visible={} glyph=({x},{y})", shown.len());
+        assert!(solve(false).marks.is_empty());
+    }
 
     #[test]
     fn guide_marks_stay_on_selected_cells_across_gate_states() {
@@ -1942,16 +1981,93 @@ mod tests {
             }
         }
         let frame = Frame { pixels: &pixels, width, height: width };
-        for state in [Unknown, Pending(false), Pending(true), Aligned, Linked] {
-            let mut view = ParagonView::default();
+        for state in [Unknown, Empty, Pending(false), Pending(true), Aligned, Linked] {
+            let mut view = ParagonView {
+                clip: field.clip,
+                instruction: Some("等待确认接门".into()),
+                ..ParagonView::default()
+            };
             draw_board(&frame, field, &build, &plans, &plans[0], &m, &alignment,
                 &[state, Empty, Empty, Empty], &mut view);
             let marks: Vec<_> = view.marks.iter().map(|m| (m.x, m.y, m.kind)).collect();
             assert_eq!(marks, [(352.5, 32.5, MarkKind::Gate), (448.5, 320.5, MarkKind::Glyph),
                                (160.5, 448.5, MarkKind::Node)]);
-            assert_eq!(view.marks[1].label.as_deref(), Some("Glyph Lv.15"));
+            assert_eq!(view.marks[1].label.as_deref(), Some("目标·Glyph 15级"));
             assert_eq!(view.portals.len(), usize::from(matches!(state, Pending(_))));
-            assert_eq!(view.instruction.is_some(), state == Pending(true));
+            assert_eq!(view.instruction.as_deref(), Some("等待确认接门"));
+            assert_eq!(view.marks[0].label.as_deref(), match state {
+                Pending(false) => Some("待解锁·Next"),
+                Pending(true) => Some("可接入·Next"),
+                _ => None,
+            });
+            // The tooltip touches only the caption, not the gate diamond.
+            view.hover_rect = Some(RectI { x: 400, y: 55, w: 60, h: 40 });
+            let gate_visible = view.visible_marks(width as i32, width as i32)
+                .any(|(m, _)| m.kind == MarkKind::Gate);
+            assert!(gate_visible);
+            assert!(view.captions(width as i32, width as i32).placed.is_empty());
+            view.hover_rect = Some(RectI { x: 343, y: 32, w: 60, h: 40 });
+            assert!(!view.visible_marks(width as i32, width as i32)
+                .any(|(m, _)| m.kind == MarkKind::Gate));
+        }
+    }
+
+    #[test]
+    fn gate_actions_require_a_visible_rim_and_current_evidence_on_both_sides() {
+        let mut cells = vec![0; SIDE * SIDE];
+        cells[10] = GATE;
+        cells[10 * SIDE + 10] = START;
+        let build: BuildData = serde_json::from_value(serde_json::json!({
+            "bd":"test", "title":"test",
+            "paragonBoards":{"root":{"name":"起始盘","cells":cells}, "next":{"name":"下盘","cells":cells}},
+            "variants":[{"name":"test","totalPoints":0,"nodes":[],"paragonTopologyComplete":true,
+                "paragon":[{"id":"root","rotation":0,"selected":[[0,10]],"glyphs":[]},
+                           {"id":"next","rotation":2,"selected":[],"glyphs":[],
+                            "connection":{"parent":"root","direction":[0,-1]}}]}]
+        })).unwrap();
+        let models = models_for(&build);
+        let plans = planned_boards(&build.variants[0], &models).unwrap();
+        let root = models.iter().find(|m| m.id == "root" && m.rotation == 0).unwrap();
+        let matches = [Match { board: root, x: 0, y: 0, score: 1.0 }];
+        let alignment = Alignment { x: -256., y: 64., step_x: 32., step_y: 32. };
+        let mut tracking = ParagonTracking::default();
+        let mut render = |pixels: &[u8], top| {
+            let frame = Frame { pixels, width: 128, height: 128 };
+            let field = Field { clip: RectI { x: 0, y: top, w: 128, h: 128 - top }, full: false };
+            let mut view = ParagonView { clip: field.clip, ..ParagonView::default() };
+            tracking.draw(&frame, field, &build, &plans, &models, &alignment, &matches, &mut view);
+            view
+        };
+        for (rim, expected) in [([255,255,255], "待解锁·下盘"), ([0,0,255], "可接入·下盘")] {
+            let mut pixels = vec![0u8; 128 * 128 * 4];
+            for y in 61..=67 {
+                for x in 61..=67 {
+                    let i = (y * 128 + x) * 4;
+                    pixels[i..i + 3].fill(255);
+                }
+            }
+            let absent = render(&pixels, 0);
+            assert!(absent.marks.is_empty() && absent.portals.is_empty() && absent.instruction.is_none());
+            for y in 50usize..=78 {
+                for x in 50usize..=78 {
+                    if (11..=13).contains(&(x.abs_diff(64) + y.abs_diff(64))) {
+                        let i = (y * 128 + x) * 4;
+                        pixels[i..i + 3].copy_from_slice(&rim);
+                    }
+                }
+            }
+            let clear = render(&pixels, 0);
+            assert_eq!(clear.marks.len(), 1);
+            assert_eq!(clear.marks[0].label.as_deref(), Some(expected));
+            assert_eq!(clear.portals.len(), 1);
+            assert!(clear.instruction.is_none());
+            // The gate is still in view. Its facing cell is now outside the
+            // clip, so cached Pending must not imply either actionable state.
+            let clipped = render(&pixels, 40);
+            assert_eq!(clipped.marks.len(), 1);
+            assert!(clipped.marks[0].label.is_none() && clipped.portals.is_empty());
+            assert!(clipped.instruction.is_none());
+            assert!(render(&pixels, 0) == clear);
         }
     }
 

@@ -6,6 +6,8 @@ use std::{error::Error, path::Path, sync::Mutex};
 use unicode_normalization::UnicodeNormalization;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+const EQUIPMENT_DETECTOR_HEIGHT: usize = 1280;
+
 pub(crate) struct OcrWorker {
     detector: Session,
     recognizer: Session,
@@ -98,7 +100,32 @@ impl OcrWorker {
         pixels: &[u8],
         equipment: bool,
     ) -> Result<Option<OcrResponse>> {
-        self.infer_crop(crop, screen_height, pixels, equipment).inspect_err(|error| {
+        self.read_crop_with_trace(crop, screen_height, pixels, equipment, false)
+    }
+
+    pub(crate) fn read_crop_with_trace(
+        &mut self,
+        crop: RectI,
+        screen_height: usize,
+        pixels: &[u8],
+        equipment: bool,
+        trace: bool,
+    ) -> Result<Option<OcrResponse>> {
+        self.read_cancellable(crop, screen_height, pixels, equipment, trace, &|| false)
+    }
+
+    // The generation test stays true once a request is superseded.
+    // Never cancel an ORT call in progress or tear down a warm session.
+    pub(crate) fn read_cancellable(
+        &mut self,
+        crop: RectI,
+        screen_height: usize,
+        pixels: &[u8],
+        equipment: bool,
+        trace: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<OcrResponse>> {
+        self.infer_crop(crop, screen_height, pixels, equipment, trace, cancelled).inspect_err(|error| {
             let source = if equipment { "Equipment" } else { "Paragon" };
             telemetry::event(Level::Error, "ocr_inference_failed", format_args!("{source} OCR: {error}"));
         })
@@ -110,24 +137,60 @@ impl OcrWorker {
         screen_height: usize,
         pixels: &[u8],
         equipment: bool,
+        trace: bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<OcrResponse>> {
         let (w, h) = (usize::try_from(crop.w)?, usize::try_from(crop.h)?);
         if w == 0 || h == 0 || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(pixels.len())
         {
             return Err("invalid OCR crop".into());
         }
-        let (dw, dh) = (((w + 16) / 32).max(1) * 32, ((h + 16) / 32).max(1) * 32);
+        let whole = RectI { x: 0, y: 0, w: crop.w, h: crop.h };
+        let region = if equipment { equipment_detector_crop(pixels, w, whole, screen_height) } else { whole };
+        let source_height = if equipment {
+            screen_height.max(EQUIPMENT_DETECTOR_HEIGHT)
+        } else {
+            EQUIPMENT_DETECTOR_HEIGHT
+        };
+        let (dw, dh) = detector_size(region, source_height);
+        let (full_w, full_h) = detector_size(whole, EQUIPMENT_DETECTOR_HEIGHT);
+        // Use the original pass when the smaller tensor would save less than 10%.
+        let reduced = dw * dh * 10 <= full_w * full_h * 9;
+        let (region, dw, dh) = if reduced { (region, dw, dh) } else { (whole, full_w, full_h) };
+        let started = trace.then(std::time::Instant::now);
+        self.detect(pixels, w, region, dw, dh, equipment)?;
+        let detected = started.map(|_| std::time::Instant::now());
+        let mut lines = self.recognize_detected(pixels, w, h, screen_height, equipment, cancelled)?;
+        // An obsolete partial read must not trigger a full-card fallback.
+        if cancelled() { return Ok(None); }
+        let fallback = reduced && !has_footer(&lines, screen_height, None);
+        if fallback {
+            telemetry::count("ocr_detector_full_fallback");
+            self.detect(pixels, w, whole, full_w, full_h, equipment)?;
+            lines = self.recognize_detected(pixels, w, h, screen_height, equipment, cancelled)?;
+        }
+        if equipment && !cancelled() {
+            self.retry_loss_signs(pixels, w, &mut lines, cancelled)?;
+        }
+        if cancelled() { return Ok(None); }
+        let timing = started.zip(detected).map(|(started, detected)| serde_json::json!({
+            "detector_crop": [region.x, region.y, region.w, region.h],
+            "detector_input": [dw, dh],
+            "full_input": [full_w, full_h],
+            "first_detector_ms": (detected - started).as_secs_f64() * 1000.0,
+            "full_fallback": fallback,
+        }));
+        Ok(Some(OcrResponse { lines, timing }))
+    }
+
+    fn detect(
+        &mut self, pixels: &[u8], pitch: usize, region: RectI, dw: usize, dh: usize, equipment: bool,
+    ) -> Result<()> {
         let det = crate::telemetry::span(if equipment { "ocr_det" } else { "paragon_ocr_det" });
         let len = 3 * dw * dh;
         self.tensor.resize(self.tensor.len().max(len), 0.);
         let tensor = &mut self.tensor[..len];
-        let whole = RectI {
-            x: 0,
-            y: 0,
-            w: crop.w,
-            h: crop.h,
-        };
-        sample(pixels, w, whole, dw, dh, dw, tensor, &mut self.sample_x, &DETECTOR_NORMALIZATION);
+        sample(pixels, pitch, region, dw, dh, dw, tensor, &mut self.sample_x, &DETECTOR_NORMALIZATION);
         let input = TensorRef::from_array_view(([1, 3, dh, dw], &*tensor))?;
         let output = {
             let _infer = crate::telemetry::span(if equipment { "ocr_det_model" } else { "paragon_ocr_det_model" });
@@ -137,17 +200,27 @@ impl OcrWorker {
         if shape.as_ref() != [1, 1, dh as i64, dw as i64] {
             return Err("unexpected detector shape".into());
         }
-        text_regions(map, dw, dh, w, h, &mut self.mask, &mut self.components, &mut self.boxes);
-        drop(output);
+        text_regions(map, dw, dh, region.w as usize, region.h as usize,
+            &mut self.mask, &mut self.components, &mut self.boxes);
+        for rect in &mut self.boxes {
+            rect.x += region.x;
+            rect.y += region.y;
+        }
         drop(det);
+        Ok(())
+    }
 
+    fn recognize_detected(
+        &mut self, pixels: &[u8], w: usize, h: usize, screen_height: usize, equipment: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<OcrLine>> {
         let _rec = crate::telemetry::span(if equipment { "ocr_rec" } else { "paragon_ocr_rec" });
         let mut boxes = std::mem::take(&mut self.boxes);
         let mut lower = std::mem::take(&mut self.lower_boxes);
-        let lines = self.recognize(pixels, w, h, screen_height, equipment, &mut boxes, &mut lower);
+        let lines = self.recognize(pixels, w, h, screen_height, equipment, &mut boxes, &mut lower, cancelled);
         self.boxes = boxes;
         self.lower_boxes = lower;
-        Ok(Some(OcrResponse { lines: lines?, timing: None }))
+        lines
     }
 
     fn recognize(
@@ -159,6 +232,7 @@ impl OcrWorker {
         equipment: bool,
         boxes: &mut Vec<RectI>,
         lower: &mut Vec<RectI>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<OcrLine>> {
         if equipment {
             boxes.retain(|r| {
@@ -185,16 +259,61 @@ impl OcrWorker {
                 });
             }
         }
-        self.read_rows(pixels, w, boxes, &mut lines, equipment)?;
+        self.read_rows(pixels, w, boxes, &mut lines, screen_height, equipment, false, cancelled)?;
         if !lower.is_empty() {
-            if has_footer(&lines, screen_height) {
-                for _ in lower.iter() { crate::telemetry::count("ocr_skip_after_footer"); }
-            } else {
-                self.read_rows(pixels, w, lower, &mut lines, equipment)?;
+            if has_footer(&lines, screen_height, None) {
+                // A loss heading ends ordinary affixes. Its signed rows
+                // may straddle the split. Keep only nearby red boxes from
+                // this same detection pass, not another full card read.
+                let loss = lines.iter().find(|r| r.text.contains("装备时损失属性"));
+                let count = lower.len();
+                lower.retain(|&r| loss.is_some_and(|title| {
+                    r.y > title.y && r.y <= title.y + 8 * title.h
+                        && r.x >= title.x - 8 && r.x <= title.x + 3 * title.h
+                        && change_ink(pixels, w, r, false)
+                }));
+                for _ in lower.len()..count { crate::telemetry::count("ocr_skip_after_footer"); }
+            }
+            if !lower.is_empty() {
+                self.read_rows(pixels, w, lower, &mut lines, screen_height, equipment, false, cancelled)?;
             }
         }
         lines.sort_by_key(|line| (line.y, line.x));
         Ok(lines)
+    }
+
+    // A small red '+' can turn into a digit. Preserve the normal read,
+    // including its batch padding, and retry only unsigned integer losses.
+    fn retry_loss_signs(
+        &mut self, pixels: &[u8], w: usize, lines: &mut [OcrLine], cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let Some(title) = lines.iter().position(|r| r.text.contains("装备时损失属性")) else {
+            return Ok(());
+        };
+        let heading = &lines[title];
+        let mut retry = Vec::new();
+        for line in &lines[title + 1..] {
+            if line.y > heading.y + 8 * heading.h { break; }
+            let rect = RectI { x: line.x, y: line.y, w: line.w, h: line.h };
+            if line.y > heading.y && (line.x - heading.x).abs() <= 3 * heading.h
+                && unsigned_loss(&line.text) && red_label(pixels, w, rect)
+            {
+                retry.push(rect);
+            }
+        }
+        if retry.is_empty() { return Ok(()); }
+        let mut second = Vec::new();
+        self.read_rows(pixels, w, &mut retry, &mut second, 0, true, true, cancelled)?;
+        for candidate in second {
+            if let Some(line) = lines[title + 1..].iter_mut().find(|r| {
+                (r.x, r.y, r.w, r.h) == (candidate.x, candidate.y, candidate.w, candidate.h)
+            }) {
+                if recovered_sign(&line.text, &candidate.text) {
+                    line.text = candidate.text;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn read_rows(
@@ -203,21 +322,64 @@ impl OcrWorker {
         w: usize,
         boxes: &mut [RectI],
         lines: &mut Vec<OcrLine>,
+        screen_height: usize,
         equipment: bool,
+        enhance: bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
         boxes.sort_by(|a, b| (a.w * b.h).cmp(&(b.w * a.h)));
         let argmax = if std::is_x86_feature_detected!("avx2") { argmax_avx2 } else { argmax_sse2 };
-        for group in boxes.chunks(6) {
+        // A geometric hint can postpone right-aligned metadata, never
+        // discard it. Confirm the actual level text and the card header
+        // before skipping it. Ambiguity reads just the deferred rows.
+        let level = if equipment && !enhance && screen_height == 1440 {
+            level_hint(boxes, w as i32)
+        } else {
+            None
+        };
+        let mut batches = boxes.chunks(6);
+        let mut deferred = false;
+        let mut selected = [RectI::default(); 6];
+        loop {
+            let Some(original) = batches.next() else {
+                if deferred || level.is_none() || has_footer(lines, screen_height, level) {
+                    break;
+                }
+                deferred = true;
+                batches = boxes.chunks(6);
+                continue;
+            };
+            // Includes the first batch after detection, any lower rows
+            // and a possible red-sign retry. infer_crop drops partial lines.
+            if cancelled() { break; }
             let width = |r: &RectI| ((48 * r.w + r.h - 1) / r.h).clamp(1, 3200) as usize;
             // Retain the model's padding context for short lines. Grouping
             // similar widths bounds the extra padding for longer lines.
-            let stride = width(group.last().unwrap()).max(320);
+            let stride = width(original.last().unwrap()).max(320);
+            // Even when the widest row is deferred, keep the exact stride
+            // used for this batch by the full read. It affects CTC output.
+            let group = if let Some(level) = level {
+                let mut n = 0;
+                for &r in original {
+                    if below_level(r, level, w as i32) == deferred {
+                        selected[n] = r;
+                        n += 1;
+                    }
+                }
+                if n == 0 { continue; }
+                &selected[..n]
+            } else {
+                original
+            };
             let len = group.len() * 3 * 48 * stride;
             self.tensor.resize(self.tensor.len().max(len), 0.);
             let tensor = &mut self.tensor[..len];
             for (rect, dst) in group.iter().zip(tensor.chunks_exact_mut(3 * 48 * stride)) {
                 let width = width(rect);
                 sample(pixels, w, *rect, width, 48, stride, dst, &mut self.sample_x, &RECOGNIZER_NORMALIZATION);
+                if enhance {
+                    enhance_red_text(dst, width, stride);
+                }
                 if equipment { crate::telemetry::count("ocr_rec_line"); }
             }
             let shape = [group.len(), 3, 48, stride];
@@ -263,7 +425,148 @@ impl OcrWorker {
     }
 }
 
-fn has_footer(lines: &[OcrLine], height: usize) -> bool {
+// Tiny loss text can be nearly black in the blue and green channels.
+// Never re-read a signed value, percentage, multiplier or socket count.
+fn unsigned_loss(text: &str) -> bool {
+    let raw = text.trim().trim_start_matches(['。', '·', '•']).trim_start();
+    raw.starts_with(|c: char| c.is_ascii_digit()) && !raw.contains(['%', '.', '+', '-'])
+}
+
+fn recovered_sign(first: &str, retry: &str) -> bool {
+    if !unsigned_loss(first) { return false; }
+    let compact = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let a = compact(first);
+    let b = compact(retry);
+    let original = a.trim_start_matches(['。', '·', '•']);
+    let Some(rest) = b.trim_start_matches(['。', '·', '•']).strip_prefix('+') else { return false; };
+    rest.starts_with(|c: char| c.is_ascii_digit()) && rest.chars().any(char::is_alphabetic)
+        && (original == rest || original.get(1..) == Some(rest))
+}
+
+fn enhance_red_text(dst: &mut [f32], width: usize, stride: usize) {
+    let plane = dst.len() / 3;
+    let (blue, rest) = dst.split_at_mut(plane);
+    let (green, red) = rest.split_at_mut(plane);
+    for ((b, g), r) in blue.chunks_exact_mut(stride)
+        .zip(green.chunks_exact_mut(stride))
+        .zip(red.chunks_exact_mut(stride))
+    {
+        for ((b, g), r) in b[..width].iter_mut().zip(g).zip(r) {
+            let v = ((*r - b.max(*g)) * 1.65 - 1.).clamp(-1., 1.);
+            *b = v;
+            *g = v;
+            *r = v;
+        }
+    }
+}
+
+fn red_label(pixels: &[u8], pitch: usize, rect: RectI) -> bool {
+    if rect.h > 20 || rect.w < 4 * rect.h { return false; }
+    let mut ink = 0;
+    let mut other = 0;
+    for y in rect.y..rect.y + rect.h {
+        let start = (y as usize * pitch + rect.x as usize) * 4;
+        for p in pixels[start..start + rect.w as usize * 4].chunks_exact(4) {
+            let minor = p[1].max(p[0]);
+            if p[2] >= 80 && minor < p[2] / 2 {
+                ink += 1;
+            } else if minor >= 112 {
+                other += 1;
+                if other > rect.h { return false; }
+            }
+        }
+    }
+    ink >= rect.w
+}
+
+fn detector_size(region: RectI, source_height: usize) -> (usize, usize) {
+    let dimension = |n| {
+        let pixels = n as usize * EQUIPMENT_DETECTOR_HEIGHT / source_height;
+        ((pixels + 16) / 32).max(1) * 32
+    };
+    (dimension(region.w), dimension(region.h))
+}
+
+fn equipment_detector_crop(pixels: &[u8], pitch: usize, card: RectI, screen_height: usize) -> RectI {
+    let scale = |n: usize| (n * screen_height / 1152).max(1);
+    let edge = scale(23);
+    let context = scale(17);
+    let limit = scale(140);
+    let height = card.h as usize;
+    if pitch <= edge * 2 || height <= limit * 2 {
+        return card;
+    }
+    // The locator adds four samples of padding on both sides.
+    // Leave at least half of that padding in the detector input.
+    let inset = (screen_height / 192) as i32;
+    let has_ink = |y: usize| {
+        let row = &pixels[y * pitch * 4..][..pitch * 4];
+        let light = |x: usize| *row[x * 4..x * 4 + 3].iter().max().unwrap();
+        (edge..pitch - edge).filter(|&x| {
+            let value = light(x);
+            value >= 74 && value.saturating_sub(light(x - 2).min(light(x + 2))) >= 26
+        }).take(4).count() == 4
+    };
+    // Find quiet space at the outer edges only. Keep context around the first
+    // and last ink rows.
+    let top = (0..limit).find(|&y| has_ink(y)).unwrap_or(0).saturating_sub(context);
+    let bottom = (height - limit..height).rev().find(|&y| has_ink(y))
+        .map_or(height, |y| (y + context + 1).min(height));
+    RectI { x: inset, y: top as i32, w: card.w - inset * 2, h: (bottom - top) as i32 }
+}
+
+// Only compare the color of the detected text region. Dark brown panels,
+// gold stars and gray affix labels are not positive or negative deltas.
+pub(crate) fn change_ink(pixels: &[u8], pitch: usize, r: RectI, gain: bool) -> bool {
+    if pitch == 0 || r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0
+        || (r.x + r.w) as usize > pitch || (r.y + r.h) as usize > pixels.len() / 4 / pitch {
+        return false;
+    }
+    let mut needed = (r.h / 2).max(6);
+    for y in r.y..r.y + r.h {
+        let start = (y as usize * pitch + r.x as usize) * 4;
+        for pixel in pixels[start..start + r.w as usize * 4].chunks_exact(4) {
+            let (major, minor) = if gain { (pixel[1], pixel[2]) } else { (pixel[2], pixel[1]) };
+            if major >= 120 && minor.max(pixel[0]) < major / 2 {
+                needed -= 1;
+                if needed == 0 { return true; }
+            }
+        }
+    }
+    false
+}
+
+// Only the small right-hand column below the level can be deferred.
+// Keep all body rows, loss rows, socket descriptions and adjacent cards.
+fn below_level(r: RectI, level: RectI, width: i32) -> bool {
+    r.y > level.y + level.h / 2
+        && r.x >= width * 2 / 5
+        && (r.x + r.w - level.x - level.w).abs() < level.h / 2
+}
+
+fn level_hint(boxes: &[RectI], width: i32) -> Option<RectI> {
+    boxes.iter().copied().filter(|r| {
+        r.x * 5 >= width * 3 && r.y * 5 >= width * 3
+            && r.x + r.w > width * 4 / 5
+            && r.w * 2 >= r.h * 7 && r.w * 2 <= r.h * 11
+            && r.w * 5 >= width && r.w * 3 <= width
+    }).filter(|&r| {
+        boxes.iter().filter(|&&b| below_level(b, r, width)).take(2).count() == 2
+    }).min_by_key(|r| r.y)
+}
+
+fn level_line(line: &OcrLine, rect: RectI) -> bool {
+    if (line.x, line.y, line.w, line.h) != (rect.x, rect.y, rect.w, rect.h) {
+        return false;
+    }
+    let text: String = line.text.chars().filter(|c| !c.is_whitespace()).collect();
+    text.strip_prefix("需要等级").is_some_and(|suffix| {
+        let value = suffix.strip_prefix([':', '：']).unwrap_or(suffix);
+        value.bytes().all(|c| c.is_ascii_digit()) && value.parse::<u8>().is_ok_and(|n| (1..=100).contains(&n))
+    })
+}
+
+fn has_footer(lines: &[OcrLine], height: usize, level: Option<RectI>) -> bool {
     let mut powers = lines.iter().filter(|row| {
         let s: String = row.text.chars().filter(|c| !c.is_whitespace()).collect();
         s.strip_suffix("物品强度")
@@ -287,6 +590,7 @@ fn has_footer(lines: &[OcrLine], height: usize) -> bool {
         r.y > power.y + power.h.max((80. * scale) as i32)
             && r.x >= power.x - 8
             && r.x <= power.x + (height as f32 * 0.34) as i32
+            && level.is_none_or(|hint| level_line(r, hint))
             && matches!(
                 r.text
                     .chars()
@@ -528,6 +832,87 @@ fn text_regions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_needs_an_exact_level_below_a_unique_header() {
+        let level = RectI { x: 366, y: 434, w: 133, h: 28 };
+        let price = RectI { x: 281, y: 486, w: 217, h: 31 };
+        let durability = RectI { x: 325, y: 519, w: 173, h: 31 };
+        let body = RectI { x: 72, y: 312, w: 233, h: 28 };
+        assert_eq!(level_hint(&[price, body, level, durability], 533), Some(level));
+        assert_eq!(level_hint(&[price, body, level], 533), None);
+        assert!(below_level(price, level, 533));
+        for r in [body, level, RectI { x: 75, y: 520, w: 425, h: 31 }, RectI { x: 246, ..price }] {
+            assert!(!below_level(r, level, 533));
+        }
+
+        let line = |text: &str, r: RectI| OcrLine {
+            text: text.into(), x: r.x, y: r.y, w: r.w, h: r.h,
+        };
+        let power = RectI { x: 42, y: 176, w: 154, h: 31 };
+        let kind = RectI { y: 142, ..power };
+        let mut lines = vec![line("稀有胸甲", kind), line("850物品强度", power), line("需要等级: 70", level)];
+        assert!(has_footer(&lines, 1440, Some(level)));
+        assert!(!has_footer(&lines, 1440, Some(RectI { x: 365, ..level })));
+        for text in ["需要等级", "需要等级:0", "需要等级:+70", "需要等级:101", "出售价格:70", "空插槽"] {
+            lines[2] = line(text, level);
+            assert!(!has_footer(&lines, 1440, Some(level)), "{text}");
+        }
+        lines[2] = line("需要等级：70", level);
+        assert!(has_footer(&lines, 1440, Some(level)));
+        lines.push(line("900物品强度", power));
+        assert!(!has_footer(&lines, 1440, Some(level)));
+        lines.pop();
+        lines.remove(0);
+        assert!(!has_footer(&lines, 1440, Some(level)));
+    }
+
+    #[test]
+    fn loss_retry_preserves_a_signed_read_and_requires_same_number_and_label() {
+        assert!(recovered_sign("43怒气回复", "+3怒气回复"));
+        assert!(recovered_sign("·3 怒气回复", "+3怒气回复"));
+        assert!(!recovered_sign("+43怒气回复", "+3怒气回复"));
+        assert!(!recovered_sign("43怒气回复", "+2怒气回复"));
+        assert!(!recovered_sign("43怒气回复", "+3生命上限"));
+        for other in ["6.8%资源消耗减免", "x28%暴击伤害增倍", "插槽(2)", "-3怒气回复"] {
+            assert!(!unsigned_loss(other));
+        }
+    }
+
+    #[test]
+    fn small_red_labels_exclude_mixed_rows_and_keep_the_recognizer_padding() {
+        let row = RectI { x: 0, y: 0, w: 60, h: 12 };
+        let mut pixels = [18, 24, 32, 255].repeat(60 * 24);
+        pixels[4 * 60 * 4..6 * 60 * 4].chunks_exact_mut(4).for_each(|p| p[2] = 150);
+        assert!(red_label(&pixels, 60, row));
+        assert!(!red_label(&pixels, 60, RectI { w: 35, ..row }));
+        assert!(!red_label(&pixels, 60, RectI { h: 23, ..row }));
+        pixels[..20 * 4].fill(220);
+        assert!(!red_label(&pixels, 60, row));
+        let mut tensor = [-0.9, -0.6, 0., -0.8, -0.6, 0., 0.7, -0.6, 0.];
+        enhance_red_text(&mut tensor, 2, 3);
+        assert_eq!(tensor, [1., -1., 0., 1., -1., 0., 1., -1., 0.]);
+    }
+
+    #[test]
+    fn equipment_detector_trims_only_outer_quiet_rows() {
+        let pitch = 440;
+        let height = 810;
+        let card = RectI { x: 0, y: 0, w: pitch as i32, h: height as i32 };
+        let mut pixels = vec![20; pitch * height * 4];
+        let inset = RectI { x: 6, w: 428, ..card };
+        assert_eq!(equipment_detector_crop(&pixels, pitch, card, 1152), inset);
+
+        for y in [65, 66, 743, 744] {
+            for x in (42..108).step_by(5) {
+                // Red comparison text must also keep the detector edge open.
+                pixels[(y * pitch + x) * 4 + 2] = 150;
+            }
+        }
+        let cropped = equipment_detector_crop(&pixels, pitch, card, 1152);
+        assert_eq!(cropped, RectI { y: 48, h: 714, ..inset });
+        assert_eq!(detector_size(cropped, EQUIPMENT_DETECTOR_HEIGHT), (416, 704));
+    }
 
     #[test]
     fn sampled_pixels_keep_scalar_bilinear_rounding_and_clear_padding() {

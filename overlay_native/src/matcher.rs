@@ -426,6 +426,9 @@ impl SkillTreeMatcher {
         build: &BuildData,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut matcher = if build.hubs.is_empty() {
+            if build.source.is_some() || build.class_name != "Barbarian" {
+                return Err("缺少当前职业的技能定位模板".into());
+            }
             Self::new(bundled)?
         } else {
             Self::from_templates(
