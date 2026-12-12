@@ -134,6 +134,69 @@ fn erase(img: &mut image::RgbaImage, x: u32, y: u32, w: u32, h: u32) {
 }
 
 #[test]
+fn season_and_eternal_active_rows_are_read_afresh_in_both_directions() {
+    let season = image("tests/fixtures/mercenary/season-mercenary.png");
+    let eternal = screenshot();
+    let f = frame(&season);
+    assert_eq!(
+        scene::classify(&f, ClassFrame::new(f.pixels, f.width, f.height).unwrap()),
+        Scene::Mercenary
+    );
+    let b = build("25BM");
+    let plan = Plan::new(&b, 4).unwrap();
+    let view = plan.read(&f).unwrap();
+    assert_eq!(
+        view.summary(),
+        "主佣兵 拉赫尔已激活 · 符合攻略  |  援兵 瓦尔亚纳已激活 · 符合攻略"
+    );
+    assert_eq!(
+        view.marks()[1],
+        Some(Mark::Line {
+            x: 2001,
+            y: 906,
+            w: 91,
+            matched: true
+        })
+    );
+    let other = plan.read(&frame(&eternal)).unwrap();
+    assert_eq!(other.marks()[0], view.marks()[0]);
+    assert_ne!(other.marks()[1], view.marks()[1]);
+    assert_eq!(plan.read(&f), Some(view));
+    let fourth = Plan::new(&b, 3).unwrap().read(&f).unwrap();
+    assert_eq!(fourth.marks()[1], other.marks()[1]);
+    assert!(fourth.summary().ends_with("瓦尔亚纳已激活 · 攻略选奥德金"));
+    let neither = Plan::new(&build("25Cq"), 3).unwrap().read(&f).unwrap();
+    assert_eq!(
+        neither.summary(),
+        "主佣兵 拉赫尔已激活 · 攻略选苏波  |  援兵 瓦尔亚纳已激活 · 攻略选拉赫尔"
+    );
+    assert_eq!(
+        Plan::new(&build("25At"), 5)
+            .unwrap()
+            .read(&f)
+            .unwrap()
+            .marks()[1],
+        None
+    );
+
+    // A missing fourth character or a portrait from the other domain is ambiguous.
+    let mut covered = season.clone();
+    erase(&mut covered, 2073, 880, 24, 24);
+    let primary_only = plan.read(&frame(&covered)).unwrap();
+    assert_eq!(primary_only.marks()[0], view.marks()[0]);
+    assert_eq!(primary_only.marks()[1], None);
+    for (name, portrait) in [(&season, &eternal), (&eternal, &season)] {
+        let mut mixed = name.clone();
+        for y in 840..920 {
+            for x in 1772..1852 {
+                mixed.put_pixel(x, y, *portrait.get_pixel(x, y));
+            }
+        }
+        assert_eq!(plan.read(&frame(&mixed)), Some(primary_only));
+    }
+}
+
+#[test]
 fn active_requires_the_tab_title_role_name_face_and_own_row() {
     let img = screenshot();
     let plan = Plan::new(&build("25BM"), 4).unwrap();
@@ -188,7 +251,9 @@ fn live_snapshots_and_separate_tabs() {
     let dir = |k| std::path::PathBuf::from(std::env::var_os(k).unwrap());
     let img = screenshot();
     let f = frame(&img);
+    let season = image("tests/fixtures/mercenary/season-mercenary.png");
     let mut count = [0; 5];
+    let mut seasonal_support = [0; 2];
     let tree = image("tests/fixtures/mercenary/eternal-raheir.png");
     let mut routes = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(dir("D4_IMPORT_EXPORT")).unwrap() {
@@ -221,6 +286,13 @@ fn live_snapshots_and_separate_tabs() {
             assert_eq!(tree_view, None);
         }
         let marks = plan.read(&f).unwrap().marks();
+        let seasonal = plan.read(&frame(&season)).unwrap().marks();
+        assert_eq!(seasonal[0], marks[0]);
+        assert_eq!(seasonal[1].is_some(), marks[1].is_some());
+        if let Some(Mark::Line { matched, .. }) = seasonal[1] {
+            seasonal_support[0] += 1;
+            seasonal_support[1] += usize::from(matched);
+        }
         for i in 0..2 {
             if let Some(Mark::Line { matched, .. }) = marks[i] {
                 count[1 + 2 * i] += 1;
@@ -230,6 +302,8 @@ fn live_snapshots_and_separate_tabs() {
     }
     println!("snapshots, primary, matching primary, support, matching support {count:?}");
     assert_eq!(count, [55, 52, 19, 46, 14]);
+    println!("season support, matching support {seasonal_support:?}");
+    assert_eq!(seasonal_support, [46, 6]);
     assert_eq!(
         routes,
         std::collections::BTreeMap::from([
@@ -279,7 +353,11 @@ fn live_snapshots_and_separate_tabs() {
     let plan = Plan::new(&build("25BM"), 4).unwrap();
     let other = image("tests/fixtures/equipment/inventory-restored.png");
     let other = frame(&other);
-    for (label, frame) in [("home", f), ("inventory", other)] {
+    for (label, frame) in [
+        ("home", f),
+        ("season", frame(&season)),
+        ("inventory", other),
+    ] {
         let t = std::time::Instant::now();
         for _ in 0..5000 {
             black_box(plan.read(black_box(&frame)));

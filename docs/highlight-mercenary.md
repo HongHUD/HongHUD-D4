@@ -46,7 +46,7 @@ node scripts/check-mercenary.cjs $env:D4_IMPORT_REPLAY $env:D4_IMPORT_EXPORT
 
 ## 雇佣兵首页的当前人选
 
-[脱敏实图](../overlay_native/tests/fixtures/mercenary/eternal-mercenary.png)来自永恒角色的 2560×1440 简中键鼠界面。上行“已招募的雇佣兵”显示拉赫尔激活，下行“援兵”显示奥德金激活。两行分别核对角色类型、激活字形、姓名、头像和本行下边框。已选页签、“雇佣兵”双标题和标题底板先确认当前页。当前只读取这两种已核实的行与人选组合，不从画像位置、等级、勾选色或攻略内容猜测状态。遇到遮挡只撤对应行，两行都无法核实时隐藏。切页、断线或改选方案会清空旧结果。
+[脱敏实图](../overlay_native/tests/fixtures/mercenary/eternal-mercenary.png)来自永恒角色的 2560×1440 简中键鼠界面。上行“已招募的雇佣兵”显示拉赫尔激活，下行“援兵”显示奥德金激活。两行分别核对角色类型、激活字形、姓名、头像和本行下边框。已选页签、“雇佣兵”双标题和标题底板先确认当前页。只读取已核实的行与人选组合，不从画像位置、等级、勾选色或攻略内容猜测状态。遇到遮挡只撤对应行，两行都无法核实时隐藏。切页、断线或改选方案会清空旧结果。
 
 | 使用同一实图切换攻略 | 主佣兵 | 援兵 |
 | --- | --- | --- |
@@ -57,6 +57,10 @@ node scripts/check-mercenary.cjs $env:D4_IMPORT_REPLAY $env:D4_IMPORT_EXPORT
 | 25xz 第 6 套 | 无目标 | 无目标 |
 
 相符时在人名下方画青色短线。人选不同时只在角色类型下方画金线，状态栏分列当前与攻略人选。55 份桌面快照的 52 个主佣兵及 46 个援兵目标中，分别有 19 和 14 个与这张图相符。对同一张图换方案不能证明实机已换人。其余角色、未激活、非原生比例、已解锁与已学技能以及援兵实战触发均未由本图验证。
+
+[赛季角色首页](../overlay_native/tests/fixtures/mercenary/season-mercenary.png)的同一位置上行仍是拉赫尔，下行换成瓦尔亚纳。25BM 第 5 套两处均相符，援兵四字名下青线位于 (2001,906)，宽 91 像素。第 4 套援兵改为奥德金，仅在“援兵”下方提示差异。25Cq 第 4 套两行都不同。换回永恒图再切赛季图时逐帧重新读人选。擦掉姓名末字，或互换两图的援兵头像，均只保留主佣兵。55 份快照中主佣兵仍为 19/52 个目标相符，援兵为 6/46 个相符。首页不判断援兵技能或时机。
+
+15 时 08 分在赛季独狼野蛮人实测。25BM 第 5 套由背包关页后打开佣兵页，两个人名下均有青线，切到第 4 套，仅下行改为「援兵」字样下的金线，状态显示当前瓦尔亚纳、攻略奥德金。会话记录为 `mercenary_targets`，未操作招募或更换。首页专项含 55 份快照共 5 项通过。
 
 `D4_MERCENARY_FRAMES` 指向含 `eternal-raheir`、`eternal-raheir-choice`、`eternal-raheir-inspire`、`eternal-aldkin`、`eternal-sockets` 和 `eternal-expertise` 原始 PNG 的目录。沿用 [技能回放](highlight-skill-progress.md) 的 `D4_SKILL_FRAMES`，另需 `expertise-axe.png`，以及本页 55 份 `D4_IMPORT_EXPORT`。执行以下命令实读并复验。
 
