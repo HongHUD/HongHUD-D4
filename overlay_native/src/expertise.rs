@@ -12,7 +12,7 @@ struct Row {
     title: &'static str,
     text: Point,
     icon: Point,
-    rank: Point,
+    rank: Point, // left of the right-aligned two-digit counter
     badge: Point,
     ink: Mask,
 }
@@ -22,16 +22,16 @@ struct Row {
 #[rustfmt::skip]
 const ROWS:[Row;7]=[
     Row {key:"Barbarian_WeaponExpertise_1HAxe", title:"单手斧专精", text:(1960,251),
-        icon:(1879,282),rank:(2284,303),badge:(1869,332),
+        icon:(1879,282),rank:(2272,303),badge:(1869,332),
         ink:[0x0808281e0a0a0614, 0x2202c2ca42824700, 0x41618390fb21a321, 0x54565c5c7f747e24]},
     Row {key:"Barbarian_WeaponExpertise_1HMace", title:"单手锤专精", text:(2020,410),
-        icon:(1940,443),rank:(2344,463),badge:(1930,492),
+        icon:(1940,443),rank:(2332,463),badge:(1930,492),
         ink:[0x0808281e0a0a0614, 0x824282ea82e2e720, 0x47618393fb27a122, 0x54565c5c7f747e24]},
     Row {key:"Barbarian_WeaponExpertise_1HSword", title:"单手剑专精", text:(2058,574),
         icon:(1978,605),rank:(2371,626),badge:(1968,654),
         ink:[0x0808281e0a0a0614, 0x22c282ea8202c740, 0x42608191f921a122, 0x54565c5c7f747e24]},
     Row {key:"Barbarian_WeaponExpertise_2HAxe", title:"双手斧专精", text:(2073,734),
-        icon:(1992,766),rank:(2397,787),badge:(1982,816),
+        icon:(1992,766),rank:(2385,787),badge:(1982,816),
         ink:[0x203e161006243e00, 0x2202c2ca42824700, 0x41618390fb21a321, 0x54565c5c7f747e24]},
     Row {key:"Barbarian_WeaponExpertise_2HPolearm", title:"长柄武器专精", text:(2059,899),
         icon:(1978,928),rank:(2371,951),badge:(1968,979),
@@ -46,11 +46,15 @@ const ROWS:[Row;7]=[
 const HEADING: Mask = [0x0067262e14105010, 0x0048480810284878, 0x000101434040e181, 0x8081c0828084c780];
 const TECHNIQUE: Mask = [0xc36e263e14ff5010, 0xeaeaefc4fe6aeaea, 0x94c4e4a6c4444444, 0x81041c08e9485d00];
 #[rustfmt::skip]
-const RANKS:[(u8,Mask,[u64;3]);3]=[
+const RANKS:[(u8,Mask,[u64;3]);5]=[
+    (0,[0x8022222222223600,0x0080818082a0c400,0x008888888888d800,0],
+       [0x0000008080808000,0x00007363e1e16333,0]),
     (1,[0x8008080808080800,0x0080818082a0c400,0x008888888888d800,0],
        [0,0x003e1c1c1c1c1c1c,0]),
     (4,[0x8020222424081000,0x0080818082a0c400,0x008888888888d800,0],
        [0x0000004080000000,0x003c1c1c1d1e1c18,0]),
+    (7,[0x8008081010202200,0x0080818082a0c400,0x008888888888d800,0],
+       [0x0000000000004080,0x0007060e0c18003f,0]),
     (10,[0x0008888888880800,0x0049109010100900,0x0020202020212000,0x0024424242422400],
        [0x00f8707070707070,0x00c07030303070c0,0x00060c1c1c1c0c06]),
 ];
@@ -104,15 +108,28 @@ pub(crate) fn page(f: &Frame<'_>) -> bool {
 impl Row {
     fn visible(&self, f: &Frame<'_>) -> bool {
         distance(mask(f, self.text, (4, 3), white), self.ink) <= 4
+            // Untrained rows have a dim label. Require the same lettering
+            // plus two independent zeroes, never a dim or hidden label alone.
+            || (self.level(f) == Some(0)
+                && distance(mask(f, self.text, (4, 3), |[r, g, b]| {
+                    r >= 100 && g >= 88 && b >= 77
+                }), self.ink) <= 4)
     }
 
     fn level(&self, f: &Frame<'_>) -> Option<u8> {
-        let numbers = mask(f, self.rank, (2, 3), |[r, g, _]| r >= 105 && g >= 105);
-        let badge = mask(f, self.badge, (1, 2), white);
-        RANKS
-            .iter()
-            .find(|(_, n, b)| distance(numbers, *n) <= 2 && distance(badge, *b) <= 2)
-            .map(|(level, _, _)| *level)
+        // The suffix /10 stays aligned while the numerator grows by 12 px.
+        // The separate icon badge moves at most one pixel when centered.
+        let counter = |x| mask(f, (x, self.rank.1), (2, 3), |[r, g, _]| r >= 105 && g >= 105);
+        let numbers = [counter(self.rank.0 + 12), counter(self.rank.0)];
+        let (x, y) = self.badge;
+        let mut candidates = RANKS.iter().filter(|(level, n, b)| {
+            distance(numbers[usize::from(*level == 10)], *n) <= 2
+                && (y - 1..=y + 1).any(|v| (x - 1..=x + 1).any(|u| {
+                    distance(mask(f, (u, v), (1, 2), white), *b) <= 2
+                }))
+        });
+        let first = candidates.next()?.0;
+        candidates.next().is_none().then_some(first)
     }
 }
 
@@ -292,6 +309,29 @@ mod tests {
             assert!(confirmed(None, tracker.actionable()).is_none());
             assert!(read(&f, &b, 4, None).is_none());
         }
+    }
+
+    #[test]
+    fn eternal_counters_change_width_without_reusing_the_previous_characters_level() {
+        let mut p = image("eternal");
+        let f = frame(&p);
+        assert!(page(&f));
+        for (row, expected) in ROWS.iter().zip([0, 7, 4, 10, 10, 10, 10]) {
+            assert!(row.visible(&f), "{}", row.title);
+            assert_eq!(row.level(&f), Some(expected), "{}", row.title);
+        }
+        let v = read(&f, &build(), 4, Some(CharacterClass::Barbarian)).unwrap();
+        assert!(v.matched() && v.level == Some(10));
+        // The same row was level 1 on the seasonal character. A stale badge
+        // must not confirm a new 0/10 counter.
+        let previous = image("side");
+        let (x, y) = ROWS[0].badge;
+        for v in y - 2..y + 18 {
+            let start = (v * 2560 + x - 2) * 4;
+            p[start..start + 112].copy_from_slice(&previous[start..start + 112]);
+        }
+        assert_eq!(ROWS[0].level(&frame(&p)), None);
+        assert!(!ROWS[0].visible(&frame(&p)));
     }
 
     #[test]
