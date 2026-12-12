@@ -9,6 +9,9 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+#[path = "skill_class.rs"]
+pub(crate) mod identity;
+
 #[path = "skill_assignment.rs"]
 pub(crate) mod assignment;
 

@@ -31,6 +31,7 @@ impl CharacterClass {
 pub(crate) struct ClassTracker {
     weapon: Option<CharacterClass>,
     hud: Option<CharacterClass>,
+    actions: crate::skill_progress::identity::Reader,
     equipment_visible: bool,
     candidate: Option<(CharacterClass, Instant)>,
     next_sample: Option<Instant>,
@@ -71,7 +72,18 @@ impl ClassTracker {
         if self.weapon.is_some() || !due {
             return;
         }
-        if let Some(class) = frame.hud_center().and_then(|center| frame.resource_class(center)) {
+        // A specific class skill is stronger evidence than an animated
+        // resource globe. Both still require two independent HUD samples.
+        use crate::skill_progress::identity::Vote;
+        let observed = match self.actions.read(frame.pixels, frame.width, frame.height) {
+            Vote::Skill(class) => Some(class),
+            Vote::NoIcon => frame.hud_center().and_then(|center| frame.resource_class(center)),
+            Vote::Conflict => {
+                self.candidate = None;
+                return;
+            }
+        };
+        if let Some(class) = observed {
             // Two recent agreeing readings can span a briefly obscured orb.
             // An isolated color change must not clear the last confirmed class.
             if self.hud == Some(class) {
