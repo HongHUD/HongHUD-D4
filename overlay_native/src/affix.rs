@@ -740,6 +740,29 @@ impl AffixScanner {
         changed
     }
 
+    // A single rail pair normally means a new focus. During the first
+    // dual read it can instead be the same comparison card, before either
+    // OCR stamp exists. Require fresh text on both sides to keep its role.
+    fn pending_comparison(&mut self, frame: &[u8], size: (usize, usize), only: RectI) -> bool {
+        let [focus, worn] = &mut self.cards;
+        if self.in_flight != Some((0, focus.generation))
+            || focus.missed_frames != 0 || worn.missed_frames != 0
+        {
+            return false;
+        }
+        let (Some(a), Some(b)) = (&mut focus.opening, &worn.opening) else { return false };
+        if !a.stable || a.attempts != 1 || a.submitted.is_none()
+            || nearby(a.bounds, only, size.1) || !nearby(b.bounds, only, size.1)
+            || !b.text_at(frame, size, only) || !a.text_at(frame, size, a.bounds)
+        {
+            return false;
+        }
+        // Still count a rail miss. A second miss cancels the job as usual.
+        // The reply must independently prove the title and body, unshifted.
+        a.worn_only_frame = true;
+        true
+    }
+
     fn observe_frame(
         &mut self,
         frame: &[u8],
@@ -788,9 +811,12 @@ impl AffixScanner {
             }
         };
         if let [Some(only), None] = bounds {
-            if verified[1] && self.cards[1].cached.as_ref().is_some_and(|card| {
+            let same_worn = verified[1] && self.cards[1].cached.as_ref().is_some_and(|card| {
                 card.stamp.inside(only, card.offset)
-            }) {
+            });
+            if same_worn || (equipment_tab && self.focus == rune_item::Focus::Equipment
+                && self.pending_comparison(frame, size, only))
+            {
                 // A weak hovered border can leave the equipped card as the
                 // only detection. Keep that card in its existing track.
                 bounds = [None, Some(only)];
@@ -914,7 +940,9 @@ impl CardTrack {
             return false;
         };
         opening.retry_at = now + Duration::from_millis(24);
-        if self.missed_frames > 0 {
+        if self.missed_frames > 0 && (self.missed_frames != 1 || !opening.worn_only_frame
+            || !matches!(outcome, Ok(Some(_))))
+        {
             return false;
         }
         // Failure replies carry no row stamp to align. Do not let them
@@ -930,8 +958,25 @@ impl CardTrack {
             Err(issue) => (Some(issue), None),
         };
         if let Some(mut result) = result {
-            let Some(offset) = result.stamp.align(frame, size, opening.bounds, (0, 0)) else {
-                return false;
+            let offset = if self.missed_frames == 1 {
+                if issue.is_some() || !result.stamp.inside(opening.bounds, (0, 0))
+                    || !result.views.iter().any(|v| {
+                        v.has_affix_body && result.stamp.covers(v.title_rect)
+                            && v.rows.iter().any(|&row| {
+                                row.y >= v.title_rect.y + v.title_rect.h && result.stamp.covers(row)
+                            })
+                    })
+                    || !result.stamp.matches(frame, size, (0, 0))
+                {
+                    return false;
+                }
+                self.missed_frames = 0;
+                (0, 0)
+            } else {
+                let Some(offset) = result.stamp.align(frame, size, opening.bounds, (0, 0)) else {
+                    return false;
+                };
+                offset
             };
             if matches!(issue, Some(AffixIssue::ReadFailed | AffixIssue::Incomplete))
                 && opening.attempts < MAX_ATTEMPTS
@@ -970,6 +1015,7 @@ struct OpeningCard {
     first_seen: Instant,
     sample: OpeningEdges,
     submitted: Option<OpeningEdges>,
+    worn_only_frame: bool,
     stable: bool,
     faded: bool,
     attempts: u8,
@@ -984,6 +1030,7 @@ impl OpeningCard {
             first_seen: now,
             sample: OpeningEdges::sample(frame, size, bounds),
             submitted: None,
+            worn_only_frame: false,
             stable: false,
             faded: false,
             attempts: 0,
@@ -992,6 +1039,7 @@ impl OpeningCard {
     }
 
     fn observe(&mut self, frame: &[u8], size: (usize, usize), bounds: RectI, now: Instant) -> bool {
+        self.worn_only_frame = false;
         let previous = self.bounds;
         let near_anchor = nearby(self.anchor, bounds, size.1);
         let band = (size.1 as i32 / 32).max(8);
@@ -1036,6 +1084,13 @@ impl OpeningCard {
         self.bounds = bounds;
         self.sample = sample;
         true
+    }
+
+    fn text_at(&self, frame: &[u8], size: (usize, usize), bounds: RectI) -> bool {
+        let before = self.submitted.as_ref().unwrap_or(&self.sample);
+        if !before.inside(bounds) { return false; }
+        let current = OpeningEdges::sample(frame, size, self.anchor);
+        current.shares_text_with(before) && current.similar(before, 9)
     }
 
     fn confirmed(&self, now: Instant) -> bool {
@@ -1353,6 +1408,13 @@ impl TextStamp {
             } else {
                 stamp.matches(text_blocks(frame, width, height, region, height))
             }
+        })
+    }
+
+    fn covers(&self, row: RectI) -> bool {
+        let (x, y) = (row.x + row.w / 2, row.y + row.h / 2);
+        self.regions.iter().any(|(r, _)| {
+            x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
         })
     }
 
@@ -2943,6 +3005,44 @@ mod tests {
         scanner.in_flight = None;
         scanner.focus = rune_item::Focus::Empty;
         assert!(!scanner.equipment_hover_empty());
+    }
+
+    #[test]
+    fn single_rail_recovery_needs_both_bodies_and_a_live_focus_job() {
+        let size = (2560, 1440);
+        let mut frame = vec![32; size.0 * size.1 * 4];
+        let mut scanner = AffixScanner::new(Path::new("."), false);
+        let focus = RectI { x: 1353, y: 131, w: 544, h: 1249 };
+        let worn = RectI { x: 806, y: 22, w: 562, h: 799 };
+        let now = Instant::now();
+        for (track, bounds) in scanner.cards.iter_mut().zip([focus, worn]) {
+            paint_rail_replay_text(&mut frame, size.0, (bounds.x + 70) as usize);
+            track.observe(&frame, size, Some(bounds), false, now);
+            track.observe(&frame, size, Some(bounds), false, now + Duration::from_millis(32));
+        }
+        let opening = scanner.cards[0].opening.as_mut().unwrap();
+        opening.attempts = 1;
+        opening.submitted = Some(opening.sample.clone());
+        assert!(!scanner.pending_comparison(&frame, size, worn));
+        scanner.in_flight = Some((0, scanner.cards[0].generation));
+        for bounds in [worn, focus] {
+            let mut changed = frame.clone();
+            for y in 290..620 {
+                let i = (y * size.0 + bounds.x as usize) * 4;
+                changed[i..i + bounds.w as usize * 4].fill(32);
+            }
+            assert!(!scanner.pending_comparison(&changed, size, worn));
+        }
+        assert!(scanner.pending_comparison(&frame, size, worn));
+        let track = &mut scanner.cards[0];
+        track.observe(&frame, size, None, false, now + Duration::from_millis(100));
+        let title = RectI { x: 1420, y: 296, w: 140, h: 24 };
+        // A title alone (or a failed read) cannot restore the missing focus.
+        let partial = rail_replay_result(&frame, size, focus, title, "胸甲");
+        assert!(!track.apply_scan(partial, &frame, size, now + Duration::from_millis(110)));
+        assert!(!track.apply_scan(Err(AffixIssue::ReadFailed), &frame, size, now + Duration::from_millis(111)));
+        track.observe(&frame, size, None, false, now + Duration::from_millis(170));
+        assert!(track.opening.is_none() && track.active().is_none());
     }
 
     #[test]

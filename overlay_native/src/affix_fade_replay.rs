@@ -297,3 +297,112 @@ fn cancelled_after_one_batch_drops_partial_lines_and_keeps_the_worker() {
     assert!(checks.get() > 1 && cancelled.is_none());
     assert_eq!(original, read(&mut worker));
 }
+
+#[test]
+#[ignore = "08 C27 timing and WGC chest, 25BM-5 session in D4_IMPORT_EXPORT and ORT"]
+fn pending_dual_read_survives_one_lost_rail_only_with_unchanged_text() {
+    let root = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+    let selection: crate::desktop_session::Selection =
+        serde_json::from_slice(&std::fs::read(root.join("25BM-5.json")).unwrap()).unwrap();
+    let build = selection.build.with_item_power();
+    let frame = img("chest-leg.png");
+    let mut scanner = AffixScanner::new(Path::new("."), false);
+    scanner.set_build(&build, build.core_affixes.clone());
+    // Recorded C27 positions. The last detector output covers the comparison
+    // on the left, while the right card's printed text remains visible.
+    let rect = |x, y, w, h| RectI { x, y, w, h };
+    let focus = rect(1353, 131, 544, 1249);
+    let worn = rect(806, 22, 562, 799);
+    let only = rect(810, 22, 547, 799);
+    let mut job = super::tests::empty_job(SIZE.1);
+    job.crop = focus;
+    job.core = build.core_affixes.clone();
+    job.vocabulary = scanner.vocabulary.clone();
+    job.targets = build.variants[selection.variant].gear_affixes.clone();
+    for y in focus.y..focus.y + focus.h {
+        let i = (y as usize * SIZE.0 + focus.x as usize) * 4;
+        job.pixels.extend_from_slice(&frame[i..i + 4 * focus.w as usize]);
+    }
+    let mut engine = OcrWorker::start(Path::new("../data/assets/ocr")).unwrap();
+    let read = engine.read_crop(focus, SIZE.1, &job.pixels, true).unwrap().unwrap();
+    let captured = serde_json::to_vec(&read.lines).unwrap();
+    let result = || finish_scan(&job, Some(OcrResponse {
+        lines: serde_json::from_slice(&captured).unwrap(), timing: None,
+    })).unwrap().unwrap();
+    let reply = result();
+    let v = &reply.views[0];
+    println!("title={:?} issue={:?} rows={:?}", v.title_rect, reply.issue, v.rows);
+    assert_eq!(v.stats.len(), 2);
+    assert!(reply.stamp.covers(v.title_rect));
+    assert!(v.rows.iter().all(|&r| reply.stamp.covers(r)));
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let stage = |s: &mut AffixScanner| {
+        s.clear();
+        for (ms, f, b) in [
+            (185, rect(1350, 150, 547, 1151), rect(810, 78, 547, 732)),
+            (219, focus, rect(806, 78, 562, 743)),
+            (250, focus, worn),
+        ] {
+            for (track, bounds) in s.cards.iter_mut().zip([f, b]) {
+                track.observe(&frame, SIZE, Some(bounds), false, at(ms));
+            }
+        }
+        let pending = s.cards[0].opening.as_mut().unwrap();
+        assert!(pending.stable);
+        pending.submitted = Some(pending.sample.clone());
+        pending.attempts = 1;
+        s.in_flight = Some((0, s.cards[0].generation));
+    };
+    let miss = |s: &mut AffixScanner| {
+        let old = s.cards.each_ref().map(|c| c.generation);
+        assert!(s.pending_comparison(&frame, SIZE, only));
+        s.cards[0].observe(&frame, SIZE, None, false, at(321));
+        s.cards[1].observe(&frame, SIZE, Some(only), false, at(321));
+        assert_eq!(s.cards.each_ref().map(|c| c.generation), old);
+        assert_eq!(s.cards[0].missed_frames, 1);
+    };
+    stage(&mut scanner);
+    miss(&mut scanner);
+    assert!(scanner.cards[0].apply_scan(Ok(Some(result())), &frame, SIZE, at(339)));
+    assert_eq!(scanner.cards[0].missed_frames, 0);
+    assert_eq!(scanner.views()[0].unwrap().rows, v.rows);
+    for ms in [481, 548] {
+        let track = &mut scanner.cards[0];
+        let same = track.cached.as_ref().unwrap().stamp.matches(&frame, SIZE, (0, 0));
+        track.observe(&frame, SIZE, None, same, at(ms));
+        assert_eq!(track.active().unwrap().rows, v.rows);
+    }
+    let other = img("chest-rare.png");
+    let blank = img("inventory-restored.png");
+    for changed in [&other, &blank] {
+        stage(&mut scanner);
+        assert!(!scanner.pending_comparison(changed, SIZE, only));
+        assert!(!scanner.pending_comparison(&frame, SIZE, focus));
+        miss(&mut scanner);
+        assert!(!scanner.cards[0].apply_scan(Ok(Some(result())), changed, SIZE, at(339)));
+        assert!(scanner.views()[0].is_none());
+    }
+    for r in [v.title_rect, v.rows[0], v.rows[1]] {
+        let mut changed = frame.clone();
+        for y in r.y..r.y + r.h {
+            let i = (y as usize * SIZE.0 + r.x as usize) * 4;
+            changed[i..i + r.w as usize * 4].fill(32);
+        }
+        stage(&mut scanner);
+        miss(&mut scanner);
+        assert!(!scanner.cards[0].apply_scan(Ok(Some(result())), &changed, SIZE, at(339)));
+        assert!(scanner.views()[0].is_none());
+    }
+    for dismiss in [false, true] {
+        stage(&mut scanner);
+        miss(&mut scanner);
+        if dismiss {
+            scanner.clear();
+        } else {
+            scanner.cards[0].observe(&frame, SIZE, None, false, at(394));
+        }
+        assert!(!scanner.cards[0].apply_scan(Ok(Some(result())), &frame, SIZE, at(400)));
+        assert!(scanner.views()[0].is_none());
+    }
+}
