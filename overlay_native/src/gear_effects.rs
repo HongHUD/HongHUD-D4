@@ -91,10 +91,16 @@ impl BuildData {
         let (_, item) = self.variants.get(variant)?.gear_source(target)?;
         let c = &self.gear_effects;
         let primary = item["key"].as_str().and_then(|key| {
+            // A unique item has its own equipment type. Do not let a stale
+            // catalog entry bind the right name and key to the wrong slot.
+            let unique = || {
+                let (effect, row) = c.unique.get(key)?;
+                (text(&item["itemType"])? == text(&row["equipType"])?).then_some(effect)
+            };
             let effect = match item["type"].as_str() {
                 Some("legendary") => c.aspect.get(key),
-                Some("uniqueItem") => c.unique.get(key).map(|(effect, _)| effect),
-                None if !c.aspect.contains_key(key) => c.unique.get(key).map(|(effect, _)| effect),
+                Some("uniqueItem") => unique(),
+                None if !c.aspect.contains_key(key) => unique(),
                 None if !c.unique.contains_key(key) => c.aspect.get(key),
                 _ => None,
             }?;

@@ -156,6 +156,25 @@ cargo test --locked --offline --release --manifest-path overlay_native/Cargo.tom
 
 游戏在前台时按 02 回放，`node scripts/check-equipment-stash.cjs overlay_native/tests/equipment-08-effects.jsonl` 复算[逐侧记录](../overlay_native/tests/equipment-08-effects.jsonl)。每轮 9 正侧 27 行全中、3 负侧正确，零闪烁或超时。冷 3 侧 P50 / P95 为 215.950 / 257.274、216.026 / 242.692 ms，均无超 300 ms。热 6 侧为 173.986 / 321.517、165.006 / 280.274 ms，超 300 ms 分别 1/6、0/6。符合 02 静态门槛。
 
+### 迪博特的意志与错部位反例
+
+2026-12-12，永恒野蛮人，简中键鼠 2560×1440。在[已装裤子](../overlay_native/tests/fixtures/equipment/eternal-pants.png)上运行打包的 CPU OCR 一次，把相同的行和原图交给 55 套选择分别匹配。槽 3 的 `Pants_Unique_Generic_102` 要求完整标题和四行正文。不可阻挡期间及之后 5 秒内，伤害提高 16%[x]（卡面和目录范围均为 15–20%），另有 25 点主要资源回复速度。各行分别经过 y=607、637、667、697。识别为“米”的 13×13 星号不另占行。下方两颗宝石从 y=717 开始，均不计入效果。
+
+| 公开选择 | 暗金效果行 | 其余读数 |
+| --- | --- | --- |
+| [25BM 第 1、2、4、6 套](https://www.d2core.com/d4/planner?bd=25BM&var=2) | 各 4 | 各 4 条目标词缀。第 2 套 +2,524 只满足回火，普通护甲仍未读到 |
+| [25At 第 7 套](https://www.d2core.com/d4/planner?bd=25At&var=7) | 4 | 只命中闪电抗性 1 条 |
+| 其余 48 套有裤子目标 | 0 | 包括 25BM 第 3、5 套，普通词缀独立计数 |
+| 25At 和 25xz 各第 6 套 | 0 | 无裤子目标，返回 NoTarget |
+
+原始 160 个暗金目标的 `itemType` 均与目录 `equipType` 一致。另对 25BM 第 2 套构造坏目录，仅将目录的 `Legs` 改成 `Helm`，改前仍误亮四行暗金效果。现在导入时要求两端部位类型明确且一致，改后四行撤销，四条词缀保留。另改标题、持续时间、乘法符号、区间外实值、范围端点、资源值或删除尾行，均不再给出这四行。分别遮住原图的标题、5 秒、16%、25 点或尾行，旧卡均不能继续通过内容核验。
+
+按 [02 环境](highlight-baseline.md)配置打包 ORT，`D4_IMPORT_EXPORT` 指向 [03 的 55 套导出](highlight-import.md)。在仓库根目录执行下列命令。离线回放不含游戏帧计时和实际换装。
+
+```powershell
+cargo test --locked --offline -j1 --manifest-path overlay_native/Cargo.toml -- tibaults_will gear_effects:: wrapped_unique_real_card indestructible_needs_ actual_eternal_traits_remain --include-ignored --test-threads=1 --nocapture
+```
+
 ## F8 排版与铁匠计时
 
 2026-12-12，25BM 第 5 套，02 同机、同分解页、同三格、同一组人工标注。每轮单独重启 release CPU 悬浮层。导入包含后续补齐的效果与回火。按 F8 才创建 13 px 微软雅黑粗体 DirectWrite 布局，按含义整组换行，测量和绘制复用同一对象。容不下时明示剩余条数。换物和空格收起。实机只读，未选择分解、精造或回火。

@@ -746,6 +746,12 @@ mod tests {
         });
         let parse = |v: Value| serde_json::from_value::<BuildData>(v).unwrap().with_item_power();
         let build = parse(raw.clone());
+        assert!(build.gear_effects(0, 0).is_some());
+        for kind in [Value::Null, " ".into(), "Sword".into()] {
+            let mut broken = raw.clone();
+            broken["gearEffects"]["uniqueItem"][key]["equipType"] = kind;
+            assert!(parse(broken).gear_effects(0, 0).is_none());
+        }
         let variant = &build.variants[0];
         let read = |name: &str, kind: &str, body: &[&str]| {
             let lines: Vec<_> = [name, kind, "900 物品强度"]
@@ -920,6 +926,113 @@ mod eternal_tests {
             None
         );
         assert_eq!(seen.marks, before);
+    }
+
+    #[test]
+    #[ignore = "requires packaged ORT and 55 D4_IMPORT_EXPORT selections"]
+    fn tibaults_will_needs_the_complete_effect_and_its_slot() {
+        use crate::affix::{finish_scan, tests::empty_job, CardLocator, OcrLine, OcrResponse, OcrWorker};
+        use crate::desktop_session::Selection;
+        let root = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let image = frame("eternal-pants.png");
+        let size = (2560, 1440);
+        let crop = CardLocator::default().find::<false>(&image, size, 1992).unwrap().hovered;
+        let mut job = empty_job(size.1);
+        job.crop = crop;
+        for y in crop.y..crop.y + crop.h {
+            let i = (y as usize * size.0 + crop.x as usize) * 4;
+            job.pixels.extend_from_slice(&image[i..i + 4 * crop.w as usize]);
+        }
+        let mut ocr = OcrWorker::start(Path::new("../data/assets/ocr")).unwrap();
+        let input = ocr.read_crop(crop, size.1, &job.pixels, true).unwrap().unwrap();
+        let rows = serde_json::to_value(&input.lines).unwrap();
+        let mut scanner = AffixScanner::new(Path::new("../data"), false);
+        let mut counts = [0; 3];
+        let title = "迪博特的意志";
+        let detail = "迪博特的意志 16%  目录 15–20%";
+        let key = "Pants_Unique_Generic_102";
+        for entry in std::fs::read_dir(&root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|s| s != "json") { continue; }
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            let session = std::fs::read(&path).unwrap();
+            let s: Selection = serde_json::from_slice(&session).unwrap();
+            let build = s.build.with_item_power();
+            scanner.set_build(&build, vec![]);
+            job.vocabulary = scanner.vocabulary.clone();
+            let variant = &build.variants[s.variant];
+            job.targets = variant.gear_affixes.clone();
+            let replay = |job: &ScanJob, change: Option<(i32, &str)>| {
+                let mut lines: Vec<OcrLine> = serde_json::from_value(rows.clone()).unwrap();
+                if let Some((y, text)) = change {
+                    let idx = lines.iter().position(|l| {
+                        l.w > 30 && (crop.y + l.y..crop.y + l.y + l.h).contains(&y)
+                    }).unwrap();
+                    if text.is_empty() { lines.remove(idx); } else { lines[idx].text = text.into(); }
+                }
+                finish_scan(job, Some(OcrResponse { lines, timing: None })).unwrap().unwrap()
+            };
+            let out = replay(&job, None);
+            let Some(v) = out.views.first() else {
+                assert!(matches!(name, "25At-6" | "25xz-6"));
+                assert_eq!(out.issue, Some(crate::affix::AffixIssue::NoTarget));
+                counts[2] += 1;
+                continue;
+            };
+            let (slot, raw) = variant.gear_source(v.target_index).unwrap();
+            assert_eq!((slot, v.title.as_str()), ("3", title));
+            let same = matches!(name, "25BM-1" | "25BM-2" | "25BM-4" | "25BM-6" | "25At-7");
+            assert_eq!(raw["key"] == key, same);
+            assert_eq!(v.rows.len(), v.stats.len() + if same { 4 } else { 0 }, "{name}");
+            assert!(v.rows.iter().all(|r| r.y + r.h <= 717));
+            assert_eq!(v.effect_details.iter().any(|s| s == detail), same);
+            counts[usize::from(!same)] += 1;
+            if !same { continue; }
+            for y in [607, 637, 667, 697] {
+                assert_eq!(v.rows.iter().filter(|r| (r.y..r.y + r.h).contains(&y)).count(), 1);
+            }
+            assert!(v.stats.iter().all(|(i, ..)| v.rows[*i].y < 590));
+            println!("{name} {detail} stats={} missing={:?}", v.stats.len(), v.missing);
+            if name != "25BM-2" { continue; }
+            assert_eq!(v.missing, ["护甲值"]);
+            assert!(out.stamp.matches(&image, size, (0, 0)));
+            for (x, y, w, h) in [(1442, 130, 216, 38), (1820, 593, 50, 28), (1745, 623, 54, 28),
+                                (1690, 653, 40, 28), (1478, 683, 92, 29)] {
+                let mut hidden = image.clone();
+                for yy in y..y + h {
+                    let i = (yy * size.0 + x) * 4;
+                    hidden[i..i + 4 * w].fill(0);
+                }
+                assert!(!out.stamp.matches(&hidden, size, (0, 0)), "{x},{y}");
+            }
+            for change in [
+                (149, "迪博特的意志力"),
+                (607, "在不可阻挡状态下以及之后的6秒"),
+                (637, "内,你造成的伤害提高16%[+][15"),
+                (637, "内,你造成的伤害提高21%[x][15"),
+                (667, "-21]%,并且获得25点主要资源回"),
+                (667, "-20]%,并且获得24点主要资源回"),
+                (697, ""),
+            ] {
+                let altered = replay(&job, Some(change));
+                let other = &altered.views[0];
+                assert_eq!(other.rows.len(), other.stats.len(), "{change:?}");
+                assert_eq!(other.stats.len(), v.stats.len());
+                assert!(other.effect_details.iter().all(|s| s != detail));
+            }
+            let mut raw: Value = serde_json::from_slice(&session).unwrap();
+            raw["build"]["gearEffects"]["uniqueItem"][key]["equipType"] = "Helm".into();
+            let wrong: Selection = serde_json::from_value(raw).unwrap();
+            let build = wrong.build.with_item_power();
+            job.targets = build.variants[s.variant].gear_affixes.clone();
+            let altered = replay(&job, None);
+            let other = &altered.views[0];
+            println!("wrong type details={:?} stats={} rows={}", other.effect_details, other.stats.len(), other.rows.len());
+            assert_eq!(other.rows.len(), other.stats.len());
+            assert_eq!(other.stats.len(), v.stats.len());
+        }
+        println!("same={}, different={}, absent={}", counts[0], counts[1], counts[2]);
+        assert_eq!(counts, [5, 48, 2]);
     }
 
     #[test]
