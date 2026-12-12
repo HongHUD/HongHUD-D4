@@ -105,11 +105,7 @@ impl Feedback {
         })
     }
 
-    // Avoid both observed card rails, even while the second OCR is pending.
-    // Keep the upper status strip and the bottom action bar clear.
-    pub fn details(self, screen: (i32, i32), size: (i32, i32)) -> Option<RectI> {
-        let (width, height) = screen;
-        let (w, h) = size;
+    fn card_edges(self) -> Option<(i32, i32, i32, i32)> {
         let focus = self.bounds[0]?;
         let (mut left, mut right, mut top, mut bottom) =
             (focus.x, focus.x + focus.w, focus.y, focus.y + focus.h);
@@ -119,15 +115,50 @@ impl Feedback {
             top = top.min(other.y);
             bottom = bottom.max(other.y + other.h);
         }
+        Some((left, right, top, bottom))
+    }
+
+    // The HUD font is fixed at 13px. Narrow the panel before losing a
+    // column beside the cards, then try the spaces above and below.
+    pub fn detail_space(self, screen: (i32, i32)) -> Option<(i32, i32)> {
+        let (width, height) = screen;
+        let (left, right, top, bottom) = self.card_edges()?;
+        let limit = height * 7 / 8;
+        let max_width = (height / 4).clamp(276, 320).min(width - 24);
+        let side = (left.max(width - right) - 24).min(max_width);
+        let (w, h) = if side >= 192 {
+            (side, limit - 52)
+        } else {
+            (max_width, (top - 52 - 12).max(limit - bottom - 12))
+        };
+        (w >= 192 && h >= 60).then_some((w, h))
+    }
+
+    // Avoid both observed card rails, even while the second OCR is pending.
+    // Keep the upper status strip and the bottom action bar clear.
+    pub fn details(self, screen: (i32, i32), size: (i32, i32)) -> Option<RectI> {
+        let (width, height) = screen;
+        let (w, h) = size;
+        let focus = self.bounds[0]?;
+        let (left, right, top, bottom) = self.card_edges()?;
         let gap = 12;
         let last_y = height * 7 / 8 - h;
         if width < w + 2 * gap || last_y < 52 {
             return None;
         }
+        // The smith's tabs are above the left work area. Prefer the
+        // space below them; never move into the bottom action bar.
         let y = focus.y.clamp(52, last_y);
+        let left_y = y.max((height * 19 / 100).min(last_y));
+        let mut left_x = left - w - gap;
+        // A long card can push us over the central hammer and action
+        // buttons. Use the outer gutter when the measured text fits.
+        if left_x < width * 27 / 100 && gap + w < width * 95 / 1000 && left_x >= gap {
+            left_x = gap;
+        }
         let x = focus.x.clamp(gap, width - w - gap);
         [
-            (left - w - gap, y),
+            (left_x, left_y),
             (right + gap, y),
             (x, top - h - gap),
             (x, bottom + gap),
@@ -249,6 +280,20 @@ mod tests {
         });
         assert!(f.overlaps(panel));
         assert!(!f.overlaps(f.details((1024, 576), (256, 210)).unwrap()));
+    }
+
+    #[test]
+    fn smith_details_leave_tabs_and_action_buttons_visible() {
+        for (left, top, height) in [(810, 120, 360), (877, 191, 385), (596, 18, 420)] {
+            let f = Feedback {
+                bounds: [Some(RectI { x: left + 540, y: top, w: 540, h: 1200 }),
+                         Some(RectI { x: left, y: top, w: 530, h: 750 })],
+                ..Default::default()
+            };
+            let p = f.details((2560, 1440), (223, height)).unwrap();
+            assert!(!f.overlaps(p));
+            assert!(p.y > 250 && (p.x + p.w < 243 || p.x > 690));
+        }
     }
 
     #[test]

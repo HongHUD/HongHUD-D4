@@ -155,3 +155,20 @@ cargo test --locked --offline --release --manifest-path overlay_native/Cargo.tom
 按上文导出后用 release 跑 `gear_effects`、`equipment_replay::browse`、`affix::`、`exported_plans` 和 `offscreen_smith_feedback`，加 `-- --include-ignored --test-threads=1 --nocapture`。默认 166 通过、28 忽略，另验 5、3、49、1、1 项通过。浏览两次各 26 行并丢弃两份旧回包。独立头盔双卡两侧齐为 419.808、353.873 ms，单卡为 174.275、176.502 ms。两侧齐的两次均超 300 ms。
 
 游戏在前台时按 02 回放，`node scripts/check-equipment-stash.cjs overlay_native/tests/equipment-08-effects.jsonl` 复算[逐侧记录](../overlay_native/tests/equipment-08-effects.jsonl)。每轮 9 正侧 27 行全中、3 负侧正确，零闪烁或超时。冷 3 侧 P50 / P95 为 215.950 / 257.274、216.026 / 242.692 ms，均无超 300 ms。热 6 侧为 173.986 / 321.517、165.006 / 280.274 ms，超 300 ms 分别 1/6、0/6。符合 02 静态门槛。
+
+## F8 排版与铁匠计时
+
+2026-12-12，25BM 第 5 套，02 同机、同分解页、同三格、同一组人工标注。每轮单独重启 release CPU 悬浮层。导入包含后续补齐的效果与回火。按 F8 才创建 13 px 微软雅黑粗体 DirectWrite 布局，按含义整组换行，测量和绘制复用同一对象。容不下时明示剩余条数。换物和空格收起。实机只读，未选择分解、精造或回火。
+
+[初测一](../overlay_native/tests/equipment-08-f8-smith-1.jsonl)和[初测二](../overlay_native/tests/equipment-08-f8-smith-2.jsonl)的详情虽未压卡，却遮住了铁匠页签。初测一另有两次同坐标分段，缺失间隔，不能用于性能结论。修订后详情放在页签下，窄面板优先用左外侧空隙。两轮面板物理像素起点都是 (12,273)，宽 223，高 360 和 385，目视未挡页签、锤子、分解按钮或双卡。传奇显示怒气回复持平、生命上限增加 1197、全元素抗性减少 277。稀有显示怒气回复减少 3、全元素抗性减少 277，焦点零行仍列出五项未读目标。基础护甲 2231 与攻略回火 2000 分列。
+
+用 `node scripts/check-equipment-smith.cjs` [复算](../scripts/check-equipment-smith.cjs)。记录从进程内同一单调时钟起算。仅在这条已知连续换格的路径上合并相邻同坐标空段，若已提交后断开或缺时钟则拒绝。两轮热侧均从首次观测计时，分别补回 137.666 / 79.086 和 149.118 / 91.567 ms，包含中间未识页的时间。坐标容差 12 px，行中心 8 px。
+
+| 实机记录 | 侧、行、明读零行侧 | 冷侧 ms | 热侧 P50 / P95 ms | 热侧超 300 ms |
+| --- | --- | --- | --- | --- |
+| [修订一](../overlay_native/tests/equipment-08-f8-smith-3.jsonl) | 6、9、1 | 471.222 | 354.879 / 424.311 | 4/4 |
+| [修订二](../overlay_native/tests/equipment-08-f8-smith-4.jsonl) | 6、9、1 | 399.249 | 401.761 / 465.311 | 4/4 |
+
+两轮无错行、多亮或超时。热侧 P95 低于 02 的 502.952 ms，慢事件比例与基线相同。该实机路径满足替换的时间要求，但每轮热侧仅 4 个，P95 即最大值。不能把改进单独归因于排版，未测游戏满载帧时间和显示器发光时间。
+
+release 默认 168 通过、28 忽略。另验 `compact_f8` 的 1024×576 两种窄列和 2560×1440 双卡、完整 12 项、溢出计数和无空隙，铁匠与战争计划离屏、3 项浏览、5 项反馈通过。`node --test scripts/check-equipment-browse.test.cjs` 16 项通过。

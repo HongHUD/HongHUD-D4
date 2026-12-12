@@ -18,7 +18,7 @@ function extract(events) {
     for (const e of events) {
         if (e.event === 'hover') {
             if (g) fail('missing hover_end');
-            g = {point:e.point,cards:[],submitted:[],hidden:false,rail:[],duration:null};
+            g = {point:e.point,start:e.start_ms,cards:[],submitted:[],hidden:false,rail:[],duration:null};
             groups.push(g);
         } else if (e.event === 'scan') {
             if (!g || scans.has(e.scan)) fail('orphan or duplicate dispatch '+e.scan);
@@ -89,6 +89,31 @@ function extract(events) {
     return {groups,scans:scans.size,discarded,errors};
 }
 
+// Only for routes annotated as distinct movements. A temporary scene loss
+// must not reset the clock or hide a second submission for the same item.
+function movements(data) {
+    const groups=[];
+    for (const g of data.groups) {
+        const last=groups.at(-1);
+        if (!last || !last.point.every((x,i)=>x===g.point[i])) {
+            groups.push({...g,segments:1});
+            continue;
+        }
+        const gap=g.start-last.start;
+        assert(Number.isFinite(gap) && gap>=last.duration-.002,'missing or non-monotonic hover clock');
+        assert(!last.cards.length,'lost scene after submission');
+        const fromStart=v=>ms(v+gap);
+        last.segments++;
+        last.duration=fromStart(g.duration);
+        last.hidden ||= g.hidden;
+        last.cards=g.cards;
+        last.rail=last.rail.concat(g.rail.map(r=>({...r,ms:fromStart(r.ms)})));
+        last.submitted=g.submitted.map(v=>({...v,ms:fromStart(v.ms),
+            frame:fromStart(v.frame),dispatch:fromStart(v.dispatch)}));
+    }
+    return {...data,groups};
+}
+
 function check(data, truth) {
     assert(Array.isArray(truth) && truth.length);
     const errors=[...data.errors], times=[];
@@ -151,4 +176,4 @@ if (require.main===module) {
     }
     console.log(JSON.stringify(data,null,2));
 }
-module.exports={extract,check};
+module.exports={extract,check,movements};

@@ -9,6 +9,7 @@ const STEP: usize = 2;
 
 pub struct AffixTrace {
     output: File,
+    epoch: Instant,
     pointer: Option<(i32, i32)>,
     hover: Option<Instant>,
     last_dispatch: u64,
@@ -42,6 +43,7 @@ impl AffixTrace {
     fn with_output(output: File) -> Self {
         Self {
             output,
+            epoch: Instant::now(),
             pointer: None,
             hover: None,
             last_dispatch: 0,
@@ -72,10 +74,15 @@ impl AffixTrace {
             self.end_hover();
             // The pointer is used for latency measurement only.
             self.pointer = Some(point);
-            self.hover = Some(Instant::now());
+            let now = Instant::now();
+            self.hover = Some(now);
             self.before_hover = self.last_dispatch;
             self.presented = [false; 2];
-            self.write(serde_json::json!({"event":"hover", "point":[point.0,point.1]}));
+            // A scene interruption can split a stationary hover. Preserve
+            // the actual gap, including frames that had no valid scene.
+            self.write(serde_json::json!({
+                "event":"hover", "point":[point.0,point.1], "start_ms":millis(now - self.epoch)
+            }));
         }
         self.hover.filter(|t| t.elapsed() <= Duration::from_secs(2))
     }
@@ -314,5 +321,9 @@ mod tests {
         let log = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(log.matches("hover_end").count(), 2);
+        let starts: Vec<_> = log.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter_map(|event| event["start_ms"].as_f64()).collect();
+        assert_eq!(starts.len(), 2);
+        assert!(starts[1] >= starts[0]);
     }
 }
