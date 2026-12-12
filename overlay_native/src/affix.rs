@@ -1153,28 +1153,38 @@ impl AffixVocabulary {
         Self { names }
     }
 
-    fn resolve(&self, observed: &str) -> Option<&str> {
-        if let Some((label, _)) = self.names.get_key_value(observed) {
+    fn resolve(&self, text: &str) -> Option<&str> {
+        let observed = label(text);
+        if let Some((label, _)) = self.names.get_key_value(&observed) {
             return Some(label);
         }
+        let multiplier = text.strip_prefix(['x', 'X', '×'])
+            .and_then(|rest| rest.split_once(['%', '％']))
+            .is_some_and(|(number, _)| {
+                let number = number.trim();
+                let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+                digits(number) || number.split_once('.').is_some_and(|(a, b)| digits(a) && digits(b))
+            });
         let chars: Vec<_> = observed.chars().collect();
-        let mut candidates = self.names.iter().filter(|(_, known)| near_affix(&chars, known));
+        let mut candidates = self.names.iter().filter(|(_, known)| near_affix(&chars, known, multiplier));
         let (label, _) = candidates.next()?;
         candidates.next().is_none().then_some(label.as_str())
     }
 }
 
-fn near_affix(observed: &[char], known: &[char]) -> bool {
+fn near_affix(observed: &[char], known: &[char], multiplier: bool) -> bool {
     if observed.len() == known.len() {
         if known.len() < 3 {
             return false;
         }
         let limit = if known.len() >= 6 { 2 } else { 1 };
+        let multiplier = multiplier && known.ends_with(&['伤', '害', '增', '倍']);
         let mut errors = 0;
         for (&read, &expected) in observed.iter().zip(known) {
             if read != expected {
                 errors += 1;
-                if errors > limit || !similar_glyph(read, expected) {
+                if errors > limit || !(similar_glyph(read, expected)
+                    || (multiplier && multiplier_glyph(read, expected))) {
                     return false;
                 }
             }
@@ -1192,6 +1202,18 @@ fn near_affix(observed: &[char], known: &[char]) -> bool {
     } else {
         long[first.saturating_sub(2)..first].contains(&long[first])
     }
+}
+
+// Confusions observed on independently rendered, JPEG-compressed multiplier
+// lines. Never apply them to additive damage, short labels or effect prose.
+fn multiplier_glyph(read: char, expected: char) -> bool {
+    matches!((read, expected),
+        ('言' | '吉' | '查' | '套' | '客' | '苦' | '答' | '署' | '喜', '害')
+        | ('信' | '借' | '侣', '倍') | ('端' | '堪' | '陶', '增')
+        | ('票' | '最' | '攀' | '婴' | '举' | '幂' | '要' | '晕', '暴')
+        | ('晗', '暗') | ('需' | '箱' | '霸', '霜') | ('馅', '焰')
+        | ('星', '圣') | ('系', '素')
+    )
 }
 
 fn similar_glyph(read: char, expected: char) -> bool {
@@ -1224,13 +1246,34 @@ enum WeaponSlot {
 }
 
 fn weapon_type(kind: &str) -> Option<(&'static str, WeaponSlot)> {
+    let Some((rarity, text)) = ["传奇", "暗金", "稀有", "魔法", "普通", "神话", "先祖"]
+        .into_iter()
+        .find_map(|grade| kind.split_once(grade).map(|(_, text)| (grade, text)))
+    else {
+        return weapon_name(kind);
+    };
+    // Low-resolution headings can lose the parentheses around the damage
+    // class. Require the complete weapon name, including the hand count.
+    let text = text.strip_suffix("劈砍").or_else(|| text.strip_suffix("钝击")).unwrap_or(text);
+    if let Some(weapon) = weapon_name(text) {
+        return Some(weapon);
+    }
+    // After an intact ancestral or mythic prefix, one glyph of the next
+    // rarity can be damaged. Never fuzzy-match a weapon or strip arbitrary
+    // characters: 双手剑 must remain distinct from 剑.
+    if !matches!(rarity, "先祖" | "神话") { return None; }
+    let mut chars = text.chars();
+    let (a, b) = (chars.next()?, chars.next()?);
+    if a != '暗' && b != '金' && a != '传' && b != '奇' {
+        return None;
+    }
+    weapon_name(chars.as_str())
+}
+
+fn weapon_name(kind: &str) -> Option<(&'static str, WeaponSlot)> {
     use WeaponSlot::*;
 
-    let kind = ["传奇", "暗金", "稀有", "魔法", "普通", "神话", "先祖"]
-        .iter()
-        .find_map(|rarity| kind.split_once(rarity).map(|(_, item_type)| item_type))
-        .unwrap_or(kind);
-    Some(match kind.strip_prefix("单手").unwrap_or(kind) {
+    let (name, slot) = match kind.strip_prefix("单手").unwrap_or(kind) {
         "聚能器" | "法器" => ("聚能器", OffHand),
         "盾牌" | "盾" => ("盾牌", OffHand),
         "图腾" => ("图腾", OffHand),
@@ -1252,7 +1295,8 @@ fn weapon_type(kind: &str) -> Option<(&'static str, WeaponSlot)> {
         "连枷" => ("连枷", OneHanded),
         "魔杖" => ("魔杖", OneHanded),
         _ => return None,
-    })
+    };
+    (!kind.starts_with("单手") || slot == OneHanded).then_some((name, slot))
 }
 
 fn weapon_slot(kind: &str) -> Option<WeaponSlot> {
@@ -1276,10 +1320,12 @@ fn aspect_prefix(name: &str) -> Option<&str> {
 }
 
 fn target_choices(kind: &str, title: &str, targets: &[GearAffixes]) -> Result<Vec<usize>, AffixIssue> {
-    let use_title = weapon_slot(kind).is_none()
-        && !targets
-            .iter()
-            .any(|target| matches_slot(kind, &target.slot));
+    let known_armor = |text: &str| ["头盔", "胸甲", "手套", "裤子", "靴子", "护符", "戒指"]
+        .iter().any(|slot| text.ends_with(slot));
+    let use_title = weapon_slot(kind).is_none() && !known_armor(kind);
+    if use_title && !known_armor(title) {
+        return Err(AffixIssue::ReadFailed);
+    }
     let candidates = targets.iter().enumerate().filter(|(_, target)| {
         if use_title {
             weapon_slot(&target.slot).is_none() && matches_slot(title, &target.slot)
@@ -1362,7 +1408,7 @@ fn match_tooltip(
                 && line.text.chars().any(char::is_alphabetic)
         })
         .ok_or((AffixIssue::ReadFailed, header))?;
-    let kind_text = letters(kind.text.split(['(', '（']).next().unwrap_or_default());
+    let kind_text = letters(kind.text.split(['(', '（', '[', '［', '【']).next().unwrap_or_default());
     let title_text = letters(&title.text);
     let choices = target_choices(&kind_text, &title_text, targets).map_err(|issue| (issue, header))?;
     let target_index = choices[0];
@@ -1516,11 +1562,13 @@ fn match_core_rows(
         if !raw.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | 'x' | 'X' | '×')) {
             // The affix icon can be recognized as a letter or a Chinese
             // character directly before the value (for example "I。+6,565").
-            if let Some(plus) = raw.char_indices().take(3).find_map(|(index, ch)| {
-                (ch == '+' && raw[index + 1..].starts_with(|c: char| c.is_ascii_digit()))
+            if let Some(sign) = raw.char_indices().take(3).find_map(|(index, ch)| {
+                let icon = || raw[..index].chars().filter(|c| c.is_alphanumeric()).count() == 1;
+                ((ch == '+' || (matches!(ch, 'x' | 'X' | '×') && icon()))
+                    && raw[index + ch.len_utf8()..].starts_with(|c: char| c.is_ascii_digit()))
                     .then_some(index)
             }) {
-                raw = &raw[plus..];
+                raw = &raw[sign..];
             }
         }
         if !raw.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | 'x' | 'X' | '×')) {
@@ -1538,7 +1586,7 @@ fn match_core_rows(
         {
             continue;
         }
-        let Some(name) = vocabulary.resolve(&label(raw)) else {
+        let Some(name) = vocabulary.resolve(raw) else {
             continue;
         };
         // A header and footer alone do not prove we read the affix area.
@@ -1600,8 +1648,49 @@ mod tests {
         assert_eq!(known.resolve("生命限"), Some("生命上限"));
         assert_eq!(known.resolve("冷却时间时缩减"), Some("冷却时间缩减"));
         assert_eq!(known.resolve("护甲直"), Some("护甲值"));
-        assert_eq!(known.resolve(&label("+5.1% 冷却 时、问 缩咸")), Some("冷却时间缩减"));
-        assert_eq!(known.resolve(&label("+1,215 生 命 · 上 限")), Some("生命上限"));
+        assert_eq!(known.resolve("+5.1% 冷却 时、问 缩咸"), Some("冷却时间缩减"));
+        assert_eq!(known.resolve("+1,215 生 命 · 上 限"), Some("生命上限"));
+    }
+
+    #[test]
+    fn compressed_multipliers_require_a_number_and_unique_label() {
+        let known = AffixVocabulary::new([
+            "暴击伤害增倍", "易伤伤害增倍", "全伤害增倍", "物理伤害增倍", "暴击伤害",
+        ].into_iter());
+        for (text, expected) in [
+            ("x23% 票击伤害增信 [13 - 25]%", "暴击伤害增倍"),
+            ("×8.5% 攀击伤吉增倍", "暴击伤害增倍"),
+            ("X45% 易伤伤套增倍", "易伤伤害增倍"),
+            ("×19% 物理伤言增倍", "物理伤害增倍"),
+            ("x12% 全伤害增借", "全伤害增倍"),
+            ("+9% 暴击伤害", "暴击伤害"),
+        ] {
+            assert_eq!(known.resolve(text), Some(expected), "{text}");
+        }
+        for text in ["×19% 反击伤害增倍", "+19% 最击伤害增倍", "x19 最击伤害增倍",
+                     "×% 最击伤害增倍", "19% 最击伤害增倍", "x19% 最击伤害", "x1..9% 最击伤害增倍",
+                     "x19% 票击伤套增信", "x19% 物理伤害增幅", "x19% 暗影伤害增倍"] {
+            assert_eq!(known.resolve(text), None, "{text}");
+        }
+        let overlap = AffixVocabulary::new(["暴击伤害增倍", "票击伤害增倍"].into_iter());
+        assert_eq!(overlap.resolve("x23% 票击伤害增倍"), Some("票击伤害增倍"));
+        assert_eq!(overlap.resolve("x23% 票击伤害增信"), None);
+    }
+
+    #[test]
+    fn multiplier_icons_do_not_extend_matching_into_losses() {
+        let targets = [target("手套", "冷月", &["暴击伤害增倍", "物理伤害增倍", "全伤害增倍"])];
+        let lines = [("冷月的回声", 20), ("先祖传奇手套", 39), ("820 物品强度", 53),
+                     ("I。×8.5% 攀击伤吉增倍", 87), ("小x23% 物理伤言增倍", 103),
+                     ("获得×19% 全伤害增信", 119), ("装备时损失属性", 135), ("×19% 全伤害增信", 151)]
+            .map(|(text, y)| Line {
+                text: text.into(), rect: RectI { x: 15, y, w: 120, h: 11 },
+                number_x: (y >= 53).then_some(15),
+            });
+        let view = match_tooltip(&lines, &targets, 576).unwrap().unwrap();
+        let view = match_rows(view, &targets[0], &lines, 576);
+        assert_eq!(view.stats, [(0, "暴击伤害增倍".into(), false), (1, "物理伤害增倍".into(), false)]);
+        assert_eq!(view.missing, ["全伤害增倍"]);
     }
 
     #[test]
@@ -1623,6 +1712,52 @@ mod tests {
         assert_eq!(competing.resolve("冷却间缩减"), None);
         assert_eq!(competing.resolve("冷却期间缩减"), Some("冷却期间缩减"));
         assert_eq!(competing.resolve("冷却时问增咸"), None);
+    }
+
+    #[test]
+    fn compressed_weapon_headings_keep_the_slot_and_matching_body() {
+        // Generated low-resolution headers. Both the rarity prefix and the
+        // separator can vary independently of the equipment type.
+        let targets = [
+            target("剑", "夜色", &["点力量"]),
+            target("双手剑", "长夜", &["点力量"]),
+            target("双手锤", "晨风", &["点力量"]),
+        ];
+        for (heading, expected) in [
+            ("先祖 神话暗全剑(劈砍)", 0),
+            ("先祖晗金剑（劈砍）", 0),
+            ("神话单金剑【劈砍】", 0),
+            ("先祖传奇单手剑劈砍", 0),
+            ("先祖传寄双手剑劈砍", 1),
+            ("先祖传奇双手钉锤钝击", 2),
+        ] {
+            let lines = [("冷月的回声", 20), (heading, 39), ("820 物品强度", 53),
+                         ("+146 点力量 [100 - 150]", 106), ("需要等级 55", 152)]
+                .map(|(text, y)| Line {
+                    text: text.into(),
+                    rect: RectI { x: 15, y, w: 120, h: 11 },
+                    number_x: (y >= 53).then_some(15),
+                });
+            let view = match_tooltip(&lines, &targets, 576).unwrap().unwrap();
+            assert_eq!(view.target_index, expected, "{heading}");
+            let view = match_rows(view, &targets[expected], &lines, 576);
+            assert!(view.weapon_type.as_ref().unwrap().matched());
+            assert_eq!(view.rows.len(), 2);
+            assert_eq!(view.stats, [(1, "点力量".to_owned(), false)]);
+        }
+    }
+
+    #[test]
+    fn ambiguous_type_is_unknown_and_a_known_wrong_slot_wins_over_the_title() {
+        let sword = [target("剑", "冷月", &[])];
+        for heading in ["先祖神话暗金刮", "先祖传奇双手钉", "先祖未知剑", "先祖暗金单手双手剑"] {
+            assert_eq!(target_choices(heading, "冷月", &sword), Err(AffixIssue::ReadFailed));
+        }
+        for heading in ["先祖暗全双手剑", "先祖传奇剑刃戟", "传奇双手钉锤钝击"] {
+            assert_eq!(target_choices(heading, "冷月", &sword), Err(AffixIssue::NoTarget));
+        }
+        let gloves = [target("手套", "冰霜手套", &[])];
+        assert_eq!(target_choices("稀有胸甲", "冰霜手套", &gloves), Err(AffixIssue::NoTarget));
     }
 
     #[test]
