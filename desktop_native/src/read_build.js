@@ -6,6 +6,12 @@
         let json = JSON.stringify(value), bytes = encoder.encode(json).length;
         // The native IPC handler rejects messages >= 4 MB. An optional
         // directory must not displace the author's original choices.
+        if (bytes >= 4_000_000 && value.build?.gearMods) {
+            delete value.build.gearMods;
+            value.build.source.issues.push("装备词缀说明超过导入大小限制");
+            json = JSON.stringify(value);
+            bytes = encoder.encode(json).length;
+        }
         if (bytes >= 4_000_000 && value.build?.gearEffects) {
             delete value.build.gearEffects;
             value.build.source.issues.push("装备效果目录超过导入大小限制");
@@ -377,6 +383,9 @@
         // Only observed weapon slots can fall back to an item type. A new slot
         // containing a familiar weapon is still an unknown assignment.
         const weaponSlots = new Set(["5", "6", "12", "13"]);
+        // Keep the per-key meaning once. Two different modifiers can have
+        // the same displayed label but different units or recipes.
+        const gearMods = Object.create(null);
         const targets = (gear, warn) => Object.entries(gear || {}).flatMap(([slot,item])=>{
             const weapon=weaponSlots.has(slot) && catalog.types?.[item?.itemType];
             const part=catalog.slots?.[slot] || weapon;
@@ -393,7 +402,16 @@
             for (const key of new Set((item.mods || []).map(m=>m?.name).filter(k=>typeof k==="string"))) {
                 const entry=entries.get(key);
                 const label=affixLabel(entry);
-                if (label) labels.add(entry.tempered ? label + "（回火）" : label); else unresolved++;
+                if (!label) { unresolved++; continue; }
+                labels.add(entry.tempered ? label + "（回火）" : label);
+                if (typeof entry.tempered === "boolean") {
+                    const eligibility = list => Array.isArray(list) && list.every(x=>typeof x==="string") ? list : undefined;
+                    gearMods[key] = {label, tempered:entry.tempered, descTpl:entry.descTpl};
+                    if (entry.tempered && typeof entry.groupName==="string" && entry.groupName.trim()) {
+                        Object.assign(gearMods[key], {groupName:entry.groupName,
+                            itemType:eligibility(entry.itemType), charType:eligibility(entry.charType)});
+                    }
+                }
             }
             if (unresolved && entries.size) warn("装备词缀键未解析 · " + slot);
             return weapon || labels.size || unresolved || item.name.endsWith("威能") ? [{slot:part,name:item.name,labels:[...labels],unresolved}] : [];
@@ -424,6 +442,7 @@
             catalogs, issues:[...issues]
         };
         post({build:{bd:expected,title:String(build.title || expected),class:build.char,source,variants,affixVocabulary,
+          gearMods:Object.keys(gearMods).length ? gearMods : undefined,
           gearEffects, warplanCatalog:warplanCatalog.length ? warplanCatalog : undefined,
           paragonBoards:definitions,paragonCatalogComplete,hubs:hubs.map((h,i)=>({...xy(h.pos),icon:icons[i],
           distinctive:Object.entries(catalog.icons).every(([k,v])=>k===build.char || v[i]!==icons[i]),unique_icon:Object.values(catalog.icons).flat().filter(id=>id===icons[i]).length===1}))}});

@@ -20,6 +20,9 @@ test("25BM variant 5 imports the leveling helm with both armor targets", async (
     }};
     const result = await importBuild(store, "25BM", require("../src/catalog.json"));
     assert.equal(result.error, undefined);
+    assert.equal(result.build.gearMods.S04_Armor.tempered, false);
+    assert.equal(result.build.gearMods.Tempered_Generic_Armor_Tier3.tempered, true);
+    assert.equal(result.build.gearMods.Tempered_Generic_Armor_Tier3.groupName, undefined);
     assert.deepEqual(result.build.variants[4].gearAffixes, [{
         slot: "头盔", name: "主宰的威能", unresolved: 0,
         labels: ["点力量", "护甲值", "生命上限", "点全元素抗性", "护甲值（回火）"]
@@ -416,8 +419,22 @@ if (process.env.HONGHUD_PLANNER_FIXTURES) {
     for (const id of builds) test("offline 01 capture " + id, async () => {
         const {sample, result} = await replay(process.env.HONGHUD_PLANNER_FIXTURES, id);
         assert.ok(Buffer.byteLength(JSON.stringify(result)) < 4_000_000);
-        const {source, variants, warplanCatalog, gearEffects, ...build} = result.build;
+        const {source, variants, warplanCatalog, gearEffects, gearMods, ...build} = result.build;
         const items = sample.variants.flatMap(v => Object.values(v.gear));
+        const used = new Set(items.flatMap(g => g.mods.map(m => m.name)));
+        const selected = catalogs.zhCN_affix.filter(row => used.has(row.key));
+        assert.deepEqual(Object.keys(gearMods || {}).sort(), selected.map(e => e.key).sort());
+        for (const row of selected) {
+            const entry = gearMods[row.key];
+            assert.ok(entry.label);
+            assert.equal(entry.tempered, row.tempered);
+            assert.equal(entry.descTpl, row.descTpl);
+            if (row.tempered) {
+                assert.equal(entry.groupName, row.groupName);
+                assert.deepEqual(entry.itemType, row.itemType);
+                assert.deepEqual(entry.charType, row.charType);
+            }
+        }
         const keys = new Set(items.flatMap(g => [g.key, g.transfiguredAspect, g.horadric?.key]));
         const sets = new Set(talisman.horadric.affixes.filter(row => keys.has(row.key)).map(row => row.setKey));
         for (const [kind, rows] of Object.entries({

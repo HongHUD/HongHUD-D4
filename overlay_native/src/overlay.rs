@@ -755,10 +755,10 @@ impl Direct2DOverlay {
                     }
                 }
                 for view in affixes.into_iter().flatten() {
-                    self.draw_affixes(view);
+                    self.draw_affixes(view, build, variant);
                 }
                 if let Some(view) = affixes[0].filter(|_| self.affix_details) {
-                    self.detail_panel = self.draw_affix_details(view, affixes[1], feedback);
+                    self.detail_panel = self.draw_affix_details(view, affixes[1], feedback, build, variant);
                     compact = self.detail_panel.is_none();
                 }
             } else if paragon.is_none() && self.visible && m.locked && variant.unmatched == 0 {
@@ -1008,9 +1008,9 @@ impl Direct2DOverlay {
         }
     }
 
-    unsafe fn draw_affixes(&self, view: &AffixView) {
+    unsafe fn draw_affixes(&self, view: &AffixView, build: &BuildData, variant: &crate::build_data::BuildVariant) {
         let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
-        if let Some(r) = view.power_marker(scale) {
+        for r in [view.power_marker(scale), view.implicit_marker(build, variant, scale)].into_iter().flatten() {
             self.d2d_rt.FillRectangle(&D2D_RECT_F {
                 left: r.x as f32, top: r.y as f32,
                 right: (r.x + r.w) as f32, bottom: (r.y + r.h) as f32,
@@ -1045,6 +1045,7 @@ impl Direct2DOverlay {
 
     unsafe fn draw_affix_details(
         &self, view: &AffixView, equipped: Option<&AffixView>, feedback: Feedback,
+        build: &BuildData, variant: &crate::build_data::BuildVariant,
     ) -> Option<crate::matcher::RectI> {
         let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
         let mut lines = vec!["焦点对照   双线核心 · 单线推荐".to_owned()];
@@ -1084,6 +1085,7 @@ impl Direct2DOverlay {
         if let Some(other) = equipped {
             view.append_comparison(other, &mut lines);
         }
+        lines.extend(view.trait_lines(build, variant));
         let line_height = (25.0 * scale).max(22.0);
         let padding = (12.0 * scale).max(9.0);
         let width = (256.0 * scale).max(250.0).round() as i32;

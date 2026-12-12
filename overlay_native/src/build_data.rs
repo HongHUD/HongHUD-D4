@@ -33,6 +33,8 @@ pub struct BuildData {
     pub affix_vocabulary: Vec<String>,
     #[serde(default, rename = "gearEffects", deserialize_with = "gear_effects::read_catalog")]
     gear_effects: gear_effects::Catalog,
+    #[serde(default, rename = "gearMods")]
+    pub(crate) gear_mods: serde_json::Value,
     pub variants: Vec<BuildVariant>,
 }
 

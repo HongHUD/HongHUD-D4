@@ -1,0 +1,570 @@
+//! G3. Keep base attributes, requested modifiers and observed rolls separate.
+//! A recipe group is a candidate, not proof of unlocks, costs or an applied temper.
+use super::{affix_name, AffixView, BuildData, Line, RectI, ScanJob};
+use crate::build_data::BuildVariant;
+use serde_json::Value;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Observed {
+    base: Option<(&'static str, u32)>,
+    quality: Option<u32>,
+    uncertain_temper: bool,
+    pub(super) indestructible: Option<RectI>,
+}
+
+// Reject decimal points, signs, damaged thousands groups, range endpoints,
+// and labels from the game's gain/loss footer.
+fn amount(raw: &str) -> Option<u32> {
+    let mut parts = raw.split(',');
+    let head = parts.next()?;
+    if head.is_empty() || (raw.contains(',') && head.len() > 3) || !head.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    for part in parts {
+        if part.len() != 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    raw.replace(',', "").parse::<u32>().ok()
+}
+
+pub(super) fn read_header(header: RectI, lines: &[Line], height: usize) -> Observed {
+    let mut result = Observed::default();
+    let bottom = header.y + header.h;
+    let px = |n: i32| (n * height as i32 + 576) / 1152;
+    let mut base_seen = false;
+    let mut quality_seen = false;
+    for line in lines {
+        if !(bottom..bottom + px(145)).contains(&line.rect.y)
+            || line.number_x.is_none_or(|x| (x - header.x).abs() > px(9))
+        {
+            continue;
+        }
+        let text: String = line.text.chars().filter(|c| !c.is_whitespace()).collect();
+        if let Some(s) = text.strip_suffix("品质") {
+            // The visible value is the leading integer. The bracketed amount
+            // can be a separate quality bonus.
+            let n = s
+                .split_once('[')
+                .map_or(Some(s), |(n, bonus)| amount(bonus.strip_prefix('+')?.strip_suffix(']')?).map(|_| n))
+                .and_then(amount);
+            if n.is_some() {
+                result.quality = if quality_seen { None } else { n };
+                quality_seen = true;
+            }
+            continue;
+        }
+        let label = match text.split_once(['(', '（']) {
+            Some((part, extra)) if extra.starts_with(['+', '-', '−']) => part,
+            Some(_) => continue,
+            None => text.as_str(),
+        };
+        for (name, prefix) in [("护甲值", "基础护甲"), ("每秒伤害", "基础每秒伤害"), ("所有抗性", "基础全抗")]
+        {
+            let Some(n) = label.strip_suffix(name).and_then(amount).filter(|v| *v > 0) else { continue };
+            result.base = (!base_seen).then_some((prefix, n));
+            base_seen = true;
+        }
+    }
+    result
+}
+
+fn temper_label(text: &str) -> bool {
+    text.trim_end().ends_with("（回火）") || text.trim_end().ends_with("(回火)")
+}
+
+// 25Cq, 1600p. Ordinary rows carry a small grey, hollow diamond immediately
+// to the left of their values. Require a ring, a dark centre and dark corners.
+// Unobserved scales or an obscured diamond return no evidence either way.
+fn ordinary_diamond(job: &ScanJob, left: i32, row: RectI) -> bool {
+    if !(1152..=1600).contains(&job.height) || job.pixels.is_empty() {
+        return false;
+    }
+    let pixel = |x: i32, y: i32| -> Option<(u8, u8)> {
+        let (x, y) = (x - job.crop.x, y - job.crop.y);
+        if x < 0 || y < 0 || x >= job.crop.w || y >= job.crop.h {
+            return None;
+        }
+        let ix = ((y * job.crop.w + x) * 4) as usize;
+        let c = job.pixels.get(ix..ix + 3)?;
+        Some((*c.iter().min()?, *c.iter().max()?))
+    };
+    let scale = job.height as f32 / 1600.;
+    let p = |n: i32| (n as f32 * scale).round() as i32;
+    let cx = left + p(14);
+    let cy = row.y + row.h / 2;
+    for y in cy - 5..=cy + 5 {
+        for x in cx - 3..=cx + 3 {
+            let Some((_, center)) = pixel(x, y) else { continue };
+            if center > 70 {
+                continue;
+            }
+            let bright = [(0, 3), (3, 0), (0, -3), (-3, 0), (2, 2), (-2, 2), (2, -2), (-2, -2)]
+                .into_iter()
+                .filter(|(a, b)| {
+                    pixel(x + p(*a), y + p(*b))
+                        .is_some_and(|(min, max)| min >= 85 && min >= center + 30 && max - min <= 24)
+                })
+                .count();
+            if bright >= 7
+                && [(4, 4), (-4, 4), (4, -4), (-4, -4)]
+                    .into_iter()
+                    .all(|(a, b)| pixel(x + p(a), y + p(b)).is_some_and(|(_, max)| max < 80))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+impl Observed {
+    // Match ordinary names first regardless of planner order. An observed
+    // ordinary bullet must never fill a tempered-only request. An unidentified
+    // icon can still mark the name, with the type explicitly left pending.
+    pub(super) fn pick(
+        &mut self,
+        job: &ScanJob,
+        left: i32,
+        line: &Line,
+        name: &str,
+        labels: &[String],
+        normalized: &[String],
+        found: &[bool],
+    ) -> Option<usize> {
+        let mut candidates = normalized.iter().enumerate().filter(|(i, v)| !found[*i] && *v == name);
+        let ordinary = candidates.clone().find(|(i, _)| !temper_label(&labels[*i])).map(|(i, _)| i);
+        let temper = candidates.find(|(i, _)| temper_label(&labels[*i])).map(|(i, _)| i);
+        let explicit = temper_label(&line.text);
+        if explicit {
+            return temper;
+        }
+        if ordinary.is_some() {
+            return ordinary;
+        }
+        let index = temper?;
+        if ordinary_diamond(job, left, line.rect) {
+            return None;
+        }
+        self.uncertain_temper = true;
+        Some(index)
+    }
+}
+
+fn guide_number(entry: &Value, raw: &Value) -> Option<String> {
+    let n = raw.as_f64()?;
+    if !(0.0..1_000_000.0).contains(&n) {
+        return None;
+    }
+    let format = entry["descTpl"].as_str()?;
+    if format.matches("{VALUE").count() != 1 {
+        return None;
+    }
+    let percent = format.contains("*100|") && format.contains('%');
+    if !percent && (format.contains('*') || format.contains('%') || n.fract() != 0.0) {
+        return None;
+    }
+    let mut v = if percent { n * 100.0 } else { n };
+    if (v * 100.0 - (v * 100.0).round()).abs() > 1e-6 {
+        return None;
+    }
+    v = (v * 100.0).round() / 100.0;
+    Some(if percent { format!("{v}%") } else { v.to_string() })
+}
+
+fn accepts(list: &Value, name: &str) -> bool {
+    list.as_array().is_some_and(|values| values.iter().any(|v| v.as_str() == Some(name)))
+}
+
+impl AffixView {
+    fn implicit_target(&self, build: &BuildData, variant: &BuildVariant) -> Option<bool> {
+        let (_, item) = variant.gear_source(self.target_index)?;
+        if item["type"] != "uniqueItem" {
+            return None;
+        }
+        let row = build.unique_item(item["key"].as_str()?)?;
+        let name = row["name"].as_str()?;
+        let kind = row["equipTypeName"].as_str()?;
+        // Both the catalog's original "implict" spelling and its parallel
+        // stable key must agree. An explicit modifier is a separate choice.
+        let keys = row["implicits"].as_array()?;
+        let labels = row["implict"].as_array()?;
+        if item["name"] != name
+            || item["itemType"].as_str()? != row["equipType"].as_str()?
+            || keys.len() != labels.len()
+            || !keys.iter().zip(labels).any(|(k, v)| k == "Indestructible" && v == "不可摧毁")
+        {
+            return None;
+        }
+        Some(
+            self.title == name
+                && self.weapon_type.as_ref().is_some_and(|w| w.matched() && w.actual == kind)
+                && self.traits.indestructible.is_some(),
+        )
+    }
+
+    pub(crate) fn implicit_marker(
+        &self,
+        build: &BuildData,
+        variant: &BuildVariant,
+        scale: f32,
+    ) -> Option<RectI> {
+        let row = self.traits.indestructible?;
+        let w = (3.0 * scale).round() as i32;
+        let x = row.x - w - (4.0 * scale).ceil() as i32;
+        (self.implicit_target(build, variant)? && x >= 0 && row.h > 4).then_some(RectI {
+            x,
+            y: row.y + 2,
+            w,
+            h: row.h - 4,
+        })
+    }
+
+    pub(crate) fn trait_lines(&self, build: &BuildData, variant: &BuildVariant) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let Some((label, n)) = self.traits.base {
+            lines.push(format!("{label} {n}"));
+        }
+        if let Some(n) = self.traits.quality {
+            lines.push(format!("本件品质 {n}"));
+        }
+        if self.traits.uncertain_temper || self.missing.iter().any(|s| temper_label(s)) {
+            lines.push("回火标记待确认".into());
+        }
+        if let Some(hit) = self.implicit_target(build, variant) {
+            lines.push(if hit { "固有命中 · 不可摧毁" } else { "攻略固有 · 不可摧毁待核" }.into());
+        }
+        lines.extend(planned(build, variant, self.target_index));
+        lines
+    }
+}
+
+fn planned(build: &BuildData, variant: &BuildVariant, index: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let Some((_, item)) = variant.gear_source(index) else { return lines };
+    let Some(mods) = item["mods"].as_array() else { return lines };
+    let Some(target) = variant.gear_affixes.get(index) else { return lines };
+    let mut greater = Vec::new();
+    for m in mods {
+        let Some(key) = m["name"].as_str() else { continue };
+        let Some(entry) = build.gear_mods.get(key) else { continue };
+        let Some(label) =
+            entry["label"].as_str().filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        else {
+            continue;
+        };
+        let Some(tempered) = entry["tempered"].as_bool() else { continue };
+        if !target.labels.iter().any(|t| temper_label(t) == tempered && affix_name(t) == affix_name(label)) {
+            continue;
+        }
+        let term = if tempered { format!("回火{label}") } else { label.to_owned() };
+        if tempered {
+            let v = guide_number(entry, &m["value"]).map(|s| format!(" {s}")).unwrap_or_default();
+            lines.push(format!("攻略回火 · {label}{v}"));
+            let recipe = entry["groupName"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+                .filter(|_| item["itemType"].as_str().is_some_and(|kind| accepts(&entry["itemType"], kind)))
+                .filter(|_| {
+                    accepts(&entry["charType"], &build.class_name) || accepts(&entry["charType"], "Generic")
+                });
+            lines.push(recipe.map_or_else(|| "制作配方待确认".to_owned(), |r| format!("制作候选 · {r}")));
+        }
+        if m["greater"] == true {
+            greater.push(term.clone());
+        }
+        if let Some(n) = m["critLevel"].as_u64().filter(|v| *v > 0) {
+            lines.push(format!("攻略强化 {n} · {term}"));
+        }
+    }
+    if !greater.is_empty() {
+        lines.push(format!("攻略强效 · {}", greater.join("、")));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::affix::{AffixScanner, AffixVocabulary};
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn only_the_base_column_above_the_modifier_list_counts() {
+        let header = RectI { x: 1320, y: 449, w: 174, h: 71 };
+        let at = |x, y, text: &str| Line {
+            text: text.into(),
+            rect: RectI { x, y, w: 175, h: 35 },
+            number_x: Some(x),
+        };
+        let lines = [at(1321, 558, "1,594护甲值"), at(1352, 598, "+98点智力"), at(1353, 637, "+1,760护甲值")];
+        assert_eq!(read_header(header, &lines, 1600).base, Some(("基础护甲", 1594)));
+        for text in [
+            "1,59 护甲值",
+            "+1,760护甲值",
+            "1.5护甲值",
+            "1,594–1,760护甲值",
+            "护甲值上限",
+            "1,275护甲值（回火）",
+        ] {
+            assert_eq!(read_header(header, &[at(1321, 558, text)], 1600).base, None, "{text}");
+        }
+        assert_eq!(read_header(header, &[at(1353, 637, "1760护甲值")], 1600).base, None);
+        assert_eq!(read_header(header, &[at(1321, 899, "1760护甲值")], 1600).base, None);
+        assert_eq!(
+            read_header(header, &[at(1321, 555, "25 [+25] 品质"), at(1321, 657, "+5 物品品质")], 1600)
+                .quality,
+            Some(25)
+        );
+    }
+
+    #[test]
+    fn known_regular_diamond_never_satisfies_a_temper_only_target() {
+        for (file, y, h, name) in
+            [("25cq-helm.png", 449, 31, "生命上限"), ("25cq-pants.png", 637, 31, "护甲值")]
+        {
+            let mut img = image::open(Path::new("tests/fixtures").join(file)).unwrap().into_rgba8();
+            for pixel in img.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            let mut job = ScanJob {
+                core: vec![],
+                card: 0,
+                generation: 0,
+                crop: RectI { x: 0, y: 0, w: 2560, h: 1600 },
+                height: 1600,
+                pixels: img.into_raw(),
+                targets: vec![],
+                vocabulary: Arc::new(AffixVocabulary::default()),
+                timing: None,
+            };
+            let row = Line {
+                text: format!("+1080 {name}"),
+                rect: RectI { x: 1328, y, w: 237, h },
+                number_x: Some(1328),
+            };
+            let labels = [format!("{name}（回火）"), name.into()];
+            let norms = [name.to_owned(), name.to_owned()];
+            let mut seen = Observed::default();
+            assert!(ordinary_diamond(&job, 1320, row.rect), "{file}");
+            assert_eq!(seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, false]), Some(1));
+            assert_eq!(seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, true]), None);
+            job.pixels.clear();
+            assert_eq!(seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, true]), Some(0));
+            assert!(seen.uncertain_temper);
+        }
+    }
+
+    #[test]
+    fn value_formatting_depends_on_the_catalog_not_value_magnitude() {
+        let display =
+            |tpl: &str, n: f64| guide_number(&serde_json::json!({"descTpl":tpl}), &serde_json::json!(n));
+        assert_eq!(display("+[{VALUE}] 护甲值", 2000.0).as_deref(), Some("2000"));
+        assert_eq!(display("[{VALUE1}*100|1%|] 冷却时间缩减", 0.06).as_deref(), Some("6%"));
+        assert_eq!(display("+[{VALUE}] 生命上限", 0.07), None);
+        assert_eq!(display("[{VALUE}] 与 [{VALUE2}]", 5.0), None);
+    }
+
+    #[test]
+    #[ignore = "requires release ORT and D4_IMPORT_EXPORT 25Cq/4"]
+    fn source_and_actual_25cq_cards_stay_separate() {
+        let source = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let session: Value =
+            serde_json::from_slice(&std::fs::read(source.join("25Cq-4.json")).unwrap()).unwrap();
+        let build: BuildData = serde_json::from_value(session["build"].clone()).unwrap();
+        let build = build.with_item_power();
+        let variant = &build.variants[3];
+        let mut scanner = AffixScanner::new(Path::new("../data"), false);
+        scanner.set_build(&build, vec![]);
+        for (file, base, expected, stat_count) in
+            [("25cq-helm.png", 1275, "生命上限", 3), ("25cq-pants.png", 1594, "护甲值", 2)]
+        {
+            let mut image = image::open(Path::new("tests/fixtures").join(file)).unwrap().into_rgba8();
+            for p in image.pixels_mut() {
+                p.0.swap(0, 2);
+            }
+            let now = Instant::now();
+            scanner.clear();
+            loop {
+                scanner.update(image.as_raw(), (2560, 1600), &variant.gear_affixes, true, 1930, true, None);
+                if let Some(view) = scanner.views()[0] {
+                    let lines = view.trait_lines(&build, variant);
+                    println!("{file} {lines:?} {:?}", view.stats);
+                    assert_eq!(view.traits.base, Some(("基础护甲", base)));
+                    assert_eq!(view.stats.len(), stat_count);
+                    assert_eq!(view.stats.iter().filter(|(_, name, _)| name == expected).count(), 1);
+                    assert!(lines.contains(&"制作候选 · 老练持久".to_string()));
+                    assert!(lines.contains(&"攻略回火 · 生命上限 1500".to_string()));
+                    assert!(view.missing.contains(&"生命上限（回火）".to_string()));
+                    break;
+                }
+                assert!(now.elapsed() < Duration::from_millis(1200), "{:?}", scanner.issue());
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires D4_IMPORT_EXPORT with the 55 exported 01 selections"]
+    fn recipes_are_candidates_only_for_the_current_class_and_item() {
+        let root = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let (mut variants, mut items, mut recipes, mut crit) = (0, 0, 0, 0);
+        for entry in std::fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let session: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let build: BuildData = serde_json::from_value(session["build"].clone()).unwrap();
+            let mut build = build.with_item_power();
+            let idx = session["variant"].as_u64().unwrap() as usize;
+            let variant = &build.variants[idx];
+            variants += 1;
+            for i in 0..variant.gear_affixes.len() {
+                let Some((_, raw)) = variant.gear_source(i) else { continue };
+                items += 1;
+                let lines = planned(&build, variant, i);
+                let typed = raw["mods"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|m| m["name"].as_str().unwrap().starts_with("Tempered_"))
+                    .count();
+                assert_eq!(lines.iter().filter(|l| l.starts_with("制作候选")).count(), typed, "{path:?} {i}");
+                recipes += typed;
+                crit += lines.iter().filter(|l| l.starts_with("攻略强化")).count();
+            }
+            if build.bd == "25BM" && idx == 4 {
+                let index = variant.gear_affixes.iter().position(|g| g.slot == "头盔").unwrap();
+                let guide = planned(&build, variant, index);
+                assert!(guide.contains(&"攻略回火 · 护甲值 2000".to_owned()));
+                assert!(guide.contains(&"攻略强化 1 · 点全元素抗性".to_owned()));
+                assert!(guide.contains(&"制作候选 · 老练持久".to_owned()));
+                build.class_name = "Unknown".into();
+                let changed = planned(&build, &build.variants[idx], index);
+                assert!(!changed.iter().any(|l| l.starts_with("制作候选")));
+                build.gear_mods = Value::Null;
+                assert!(planned(&build, &build.variants[idx], index).is_empty());
+            }
+        }
+        println!("traits variants={variants} items={items} recipes={recipes} crit={crit}");
+        assert_eq!((variants, items, recipes, crit), (55, 530, 480, 356));
+    }
+
+    #[test]
+    #[ignore = "requires D4_IMPORT_EXPORT and the original 1440p cards in D4_EQUIPMENT_WGC"]
+    fn actual_25bm_bases_do_not_fill_either_armor_request() {
+        let exported = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let photos = std::path::PathBuf::from(std::env::var_os("D4_EQUIPMENT_WGC").unwrap());
+        let session: Value =
+            serde_json::from_slice(&std::fs::read(exported.join("25BM-5.json")).unwrap()).unwrap();
+        let build: BuildData = serde_json::from_value(session["build"].clone()).unwrap();
+        let build = build.with_item_power();
+        let variant = &build.variants[4];
+        let mut scanner = AffixScanner::new(Path::new("../data"), false);
+        scanner.set_build(&build, vec![]);
+        for (file, cursor, rows) in [
+            ("chest-leg.png", 1945, [2, 2]),
+            ("chest-rare.png", 2018, [0, 2]),
+            ("helm-combo.png", 1850, [2, 1]),
+        ] {
+            let mut image = image::open(photos.join(file)).unwrap().into_rgba8();
+            for p in image.pixels_mut() {
+                p.0.swap(0, 2);
+            }
+            let now = Instant::now();
+            loop {
+                scanner.update(image.as_raw(), (2560, 1440), &variant.gear_affixes, true, cursor, true, None);
+                if let [Some(a), Some(b)] = scanner.views() {
+                    for (i, view) in [a, b].into_iter().enumerate() {
+                        let lines = view.trait_lines(&build, variant);
+                        println!("{file} side={i} {lines:?} {:?}", view.stats);
+                        let base = if file == "helm-combo.png" {
+                            if view.tooltip_header().x < 1100 {
+                                1184
+                            } else {
+                                1275
+                            }
+                        } else {
+                            2231
+                        };
+                        assert_eq!(view.traits.base, Some(("基础护甲", base)));
+                        assert!(lines.contains(&"回火标记待确认".to_owned()));
+                        if file == "helm-combo.png" {
+                            assert_eq!(view.stats.len(), if base == 1184 { 1 } else { 2 });
+                            assert_eq!(view.item_power(), Some((if base == 1184 { 789 } else { 850 }, 900)));
+                        } else {
+                            assert_eq!(view.stats.len(), rows[i]);
+                        }
+                        assert!(view.missing.contains(&"护甲值".to_owned()));
+                        assert!(view.missing.contains(&"护甲值（回火）".to_owned()));
+                        assert!(lines.contains(&"制作候选 · 老练持久".to_owned()));
+                        assert!(lines.contains(&"攻略回火 · 护甲值 2000".to_owned()));
+                    }
+                    break;
+                }
+                assert!(now.elapsed() < Duration::from_millis(1200), "{:?}", scanner.card_status());
+                std::thread::sleep(Duration::from_millis(35));
+            }
+            std::thread::sleep(Duration::from_millis(35));
+        }
+    }
+    #[test]
+    fn indestructible_needs_the_catalog_and_a_standalone_row_on_the_same_weapon() {
+        // Actual 25BM/1 catalog fragment, synthetic OCR coordinates. No live
+        // screenshot of this unique weapon was available.
+        let key = "S14_2HSword_Unique_Generic_001";
+        let mut raw = serde_json::json!({
+            "bd":"25BM","title":"样例","source":{"version":1,"catalogs":{},"revision":"test","issues":[]},
+            "gearEffects":{"uniqueItem":{(key):{"key":key,"name":"祖父","id":2646279,
+              "equipType":"Sword2H","equipTypeName":"双手剑","implicits":["Indestructible"],"implict":["不可摧毁"],
+              "affixesDesc":["{c_mythic}你的暴击伤害提高 {c_number}120%[x]{/c}。{/c}"]}}},
+            "variants":[{"name":"样例","totalPoints":0,"nodes":[],
+              "gearAffixes":[{"slot":"双手剑","name":"祖父","labels":[],"unresolved":0}],
+              "source":{"number":1,"gear":{"12":{"key":key,"type":"uniqueItem","name":"祖父","itemType":"Sword2H","itemPower":900,"mods":[]}}}}]
+        });
+        let parse = |v: Value| serde_json::from_value::<BuildData>(v).unwrap().with_item_power();
+        let build = parse(raw.clone());
+        let variant = &build.variants[0];
+        let read = |name: &str, kind: &str, body: &[&str]| {
+            let lines: Vec<_> = [name, kind, "900 物品强度"]
+                .into_iter()
+                .chain(body.iter().copied())
+                .enumerate()
+                .map(|(i, text)| Line {
+                    text: text.to_string(),
+                    number_x: (i == 2).then_some(50),
+                    rect: RectI { x: 50, y: i as i32 * 26, w: 130, h: 20 },
+                })
+                .collect();
+            let view = super::super::match_tooltip(&lines, &variant.gear_affixes, 1152).unwrap().unwrap();
+            super::super::tests::match_rows(view, &variant.gear_affixes[0], &lines, 1152)
+        };
+        let body = ["不可摧毁", "需要等级 60"];
+        let mut view = read("祖父", "神话双手剑", &body);
+        assert!(view.trait_lines(&build, variant).contains(&"固有命中 · 不可摧毁".to_owned()));
+        assert!(view.stats.is_empty() && view.total == 0);
+        let mark = view.implicit_marker(&build, variant, 1.0).unwrap();
+        assert!(mark.x + mark.w < 50 && mark.y >= 78 && mark.y + mark.h <= 98);
+        view.translate((30, 10));
+        assert_eq!(
+            view.implicit_marker(&build, variant, 1.0),
+            Some(super::super::translated(mark, (30, 10)))
+        );
+        for invalid in [
+            read("另一把剑", "神话双手剑", &body),
+            read("祖父", "神话双手斧", &body),
+            read("祖父", "神话双手剑", &["不可摧毁"]),
+            read("祖父", "神话双手剑", &["装备时损失属性", "不可摧毁"]),
+            read("祖父", "神话双手剑", &["物品不可摧毁", "需要等级 60"]),
+            read("祖父", "神话双手剑", &["不可摧毁", "不可摧毁", "需要等级 60"]),
+        ] {
+            assert!(invalid.implicit_marker(&build, variant, 1.0).is_none());
+        }
+        raw["gearEffects"]["uniqueItem"][key]["implicits"] = serde_json::json!(["Other"]);
+        let wrong = parse(raw);
+        assert!(view.implicit_marker(&wrong, &wrong.variants[0], 1.0).is_none());
+    }
+}

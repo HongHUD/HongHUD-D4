@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 #[path = "affix_comparison.rs"]
 mod comparison;
+#[path = "gear_traits.rs"]
+mod traits;
 
 const LOCATE_WHILE_TRACKING: Duration = Duration::from_millis(100);
 const VERIFY_TEXT: Duration = Duration::from_millis(32);
@@ -70,6 +72,7 @@ pub struct AffixView {
     pub stats: Vec<(usize, String, bool)>, // Row index, normalized name, core selection.
     rolls: Vec<comparison::Roll>,
     changes: Vec<comparison::Change>,
+    traits: traits::Observed,
     pub weapon_type: Option<WeaponTypeCheck>,
     power_line: Option<(u32, RectI)>,
     power_target: Option<u32>,
@@ -147,6 +150,7 @@ impl AffixView {
     fn translate(&mut self, offset: (i32, i32)) {
         self.card = translated(self.card, offset);
         self.header = translated(self.header, offset);
+        if let Some(line) = &mut self.traits.indestructible { *line = translated(*line, offset); }
         if let Some((_, line)) = &mut self.power_line {
             *line = translated(*line, offset);
         }
@@ -1477,6 +1481,7 @@ fn match_tooltip(
         stats: Vec::new(),
         rolls: Vec::new(),
         changes: Vec::new(),
+        traits: traits::Observed::default(),
         weapon_type,
         power_line: read_item_power(&power.text).map(|value| (value, power.rect)),
         power_target: target.item_power,
@@ -1576,6 +1581,7 @@ fn match_core_rows(
         view.rows.push(view.title_rect);
     }
     let height = job.height;
+    view.traits = traits::read_header(view.header, lines, height);
     let end = tooltip_end(lines, view.header, height);
     let scaled = |n: f32| (n * height as f32 / 1152.0).round() as i32;
     let left = view.header.x;
@@ -1615,6 +1621,17 @@ fn match_core_rows(
                 }
             }
         }
+    }
+    // A standalone implicit belongs to the current complete item body.
+    // Never consume a sentence, footer or a duplicate as an affix roll.
+    if end.is_some() && view.weapon_type.is_some() {
+        let mut rows = lines.iter().filter(|line| {
+            (start..stop).contains(&line.rect.y)
+                && (-scaled(8.0)..=scaled(54.0)).contains(&(line.rect.x-left))
+                && line.text.trim() == "不可摧毁"
+        });
+        let first = rows.next();
+        if rows.next().is_none() { view.traits.indestructible = first.map(|line| line.rect); }
     }
     let target_labels: Vec<_> = target.labels.iter().map(|name| affix_name(name)).collect();
     let core_labels: Vec<_> = job.core.iter().map(|name| affix_name(name)).collect();
@@ -1660,8 +1677,7 @@ fn match_core_rows(
         // Count known numeric non-target affixes too, after excluding base stats and losses.
         view.has_affix_body |= line.number_x.is_some();
         // Ordinary and tempered targets can share a name but occupy separate rows.
-        let index = target_labels.iter().zip(&found)
-            .position(|(target, present)| !present && target == name);
+        let index = view.traits.pick(job, left, line, name, &target.labels, &target_labels, &found);
         let is_core = core_labels.iter().any(|core| core == name);
         if let Some(index) = index {
             found[index] = true;
@@ -2251,6 +2267,7 @@ mod tests {
             stats: Vec::new(), weapon_type: None, missing: Vec::new(), unresolved: 0,
             rolls: Vec::new(),
             changes: Vec::new(),
+            traits: traits::Observed::default(),
             power_line: None, power_target: None,
             total: 1, card: bounds, target_index: 0, choices: vec![0], kind_rect: row,
             title_rect: row, legendary: true, complete: true, has_affix_body: true, header: row,

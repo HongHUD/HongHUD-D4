@@ -99,3 +99,39 @@ node --test desktop_native/tests/*.test.cjs
 | 旧 2 | 489.310 / 556.139 / 3 (100%) | 221.909 / 441.245 / 3 (50%) |
 
 旧、新两版均有冷超 355.459、热超 410.179 的轮次。最慢的已装侧为手柄背包，派发到 310.971 ms，OCR 607.863 ms，匹配 1.100 ms，队列 0.020 ms。优先复查 OCR 与双卡调度，基准不变。
+
+## 基础属性、固有行、强化与回火
+
+2026-12-12，简中窗口模式。用 01 的 10 份公开快照核对 55 套，再把 25Cq 第 4 套和 25BM 第 5 套交给正式 ORT 与[逐卡判断](../overlay_native/src/gear_traits.rs)。以下数值仅说明左、右卡分别读到了什么。F8 的“攻略”行来自当前变体，“制作候选”表示目录中有匹配配方。未用攻略数值推算玩家已达到的强化等级、解锁条件、材料或可制作次数。
+
+| 画面 | 基础护甲 | 单独核对的普通词条 | 不得计入 |
+| --- | --- | --- | --- |
+| [25Cq 头盔](../overlay_native/tests/fixtures/25cq-helm.png) | 1,275 | 智力、生命上限、资源消耗减免 3 行 | 生命上限 +1,080 不重复填入回火生命 1,500。基础护甲不填普通护甲 |
+| [25Cq 裤子](../overlay_native/tests/fixtures/25cq-pants.png) | 1,594 | 智力、护甲值 +1,760 两行 | 基础 1,594 不占 +1,760 的行 |
+| 25BM [传奇](../overlay_native/tests/fixtures/equipment/chest-leg.png)、[稀有](../overlay_native/tests/fixtures/equipment/chest-rare.png)胸甲两次双卡 | 四侧均为 2,231 | 按焦点、已装依次为 2+2、0+2 | 不填普通护甲 2,500 或回火护甲 2,000。稀有焦点损失区不算本件属性 |
+| [25BM 头盔双卡](../overlay_native/tests/fixtures/equipment/helm-combo.png) | 右 1,275、左 1,184 | 右力量 +87、全抗 +270，左力量 +62 | 右强度 850、左 789，目标 900。两侧均无普通或回火护甲行，威能与符文另计 |
+
+这 8 侧的基础值逐一核对，普通目标合计 14 行。25Cq 两图另取原生像素复核灰菱形。普通和回火同名时优先匹配普通，已确认普通的标志不能填回火。没有图标证据时仍可提示词条名，F8 单列“回火标记待确认”。“词条名已齐”不证明类别、数值或强化状态。F8 文本通过回放核验，本节没有测量显示器上的可见时间。
+
+### 目录和可见证据
+
+- 530 件装备共 2,509 条原始 `mods`。按原键保留 `gearMods` 中的标签、单位模板、回火标记与配方组。25GM 的两条 `S10_Lucky_Hit_Resource_Flat` 缺词缀目录记录，保留未知。目录损坏、会话过旧或名称不符时不猜配方。
+- 819 条 `greater=true`，356 条 `critLevel=1`，其中 241 条同时出现。480 条回火里，353 条带强效、59 条带强化。三类独立计数。装备 `quality` 原值 0 和 25 分别 140、390 件，不能替代任一词条的 `critLevel`。品质仅在独立行可读时展示，数字加括号的合成用例不代替真实强化页。
+- 回火覆盖 26 个词缀键、15 个配方组。480 项均可按当前职业和装备类别查到候选。25BM 第 5 套头盔目标为普通护甲 1,225、回火护甲 2,000，制作候选“老练持久”，强化目标为全元素抗性。更换为不支持的职业时撤销配方名。制作池、强化预览、附魔互斥、强效和回火图标正例仍缺实图。
+- 按来源槽计，160 件暗金目录装备中 128 件有 `armor`，32 件有 `damage`。158 件的 `explicits` 与固有字段分开。仅 [25BM 第 1 套](https://www.d2core.com/d4/planner?bd=25BM&var=1)至第 3 套的 `gear.12`「祖父」有 `implicits` 中的 `Indestructible` 与同序原字段 `implict` 中的“不可摧毁”。只有目录、当前物品名、双手剑类型和完整正文中的唯一独立行相符，才加固有短线。错卡、错类型、截断、损失区、重复、句中提及和目录冲突均不画，移位后随卡片更新。此项使用真实目录片段和合成 OCR 行，暂无同款游戏截图。
+
+### 复验
+
+按 [02 原生测试环境](highlight-baseline.md)准备 release ORT，沿用 [03 离线快照目录](highlight-import.md)。先用当前导入器导出带 `gearMods` 和 `gearEffects` 的 55 份会话。`D4_EQUIPMENT_WGC` 指向脱敏原图目录。临时副本中的三张 WGC 原始输入均与仓库样本逐字节一致。初验 `affix::traits::` 含手动测试 7 项全过，`affix::` 合计 42 项全过。
+
+```powershell
+$env:D4_IMPORT_REPLAY = Join-Path $env:TEMP 'honghud-coverage-20261212'
+$env:HONGHUD_PLANNER_FIXTURES = $env:D4_IMPORT_REPLAY
+$env:D4_IMPORT_EXPORT = Join-Path $env:TEMP 'honghud-08-g3-export'
+$env:D4_EQUIPMENT_WGC = (Resolve-Path 'overlay_native/tests/fixtures/equipment').Path
+node --test desktop_native/tests/read_build.test.cjs
+cargo test --locked --offline --manifest-path desktop_native/Cargo.toml public_plans_round_trip_through_desktop_selection -- --ignored
+cargo test --locked --offline --release --manifest-path overlay_native/Cargo.toml affix::traits:: -- --include-ignored --nocapture --test-threads=1
+```
+
+合入后按上方路径重跑，`node scripts/check-gear-traits.cjs $env:D4_IMPORT_EXPORT` 复现 55 套、530 件和 2,509 条。桌面 13 项、选择导出 1 项、Node 39 项通过。原生 release 默认 161 通过、26 忽略，另跑 `affix::` 含手动项 45 通过。连续换物 26 行通过。头盔双卡立即切单卡的首次复测失败，期望 789，第一帧仍显示上一件 850。按换物残留单独修复和复验。
