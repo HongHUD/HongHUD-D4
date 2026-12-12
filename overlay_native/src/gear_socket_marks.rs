@@ -284,6 +284,63 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires packaged ORT and D4_IMPORT_EXPORT 25BM/5"]
+    fn elemental_sword_includes_its_final_paragraph_but_not_the_socket() {
+        let (build, i) = load("25BM-5.json");
+        let variant = &build.variants[i];
+        let targets = &variant.gear_affixes;
+        let mut scanner = AffixScanner::new(Path::new("../data"), false);
+        scanner.set_build(&build, vec![]);
+        scanner.select_sockets(&build, i);
+        scanner.set_inventory_y(805);
+        let mut frame = replay(&mut scanner, targets, "../gems/equipped-socket-main", 2196, false);
+        let v = scanner.views()[0].unwrap();
+        let (slot, item) = variant.gear_source(v.target_index).unwrap();
+        println!("main {slot} {} {:?} {:?}", v.title, v.item_power(), v.effect_details);
+        assert_eq!(slot, "13");
+        assert_eq!(item["key"], "Affix_legendary_generic_114");
+        assert_eq!(v.title, "元素命运之皇家骨剑");
+        assert_eq!(v.item_power(), Some((850, 900)));
+        assert_eq!(v.effect_details[0], "元素命运之威能 48%  目录 40–60%");
+        assert_eq!(v.stats.len(), 3);
+        let rows: Vec<_> = v.rows.iter().filter(|r| r.y >= 645).collect();
+        assert_eq!(rows.len(), 9);
+        for (row, y) in rows.iter().zip([666, 696, 726, 756, 786, 816, 876, 906, 936]) {
+            assert!((row.y..row.y + row.h).contains(&y));
+            assert!(row.y + row.h <= 955);
+        }
+        assert_eq!(v.sockets.gem_lines.len(), 1);
+        assert!(v.sockets.marks.is_empty());
+
+        // The last three lines belong to the same catalog entry despite
+        // the blank line. Neither a partial paragraph nor a near match proves it.
+        let effects = build.gear_effects(i, v.target_index).unwrap();
+        let text = ["已刻印:其中一组伤害类型的伤害", "提高48%[x] [40-60]%,持续7",
+            "秒。该效果会在 2组伤害类型之间", "随机交替:", "·火焰、闪电、神圣和物理。",
+            "·冰霜、毒素和暗影。", "命运可能眷顾你,给予至少一次相",
+            "同的加成,最多叠加6次。达到最", "大值时,今天就是你的幸运日!!"];
+        assert_eq!(effects.inspect(&text, true, false).0.len(), 9);
+        for bad in [&text[..6], &text[6..], &text[..8]] {
+            assert!(effects.inspect(bad, true, false).0.is_empty());
+        }
+        let mut altered = text;
+        altered[7] = "同的加成,最多叠加5次。达到最";
+        assert!(effects.inspect(&altered, true, false).0.is_empty());
+
+        assert!(scanner.cycle_comparison());
+        let other = scanner.views()[0].unwrap();
+        assert_eq!(variant.gear_source(other.target_index).unwrap().0, "6");
+        assert!(other.rows.iter().all(|r| r.y < 645));
+        assert!(scanner.cycle_comparison());
+        assert_eq!(scanner.scans_started(), 1);
+        for y in 919..949 {
+            frame[(y * 2560 + 1680) * 4..(y * 2560 + 2040) * 4].fill(0);
+        }
+        scanner.update(&frame, (2560, 1440), targets, true, 2196, true, None);
+        assert!(scanner.views()[0].is_none());
+    }
+
+    #[test]
     fn details_do_not_cross_sides_or_modify_the_cache() {
         let h = Hints {
             details: vec!["符文".into(), "条件".into()],

@@ -360,3 +360,12 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- m
 已装卡有独立的 25（+25）品质行。实值超过基础区间时，还须核对同槽、完整名称与区间、单位、两侧实值和游戏红字差值。单侧损失只认损失区红字与已装唯一同名值完全相符的目标。折行须在正文内紧接未闭合括号，带负号并闭合，位置和颜色都要符合。缺少依据仍显示待确认。实图首轮扫描两次完成双卡，切换比较无需重扫，单独遮住 −13% 下一帧焦点撤销。
 
 修前除回放外，14 时 48 分实机 F8 同样为“同名词条差值待确认”。修后合入版 release 224 项通过、57 项按条件忽略。再跑比较、永恒品质、插槽、中断读卡、巅峰文字及手柄切换 25 项全过。设置 `D4_IMPORT_EXPORT` 后按 [02 环境](highlight-baseline.md)运行 `cargo test --release --offline --locked --manifest-path overlay_native/Cargo.toml eternal_flail_keeps -- --ignored --nocapture` 可复核三条具体变化。未改模型，独立铁匠小号红字仍漏 388 生命。该角色修后 F8 实机复测待补。
+## 主手元素命运的完整标题与效果
+
+[赛季实机的第 2 张卡](../overlay_native/tests/socket-09-sword.jsonl)有 14 行。核对 25BM 第 5 套 `gear.13` 的 `Affix_legendary_generic_114`，目录 id 1485369。说明中间有空行，最后三行包括最多叠加 6 次的限制，仍属于同一威能。实读 48%，目录 40–60%。9 行正文独立于威能标题、剑种类、3 条普通命中与底部的 ×18% 物理伤害增倍头骨。攻略头骨为 ×28%，不作相符标记。
+
+[实图](../overlay_native/tests/fixtures/gems/equipped-socket-main.png)的首行只读到“元素命运之皇家骨”，下一行独占一个“剑”。保持原首行选槽，仅识别到对应的威能前缀、传奇种类、同字高左对齐的单字续行与已核实武器类型完全一致时恢复标题。缺第一段、缺第二段、缺末行、改成 5 次、切到槽 6 重击均不亮这 9 行。遮住末行撤销。连同折行近似字、神话剑和头骨分离回归 5 项通过。标题修复为 CPU OCR 回放，未重新测量实机。
+
+```powershell
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- elemental_sword wrapped_unique mythic_sword_range equipped_sword_skull --include-ignored --test-threads=1
+```

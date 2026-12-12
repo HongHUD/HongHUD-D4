@@ -1856,6 +1856,7 @@ fn match_tooltip(
     let unique_tail = kind_text.contains("暗金") && title.rect.h > kind.rect.h
         && (scaled(26.0)..=scaled(48.0)).contains(&(kind.rect.y - title.rect.y))
         && title_name.chars().all(char::is_alphabetic) && title_name.chars().count() >= 2;
+    let mut weapon_tail = None;
     if square || unique_tail {
         let mut previous = lines.iter().rev().filter(|prev| {
             let gap = title.rect.y - prev.rect.y;
@@ -1882,6 +1883,12 @@ fn match_tooltip(
                 title_name = first;
                 title_rect = prev.rect;
             } else if square {
+                // A one-character weapon name can occupy the entire
+                // second line. Keep slot selection on the first line.
+                if same_font && title.rect.h > kind.rect.h && prev.rect.w >= 5 * prev.rect.h
+                    && kind_text.strip_prefix("传奇") == Some(title_name.as_str()) {
+                    weapon_tail = Some(title_name);
+                }
                 title_name = first;
                 title_rect = prev.rect;
             }
@@ -1897,7 +1904,11 @@ fn match_tooltip(
         .zip(weapon_type(&target.slot))
         .map(|((actual, _), (expected, _))| WeaponTypeCheck { actual, expected });
     let mut rows = Vec::new();
-    if weapon_type.as_ref().is_some_and(WeaponTypeCheck::matched) {
+    if let Some(check) = weapon_type.as_ref().filter(|check| check.matched()) {
+        if weapon_tail.as_deref() == Some(check.actual)
+            && aspect_prefix(&target.name).is_some_and(|p| title_name.starts_with(p)) {
+            title_name.push_str(check.actual);
+        }
         rows.push(mark_row(left, kind.rect, height));
     }
     Ok(Some(AffixView {
@@ -2449,6 +2460,21 @@ mod tests {
             "飘忽威胁之厄运胸甲");
         assert_eq!(title("引导之长者钉锤", 1444, 131, 293, 38, "荟", 31, "先祖传奇双手锤(钝击)", "双手锤"),
             "引导之长者钉锤");
+
+        let sword = |tail: &str, kind: &str, x, aspect: &str| {
+            let lines = [
+                make("元素命运之皇家骨", 1644, 215, 289, 40), make(tail, x, 256, 40, 39),
+                make(kind, 1647, 304, 150, 31), make("850物品强度", 1648, 339, 154, 28),
+            ];
+            match_tooltip(&lines, &[target("剑", aspect, &[])], 1440).unwrap().unwrap().title
+        };
+        let aspect = "元素命运之威能";
+        let kind = "传奇剑(劈砍)";
+        assert_eq!(sword("剑", kind, 1644, aspect), "元素命运之皇家骨剑");
+        for (tail, kind, x, aspect) in [("荟", kind, 1644, aspect), ("斧", kind, 1644, aspect),
+            ("剑", "稀有剑", 1644, aspect), ("剑", kind, 1654, aspect), ("剑", kind, 1644, "重击威能")] {
+            assert_eq!(sword(tail, kind, x, aspect), "元素命运之皇家骨");
+        }
     }
 
     #[test]
