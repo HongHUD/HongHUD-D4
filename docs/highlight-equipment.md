@@ -135,3 +135,7 @@ cargo test --locked --offline --release --manifest-path overlay_native/Cargo.tom
 ```
 
 合入后按上方路径重跑，`node scripts/check-gear-traits.cjs $env:D4_IMPORT_EXPORT` 复现 55 套、530 件和 2,509 条。桌面 13 项、选择导出 1 项、Node 39 项通过。原生 release 默认 161 通过、26 忽略，另跑 `affix::` 含手动项 45 通过。连续换物 26 行通过。头盔双卡立即切单卡的首次复测失败，期望 789，第一帧仍显示上一件 850。按换物残留单独修复和复验。
+
+## 快切撤销和双卡排队
+
+[三版交错和合入复测](highlight-equipment-performance.md)分开记录。修复 32 ms 窗口内新画面沿用旧文字，预热复用唯一 OCR 引擎，允许已确认的已装侧在焦点处理期间排队。两轮静态 27/27 行及头盔双卡切单卡通过。

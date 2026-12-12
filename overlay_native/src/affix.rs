@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::native_ocr::OcrWorker;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,6 @@ mod comparison;
 mod traits;
 
 const LOCATE_WHILE_TRACKING: Duration = Duration::from_millis(100);
-const VERIFY_TEXT: Duration = Duration::from_millis(32);
 const MAX_OPENING_WAIT: Duration = Duration::from_millis(85);
 const MAX_ATTEMPTS: u8 = 2;
 
@@ -167,6 +167,11 @@ struct Line {
     number_x: Option<i32>,
 }
 
+enum ScanRequest {
+    Prepare,
+    Read(ScanJob),
+}
+
 struct ScanJob {
     core: Vec<String>,
     card: usize,
@@ -216,15 +221,17 @@ type ScanOutcome = Result<Option<ScanResult>, AffixIssue>;
 
 pub struct AffixScanner {
     core: Vec<String>,
-    request: SyncSender<ScanJob>,
+    request: SyncSender<ScanRequest>,
+    prepare_sent: bool,
     response: Receiver<ScanReply>,
     unavailable: Arc<OnceLock<AffixIssue>>,
     in_flight: Option<(usize, u64)>,
+    queued_equipped: Option<u64>,
+    generations: Arc<[AtomicU64; 2]>,
     crop_buffer: Vec<u8>,
     vocabulary: Arc<AffixVocabulary>,
     locator: CardLocator,
     next_locate: Instant,
-    next_verify: Instant,
     cards: [CardTrack; 2],
     scans_started: u64,
     trace: bool,
@@ -234,16 +241,24 @@ pub struct AffixScanner {
 
 impl AffixScanner {
     pub fn new(data_dir: &Path, trace: bool) -> Self {
-        let (request, jobs) = mpsc::sync_channel::<ScanJob>(1);
+        // One model owner. A focus scan can wait behind Prepare. Only the
+        // stable comparison may queue behind it, on a later fresh frame.
+        let (request, jobs) = mpsc::sync_channel::<ScanRequest>(2);
         let (results, response) = mpsc::channel();
         let unavailable = Arc::new(OnceLock::new());
         let worker_unavailable = Arc::clone(&unavailable);
+        let generations = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+        let current = Arc::clone(&generations);
         let assets = data_dir.join("assets/ocr");
         thread::spawn(move || {
             crate::background::lower_priority();
             let mut engine = None;
-            for job in jobs {
-                let started = job.timing.as_ref().map(|_| Instant::now());
+            let mut prewarm_ms = None;
+            for request in jobs {
+                let started = match &request {
+                    ScanRequest::Prepare => trace.then(Instant::now),
+                    ScanRequest::Read(job) => job.timing.as_ref().map(|_| Instant::now()),
+                };
                 let worker = match &mut engine {
                     Some(worker) => worker,
                     None => match OcrWorker::start(&assets) {
@@ -254,21 +269,33 @@ impl AffixScanner {
                         }
                     },
                 };
+                let ScanRequest::Read(job) = request else {
+                    prewarm_ms = started.map(|at| at.elapsed().as_secs_f64() * 1000.0);
+                    continue;
+                };
                 let opened = started.map(|_| Instant::now());
 
                 let mut worker_timing = None;
                 let mut read_complete = None;
-                let _ocr = crate::telemetry::span("equipment_ocr");
-                let result = worker.read_crop_with_trace(
-                    job.crop, job.height, &job.pixels, true, job.timing.is_some(),
-                ).map(|mut response| {
-                    read_complete = opened.map(|_| Instant::now());
-                    let _match = crate::telemetry::span("ocr_affix_match");
-                    if let Some(response) = response.as_mut() {
-                        worker_timing = response.timing.take();
-                    }
-                    finish_scan(&job, response)
-                });
+                // Skip either queued card on a page change or a different
+                // item. This is only a work-saving hint: the consumer still
+                // validates both the generation and the actual pixels.
+                let cancelled = job.generation != current[job.card].load(Ordering::Relaxed);
+                let result = if cancelled {
+                    Ok(Ok(None))
+                } else {
+                    let _ocr = crate::telemetry::span("equipment_ocr");
+                    worker.read_crop_with_trace(
+                        job.crop, job.height, &job.pixels, true, job.timing.is_some(),
+                    ).map(|mut response| {
+                        read_complete = opened.map(|_| Instant::now());
+                        let _match = crate::telemetry::span("ocr_affix_match");
+                        if let Some(response) = response.as_mut() {
+                            worker_timing = response.timing.take();
+                        }
+                        finish_scan(&job, response)
+                    })
+                };
                 let outcome = match result {
                     Ok(outcome) => outcome,
                     Err(_) => {
@@ -285,7 +312,8 @@ impl AffixScanner {
                             "event":"scan_done", "scan":dispatch.scan, "card":job.card,
                             "ready_ms":dispatch.hover_started.map(|start| elapsed(finished - start)),
                             "copy_ms":dispatch.copy_ms, "queue_ms":elapsed(started - dispatch.queued_at),
-                            "startup_ms":elapsed(opened - started), "read_and_match_ms":elapsed(finished - opened),
+                            "startup_ms":elapsed(opened - started), "prewarm_ms":prewarm_ms.take(),
+                            "read_and_match_ms":elapsed(finished - opened),
                             "ocr_ms":read_complete.map(|at| elapsed(at - opened)),
                             "match_ms":read_complete.map(|at| elapsed(finished - at)),
                             "issue":match &outcome {
@@ -297,6 +325,7 @@ impl AffixScanner {
                             "result":match &outcome {
                                 Ok(Some(result)) if !result.views.is_empty() => "view",
                                 Ok(Some(_)) => "header_only",
+                                Ok(None) if cancelled => "cancelled",
                                 Ok(None) => "no_tooltip",
                                 Err(_) => "error",
                             },
@@ -326,15 +355,17 @@ impl AffixScanner {
         });
         Self {
             request,
+            prepare_sent: false,
             core: Vec::new(),
             response,
             unavailable,
             in_flight: None,
+            queued_equipped: None,
+            generations,
             crop_buffer: Vec::new(),
             vocabulary: Arc::default(),
             locator: CardLocator::default(),
             next_locate: Instant::now(),
-            next_verify: Instant::now(),
             cards: Default::default(),
             scans_started: 0,
             trace,
@@ -408,7 +439,17 @@ impl AffixScanner {
 
     pub fn clear(&mut self) -> bool {
         let [hovered, equipped] = &mut self.cards;
-        hovered.clear() | equipped.clear()
+        let changed = hovered.clear() | equipped.clear();
+        if self.in_flight.is_some() {
+            self.publish_generations();
+        }
+        changed
+    }
+
+    fn publish_generations(&self) {
+        for (live, track) in self.generations.iter().zip(&self.cards) {
+            live.store(track.generation, Ordering::Relaxed);
+        }
     }
 
     pub fn take_scan_trace(&mut self) -> Option<serde_json::Value> {
@@ -452,6 +493,18 @@ impl AffixScanner {
         if targets.is_empty() || self.unavailable.get().is_some() {
             return self.clear();
         }
+        // The scene router only enters this path on confirmed equipment
+        // pages. A warm session has no card identity: keep it across clear.
+        if new_frame && equipment_tab && !self.prepare_sent {
+            match self.request.try_send(ScanRequest::Prepare) {
+                Ok(()) => self.prepare_sent = true,
+                Err(mpsc::TrySendError::Full(_)) => {}
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
+                    return self.clear();
+                }
+            }
+        }
         let now = Instant::now();
         self.frame_timing = trace_hover.filter(|_| new_frame).map(|hover| AffixFrameTiming {
             started_ms: now.saturating_duration_since(hover).as_secs_f64() * 1000.0,
@@ -464,6 +517,9 @@ impl AffixScanner {
             ready: None,
         });
         let mut changed = new_frame && self.observe_frame(frame, size, equipment_tab, cursor_x, now);
+        if new_frame && (self.in_flight.is_some() || self.cards.iter().any(|t| t.opening.is_some())) {
+            self.publish_generations();
+        }
         if let Some(timing) = &mut self.frame_timing {
             timing.scan_work_ms = now.elapsed().as_secs_f64() * 1000.0;
             if let (Some(opening), Some(hover)) = (&self.cards[0].opening, trace_hover) {
@@ -475,7 +531,7 @@ impl AffixScanner {
         if self.in_flight.is_some() {
             match self.response.try_recv() {
                 Ok(ScanReply { card, generation, outcome, pixels, timing }) => {
-                    self.in_flight = None;
+                    self.in_flight = self.queued_equipped.take().map(|generation| (1, generation));
                     self.crop_buffer = pixels;
                     let track = &mut self.cards[card];
                     let current = generation == track.generation;
@@ -492,16 +548,28 @@ impl AffixScanner {
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     self.in_flight = None;
+                    self.queued_equipped = None;
                     let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
                     return self.clear() || changed;
                 }
             }
         }
-        if !new_frame || self.in_flight.is_some() {
+        if !new_frame || self.queued_equipped.is_some() {
             return changed;
         }
+        // Never speculate on a cached frame, a retry, or a deadline. When
+        // the focus still owns the worker we may stage exactly one confirmed
+        // comparison so OCR can start as soon as the focus finishes.
+        let comparison_only = match self.in_flight {
+            None => false,
+            Some((0, generation)) if generation == self.cards[0].generation
+                && self.cards[0].missed_frames == 0
+                && self.cards[1].opening.as_ref().is_some_and(|card| card.stable && card.attempts == 0)
+                => true,
+            _ => return changed,
+        };
         let Some((card_index, generation, card)) = self.cards.iter_mut().enumerate()
-            .filter(|(_, track)| track.missed_frames == 0)
+            .filter(|(i, track)| track.missed_frames == 0 && (!comparison_only || *i == 1))
             .filter_map(|(index, track)| {
                 let card = track.opening.as_mut().filter(|card| card.can_scan(now))?;
                 Some((index, track.generation, card))
@@ -520,7 +588,7 @@ impl AffixScanner {
             let start = (y * width + crop.x as usize) * 4;
             pixels.extend_from_slice(&frame[start..start + crop.w as usize * 4]);
         }
-        match self.request.try_send(ScanJob {
+        match self.request.try_send(ScanRequest::Read(ScanJob {
             card: card_index,
             generation,
             crop,
@@ -535,9 +603,13 @@ impl AffixScanner {
                 queued_at: Instant::now(),
                 copy_ms: started.elapsed().as_secs_f64() * 1000.0,
             }),
-        }) {
+        })) {
             Ok(()) => {
-                self.in_flight = Some((card_index, generation));
+                if comparison_only {
+                    self.queued_equipped = Some(generation);
+                } else {
+                    self.in_flight = Some((card_index, generation));
+                }
                 self.scans_started += 1;
                 card.attempts += 1;
                 card.submitted = Some(card.sample.clone());
@@ -545,7 +617,8 @@ impl AffixScanner {
                     timing.ready = Some(if card.stable { "stable" } else { "deadline" });
                 }
             }
-            Err(mpsc::TrySendError::Full(job)) => self.crop_buffer = job.pixels,
+            Err(mpsc::TrySendError::Full(ScanRequest::Read(job))) => self.crop_buffer = job.pixels,
+            Err(mpsc::TrySendError::Full(ScanRequest::Prepare)) => unreachable!(),
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
                 changed |= self.clear();
@@ -564,16 +637,15 @@ impl AffixScanner {
     ) -> bool {
         let locate_due = now >= self.next_locate;
         let tracking = self.cards.iter().any(|track| track.cached.is_some());
-        if tracking && !locate_due && now < self.next_verify && self.in_flight.is_none() {
-            return false;
-        }
+        // The capture loop already skips duplicate frames. A replacement can
+        // arrive right after delivery, before the next scheduled rail search.
+        // Compare the cached text on every fresh frame before reusing it.
         let verified = self.cards.each_ref().map(|track| track.cached.as_ref().is_some_and(|card| {
             card.stamp.matches(frame, size, card.offset)
         }));
         if tracking && !locate_due && self.cards.iter().zip(verified).all(|(track, verified)| {
             track.opening.is_none() && (track.cached.is_none() || verified)
         }) {
-            self.next_verify = now + VERIFY_TEXT;
             for (track, verified) in self.cards.iter_mut().zip(verified) {
                 if verified {
                     track.missed_frames = 0;
@@ -614,7 +686,6 @@ impl AffixScanner {
         } else {
             Duration::from_millis(34)
         };
-        self.next_verify = now + VERIFY_TEXT;
         changed
     }
 }
@@ -1729,6 +1800,132 @@ mod tests {
     }
 
     #[test]
+    fn one_confirmed_comparison_can_wait_for_focus_and_both_expire_together_on_clear() {
+        let mut scanner = AffixScanner::new(Path::new(""), false);
+        let (tx, rx) = mpsc::sync_channel(2);
+        let (reply, responses) = mpsc::channel();
+        scanner.request = tx;
+        scanner.response = responses;
+        let targets = [target("胸甲", "测试", &["生命上限"])];
+        let mut image = image::open("tests/fixtures/blacksmith-compare.jpg").unwrap().into_rgba8();
+        for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+        let tick = |scanner: &mut AffixScanner, fresh| {
+            scanner.update(image.as_raw(), (1024, 576), &targets, true, 925, fresh, None)
+        };
+        assert!(!tick(&mut scanner, true));
+        assert!(matches!(rx.try_recv(), Ok(ScanRequest::Prepare)));
+        for track in &mut scanner.cards {
+            track.opening.as_mut().unwrap().first_seen -= Duration::from_millis(30);
+        }
+        assert!(!tick(&mut scanner, true));
+        let ScanRequest::Read(first) = rx.try_recv().unwrap() else { panic!() };
+        assert_eq!(first.card, 0);
+        assert!(!tick(&mut scanner, false));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(!tick(&mut scanner, true));
+        let ScanRequest::Read(second) = rx.try_recv().unwrap() else { panic!() };
+        assert_eq!(second.card, 1);
+        assert_eq!(scanner.queued_equipped, Some(second.generation));
+        assert_eq!(scanner.generations[0].load(Ordering::Relaxed), first.generation);
+        assert_eq!(scanner.generations[1].load(Ordering::Relaxed), second.generation);
+        assert!(!tick(&mut scanner, true));
+        assert_eq!(scanner.scans_started(), 2);
+        scanner.clear();
+        assert_eq!(scanner.card_status(), [CardStatus::Absent; 2]);
+        assert_ne!(scanner.generations[0].load(Ordering::Relaxed), first.generation);
+        assert_ne!(scanner.generations[1].load(Ordering::Relaxed), second.generation);
+        // Reopen the same two cards before either old reply is delivered.
+        // Even identical pixels must not let an old failure through.
+        assert!(!tick(&mut scanner, true));
+        for job in [first, second] {
+            reply.send(ScanReply {
+                card: job.card, generation: job.generation, outcome: Err(AffixIssue::NoTarget),
+                pixels: job.pixels, timing: None,
+            }).unwrap();
+            assert!(!tick(&mut scanner, false));
+            assert_eq!(scanner.card_status(), [CardStatus::Reading; 2]);
+            assert!(scanner.cards.iter().all(|track| track.issue.is_none()));
+        }
+        assert!(scanner.queued_equipped.is_none());
+        assert!(scanner.in_flight.is_none());
+        for track in &mut scanner.cards {
+            track.opening.as_mut().unwrap().first_seen -= Duration::from_millis(30);
+        }
+        for i in 0..2 {
+            assert!(!tick(&mut scanner, true));
+            let ScanRequest::Read(job) = rx.try_recv().unwrap() else { panic!() };
+            assert_eq!(job.card, i);
+            assert_eq!(job.generation, scanner.cards[i].generation);
+        }
+        assert_eq!(scanner.scans_started(), 4);
+    }
+
+    #[test]
+    fn prepare_only_once_on_a_fresh_equipment_page_with_targets() {
+        let mut scanner = AffixScanner::new(Path::new(""), false);
+        let (tx, rx) = mpsc::sync_channel(2);
+        scanner.request = tx; // No model, no assets required for this lifecycle test.
+        let targets = [target("胸甲", "测试", &["生命上限"])];
+        let frame = vec![0u8; 1024 * 576 * 4];
+        let tick = |scanner: &mut AffixScanner, targets: &[GearAffixes], equipment, fresh| {
+            scanner.update(&frame, (1024, 576), targets, equipment, 925, fresh, None)
+        };
+        assert!(!tick(&mut scanner, &[], true, true));
+        assert!(!tick(&mut scanner, &targets, false, true));
+        assert!(!tick(&mut scanner, &targets, true, false));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(!tick(&mut scanner, &targets, true, true));
+        assert!(matches!(rx.try_recv(), Ok(ScanRequest::Prepare)));
+        assert!(!tick(&mut scanner, &targets, true, true));
+        scanner.clear();
+        assert!(!tick(&mut scanner, &targets, true, true));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(scanner.scans_started(), 0);
+        assert_eq!(scanner.card_status(), [CardStatus::Absent; 2]);
+    }
+
+    #[test]
+    #[ignore = "requires packaged onnxruntime.dll beside the test executable"]
+    fn prepare_and_reenter_without_scanning_blank_frames() {
+        let mut scanner = AffixScanner::new(Path::new("../data"), true);
+        let targets = [target("头盔", "路西昂之冠", &["点智力", "生命上限", "资源消耗减免"])];
+        let mut image = image::open("tests/fixtures/25cq-helm.png").unwrap().into_rgba8();
+        for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+        let blank = vec![0u8; image.as_raw().len()];
+        let size = (2560, 1600);
+        for round in 1..=2 {
+            scanner.update(&blank, size, &targets, true, 1930, true, None);
+            assert_eq!(scanner.scans_started(), round - 1);
+            assert_eq!(scanner.card_status(), [CardStatus::Absent; 2]);
+            thread::sleep(Duration::from_millis(300));
+            let start = Instant::now();
+            let mut next = start;
+            loop {
+                let now = Instant::now();
+                let fresh = now >= next;
+                if fresh { next = now + Duration::from_millis(30); }
+                scanner.update(image.as_raw(), size, &targets, true, 1930, fresh, Some(start));
+                if let Some(trace) = scanner.take_scan_trace() {
+                    let view = scanner.views()[0].unwrap();
+                    assert_eq!(view.rows.len(), 3);
+                    assert_eq!(view.slot, "头盔");
+                    assert_eq!(trace["prewarm_ms"].is_number(), round == 1);
+                    assert_eq!(trace["current_generation"], true);
+                    assert_eq!(scanner.scans_started(), round);
+                    println!("PREPARE round={round} ready_ms={:.3} prewarm={} init={} queue={} ocr={}",
+                        start.elapsed().as_secs_f64() * 1000.0, trace["prewarm_ms"], trace["startup_ms"],
+                        trace["queue_ms"], trace["ocr_ms"]);
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_millis(1200), "{:?}", scanner.issue());
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert!(scanner.clear());
+            assert!(scanner.views().iter().all(Option::is_none));
+        }
+    }
+
+    #[test]
     fn affix_vocabulary_resolves_exact_and_single_character_ocr_errors() {
         let known = AffixVocabulary::new(["生命上限", "冷却时间缩减", "护甲值"].into_iter());
         assert_eq!(known.resolve("生命上限"), Some("生命上限"));
@@ -2276,6 +2473,27 @@ mod tests {
             stamp: TextStamp { source: bounds, regions: vec![(row, stamp)] },
             views: vec![view], issue: None,
         }))
+    }
+
+    #[test]
+    fn first_new_frame_can_revoke_just_delivered_text_before_next_rail_search() {
+        let size = (2560, 1440);
+        let mut frame = vec![32; size.0 * size.1 * 4];
+        paint_rail_replay_text(&mut frame, size.0, 1450);
+        let mut scanner = AffixScanner::new(Path::new("."), false);
+        let bounds = RectI { x: 1402, y: 78, w: 533, h: 1065 };
+        let row = RectI { x: 1444, y: 296, w: 140, h: 24 };
+        let now = Instant::now();
+        let track = &mut scanner.cards[0];
+        track.observe(&frame, size, Some(bounds), false, now);
+        let reply = rail_replay_result(&frame, size, bounds, row, "手套");
+        assert!(track.apply_scan(reply, &frame, size, now));
+        scanner.next_locate = now + LOCATE_WHILE_TRACKING;
+        assert!(!scanner.observe_frame(&frame, size, true, 1900, now));
+        assert!(scanner.views()[0].is_some());
+        frame.fill(32);
+        assert!(scanner.observe_frame(&frame, size, true, 1900, now + Duration::from_millis(1)));
+        assert!(scanner.views()[0].is_none());
     }
 
     #[test]
