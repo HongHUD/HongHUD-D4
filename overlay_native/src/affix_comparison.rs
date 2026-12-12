@@ -2,6 +2,10 @@
 //! The loss footer never contributes ordinary affix matches.
 use super::{affix_name, label, letters, translated, AffixView, Line, ScanJob};
 
+#[cfg(test)]
+#[path = "loss_replay.rs"]
+mod loss_replay;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Roll {
     stat: usize,
@@ -210,6 +214,15 @@ impl AffixView {
                 continue;
             }
             let loss = if let Some(prev) = losses {
+                // A detached gray bullet can be read after its red text.
+                // It cannot establish a loss or extend the row sequence.
+                if r.x < prev.x && r.x + r.w <= prev.x + prev.h / 2
+                    && r.y >= prev.y && r.y + r.h <= prev.y + prev.h
+                    && r.w <= prev.h && r.h < prev.h && line.number_x.is_none()
+                    && line.text.chars().count() == 1 && !colored(line, false)
+                {
+                    continue;
+                }
                 if r.y <= prev.y || r.y > prev.y + 2 * prev.h || !colored(line, false) {
                     break;
                 }

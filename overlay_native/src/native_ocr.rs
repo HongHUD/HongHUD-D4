@@ -152,6 +152,9 @@ impl OcrWorker {
             self.detect(pixels, w, whole, full_w, full_h, equipment)?;
             lines = self.recognize_detected(pixels, w, h, screen_height, equipment)?;
         }
+        if equipment {
+            self.retry_loss_signs(pixels, w, &mut lines)?;
+        }
         let timing = started.zip(detected).map(|(started, detected)| serde_json::json!({
             "detector_crop": [region.x, region.y, region.w, region.h],
             "detector_input": [dw, dh],
@@ -236,7 +239,7 @@ impl OcrWorker {
                 });
             }
         }
-        self.read_rows(pixels, w, boxes, &mut lines, equipment)?;
+        self.read_rows(pixels, w, boxes, &mut lines, equipment, false)?;
         if !lower.is_empty() {
             if has_footer(&lines, screen_height) {
                 // A loss heading ends ordinary affixes. Its signed rows
@@ -252,11 +255,43 @@ impl OcrWorker {
                 for _ in lower.len()..count { crate::telemetry::count("ocr_skip_after_footer"); }
             }
             if !lower.is_empty() {
-                self.read_rows(pixels, w, lower, &mut lines, equipment)?;
+                self.read_rows(pixels, w, lower, &mut lines, equipment, false)?;
             }
         }
         lines.sort_by_key(|line| (line.y, line.x));
         Ok(lines)
+    }
+
+    // A small red '+' can turn into a digit. Preserve the normal read,
+    // including its batch padding, and retry only unsigned integer losses.
+    fn retry_loss_signs(&mut self, pixels: &[u8], w: usize, lines: &mut [OcrLine]) -> Result<()> {
+        let Some(title) = lines.iter().position(|r| r.text.contains("装备时损失属性")) else {
+            return Ok(());
+        };
+        let heading = &lines[title];
+        let mut retry = Vec::new();
+        for line in &lines[title + 1..] {
+            if line.y > heading.y + 8 * heading.h { break; }
+            let rect = RectI { x: line.x, y: line.y, w: line.w, h: line.h };
+            if line.y > heading.y && (line.x - heading.x).abs() <= 3 * heading.h
+                && unsigned_loss(&line.text) && red_label(pixels, w, rect)
+            {
+                retry.push(rect);
+            }
+        }
+        if retry.is_empty() { return Ok(()); }
+        let mut second = Vec::new();
+        self.read_rows(pixels, w, &mut retry, &mut second, true, true)?;
+        for candidate in second {
+            if let Some(line) = lines[title + 1..].iter_mut().find(|r| {
+                (r.x, r.y, r.w, r.h) == (candidate.x, candidate.y, candidate.w, candidate.h)
+            }) {
+                if recovered_sign(&line.text, &candidate.text) {
+                    line.text = candidate.text;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn read_rows(
@@ -266,6 +301,7 @@ impl OcrWorker {
         boxes: &mut [RectI],
         lines: &mut Vec<OcrLine>,
         equipment: bool,
+        enhance: bool,
     ) -> Result<()> {
         boxes.sort_by(|a, b| (a.w * b.h).cmp(&(b.w * a.h)));
         let argmax = if std::is_x86_feature_detected!("avx2") { argmax_avx2 } else { argmax_sse2 };
@@ -280,6 +316,9 @@ impl OcrWorker {
             for (rect, dst) in group.iter().zip(tensor.chunks_exact_mut(3 * 48 * stride)) {
                 let width = width(rect);
                 sample(pixels, w, *rect, width, 48, stride, dst, &mut self.sample_x, &RECOGNIZER_NORMALIZATION);
+                if enhance {
+                    enhance_red_text(dst, width, stride);
+                }
                 if equipment { crate::telemetry::count("ocr_rec_line"); }
             }
             let shape = [group.len(), 3, 48, stride];
@@ -323,6 +362,60 @@ impl OcrWorker {
         }
         Ok(())
     }
+}
+
+// Tiny loss text can be nearly black in the blue and green channels.
+// Never re-read a signed value, percentage, multiplier or socket count.
+fn unsigned_loss(text: &str) -> bool {
+    let raw = text.trim().trim_start_matches(['。', '·', '•']).trim_start();
+    raw.starts_with(|c: char| c.is_ascii_digit()) && !raw.contains(['%', '.', '+', '-'])
+}
+
+fn recovered_sign(first: &str, retry: &str) -> bool {
+    if !unsigned_loss(first) { return false; }
+    let compact = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let a = compact(first);
+    let b = compact(retry);
+    let original = a.trim_start_matches(['。', '·', '•']);
+    let Some(rest) = b.trim_start_matches(['。', '·', '•']).strip_prefix('+') else { return false; };
+    rest.starts_with(|c: char| c.is_ascii_digit()) && rest.chars().any(char::is_alphabetic)
+        && (original == rest || original.get(1..) == Some(rest))
+}
+
+fn enhance_red_text(dst: &mut [f32], width: usize, stride: usize) {
+    let plane = dst.len() / 3;
+    let (blue, rest) = dst.split_at_mut(plane);
+    let (green, red) = rest.split_at_mut(plane);
+    for ((b, g), r) in blue.chunks_exact_mut(stride)
+        .zip(green.chunks_exact_mut(stride))
+        .zip(red.chunks_exact_mut(stride))
+    {
+        for ((b, g), r) in b[..width].iter_mut().zip(g).zip(r) {
+            let v = ((*r - b.max(*g)) * 1.65 - 1.).clamp(-1., 1.);
+            *b = v;
+            *g = v;
+            *r = v;
+        }
+    }
+}
+
+fn red_label(pixels: &[u8], pitch: usize, rect: RectI) -> bool {
+    if rect.h > 20 || rect.w < 4 * rect.h { return false; }
+    let mut ink = 0;
+    let mut other = 0;
+    for y in rect.y..rect.y + rect.h {
+        let start = (y as usize * pitch + rect.x as usize) * 4;
+        for p in pixels[start..start + rect.w as usize * 4].chunks_exact(4) {
+            let minor = p[1].max(p[0]);
+            if p[2] >= 80 && minor < p[2] / 2 {
+                ink += 1;
+            } else if minor >= 112 {
+                other += 1;
+                if other > rect.h { return false; }
+            }
+        }
+    }
+    ink >= rect.w
 }
 
 fn detector_size(region: RectI, source_height: usize) -> (usize, usize) {
@@ -647,6 +740,33 @@ fn text_regions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loss_retry_preserves_a_signed_read_and_requires_same_number_and_label() {
+        assert!(recovered_sign("43怒气回复", "+3怒气回复"));
+        assert!(recovered_sign("·3 怒气回复", "+3怒气回复"));
+        assert!(!recovered_sign("+43怒气回复", "+3怒气回复"));
+        assert!(!recovered_sign("43怒气回复", "+2怒气回复"));
+        assert!(!recovered_sign("43怒气回复", "+3生命上限"));
+        for other in ["6.8%资源消耗减免", "x28%暴击伤害增倍", "插槽(2)", "-3怒气回复"] {
+            assert!(!unsigned_loss(other));
+        }
+    }
+
+    #[test]
+    fn small_red_labels_exclude_mixed_rows_and_keep_the_recognizer_padding() {
+        let row = RectI { x: 0, y: 0, w: 60, h: 12 };
+        let mut pixels = [18, 24, 32, 255].repeat(60 * 24);
+        pixels[4 * 60 * 4..6 * 60 * 4].chunks_exact_mut(4).for_each(|p| p[2] = 150);
+        assert!(red_label(&pixels, 60, row));
+        assert!(!red_label(&pixels, 60, RectI { w: 35, ..row }));
+        assert!(!red_label(&pixels, 60, RectI { h: 23, ..row }));
+        pixels[..20 * 4].fill(220);
+        assert!(!red_label(&pixels, 60, row));
+        let mut tensor = [-0.9, -0.6, 0., -0.8, -0.6, 0., 0.7, -0.6, 0.];
+        enhance_red_text(&mut tensor, 2, 3);
+        assert_eq!(tensor, [1., -1., 0., 1., -1., 0., 1., -1., 0.]);
+    }
 
     #[test]
     fn equipment_detector_trims_only_outer_quiet_rows() {
