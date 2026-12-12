@@ -124,6 +124,52 @@ struct CachedBrushes {
     hud_idle: ID2D1SolidColorBrush,
 }
 
+// A bound DC keeps its DIB until a new bitmap is selected. Keep the full
+// transparent backing store for UpdateLayeredWindow, but avoid another
+// full-surface render/readback for short equipment cards. The first short
+// frame after full-height content still clears the entire old image.
+#[derive(Default)]
+struct EquipmentDc {
+    bound: i32,
+    lower_clear: bool,
+}
+
+impl EquipmentDc {
+    fn binding(&mut self, height: i32, upper_only: Option<bool>) -> Option<i32> {
+        let Some(upper_only) = upper_only else {
+            *self = Self::default();
+            return Some(height);
+        };
+        let rows = if upper_only && self.lower_clear { height * 3 / 5 } else { height };
+        let changed = self.bound != rows;
+        self.bound = rows;
+        self.lower_clear = upper_only;
+        changed.then_some(rows)
+    }
+}
+
+#[test]
+fn a_short_equipment_frame_clears_lower_marks_before_reusing_the_top() {
+    let mut dc = EquipmentDc::default();
+    let small = Some(true);
+    let tall = Some(false);
+    assert_eq!(dc.binding(1440, small), Some(1440));
+    assert_eq!(dc.binding(1440, small), Some(864));
+    assert_eq!(dc.binding(1440, small), None);
+    assert_eq!(dc.binding(1440, tall), Some(1440));
+    assert_eq!(dc.binding(1440, small), None);
+    assert_eq!(dc.binding(1440, small), Some(864));
+    assert_eq!(dc.binding(1440, None), Some(1440));
+    assert_eq!(dc.binding(576, small), Some(576));
+}
+
+fn card_markers<'a>(
+    view: &'a AffixView, build: &BuildData, variant: &crate::build_data::BuildVariant, scale: f32,
+) -> impl Iterator<Item = crate::matcher::RectI> + 'a {
+    [view.power_marker(scale), view.implicit_marker(build, variant, scale)]
+        .into_iter().flatten().chain(view.sockets.marks.iter().map(|(r, _)| *r))
+}
+
 pub struct Direct2DOverlay {
     hwnd: HWND,
     width: i32,
@@ -132,6 +178,7 @@ pub struct Direct2DOverlay {
     bitmap: HBITMAP,
     _d2d_factory: ID2D1Factory,
     dc_target: ID2D1DCRenderTarget,
+    equipment_dc: EquipmentDc,
     d2d_rt: ID2D1RenderTarget,
     dwrite_factory: IDWriteFactory,
     hud_font: IDWriteTextFormat,
@@ -706,6 +753,7 @@ impl Direct2DOverlay {
                 bitmap,
                 _d2d_factory: d2d_factory,
                 dc_target: d2d_rt,
+                equipment_dc: EquipmentDc::default(),
                 d2d_rt: rt,
                 dwrite_factory,
                 hud_font,
@@ -940,6 +988,7 @@ impl Direct2DOverlay {
             SelectObject(self.mem_dc, bitmap);
             let _ = DeleteObject(self.bitmap);
             self.bitmap = bitmap;
+            self.equipment_dc = EquipmentDc::default();
             self.width = width;
             self.height = height;
         }
@@ -994,14 +1043,26 @@ impl Direct2DOverlay {
         }
 
         unsafe {
-            let rect = RECT {
-                left: 0,
-                top: 0,
-                right: self.width,
-                bottom: self.height,
-            };
-            if !self.board_target_active && self.dc_target.BindDC(self.mem_dc, &rect).is_err() {
-                return false;
+            if !self.board_target_active {
+                // Only the equipment route supplies card bounds. F8 and all
+                // other pages keep their normal full-height drawing path.
+                let upper = (!self.affix_details && !m.locked && feedback.bounds.iter().any(Option::is_some))
+                    .then(|| {
+                        let bottom = self.height * 3 / 5;
+                        let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
+                        let variant = &build.variants[self.variant_idx];
+                        bottom >= 52 && affixes.into_iter().flatten().all(|view| {
+                            view.rows.iter().copied().chain(card_markers(view, build, variant, scale))
+                                .all(|r| r.y + r.h + 2 <= bottom)
+                        })
+                    });
+                if let Some(bottom) = self.equipment_dc.binding(self.height, upper) {
+                    let rect = RECT { left: 0, top: 0, right: self.width, bottom };
+                    if self.dc_target.BindDC(self.mem_dc, &rect).is_err() {
+                        self.equipment_dc = EquipmentDc::default();
+                        return false;
+                    }
+                }
             }
             self.d2d_rt.BeginDraw();
             self.d2d_rt.Clear(Some(&D2D1_COLOR_F {
@@ -1372,6 +1433,7 @@ impl Direct2DOverlay {
             }
 
             if self.d2d_rt.EndDraw(None, None).is_err() {
+                self.equipment_dc = EquipmentDc::default();
                 self.board_unavailable = self.board_target_active;
                 return false;
             }
@@ -1443,9 +1505,7 @@ impl Direct2DOverlay {
 
     unsafe fn draw_affixes(&self, view: &AffixView, build: &BuildData, variant: &crate::build_data::BuildVariant) {
         let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
-        for r in [view.power_marker(scale), view.implicit_marker(build, variant, scale)]
-            .into_iter().flatten().chain(view.sockets.marks.iter().map(|(r, _)| *r))
-        {
+        for r in card_markers(view, build, variant, scale) {
             self.d2d_rt.FillRectangle(&D2D_RECT_F {
                 left: r.x as f32, top: r.y as f32,
                 right: (r.x + r.w) as f32, bottom: (r.y + r.h) as f32,
