@@ -1,7 +1,11 @@
-// 08. node scripts/check-equipment-browse.cjs <affix.jsonl> <truth.json>
+// 08/09. node scripts/check-equipment-browse.cjs <affix.jsonl> <truth.json>
 // --list <affix.jsonl> prints observations for review, never a reference answer.
 // Truth is an array in hover order. Each card is [role, slot, cropX, rowCenters].
 // E.g. [{"point":[1945,1015],"cards":[[0,"胸甲",1350,[523,588]],[1,"胸甲",813,[483,519]]]}]
+// Optional fifth field: {power:[789,900],sockets:[["Rune(Pair)",564],...]}.
+// "sockets":[] explicitly requires a logged zero. Omitting sockets skips this
+// comparison for legacy traces. Row centers never include socket markers.
+// --movements merges only adjacent same-point segments before any submit.
 // [] means no new submit. A zero-row read is a card with [] centers. Use hidden:true
 // for a blank that must revoke the previous pair. No pointer-implied classification.
 const assert = require('node:assert/strict');
@@ -10,6 +14,27 @@ const {readFileSync} = require('node:fs');
 const lines = path => readFileSync(path,'utf8').replace(/^\uFEFF/,'').trim().split(/\r?\n/).map(JSON.parse);
 const ms = n => Number.isFinite(n) ? +n.toFixed(3) : null;
 const close = (a,b,d) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a-b) <= d;
+
+const kinds = new Set(['Gem','Rune(Pair)','Rune(Condition)','Rune(Effect)','Rune(Overflow)']);
+
+function socketRows(event,crop,fail) {
+    if (!Object.hasOwn(event,'socket_marks')) return;
+    const rows=[];
+    const invalid=()=>fail('invalid socket marker '+event.scan);
+    if (!Array.isArray(event.socket_marks)) { invalid(); return; }
+    const [left,top,width,height]=crop;
+    for (const mark of event.socket_marks) {
+        if (!Array.isArray(mark) || mark.length!==5 || !kinds.has(mark[0]) ||
+            !mark.slice(1).every(Number.isInteger)) { invalid(); continue; }
+        const [kind,x,y,w,h]=mark;
+        const center=y+h/2;
+        if (!(w>0 && h>4 && left<=x && top<=y && x+w<=left+width && y+h<=top+height &&
+            x+w<=event.header_x) || rows.some(r=>close(center,r[1],8)) ||
+            event.row_centers.some(c=>close(center,c,8))) invalid();
+        rows.push([kind,center]);
+    }
+    return rows;
+}
 
 function extract(events) {
     const groups=[], scans=new Map(), errors=[];
@@ -52,10 +77,14 @@ function extract(events) {
             if (!(sent.frame_ms>=0 && sent.frame_ms<=sent.hover_ms && sent.hover_ms<=e.ms)) {
                 fail('invalid timing '+e.scan);
             }
+            if (e.readable_ms!=null && !(Number.isFinite(e.readable_ms) &&
+                e.readable_ms>=0 && e.readable_ms<=e.ms)) fail('invalid readable time '+e.scan);
+            const sockets=socketRows(e,reply.crop,fail);
             g.cards.push([e.card,e.slot,x,e.row_centers]);
             g.submitted.push({scan:e.scan,side:e.card,ms:ms(e.ms),age:ms(e.ms-sent.frame_ms),
                 frame:ms(sent.frame_ms),dispatch:ms(sent.hover_ms),queue:ms(reply.queue_ms),
-                ocr:ms(reply.ocr_ms),match:ms(reply.match_ms),draw:ms(e.draw_ms)});
+                ocr:ms(reply.ocr_ms),match:ms(reply.match_ms),draw:ms(e.draw_ms),
+                power:e.power,sockets,readable:ms(e.readable_ms),trigger:sent.scanner?.ready});
         } else if (e.event === 'hover_end') {
             if (!g) {fail('orphan hover_end'); continue;}
             if (!g.point.every((x,i)=>e.point[i]===x)) fail('changed point');
@@ -109,14 +138,37 @@ function movements(data) {
         last.cards=g.cards;
         last.rail=last.rail.concat(g.rail.map(r=>({...r,ms:fromStart(r.ms)})));
         last.submitted=g.submitted.map(v=>({...v,ms:fromStart(v.ms),
-            frame:fromStart(v.frame),dispatch:fromStart(v.dispatch)}));
+            frame:fromStart(v.frame),dispatch:fromStart(v.dispatch),
+            readable:v.readable==null ? null : fromStart(v.readable)}));
     }
     return {...data,groups};
 }
 
+function timing(values) {
+    const sorted=values.filter(Number.isFinite).sort((a,b)=>a-b);
+    const rank=p=>sorted[Math.ceil(p*sorted.length)-1]??null;
+    return {n:sorted.length,p50:rank(.5),p95:rank(.95),over300:sorted.filter(v=>v>300).length};
+}
+
+// Keep the two sides and explicit zeroes apart. readable_ms tracks the
+// first equipment line. A sockets-only submission has no such estimate.
+function sideTimings(submitted) {
+    const timed=submitted.filter(v=>v.positive);
+    const readable=timed.filter(v=>v.readable!=null);
+    return {
+        submit:timing(timed.map(v=>v.ms)),
+        zero:timing(submitted.filter(v=>!v.positive).map(v=>v.ms)),
+        readable:timing(readable.map(v=>v.readable)),
+        readToSubmit:timing(readable.map(v=>ms(v.ms-v.readable))),
+        age:timing(timed.map(v=>v.age)),
+        fade:timed.filter(v=>v.trigger==='fade').length,
+    };
+}
+
 function check(data, truth) {
     assert(Array.isArray(truth) && truth.length);
-    const errors=[...data.errors], times=[];
+    const errors=[...data.errors], times=[], sides=[[],[]];
+    const sockets={sides:0,zeros:0,unknown:0,unscored:0,expected:0,rows:0,missed:0,extras:0};
     let expected=0, positives=0, negatives=0, rows=0, missed=0, timeouts=0, extras=0;
     if (truth.length!==data.groups.length) errors.push('expected '+truth.length+' hovers, got '+data.groups.length);
     for (const [i,t] of truth.entries()) {
@@ -127,20 +179,56 @@ function check(data, truth) {
         if (t.hidden && !g?.hidden) fail('missing withdrawal');
         if (t.rail && (!g?.rail.length || g.rail.some(r=>!r.sameCandidate))) fail('missing or reset rail change');
         const seen=new Set();
-        for (const [side,slot,x,ys] of t.cards) {
+        for (const [side,slot,x,ys,proof={}] of t.cards) {
             assert([0,1].includes(side) && typeof slot==='string' && Number.isFinite(x) && Array.isArray(ys));
+            const wanted=proof.sockets;
+            if (wanted!==undefined) {
+                assert(Array.isArray(wanted) && wanted.every(r=>Array.isArray(r) && r.length===2 &&
+                    kinds.has(r[0]) && Number.isFinite(r[1])), 'bad socket truth');
+                sockets.sides++;
+                sockets.expected+=wanted.length;
+            }
             expected++;
-            if (ys.length) positives++; else negatives++;
+            const positive=!!(ys.length || wanted?.length);
+            if (positive) positives++; else negatives++;
             const j=g?.cards.findIndex(c=>c[0]===side)??-1;
             const card=g?.cards[j], v=g?.submitted[j];
             if (card) seen.add(j);
             const timely=v?.ms>0 && v.ms<=1200;
             if (!timely) {fail('missing or late side '+side); timeouts++;}
-            if (!card || card[1]!==slot || !close(x,card[2],50)) {
+            const correctPower=!Object.hasOwn(proof,'power') ||
+                (Array.isArray(proof.power) && proof.power.length===2 && Array.isArray(v?.power) &&
+                v.power.length===2 && proof.power.every((n,i)=>Number.isInteger(n) && n===v.power[i]));
+            if (!card || card[1]!==slot || !close(x,card[2],50) || !correctPower) {
                 fail('missing or wrong card '+side);
                 missed+=ys.length;
                 extras+=card?.[3].length??0;
+                sockets.missed+=wanted?.length??0;
+                sockets.extras+=v?.sockets?.length??0;
                 continue;
+            }
+            let verified=true;
+            if (wanted===undefined) {
+                sockets.unscored++;
+            } else if (!v.sockets) {
+                sockets.unknown++;
+                sockets.missed+=wanted.length;
+                fail('missing socket evidence on side '+side);
+                verified=false;
+            } else {
+                const available=v.sockets.slice().sort((a,b)=>a[1]-b[1]);
+                let hits=0;
+                for (const [kind,y] of wanted.slice().sort((a,b)=>a[1]-b[1])) {
+                    const k=available.findIndex(([actual,c])=>actual===kind && close(y,c,8));
+                    if (k>=0) {hits++;available.splice(k,1);}
+                }
+                sockets.rows+=hits;
+                sockets.missed+=wanted.length-hits;
+                sockets.extras+=available.length;
+                if (hits!==wanted.length || available.length) {
+                    fail('wrong socket rows on side '+side);
+                    verified=false;
+                } else if (!wanted.length && timely) sockets.zeros++;
             }
             const left=card[3].slice().sort((a,b)=>a-b);
             let matched=0;
@@ -152,23 +240,30 @@ function check(data, truth) {
             rows+=matched;
             extras+=left.length;
             if (matched!==ys.length || left.length) fail('wrong rows on side '+side);
-            else if (timely && ys.length) times.push(v.ms);
+            else if (timely && verified) {
+                if (positive) times.push(v.ms);
+                sides[side].push({...v,positive});
+            }
         }
         for (const [j,card] of (g?.cards??[]).entries()) if (!seen.has(j)) {
             fail('unexpected submit '+g.submitted[j].scan);
             extras+=card[3].length;
+            sockets.extras+=g.submitted[j].sockets?.length??0;
         }
     }
-    times.sort((a,b)=>a-b);
-    const rank=p=>times[Math.ceil(p*times.length)-1]??null;
+    const {p50,p95,over300}=timing(times);
     return {expected,positives,negatives,ready:times.length,rows,missed,extras,timeouts,
-        p50:rank(.5),p95:rank(.95),over300:times.filter(v=>v>300).length,errors};
+        p50,p95,over300,sockets,focus:sideTimings(sides[0]),equipped:sideTimings(sides[1]),errors};
 }
 
 if (require.main===module) {
-    const [input,reference]=process.argv.slice(2);
+    const args=process.argv.slice(2);
+    const merge=args[0]==='--movements';
+    if (merge) args.shift();
+    const [input,reference]=args;
     const listing=input==='--list';
-    const data=extract(lines(listing?reference:input));
+    const raw=extract(lines(listing?reference:input));
+    const data=merge ? movements(raw) : raw;
     if (!listing) {
         const result=check(data,JSON.parse(readFileSync(reference,'utf8').replace(/^\uFEFF/,'')));
         data.result=result;

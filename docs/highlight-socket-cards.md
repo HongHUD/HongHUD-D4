@@ -36,3 +36,19 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- a
 本次隔离 debug 测试 14 项通过。包含 55 套来源、识别单测、正式连续回放和 DirectWrite 排版。排版单独构造两组长说明，核验 1440p 双卡外可容纳全部内容。实测范围限于装备卡，未验证实际绘制后的游戏画面或发布版延迟。独立物品列表、镶嵌预览、其他分辨率与图心、空孔和锁孔、护身符界面仍需各自验证。未用 02 保留图调参。
 
 本分支 debug 默认 195 项通过、39 项忽略。上方复跑命令加入 `offering_counts_are_not_percentages` 后 15 项通过，另跑扫描日志、装备插槽与离屏绘制等 5 项通过。25GM 第 1 套珀夸、跋奎及 25I3 第 4、8 套珀扎只有两个汉字。允许边界匹配这类标题时仍要求正数供品比、分隔符与组合说明，目录重建样例通过，实际二字卡面待补。可选诊断只保留插槽标记类型、矩形和 F8 面板遮挡结果，不保存原始识别文字。
+
+## 赛季背包单卡、双卡和回看
+
+2026-12-12 14 时 56 分，赛季独狼野蛮人，简中键鼠 2560×1440，25BM 第 5 套。使用 `6182068` 的装备与符文路径，新进程单独记录。按[预先标注的顺序和行中心](../overlay_native/tests/equipment-08-sockets.json)从空格看第三格头盔、已装头盔、已装手套、传奇胸甲、稀有胸甲、再看第三格头盔，回到空格关页。实机停留数秒，不是快速掠过测试。
+
+- [实机记录](../overlay_native/tests/equipment-08-sockets-rail.jsonl)中 10 侧，1 侧稀有胸甲明确零行。27 行标题、刻印和词条全部命中。已装 789 的策尔加尔在三次展示中均为标题 1、条件 2、效果 2、溢出 1，共 18/18。其他 7 侧明确为零，右侧“插槽 (2)”没有误亮。单卡 F8 在 (1061,273)，310×415，不挡装备，分开显示实读 24% 和目录基础 2%，套装激活未知。换到手套时收起。
+- **本轮整体失败**。手套首次 351.572 ms 正确提交两行。指针停在 (1992,412) 时先隐藏，约 1472.624 ms 重新成为候选，1708.064 ms 重复提交两行。两次顶底边范围不同，行中心仍是约 474、510。额外两行和同次悬停撤销均计错。没有观察到换物后沿用原符文。
+- 首双卡焦点、已装分别 461.785、580.374 ms，2/2 超 300 ms。后续 7 个应亮侧首次完整提交 P50 / P95 为 458.261 / 541.448 ms，7/7 超 300 ms。另有 1 个零行侧 385.512 ms。含首次时，焦点正例 5 个 P50 / P95 为 446.845 / 502.576 ms，已装 4 个为 512.821 / 580.374 ms。首可读到提交的 P95 分别 240.230、306.865 ms。以上为悬停到程序提交，未计显示器呈现。此轮没有在途取消，不能用旧卡中断实验替代。
+- [计分脚本](../scripts/check-equipment-browse.cjs)把插槽行与原行分开。检查种类、位置、卡片归属、与其他行重复、换格旧提交和撤销。旧日志缺少字段时无法证明零行。测试 39 项通过，历史排序、铁匠和初读回放仍通过。
+
+```powershell
+node --test scripts/check-equipment-browse.test.cjs
+node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-09-eternal.jsonl overlay_native/tests/equipment-09-eternal.json
+# 以下应返回 1，第四次悬停消失并多提交一次
+node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-08-sockets-rail.jsonl overlay_native/tests/equipment-08-sockets.json
+```
