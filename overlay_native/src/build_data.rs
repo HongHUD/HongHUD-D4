@@ -7,6 +7,8 @@ use std::path::Path;
 pub(crate) mod class_mechanics;
 #[path = "gear_effects.rs"]
 pub(crate) mod gear_effects;
+#[path = "gear_sockets.rs"]
+pub(crate) mod gear_sockets;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BuildData {
@@ -37,6 +39,10 @@ pub struct BuildData {
     pub affix_vocabulary: Vec<String>,
     #[serde(default, rename = "gearEffects", deserialize_with = "gear_effects::read_catalog")]
     gear_effects: gear_effects::Catalog,
+    #[serde(default, rename = "gearSockets", deserialize_with = "gear_sockets::read_catalog")]
+    gear_sockets: gear_sockets::Catalog,
+    #[serde(default, rename = "charmCatalog")]
+    charm_catalog: serde_json::Value,
     #[serde(default, rename = "gearMods")]
     pub(crate) gear_mods: serde_json::Value,
     pub variants: Vec<BuildVariant>,

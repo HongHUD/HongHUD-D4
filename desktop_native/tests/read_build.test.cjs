@@ -120,13 +120,98 @@ test("v1 preserves author choices, duplicates, grouping and unknowns without pro
     assert.equal(build.class, "Barbarian");
     assert.deepEqual(build.source, {version:1, revision:"1797043679434", season:16, channel:"ptr",
         catalogs:{skilltree:catalogURL("skilltree"), paragon:catalogURL("paragon"), expertise:catalogURL("expertise")},
-        issues:["职业机制目录缺失或键未解析"]});
+        issues:["神符或封印目录缺失或键未解析","符文目录、图标或孔位未确认","职业机制目录缺失或键未解析"]});
     const [first, second] = build.variants;
     assert.deepEqual(first.source, {number:1, name:null, ...chosen, filters:[{title:"甲", config:"opaque"}]});
     assert.deepEqual(first.gearAffixes[0].labels, ["护甲值"]);
     assert.equal(first.name, second.name);
     assert.deepEqual(second.source, {number:2, name:"方案 1", skillOrder:null});
     assert.doesNotMatch(JSON.stringify(build), /private/);
+});
+
+const inserts = {
+    runes: [
+        {id:1,key:"c",icon:3,name:"策尔",engName:"Cir",type:"ConditionRune",value:300,prefix:"倦怠",
+            affixesDesc:[{type:"condition",line:"触发"}], private:"private"},
+        {id:2,key:"e",icon:4,name:"加尔",engName:"Gar",type:"EffectRune",value:25,suffix:"精准",
+            affixesDesc:[{type:"effect",line:"基础 2%\r\n（溢出）"}]},
+    ],
+    gems:[{id:3,key:"ruby",icon:5,name:"红宝石",requireLv:30,
+        affixesDesc:["防具: +120 点力量","首饰: 火抗","武器: x28% 火焰伤害增倍"],flavor:"private"}]
+};
+const condition = {type:"rune",key:"c",icon:3};
+const effect = {type:"rune",key:"e",icon:4};
+const ruby = {type:"gem",key:"ruby",icon:5};
+
+test("socket dictionaries are shared, preserve each slot and never build a pair from two items", async () => {
+    const item = (itemType, sockets) => ({name:"同名",itemType,sockets,mods:[]});
+    const source = {gear:{0:item("Helm",[condition,effect]),1:item("ChestArmor",[ruby,ruby])}};
+    const store = planner(source);
+    store.data.zhCN_rune = inserts.runes;
+    store.data.zhCN_gem = inserts.gems;
+    const project = async () => (await importBuild(store,"test")).build;
+    const valid = await project();
+    assert.deepEqual(valid.source.issues, []);
+    assert.deepEqual(valid.variants[0].source.gear, source.gear);
+    assert.deepEqual(valid.gearSockets.runes[1].affixesDesc, inserts.runes[1].affixesDesc);
+    assert.doesNotMatch(JSON.stringify(valid.gearSockets), /private/);
+    for (const bad of [[effect,condition],[condition],[condition,ruby],[condition,{...effect,icon:3}],
+        [condition,effect,effect],[{}],[{...condition,type:"other"}]]) {
+        source.gear[0].sockets = bad;
+        const partial = await project();
+        assert(partial.source.issues.some(s => /插孔|符文|宝石/.test(s)));
+        assert.deepEqual(partial.variants[0].source.gear[0].sockets, bad);
+    }
+    source.gear[0].sockets = [condition,effect];
+    store.data.zhCN_rune = [...inserts.runes,inserts.runes[0]];
+    const duplicate = await project();
+    assert.deepEqual(duplicate.gearSockets.runes.map(r => r.key), ["e"]);
+    assert(duplicate.source.issues.some(s => s.includes("符文")));
+    store.data.zhCN_rune = [...inserts.runes,{...inserts.runes[0],key:"other"}];
+    const duplicateId = await project();
+    assert.deepEqual(duplicateId.gearSockets.runes.map(r => r.key), ["e"]);
+    assert(duplicateId.source.issues.some(s => s.includes("符文")));
+    delete store.data.zhCN_rune;
+    store.dataUrls.zhCN_rune=catalogURL("rune");
+    const partial = (await importBuild(store,"test",undefined, async () => {throw Error("offline");})).build;
+    assert.deepEqual(partial.gearSockets.gems, valid.gearSockets.gems);
+    assert.deepEqual(partial.gearSockets.runes, []);
+    assert(partial.source.issues.some(s => s.includes("符文")));
+});
+
+test("talisman lookup is shared with item effects and retains same-art ambiguity", async () => {
+    const gear = {0:{name:"头",itemType:"Helm",mods:[],horadric:{key:"x",rolls:[1]}}};
+    const source={gear,charms:[{type:"HoradricSeal",key:"s",icon:1,mods:[]},
+        {type:"Charm",key:"c",icon:2,mods:[{name:"A",value:1}]}]};
+    const store=planner(source);
+    store.dataUrls.zhCN_talisman=catalogURL("talisman");
+    const seal={key:"s",type:"HoradricSeal",id:1,icon:1,name:"同名封印"};
+    const data={seal:[seal,{...seal,key:"other",id:2}],
+        charm:[{key:"c",id:3,type:"Charm",icon:2,name:"神符",set:"set",flavor:"private"}],
+        affixes:{charm:[{key:"A",id:4,descTpl:"词条",other:"private"}]},
+        itemSets:{set:{id:5,name:"套装",bonuses:[{required:2,affix:"buff",affixesDesc:["效果"]}]}},
+        horadric:{affixes:[{key:"x",id:6,kind:"setCount",setKey:"set"}]}};
+    const calls=[];
+    const fetch=async url => {calls.push(url);return {ok:true,json:async()=>data};};
+    const {build}=await importBuild(store,"test",undefined,fetch);
+    assert.deepEqual(calls,[catalogURL("talisman")]);
+    assert.equal(build.gearEffects.horadric.x.id,6);
+    const c=build.charmCatalog;
+    assert.equal(c.seal.length,1);
+    assert.equal(c.seal[0].sharedIdentity,true);
+    assert.equal(c.itemSets.set.bonuses[0].required,2);
+    assert.equal(c.affixes.charm[0].descTpl,"词条");
+    assert.doesNotMatch(JSON.stringify(c),/private/);
+});
+
+test("empty socket arrays neither request catalogs nor prove any game socket state", async () => {
+    const store=planner({gear:{0:{name:"头",itemType:"Helm",sockets:[],mods:[]}},charms:[{},{}]});
+    for(const name of ["talisman","rune","gem"])store.dataUrls["zhCN_"+name]=catalogURL(name);
+    const calls=[];
+    const {build}=await importBuild(store,"test",undefined,async url=>{calls.push(url);return {ok:false};});
+    assert.deepEqual(calls,[]);
+    assert.equal(build.gearSockets,undefined);
+    assert.equal(build.charmCatalog,undefined);
 });
 
 test("gear effects keep exact source keys, value ranges and choice groups once across variants", async () => {
@@ -447,7 +532,7 @@ if (process.env.HONGHUD_PLANNER_FIXTURES) {
     for (const id of builds) test("offline 01 capture " + id, async () => {
         const {sample, result} = await replay(process.env.HONGHUD_PLANNER_FIXTURES, id);
         assert.ok(Buffer.byteLength(JSON.stringify(result)) < 4_000_000);
-        const {source, variants, warplanCatalog, gearEffects, gearMods, classCatalog, ...build} = result.build;
+        const {source, variants, warplanCatalog, gearEffects, gearMods, classCatalog, gearSockets, charmCatalog, ...build} = result.build;
         assert.equal(classCatalog.char, build.class);
         const choices = new Set(sample.variants.flatMap(v => v.expertise.flat()));
         assert.deepEqual(classCatalog.expertise.map(e => e.key).sort(), [...choices].sort());
@@ -457,6 +542,44 @@ if (process.env.HONGHUD_PLANNER_FIXTURES) {
             for (const [k,v] of Object.entries(e)) assert.deepEqual(v, raw[k]);
         }
         const items = sample.variants.flatMap(v => Object.values(v.gear));
+        for (const kind of ["rune","gem"]) {
+            const needed = items.some(item => item.sockets?.some(socket => socket.type === kind));
+            const raw = needed ? catalogs["zhCN_"+kind] : [];
+            const rows = gearSockets[kind+"s"];
+            assert.equal(rows.length,raw.length);
+            for (const row of rows) {
+                const source = raw.find(r => r.key === row.key);
+                for (const [k,v] of Object.entries(row)) assert.deepEqual(v,source[k]);
+            }
+            for (const socket of items.flatMap(item => item.sockets ?? []).filter(s => s.type === kind)) {
+                const r = rows.find(r => r.key === socket.key);
+                assert.equal(r.icon,socket.icon);
+            }
+        }
+        for (const [index,v] of sample.variants.entries()) {
+            for (const [i,item] of v.charms.entries()) {
+                if (!item.key) continue;
+                const kind = i === 0 ? "seal" : "charm";
+                const row = charmCatalog[kind].find(c => c.key === item.key);
+                const raw = talisman[kind].find(c => c.key === item.key);
+                assert.equal(row.icon,item.icon);
+                assert.equal(row.type,item.type);
+                assert.deepEqual(variants[index].source.charms[i], item);
+                const {sharedIcon,sharedIdentity,...fields} = row;
+                const same = talisman[kind].filter(c => c.type === item.type && c.icon === item.icon);
+                assert.equal(sharedIcon, same.length > 1);
+                assert.equal(sharedIdentity, same.some(c => c.key !== row.key && c.name === row.name));
+                for (const [k,val] of Object.entries(fields)) assert.deepEqual(val,raw[k]);
+                if (row.set) assert.deepEqual(charmCatalog.itemSets[row.set].bonuses,talisman.itemSets[row.set].bonuses);
+                const compare = (projected,table,key) => {
+                    const entry = projected.find(r => r.key === key);
+                    const actual = table.find(r => r.key === key);
+                    for (const [k,val] of Object.entries(entry)) assert.deepEqual(val,actual[k]);
+                };
+                for (const m of item.mods ?? []) compare(charmCatalog.affixes[kind],talisman.affixes[kind],m.name);
+                if (item.horadric) compare(charmCatalog.horadric,talisman.horadric.affixes,item.horadric.key);
+            }
+        }
         const used = new Set(items.flatMap(g => g.mods.map(m => m.name)));
         const selected = catalogs.zhCN_affix.filter(row => used.has(row.key));
         assert.deepEqual(Object.keys(gearMods || {}).sort(), selected.map(e => e.key).sort());

@@ -271,6 +271,33 @@ fn invalid_protocol_and_unsafe_cache_ids_are_rejected() {
 }
 
 #[test]
+fn incomplete_socket_catalog_cannot_replace_a_complete_selection() {
+    let home = TestHome::new();
+    let mut raw = sample();
+    let gem = json!({"type":"gem","key":"ruby","icon":3});
+    raw["variants"][0]["source"]["gear"] =
+        json!({"1":{"itemType":"ChestArmor","sockets":[gem,gem]}});
+    raw["gearSockets"] = json!({"gems":[{"key":"ruby","name":"红宝石","id":2,"icon":3,"requireLv":30,
+        "affixesDesc":["首饰: 抗性","武器: 伤害","防具: 力量"]}]});
+    let import = |v: &Value| build_cache::imported(&home.0, "25BM", &json!({"build":v}).to_string()).unwrap();
+    let valid = import(&raw);
+    assert!(build_cache::complete(&valid));
+    build_cache::remember(&home.0, &valid, 0).unwrap();
+    raw["gearSockets"]["gems"][0]["icon"] = json!(5);
+    let partial = import(&raw);
+    assert!(!build_cache::complete(&partial));
+    assert_eq!(partial["variants"], valid["variants"]);
+    build_cache::remember(&home.0, &partial, 0).unwrap();
+    assert_eq!(build_cache::backup(&home.0), Some((valid, 0)));
+    assert_eq!(build_cache::startup(&home.0), Some((partial, 0)));
+    raw.as_object_mut().unwrap().remove("gearSockets");
+    assert!(!build_cache::complete(&import(&raw)));
+    raw["variants"][0]["source"]["charms"] = json!([{"key":"s","type":"HoradricSeal","icon":15}]);
+    let partial = import(&raw);
+    assert_eq!(partial["source"]["issues"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn class_mechanics_conflict_does_not_displace_complete_cache() {
     let home = TestHome::new();
     let mut v = sample();
@@ -304,6 +331,7 @@ fn public_plans_round_trip_through_desktop_selection() {
     let home = TestHome::new();
     let mut engine = home.engine();
     let mut total = 0;
+    let mut sockets = (0usize, 0usize, 0usize);
     // Count references per selected item, not deduplicated catalog records.
     let (mut aspects, mut uniques, mut generic, mut transformed) = (0, 0, 0, 0);
     let (mut seals, mut increments) = (0, 0);
@@ -344,6 +372,16 @@ fn public_plans_round_trip_through_desktop_selection() {
             assert_eq!(session["build"], build);
             let effects = &session["build"]["gearEffects"];
             let gear = &session["build"]["variants"][i]["source"]["gear"];
+            let parsed = serde_json::from_value::<build_data::BuildData>(session["build"].clone()).unwrap().with_item_power();
+            assert_eq!(parsed.unresolved_inserts(), (false, false), "{id} {n}");
+            for target in 0..parsed.variants[i].gear_affixes.len() {
+                let Some(item) = parsed.gear_sockets(i, target) else { continue; };
+                assert_eq!(item.unresolved, 0);
+                assert_eq!(gear[item.slot]["sockets"].as_array().unwrap().len(), item.count);
+                sockets.0 += usize::from(item.pair.is_some());
+                sockets.1 += item.gems.len();
+            }
+            sockets.2 += (0..7).filter(|&index| parsed.charm_target(i, index).is_some()).count();
             for item in gear.as_object().unwrap().values() {
                 if let Some(key) = item["key"].as_str() {
                     let kind = if item["type"] == "legendary" {
@@ -395,6 +433,7 @@ fn public_plans_round_trip_through_desktop_selection() {
         );
     }
     assert_eq!(total, 55);
+    assert_eq!(sockets, (93, 375, 318));
     assert_eq!((aspects, uniques, generic, transformed), (330, 160, 40, 30));
     assert_eq!((seals, increments), (88, 91));
 }

@@ -6,6 +6,13 @@
         let json = JSON.stringify(value), bytes = encoder.encode(json).length;
         // The native IPC handler rejects messages >= 4 MB. An optional
         // directory must not displace the author's original choices.
+        for (const [key,label] of [["charmCatalog","护身符"],["gearSockets","装备插孔"]]) {
+            if (bytes < 4_000_000 || !value.build?.[key]) continue;
+            delete value.build[key];
+            value.build.source.issues.push(label+"目录超过导入大小限制");
+            json = JSON.stringify(value);
+            bytes = encoder.encode(json).length;
+        }
         if (bytes >= 4_000_000 && value.build?.classCatalog) {
             delete value.build.classCatalog;
             value.build.source.issues.push("职业机制目录超过导入大小限制");
@@ -183,6 +190,127 @@
             });
             return response.ok ? response.json() : null;
         }
+        // Optional projections share the planner's own URLs and one request
+        // per catalog. In particular a seal on gear and a charm must not race
+        // two independent downloads of the same talisman revision.
+        const optional = new Map();
+        function lookup(kind) {
+            if (!catalogs[kind] && !cachedDirectory(store, catalogs, kind)) return null;
+            if (!optional.has(kind)) optional.set(kind, directory(kind));
+            return optional.get(kind);
+        }
+        const fields = (row, names) => Object.fromEntries(names
+            .filter(k => Object.hasOwn(row, k)).map(k => [k, row[k]]));
+        const validText = value => typeof value === "string" && value.trim().length > 0;
+        function projectRows(rows, keys, project) {
+            const index = new Map(), ids = new Map();
+            for (const row of Array.isArray(rows) ? rows : []) {
+                if (uint(row?.id) && row.id) ids.set(row.id,(ids.get(row.id) || 0) + 1);
+                if (!validText(row?.key) || keys && !keys.has(row.key)) continue;
+                index.set(row.key, index.has(row.key) ? null : row);
+            }
+            return [...index.values()].filter(row => row && ids.get(row.id) === 1)
+                .map(project).filter(Boolean);
+        }
+        async function socketCatalog() {
+            const items = rawVariants.flatMap(v => Object.values(v.gear ?? {}));
+            const sockets = items.flatMap(item => {
+                if (item?.sockets == null) return [];
+                if (!Array.isArray(item.sockets)) {
+                    issues.add("装备插孔格式异常");
+                    return [];
+                }
+                return item.sockets;
+            });
+            if (!sockets.length) return;
+            const [r, g] = await Promise.allSettled(["rune","gem"].map(kind =>
+                sockets.some(s => s?.type === kind) ? lookup(kind) : null));
+            // These small directories include non-targets. A different rank
+            // or a conflicting rune on the same card is useful negative evidence.
+            const runes = projectRows(r.value, null, row => {
+                const action = row.type === "ConditionRune" ? "condition" :
+                    row.type === "EffectRune" ? "effect" : null;
+                if (!action || ![row.name,row.engName,row[action === "condition" ? "prefix" : "suffix"]].every(validText) ||
+                    !uint(row.icon) || !row.icon || !uint(row.value) || !row.value ||
+                    !Array.isArray(row.affixesDesc) || !row.affixesDesc.some(a => a?.type === action) ||
+                    !row.affixesDesc.every(a => validText(a?.line) && validText(a.type))) return;
+                return {...fields(row,["id","key","icon","name","engName","type","value","prefix","suffix",
+                    "quality","rarity","variable"]),affixesDesc:row.affixesDesc.map(a => fields(a,["type","line"]))};
+            });
+            const gems = projectRows(g.value, null, row => {
+                if (!validText(row.name) || !uint(row.icon) || !row.icon || !uint(row.requireLv) ||
+                    !Array.isArray(row.affixesDesc) || !row.affixesDesc.every(validText) ||
+                    !["武器","防具","首饰"].every(host =>
+                        row.affixesDesc.filter(line => {
+                            const i = line.search(/[:：]/);
+                            return i >= 0 && line.slice(0,i).trim() === host && line.slice(i+1).trim();
+                        }).length === 1)) return;
+                return fields(row,["id","key","name","icon","requireLv","affixesDesc"]);
+            });
+            for (const item of items) {
+                const slots = item?.sockets;
+                if (!Array.isArray(slots) || !slots.length) continue;
+                const pair = slots.some(s => s?.type === "rune");
+                if (slots.length > 2 || pair && slots.length !== 2) issues.add("装备插孔组合不完整");
+                for (const [i, s] of slots.entries()) {
+                    if (s?.type === "rune") {
+                        const role = i === 0 ? "ConditionRune" : "EffectRune";
+                        if (!runes.some(t => t.type === role && t.key === s.key && t.icon === s.icon))
+                            issues.add("符文目录、图标或孔位未确认");
+                    } else if (s?.type === "gem") {
+                        if (pair || !gems.some(t => t.key === s.key && t.icon === s.icon))
+                            issues.add("宝石目录、图标或孔位未确认");
+                    } else issues.add("装备插孔类型未确认");
+                }
+            }
+            return runes.length || gems.length ? {runes,gems} : undefined;
+        }
+        async function charmDefinitions() {
+            const entries = rawVariants.flatMap(v => {
+                if (v.charms != null && !Array.isArray(v.charms)) issues.add("护身符格式异常");
+                return Array.isArray(v.charms) ? v.charms.filter(populated) : [];
+            });
+            if (!entries.length) return;
+            const t = await lookup("talisman");
+            const sets = new Set();
+            function slice(kind, type) {
+                const targets = entries.filter(item => item.type === type);
+                const keys = new Set(targets.map(item => item.key));
+                const source = t?.[kind];
+                const items = projectRows(source, keys, row => {
+                    if (row.type !== type || !validText(row.name) || !uint(row.icon) || !row.icon) return;
+                    if (validText(row.set)) sets.add(row.set);
+                    const same = source.filter(s => s?.type === type && s.icon === row.icon);
+                    return {...fields(row,["id","key","name","engName","icon","type","quality","char",
+                        "levelRequirement","set","slots","qualityLevel","affixesDesc"]),
+                        sharedIcon:same.length > 1,
+                        sharedIdentity:same.some(s => s.key !== row.key && s.name === row.name)};
+                });
+                const names = new Set(targets.flatMap(item => Array.isArray(item.mods) ?
+                    item.mods.map(m => m?.name) : []));
+                const affixes = projectRows(t?.affixes?.[kind], names, row =>
+                    fields(row,["id","key","itemType","charType","desc","descTpl","effectList","attributes"]));
+                if (items.length !== keys.size || affixes.length !== names.size ||
+                    targets.some(item => !items.some(row => row.key === item.key && row.icon === item.icon)))
+                    issues.add("神符或封印目录缺失或键未解析");
+                return {items, affixes};
+            }
+            const charm = slice("charm","Charm"), seal = slice("seal","HoradricSeal");
+            if (entries.some(item => !["Charm","HoradricSeal"].includes(item.type))) issues.add("护身符类型未确认");
+            const keys = new Set(entries.map(item => item.horadric?.key).filter(validText));
+            const horadric = projectRows(t?.horadric?.affixes,keys,row => fields(row,
+                ["id","key","kind","descTpl","slots","classes","itemLabels","qualityMask","setKey","condition"]));
+            for (const row of horadric) if (validText(row.setKey)) sets.add(row.setKey);
+            const itemSets = Object.fromEntries([...sets].flatMap(key => {
+                const row = t?.itemSets?.[key];
+                if (!uint(row?.id) || !validText(row.name) || !Array.isArray(row.bonuses)) return [];
+                return [[key,{id:row.id,name:row.name,bonuses:row.bonuses.map(b =>
+                    fields(b,["required","affix","affixesDesc"]))}]];
+            }));
+            if (keys.size !== horadric.length || sets.size !== Object.keys(itemSets).length)
+                issues.add("护身符附加或套装未解析");
+            return {seal:seal.items,charm:charm.items,affixes:{seal:seal.affixes,charm:charm.affixes},itemSets,horadric};
+        }
         async function equipmentEffects() {
             const aspects = new Set(), uniques = new Set(), untyped = new Set(), extra = new Set();
             // Numeric slot placeholders carry no effect identity. Never
@@ -200,7 +328,7 @@
             // Optional catalogs use only cached rows or URLs actually supplied
             // by this planner. No derived skill-tree URLs on older pages.
             const available = kind => catalogs[kind] || cachedDirectory(store, catalogs, kind);
-            const request = (keys, kind) => keys.size && available(kind) ? directory(kind) : null;
+            const request = (keys, kind) => keys.size ? lookup(kind) : null;
             // Older variants may provide just the key. Keep exact matches
             // in their original namespaces without guessing a type.
             const aspectKeys = new Set([...aspects, ...untyped]);
@@ -255,9 +383,11 @@
             needsAffix ? directory("affix") : null, needsBoards ? directory("paragon") : null,
             needsWarplan ? directory("warplan") : null,
             needsExpertise ? directory("expertise") : null,
-            equipmentEffects().catch(() => { issues.add("装备效果目录不可用"); })
+            equipmentEffects().catch(() => { issues.add("装备效果目录不可用"); }),
+            socketCatalog().catch(() => { issues.add("装备插孔目录不可用"); }),
+            charmDefinitions().catch(() => { issues.add("护身符目录不可用"); })
         ]);
-        const [trees, skills, affix, paragon, warplan, expertise, gearEffects] = results.map(r => r.value);
+        const [trees, skills, affix, paragon, warplan, expertise, gearEffects, gearSockets, charmCatalog] = results.map(r => r.value);
 
         // Project only definitions, never a second copy of a variant's choices.
         // A foreign class or duplicate key cannot supply a name or an assignment.
@@ -490,7 +620,7 @@
             catalogs, issues:[...issues]
         };
         post({build:{bd:expected,title:String(build.title || expected),class:build.char,source,variants,affixVocabulary,
-          classCatalog,
+          classCatalog,gearSockets,charmCatalog,
           gearMods:Object.keys(gearMods).length ? gearMods : undefined,
           gearEffects, warplanCatalog:warplanCatalog.length ? warplanCatalog : undefined,
           paragonBoards:definitions,paragonCatalogComplete,hubs:hubs.map((h,i)=>({...xy(h.pos),icon:icons[i],
