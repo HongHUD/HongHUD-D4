@@ -244,6 +244,46 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires packaged ORT and D4_IMPORT_EXPORT 25BM/2"]
+    fn equipped_sword_skull_never_fills_the_physical_roll() {
+        let (build, i) = load("25BM-2.json");
+        let variant = &build.variants[i];
+        let targets = &variant.gear_affixes;
+        let mut scanner = AffixScanner::new(Path::new("../data"), false);
+        scanner.set_build(&build, vec![]);
+        scanner.select_sockets(&build, i);
+        let mut pixels = replay(&mut scanner, targets, "eternal-flail", 1783, true);
+        let mut checked = Vec::new();
+        for _ in 0..2 {
+            let [Some(focus), Some(equipped)] = scanner.views() else { panic!("missing pair") };
+            let (slot, _) = variant.gear_source(equipped.target_index).unwrap();
+            checked.push(slot);
+            assert_eq!(focus.target_index, equipped.target_index);
+            assert_eq!(focus.sockets, Hints::default());
+            assert_eq!(equipped.title, "拉玛兰迪的杰作");
+            println!("sword {slot} stats={:?} missing={:?} sockets={:?}",
+                equipped.stats, equipped.missing, equipped.sockets.details);
+            assert!(equipped.missing.contains(&"物理伤害增倍".to_owned()));
+            assert!(equipped.rows.iter().all(|r| r.y + r.h <= 784));
+            assert_eq!(equipped.stats.len(), if slot == "13" { 4 } else { 3 });
+            assert_eq!(equipped.sockets.gem_lines.len(), 1);
+            assert!(equipped.sockets.marks.is_empty());
+            assert_eq!(equipped.sockets.details, [
+                "攻略宝石 · 赫拉迪姆头骨宝石 x28%物理伤害增倍", "宝石效果不同 · x20%物理伤害增倍"
+            ]);
+            assert!(scanner.cycle_comparison());
+        }
+        checked.sort();
+        assert_eq!(checked, ["13", "6"]);
+        assert_eq!(scanner.scans_started(), 2);
+        for y in 794..826 {
+            pixels[(y * 2560 + 717) * 4..(y * 2560 + 747) * 4].fill(0);
+        }
+        scanner.update(&pixels, (2560, 1440), targets, true, 1783, true, None);
+        assert!(scanner.views()[1].is_none());
+    }
+
+    #[test]
     fn details_do_not_cross_sides_or_modify_the_cache() {
         let h = Hints {
             details: vec!["符文".into(), "条件".into()],

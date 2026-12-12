@@ -163,7 +163,8 @@ fn socket(job: &ScanJob, left: i32, line: RectI) -> Option<(i32, i32, Option<Ico
                 || x + 15 > crop.x + crop.w
                 || y - 16 < crop.y
                 || y + 16 > crop.y + crop.h
-                || !(0..=26).contains(&(line.x - x))
+                || !((0..=26).contains(&(line.x - x))
+                    || (line.h >= 32 && (-26..0).contains(&(line.x - x))))
             {
                 continue;
             }
@@ -267,10 +268,15 @@ pub(super) fn inspect(job: &ScanJob, lines: &[Line], header: RectI, end: Option<
     let mut previous = None;
     for (index, line) in lines.iter().enumerate() {
         let r = line.rect;
+        // The detector sometimes includes the entire 32 px socket rim
+        // in the value box. Keep the normal inset for shorter text-only
+        // boxes. Both shapes still need the same metal tips and outline.
+        let inset = r.x - header.x;
+        let text_box = (8..=46).contains(&inset) && (19..=40).contains(&r.h);
+        let with_rim = (-10..=15).contains(&inset) && (32..=46).contains(&r.h);
         if r.y < header.y + header.h
             || r.y + r.h > end.unwrap_or(job.crop.y + job.crop.h)
-            || !(8..=46).contains(&(r.x - header.x))
-            || !(19..=40).contains(&r.h)
+            || !(text_box || with_rim)
             || r.w < 60
             || line.number_x.is_none()
         {
@@ -292,8 +298,8 @@ pub(super) fn inspect(job: &ScanJob, lines: &[Line], header: RectI, end: Option<
         let Some(icon) = icon.filter(|_| end.is_some()) else {
             continue;
         };
-        // A shifted detector crop can include the right half of a ruby
-        // in the text box. Only after all four rim tips and the interior
+        // A detector crop can include part or all of the gem in the
+        // text box. Only after all four rim tips and the interior
         // agree, exclude that ring from text-color and ink checks. Keep
         // the original OCR string, right edge, row identity and cache stamp.
         let overlap = (x + 15 - r.x).max(0);
@@ -424,6 +430,36 @@ mod tests {
             .compare(&target)
             .observed
             .is_empty());
+    }
+
+    #[test]
+    fn a_single_ocr_box_can_enclose_the_whole_skull_and_its_value() {
+        let mut job = empty_job(1440);
+        job.pixels = image("eternal-flail.png");
+        job.crop = RectI { x: 0, y: 0, w: 2560, h: 1440 };
+        let header = RectI { x: 718, y: 176, w: 163, h: 65 };
+        let lines = [
+            line("先祖 神话暗金剑(劈砍)", 717, 176, 259, 31),
+            line("x31%暴击伤害增倍[13-25]%", 746, 555, 354, 29),
+            line("×20%物理伤害增倍", 710, 784, 271, 41),
+        ];
+        let read = |job: &ScanJob| inspect(job, &lines, header, Some(970));
+        let full = read(&job);
+        assert_eq!(full.start, Some(784));
+        assert_eq!(full.entries, [(2, Icon::Skull, "x20%物理伤害增倍".into())]);
+        assert!(inspect(&job, &lines, header, None).entries.is_empty());
+
+        // A covered center still bounds the affix list but proves no effect.
+        for y in 802..818 {
+            job.pixels[(y * 2560 + 725) * 4..(y * 2560 + 739) * 4].fill(0);
+        }
+        let hidden = read(&job);
+        assert_eq!(hidden.start, Some(784));
+        assert!(hidden.entries.is_empty());
+        for y in 794..826 {
+            job.pixels[(y * 2560 + 717) * 4..(y * 2560 + 747) * 4].fill(0);
+        }
+        assert_eq!(read(&job).start, None);
     }
 
     #[test]
