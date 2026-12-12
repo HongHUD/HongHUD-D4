@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 #[path = "paragon_guide.rs"]
 mod guide;
 pub use guide::ParagonGuide;
+#[path = "paragon_labels.rs"]
+mod labels;
 
 const SIDE: usize = 21;
 const GATE: u8 = 6;
@@ -46,6 +48,7 @@ pub struct ParagonView {
     hover_rect: Option<RectI>,
     full_board: bool,
     portals: Vec<Portal>,
+    label_boards: Vec<labels::LabelBoard>,
 }
 
 impl ParagonView {
@@ -73,16 +76,12 @@ impl ParagonView {
             return None;
         }
         if let Some(card) = self.hover_rect {
-            let radius = mark.pitch * 0.48;
-            let reach = radius.max(
-                mark.label
-                    .as_ref()
-                    .map_or(0.0, |s| s.chars().count() as f32 * 8.0 + 7.0),
-            );
-            let below = radius + if mark.label.is_some() { 24.0 } else { 0.0 };
-            if x + reach >= card.x as f32
-                && x - reach <= (card.x + card.w) as f32
-                && y + below >= card.y as f32
+            // Captions can move independently. Never discard a visible
+            // gate or glyph because its old caption position is covered.
+            let radius = if mark.kind == MarkKind::Gate { mark.pitch * 0.5 + 1.0 } else { mark.pitch * 0.48 };
+            if x + radius >= card.x as f32
+                && x - radius <= (card.x + card.w) as f32
+                && y + radius >= card.y as f32
                 && y - radius <= (card.y + card.h) as f32
             {
                 return None;
@@ -580,6 +579,14 @@ impl<'a> Rotated<'a> {
         Self { id, rotation, cells }
     }
 
+    fn occupied_rows(&self) -> [u32; SIDE] {
+        std::array::from_fn(|y| {
+            (0..SIDE).fold(0, |bits, x| {
+                bits | (u32::from(self.cells[y * SIDE + x] != 0) << x)
+            })
+        })
+    }
+
     fn has_gate(&self, side: usize) -> bool {
         let (x, y) = gate_cell(side);
         self.cells[y as usize * SIDE + x as usize] == GATE
@@ -967,11 +974,7 @@ impl Atlas {
                     .iter()
                     .find(|m| m.id == plan.board.id && m.rotation == plan.board.rotation)
                     .unwrap();
-                let rows = std::array::from_fn(|y| {
-                    (0..SIDE).fold(0, |bits, x| {
-                        bits | (u32::from(model.cells[y * SIDE + x] != 0) << x)
-                    })
-                });
+                let rows = model.occupied_rows();
                 (plan.position.map(|v| v * SIDE as i32), rows)
             })
             .collect();
@@ -1851,6 +1854,7 @@ fn draw_board(
     result: &mut ParagonView,
 ) {
     let pitch = alignment.pitch();
+    result.label_boards.push(labels::LabelBoard::new(m, alignment));
     draw_selected(frame, field, plan.board, m, alignment, &mut result.marks,
         |x, y, kind| frame.shows_rim(x, y, pitch, kind == MarkKind::Gate, field), |c, r, x, y| {
         let (side, active, next) = observed.iter().enumerate().find_map(|(side, state)| {
@@ -2000,7 +2004,11 @@ mod tests {
             view.hover_rect = Some(RectI { x: 400, y: 55, w: 60, h: 40 });
             let gate_visible = view.visible_marks(width as i32, width as i32)
                 .any(|(m, _)| m.kind == MarkKind::Gate);
-            assert_eq!(gate_visible, !matches!(state, Pending(_)));
+            assert!(gate_visible);
+            assert!(view.captions(width as i32, width as i32).placed.is_empty());
+            view.hover_rect = Some(RectI { x: 343, y: 32, w: 60, h: 40 });
+            assert!(!view.visible_marks(width as i32, width as i32)
+                .any(|(m, _)| m.kind == MarkKind::Gate));
         }
     }
 

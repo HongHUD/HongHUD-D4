@@ -849,6 +849,8 @@ impl Direct2DOverlay {
         game_class: Option<CharacterClass>,
     ) -> bool {
         self.rim_records.clear();
+        let captions = paragon.filter(|_| self.visible)
+            .map(|view| view.captions(self.width, self.height)).unwrap_or_default();
 
         let font_px = (22.0 * m.scale).clamp(11.0, 28.0).round() as i32;
         if warplan.is_some() && self.visible {
@@ -915,9 +917,8 @@ impl Direct2DOverlay {
                 for (mark, position) in view.visible_marks(self.width, self.height) {
                     self.draw_paragon_mark(mark, position);
                 }
-                // Draw captions above every node, including nodes on adjacent boards.
-                for (mark, position) in view.visible_marks(self.width, self.height).filter(|(m, _)| m.label.is_some()) {
-                    self.draw_paragon_label(mark, position);
+                for &(text, rect) in &captions.placed {
+                    self.draw_paragon_label(text, rect);
                 }
                 self.d2d_rt.PopAxisAlignedClip();
                 for rect in &view.controls {
@@ -1059,7 +1060,7 @@ impl Direct2DOverlay {
                 format!("{}  |  {} · {}", view.summary(build), build.bd, variant.name)
             } else if let Some(view) = paragon {
                 let count = view.visible_marks(self.width, self.height).count();
-                if view.needs_class_confirmation {
+                let mut line = if view.needs_class_confirmation {
                     format!(
                         "{} · {} | 查看游戏资源球或打开装备栏确认职业",
                         build.bd, variant.name
@@ -1070,7 +1071,12 @@ impl Direct2DOverlay {
                     format!("{} · {} | 巅峰盘定位中 · 缩小视野，露出盘边或接门", build.bd, variant.name)
                 } else {
                     format!("{} · {} | {} · {} 个标记", build.bd, variant.name, view.boards.join(" / "), count)
+                };
+                if let Some(label) = captions.summary {
+                    line.push_str(" | ");
+                    line.push_str(label);
                 }
+                line
             } else if !feedback.empty() {
                 let switch = affix_view.filter(|v| v.choices.len() > 1)
                     .map(|v| format!("{} · Alt 切换  |  ", single_line(&v.slot, 135)))
@@ -1392,13 +1398,13 @@ impl Direct2DOverlay {
         }
     }
 
-    unsafe fn draw_paragon_label(&self, mark: &Mark, (x, y): (f32, f32)) {
-        if let (Some(label), Some(font)) = (&mark.label, &self.cached_skill_font) {
-            let width = label.chars().map(|c| if c.is_ascii() { 9.6 } else { 16.0 }).sum::<f32>() + 14.0;
-            let width = width.max(56.0);
-            let top = y + mark.pitch * 0.395 + 2.0;
+    unsafe fn draw_paragon_label(&self, label: &str, rect: crate::matcher::RectI) {
+        if let Some(font) = &self.cached_skill_font {
             let pill = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: x - width * 0.5, top, right: x + width * 0.5, bottom: top + 21.0 },
+                rect: D2D_RECT_F {
+                    left: rect.x as f32, top: rect.y as f32,
+                    right: (rect.x + rect.w) as f32, bottom: (rect.y + rect.h) as f32,
+                },
                 radiusX: 4.0,
                 radiusY: 4.0,
             };
@@ -1406,7 +1412,7 @@ impl Direct2DOverlay {
             self.d2d_rt.DrawRoundedRectangle(&pill, &self.brushes.violet_ring, 1.0, None);
             let wide: Vec<u16> = label.encode_utf16().collect();
             self.d2d_rt.DrawText(&wide, font, &pill.rect, &self.brushes.violet_ring,
-                                 D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
 

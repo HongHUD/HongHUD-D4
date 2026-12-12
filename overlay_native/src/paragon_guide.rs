@@ -1094,6 +1094,7 @@ impl ParagonGuide {
                 // Once the layout is matched, the guide supplies every cell.
                 // Fog may hide individual rims in either half of the preview.
                 let mut highlight = |board, matched: &Match<'_>| {
+                    result.label_boards.push(super::labels::LabelBoard::new(matched, &alignment));
                     draw_selected(frame, preview_field, board, matched, &alignment, &mut result.marks,
                         |x, y, _| !preview_title_covers(frame, x, y), |_, _, _, _| None);
                 };
