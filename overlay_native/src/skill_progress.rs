@@ -372,7 +372,7 @@ fn observe_bar(frame: &RimFrame<'_>, class: &str, view: ViewKind) -> Bar {
 // Native 1440p, normal zoom. These are the complete 13-row text masks
 // from the small rank badge (not the tooltip and not the available counter).
 // Unknown fonts, scales and numerators do not become zero.
-const BADGES: [(u32, [u64; 13]); 5] = [
+const BADGES: [(u32, [u64; 13]); 9] = [
     (
         0,
         [
@@ -441,6 +441,67 @@ const BADGES: [(u32, [u64; 13]); 5] = [
             0x1800030000,
         ],
     ),
+    (
+        6,
+        [
+            0x7e083018, 0x7e0e3018, 0x20f300c, 0x20b180e, 0x1a081806, 0x7e081802, 0xe6080c3f,
+            0xc2080c63, 0xc0080c43, 0xc00806c3, 0xc3080643, 0xe6080663, 0x7e08033e,
+        ],
+    ),
+    (
+        23,
+        [
+            0xfc186c7c3e,
+            0xfc1c60e677,
+            0x41e70c263,
+            0x41230c060,
+            0x741030c060,
+            0xfc10187860,
+            0xcc10187830,
+            0x801018c018,
+            0x801018c018,
+            0x80100cc00c,
+            0xc6100cc306,
+            0xfc100efe7f,
+            0x7c10067e7f,
+        ],
+    ),
+    (
+        37,
+        [
+            0xf920d8fe3c,
+            0xf830c0fe7e,
+            0x83c6086c3,
+            0x8246086c2,
+            0x82060c0c0,
+            0xf82060c060,
+            0x982030c078,
+            0x20306060,
+            0x203860c0,
+            0x201820c0,
+            0x201830c3,
+            0x8c200c30c3,
+            0xf8200c307e,
+        ],
+    ),
+    (
+        41,
+        [
+            0xfc106f3030,
+            0x418603830,
+            0x414603c18,
+            0x410203408,
+            0x241030306c,
+            0xfc1030306c,
+            0x8c10383066,
+            0x8010183066,
+            0x8010183063,
+            0x80101c30ff,
+            0x84100c30ff,
+            0xcc100c3060,
+            0x7810043060,
+        ],
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,7 +514,7 @@ fn badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<Badge> {
     let (x, y) = (rim.x.round() as i32, rim.y.round() as i32);
     if rim.shape != RimShape::Square
         || frame.height != 1440
-        || !(25.0..=38.0).contains(&rim.rx)
+        || !(24.0..=38.0).contains(&rim.rx)
         || x < 44
         || y < 44
         || x + 44 >= frame.width as i32
@@ -481,13 +542,22 @@ fn badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<Badge> {
         }
     }
     let mut result = None;
+    let has_blue = blue.iter().map(|row| row.count_ones()).sum::<u32>() >= 20;
     for (rank, expected) in &BADGES {
+        // A dormant skill granted entirely by items can have a thinner
+        // inner trim. Only the observed blue 6/15 is verified at this size.
+        let boosted = *rank == 6 || *rank > 15;
+        if (rim.rx < 25. && *rank != 6) || (boosted && !has_blue) {
+            continue;
+        }
         let width = if *rank >= 10 { 40 } else { 32 };
         let numerator = if *rank >= 10 { 0xffff } else { 0xff };
         let mask = (1u64 << width) - 1;
         let max_numerator = match rank {
             0 => 13,
             1 => 7,
+            6 => 5,
+            16.. => 8,
             _ => 22,
         };
         for dx in 51 - width..=61 - width {
@@ -511,8 +581,9 @@ fn badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<Badge> {
                     continue;
                 }
                 // Guard against reading only the last digit of a partially
-                // covered 10/15 on an already active, red-bordered skill.
-                if *rank == 0
+                // covered 10/15 or boosted 41/15 on an active, red-bordered
+                // skill. A blue 1/15 on a dormant skill remains valid.
+                if (*rank == 0 || (*rank == 1 && boost > 8))
                     && (-33..=33).any(|d| {
                         let (r, g, b) = pixel(x + d, y - 28);
                         r > 100 && r > g.saturating_add(55) && r > b.saturating_add(50)
@@ -520,23 +591,22 @@ fn badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<Badge> {
                 {
                     continue;
                 }
-                // An above-cap badge must have two blue digits, a slash and
-                // both denominator digits. Check each glyph independently:
-                // a missing thin "1" can pass a whole-badge error budget.
-                if *rank > 15
-                    && (wrong_n > 8
-                        || (0..5).any(|glyph| {
-                            let mask = 0xff << (8 * glyph);
-                            let source = if glyph < 2 { &blue } else { &rows };
-                            let mut ink = 0;
-                            let mut matched = 0;
-                            for (i, template) in expected.iter().enumerate() {
-                                let want = template & mask;
-                                ink += want.count_ones();
-                                matched += (want & (source[top + i] >> dx)).count_ones();
-                            }
-                            matched * 4 < ink * 3
-                        }))
+                // Each observed boosted badge needs blue numerator digits,
+                // a slash and both denominator digits. A missing thin "1"
+                // can pass a whole-badge error budget.
+                if boosted
+                    && (0..width / 8).any(|glyph| {
+                        let mask = 0xff << (8 * glyph);
+                        let source = if mask & numerator != 0 { &blue } else { &rows };
+                        let mut ink = 0;
+                        let mut matched = 0;
+                        for (i, template) in expected.iter().enumerate() {
+                            let want = template & mask;
+                            ink += want.count_ones();
+                            matched += (want & (source[top + i] >> dx)).count_ones();
+                        }
+                        matched * 4 < ink * 3
+                    })
                 {
                     continue;
                 }
@@ -873,7 +943,15 @@ mod tests {
     }
 
     fn read_image(name: &str) -> image::RgbaImage {
-        let folder = if matches!(name, "eternal-tree-start" | "eternal-tree-pan") {
+        let folder = if matches!(
+            name,
+            "eternal-tree-start"
+                | "eternal-tree-pan"
+                | "eternal-warlock-tree"
+                | "warlock-claws"
+                | "warlock-fortyone"
+                | "warlock-sixth"
+        ) {
             std::path::PathBuf::from("tests/fixtures/class")
         } else {
             std::path::PathBuf::from(std::env::var("D4_SKILL_FRAMES").unwrap())
@@ -1045,6 +1123,123 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires D4_SKILL_EXPORT and D4_SKILL_HUBS"]
+    fn warlock_active_and_dormant_targets() {
+        let img = read_image("eternal-warlock-tree");
+        let f = frame(&img);
+        let path =
+            std::path::PathBuf::from(std::env::var("D4_SKILL_EXPORT").unwrap()).join("25xA-1.json");
+        let data: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let b = serde_json::from_value::<BuildData>(data["build"].clone())
+            .unwrap()
+            .with_skill_plans();
+        let cache = std::path::PathBuf::from(std::env::var("D4_SKILL_HUBS").unwrap());
+        let mut matcher = crate::matcher::SkillTreeMatcher::for_build(
+            std::path::Path::new("../data/assets"),
+            &cache,
+            &b,
+        )
+        .unwrap();
+        matcher.set_skill_view(Some(ViewKind::Panel), true);
+        let pose = matcher.acquire_bgra(f.pixels, f.width, f.height, (800., 800.));
+        println!("Warlock pose {pose:?}");
+        assert!(pose.locked);
+        for level in [37, 6] {
+            let (variant, name, label) = if level == 37 {
+                (4, "恶鬼轰击", "恶鬼轰击 目标4 · 现37含加成")
+            } else {
+                (0, "魔指利爪", "魔指利爪 目标15 · 现6含加成")
+            };
+            let mut feedback =
+                SkillFeedback::read(&b, variant, Some("Warlock"), &f, ViewKind::Panel).unwrap();
+            let node = b.variants[variant]
+                .nodes
+                .iter()
+                .find(|n| n.name == name && n.kind == "skill")
+                .unwrap();
+            let (sx, sy) = pose.canvas_to_screen(node.x, node.y);
+            let (observed, _) = f
+                .locate_skill(RimShape::for_node(node), sx, sy, pose.scale)
+                .unwrap();
+            println!("Warlock {name} {sx} {sy} {observed:?}");
+            assert_eq!(
+                feedback.inspect(&f, node, observed, None).as_deref(),
+                Some(label)
+            );
+        }
+    }
+
+    #[test]
+    fn warlock_real_badges_and_occluded_digits() {
+        let img = read_image("eternal-warlock-tree");
+        let f = frame(&img);
+        let mut masked = img.clone();
+        for (x, y, level, left, top) in [
+            (1906., 625., 37, 1896, 657),
+            (2304., 757., 41, 2294, 790),
+            (1906., 757., 23, 1897, 790),
+            (2304., 625., 6, 2303, 658),
+        ] {
+            let (rim, _) = f.locate_skill(RimShape::Square, x, y, 0.89).unwrap();
+            let expected = Some(Badge {
+                displayed: level,
+                bonus: true,
+            });
+            assert_eq!(badge(&f, rim), expected, "{level} {rim:?}");
+            let digits = if level < 10 { 1 } else { 2 };
+            for glyph in 0..digits + 3 {
+                let start = left + glyph * 8;
+                for yy in top..top + 14 {
+                    for xx in start..start + 8 {
+                        masked.put_pixel(xx, yy, image::Rgba([0; 4]));
+                    }
+                }
+                assert_eq!(badge(&frame(&masked), rim), None, "{level} glyph {glyph}");
+                masked.clone_from(&img);
+            }
+            for yy in top..top + 14 {
+                for xx in left..left + 8 * digits {
+                    let p = masked.get_pixel_mut(xx, yy);
+                    if p[0].saturating_sub(p[2]) > 45 && p[0] > 100 {
+                        p[1] = p[0];
+                        p[2] = p[0];
+                    }
+                }
+            }
+            assert_eq!(badge(&frame(&masked), rim), None, "{level} white");
+            masked.clone_from(&img);
+        }
+        // Hovering claws covers only the denominator of the 37/15 badge.
+        let claws = read_image("warlock-claws");
+        let forty_one = read_image("warlock-fortyone");
+        let six = read_image("warlock-sixth");
+        for (image, x, y, displayed) in [
+            (&claws, 1906., 625., None),
+            (&claws, 2304., 625., Some(6)),
+            (&forty_one, 2304., 757., Some(41)),
+            (&six, 1906., 625., None),
+        ] {
+            let actual = badge(&frame(image), RimShape::Square.nominal_rim(x, y, 0.89));
+            assert_eq!(
+                actual,
+                displayed.map(|displayed| Badge {
+                    displayed,
+                    bonus: true
+                })
+            );
+        }
+        // Losing the tens digit on a hovered 41/15 must not turn it into 1/15.
+        let mut partial = forty_one.clone();
+        for yy in 789..805 {
+            for xx in 2294..2302 {
+                partial.put_pixel(xx, yy, image::Rgba([0; 4]));
+            }
+        }
+        let rim = RimShape::Square.nominal_rim(2304., 757., 0.89);
+        assert_eq!(badge(&frame(&partial), rim), None);
     }
 
     #[test]

@@ -103,3 +103,11 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bi
 ```
 
 16:30 前台 release 复测。树已打开时冷启动持续等待职业，按 S 收起后识别出野蛮人，再按 S 回树。原位和平移后均见「突刺打击 目标1/15」和「旋风斩 目标15 · 现19含加成」。前者在图标上方，后者在原生 19/15 下方，邻近圆形分支及数字完整可见。启动时的职业等待另查。
+
+### 术士的含加成等级与遮挡
+
+2026-12-12，简中 2560×1440，永恒术士。17 时 06 分在技能树侧栏直接启动临时 release，资源球被挡，职业为 Warlock，状态为 `locked`。攻略 [25xA 第 1 套](https://www.d2core.com/d4/planner?bd=25xA&var=1) 标出“魔指利爪 目标15 · 现6含加成”，原地换第 5 套改为“恶鬼轰击 目标4 · 现37含加成”，原框撤销。两处均在节点上方，原数字和分支仍可见。先前游戏提示卡分别标出物品贡献 6、22。这里只报告可读等级，不能把装备授予的 6 级当作已经投入 6 点，也不能拿 37 与 4 相减指导退款。
+
+[脱敏树页](../overlay_native/tests/fixtures/class/eternal-warlock-tree.png)另有 23/15、41/15。四个新增读数只接受蓝色分子，每个数字和斜杠单独核对。仅 6/15 有实图支持更细的未点亮边框。复现红框 41/15 十位被遮后误读成 1/15，现返回未知，同时保留野蛮人的蓝色 1/15。逐字遮挡 19 次、分子改白 4 次均不能得出读数。另验[悬停魔指利爪](../overlay_native/tests/fixtures/class/warlock-claws.png)挡住邻居分母、[炽焰尖啸](../overlay_native/tests/fixtures/class/warlock-fortyone.png)和[第六格](../overlay_native/tests/fixtures/class/warlock-sixth.png)。未覆盖的字号、分辨率和等级仍待核验。
+
+`cargo test --offline --locked --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- skill_progress::tests:: --include-ignored --test-threads=1` 配合本机导出、原图和锚点缓存 12 项通过。仓内可单跑 `warlock_real_badges_and_occluded_digits`。
