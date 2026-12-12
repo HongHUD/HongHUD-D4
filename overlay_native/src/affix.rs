@@ -1206,7 +1206,7 @@ pub(crate) fn tooltip_crop(width: usize, height: usize, cursor: (i32, i32)) -> O
     })
 }
 
-struct ContentStamp(Vec<[u8; 16]>);
+struct ContentStamp(Vec<[u8; 16]>, Option<Box<[u8]>>);
 
 struct TextStamp {
     source: RectI,
@@ -1235,8 +1235,9 @@ impl TextStamp {
         };
         // Use the same two-row band as the title reader. A one-character
         // continuation of the slot name also participates in the card stamp.
-        let ending = lines.iter().find(|l| l.rect.y == header.y)
-            .and_then(|l| l.text.trim().chars().next_back());
+        let kind = lines.iter().find(|l| l.rect.y == header.y);
+        let horadric = kind.is_some_and(|l| l.text.contains("赫拉迪姆") && l.text.contains("传奇"));
+        let ending = kind.and_then(|l| l.text.trim().chars().next_back());
         let mut regions = Vec::new();
         for line in lines {
             let rect = line.rect;
@@ -1266,7 +1267,12 @@ impl TextStamp {
         let regions: Vec<_> = regions.into_iter().chain(std::iter::once(anchor))
             .map(|region| {
                 let local = translated(region, (-job.crop.x, -job.crop.y));
-                (region, content_stamp(&job.pixels, job.crop.w as usize, job.crop.h as usize, local, job.height))
+                let size = (job.crop.w as usize, job.crop.h as usize);
+                let mut stamp = content_stamp(&job.pixels, size.0, size.1, local, job.height);
+                if horadric && region.y + region.h <= header.y {
+                    stamp.1 = horadric_title(&job.pixels, size, local);
+                }
+                (region, stamp)
             })
             .filter(|(_, stamp)| !stamp.0.is_empty())
             .collect();
@@ -1276,7 +1282,13 @@ impl TextStamp {
     fn matches(&self, frame: &[u8], (width, height): (usize, usize), offset: (i32, i32)) -> bool {
         !self.regions.is_empty() && self.regions.iter().all(|&(region, ref stamp)| {
             let region = translated(region, offset);
-            stamp.matches(text_blocks(frame, width, height, region, height))
+            if let Some(ink) = &stamp.1 {
+                title_pixels(frame, (width, height), region).is_some_and(|pixels| {
+                    pixels.zip(ink.iter()).all(|(px, &old)| title_ink(px).abs_diff(old) <= 64)
+                })
+            } else {
+                stamp.matches(text_blocks(frame, width, height, region, height))
+            }
         })
     }
 
@@ -1320,6 +1332,40 @@ impl TextStamp {
     }
 }
 
+// The moving teal glow behind Horadric names changes luminance even
+// along glyph edges. Only for these orange-on-teal titles, compare
+// every pixel's red ink after suppressing the teal light. A sparser
+// luminance check can miss a single stroke or reject an unchanged name.
+// Never apply this to rarity, power, affixes, socket icons or other gear.
+fn title_ink(bgra: &[u8]) -> u8 {
+    bgra[2].saturating_sub(bgra[0] / 2)
+}
+
+fn title_pixels(
+    frame: &[u8], (width, height): (usize, usize), rect: RectI,
+) -> Option<impl Iterator<Item = &[u8]>> {
+    if rect.x < 0 || rect.y < 0 || rect.x + rect.w > width as i32 || rect.y + rect.h > height as i32 {
+        return None;
+    }
+    Some((rect.y..rect.y + rect.h).flat_map(move |y| {
+        let i = (y as usize * width + rect.x as usize) * 4;
+        frame[i..i + 4 * rect.w as usize].chunks_exact(4)
+    }))
+}
+
+fn horadric_title(frame: &[u8], size: (usize, usize), rect: RectI) -> Option<Box<[u8]>> {
+    let mut orange = 0;
+    let mut teal = 0;
+    let mut ink = Vec::with_capacity((rect.w * rect.h) as usize);
+    for px in title_pixels(frame, size, rect)? {
+        let (b, g, r) = (px[0], px[1], px[2]);
+        orange += usize::from(r.saturating_sub(b) > 128 && r.saturating_sub(g) > 48);
+        teal += usize::from(g.min(b).saturating_sub(r) > 32);
+        ink.push(title_ink(px));
+    }
+    (orange.min(teal) * 16 >= ink.len()).then(|| ink.into_boxed_slice())
+}
+
 impl ContentStamp {
     fn matches(&self, mut current: impl Iterator<Item = [u8; 16]>) -> bool {
         self.0.iter().all(|old| {
@@ -1338,7 +1384,7 @@ fn content_stamp(
     rect: RectI,
     screen_height: usize,
 ) -> ContentStamp {
-    ContentStamp(text_blocks(frame, width, height, rect, screen_height).collect())
+    ContentStamp(text_blocks(frame, width, height, rect, screen_height).collect(), None)
 }
 
 fn text_blocks(
@@ -3009,6 +3055,78 @@ mod tests {
             }
         }
         assert!(!stamp.matches(text_blocks(&lit, 70, 44, rect, 1152)));
+    }
+
+    #[test]
+    fn horadric_glove_keeps_its_rows_through_a_glow_change_but_revokes_on_replacement() {
+        // Native 1440p WGC pixels (1420,264)..(1680,420). Two phases of
+        // one equipped glove, using the OCR boxes and rail changes from
+        // the stationary hover. The frame at 1473 ms used to force scan 5.
+        let size = (2560, 1440);
+        let crop = RectI { x: 1402, y: 146, w: 533, h: 870 };
+        let mut frame = vec![0; size.0 * size.1 * 4];
+        let paint = |frame: &mut [u8], phase| {
+            let name = format!("tests/fixtures/equipment/horadric-{phase}.png");
+            let mut img = image::open(name).unwrap().into_rgba8();
+            assert_eq!(img.dimensions(), (260, 156));
+            for px in img.pixels_mut() { px.0.swap(0, 2); }
+            for (y, row) in img.as_raw().chunks_exact(4 * 260).enumerate() {
+                let i = ((y + 264) * size.0 + 1420) * 4;
+                frame[i..i + row.len()].copy_from_slice(row);
+            }
+        };
+        paint(&mut frame, 'a');
+        let mut job = empty_job(size.1);
+        job.crop = crop;
+        for y in crop.y..crop.y + crop.h {
+            let i = (y as usize * size.0 + crop.x as usize) * 4;
+            job.pixels.extend_from_slice(&frame[i..i + 4 * crop.w as usize]);
+        }
+        let lines = [
+            ("重击优异手套", 1443, 277, 216, 38),
+            ("赫拉迪姆传奇手套", 1444, 327, 211, 29),
+            ("836物品强度", 1444, 359, 154, 31),
+        ].map(|(text, x, y, w, h)| Line {
+            text: text.into(), rect: RectI { x, y, w, h }, number_x: (y == 359).then_some(x),
+        });
+        let header = RectI { x: 1444, y: 327, w: 163, h: 63 };
+        let stamp = TextStamp::new(&job, header, &lines, 0);
+        let now = Instant::now();
+        let mut track = CardTrack::default();
+        track.observe(&frame, size, Some(crop), false, now);
+        let mut result = rail_replay_result(&frame, size, crop, header, "重击优异手套").unwrap().unwrap();
+        result.stamp = stamp;
+        assert!(track.apply_scan(Ok(Some(result)), &frame, size, now));
+        let generation = track.generation;
+        let long = RectI { x: 1383, y: 131, w: 552, h: 1016 };
+        let shifted = RectI { x: 1402, y: 112, w: 540, h: 889 };
+        for (ms, bounds) in [(1112, long), (1266, shifted), (1403, crop), (1473, crop), (1545, long)] {
+            if ms == 1473 {
+                paint(&mut frame, 'b');
+                // Prove that these captures actually disagree on the old edge check.
+                let stamp = &track.cached.as_ref().unwrap().stamp;
+                let (r, title) = stamp.regions.iter().find(|(r, _)| r.y == 273).unwrap();
+                assert!(!title.matches(text_blocks(&frame, size.0, size.1, *r, size.1)));
+            }
+            let same = track.cached.as_ref().unwrap().stamp.matches(&frame, size, (0, 0));
+            assert!(same);
+            assert!(!track.observe(&frame, size, Some(bounds), same, now + Duration::from_millis(ms)));
+            assert_eq!(track.generation, generation);
+            assert_eq!(track.active().unwrap().title, "重击优异手套");
+        }
+        // Reject a partially covered glyph, one power digit, or an entire character.
+        for (x, y, w, h) in [(1483, 287, 9, 18), (1447, 364, 12, 21), (1445, 281, 31, 31)] {
+            paint(&mut frame, 'b');
+            for yy in y..y + h {
+                let i = (yy * size.0 + x) * 4;
+                frame[i..i + 4 * w].fill(0);
+            }
+            let stamp = &track.cached.as_ref().unwrap().stamp;
+            assert!(!stamp.matches(&frame, size, (0, 0)));
+            assert_eq!(stamp.align(&frame, size, crop, (0, 0)), None);
+        }
+        assert!(track.observe(&frame, size, Some(crop), false, now + Duration::from_millis(1610)));
+        assert!(track.active().is_none());
     }
 
     #[test]

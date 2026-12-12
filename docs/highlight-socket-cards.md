@@ -52,3 +52,20 @@ node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-09-eterna
 # 以下应返回 1，第四次悬停消失并多提交一次
 node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-08-sockets-rail.jsonl overlay_native/tests/equipment-08-sockets.json
 ```
+
+## 赛季手套悬停时的闪烁
+
+25BM/5、2560×1440 简中鼠标，光标在 (1992,412) 静止 6,461.467 ms。赫拉迪姆传奇手套「重击优异手套」836/900。实机记录第 4 组先于 351.572 ms 提交两条命中，随后于 1,472.624 ms 重新进入候选、1,544.768 ms 发起第 5 次扫描，1,708.064 ms 才再次提交。两次物品强度和两条命中一致，候选重建到第二次提交间隔 235.440 ms。1,402.713 ms 和 1,472.624 ms 均定位到 (1402,146,533,870)，此前已通过大小不同的三种卡框，单独放宽卡框不会解决此问题。
+
+同一手套另采 24 帧 WGC，前 5 帧含卡身，其余只保留标题、稀有度、强度。以正式 CPU OCR 在首次扫描裁框上的字框复算，旧灰度采样在 276 对里误拒 14 对。名称下的青色光效改变字边亮度，网格差最高 218，超出原阈值 192。检查到「赫拉迪姆」和「传奇」且标题同时具备橙字和青底后，只对名称框逐像素核对扣除蓝色背景分量的红色笔画。稀有度、强度、词条、宝石、同位置换物与异步结果过期判断不变，没有增加宽限帧和 OCR 次数。
+
+- 24 帧成对双向验证，原先 28/552 次误撤，修正后 0/552 次。逐一遮挡整字、9×18 局部笔画、强度首位、稀有度首字，共 2,304 次均拒绝沿用。此批复算使用另采帧，未保存首次闪烁时的原始游戏视频。
+- 仓内仅保留两张 260×156 原像素裁片（来源第 4 与第 13 帧，屏幕左上 1420,264），无角色名。常规测试 `horadric_glove_keeps_its_rows_through_a_glow_change_but_revokes_on_replacement` 使用实机时序和边框变化，断言旧灰度失败、同卡不重开、标题和强度被覆盖即撤亮。可用 `cargo test --release --offline --locked --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay horadric_glove` 复跑。
+
+15 时 07 分使用修复后的 release、相同角色和标注顺序[再次实测](../overlay_native/tests/equipment-08-sockets-fixed.jsonl)。本轮不开 F8。手套停留 10,898.698 ms，390.412 ms 提交两行，未再次提交或撤亮。首个头盔双卡、单卡、两件胸甲和回看的亮行均符合标注。10 侧原行 27/27、符文 18/18，1 侧原行和 7 侧符文明确为零，漏亮、额外行、超时均为零。计分测试 39 项通过。
+
+首双卡分别为 387.101、500.353 ms。后 7 个应亮侧 P50 / P95 为 447.779 / 501.779 ms，零行耗时 376.399 ms。9/9 个应亮侧超过 300 ms。全程焦点 5 个应亮侧首可读至提交 P50 / P95 为 168.221 / 212.395 ms，已装 4 个为 234.245 / 268.679 ms。这次修复针对误撤，单轮波动不能证明加速。按相同步骤复算，新日志应返回 0，旧日志仍返回 1。
+
+```powershell
+node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-08-sockets-fixed.jsonl overlay_native/tests/equipment-08-sockets.json
+```
