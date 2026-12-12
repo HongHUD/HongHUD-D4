@@ -264,3 +264,9 @@ if ($LASTEXITCODE) { throw 'WGC test failed' }
 1. 自有小窗验证了采集层积压、变尺寸、重建和短时重启，并发现旧帧仍可读。还需在游戏全链路确认旧结果不会提交，验证窗口重建后的自动恢复、设备失效和长时间稳定性。
 2. 此次实机仅有一组物品和一轮先 GPU 后 CPU 的切换记录。需补第二轮及反序验证，复核每帧输入、算子、真实读回和提交，测静止与满载的游戏主交换链帧间隔、CPU/GPU、显存、队列及结果年龄。
 3. 02 规定新增超时即回退，热回放 P95 复查线为 347.631 + 62.548 = 410.179 ms。此次两轮关闭 profiling 的静态对照均未通过。后续候选仍需热实机两轮 P95 均低于 502.952 ms，慢事件比例不升，并通过 [02 的正确性与帧时间等预算](highlight-baseline.md)。
+
+## 提交前复核前台窗口
+
+2026-12-12，阶段收尾。正式 CPU 版在 `EndDraw` 成功之后、`UpdateLayeredWindow` 或巅峰盘 `Present` 之前复核前台、窗口句柄、位置和尺寸。只有本轮确实需要重绘时才多查一次。发生变化立即取消本帧、隐藏旧层，不计成功提交，也不报绘图失败。纯移动重画，失焦、换窗口和变尺寸额外强制重新附着，即使下一轮已经切回原窗口也不能续用这次采集。
+
+`cargo test --release --locked --offline --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- window_change_during_draw failed_submission character_class:: skill_progress::identity:: scene:: --include-ignored --test-threads=1` 30 项通过，包括模拟失焦后马上切回、移动、改尺寸、换句柄和原失败重试。常规 release 278 通过，86 项按默认跳过。实机观察圣骑士重新获得前台后背包正常识别，切出后 `waiting_game` 且职业为空。没有复现恰好提交的瞬间切走，尚未限制同一窗口的积压帧龄。单独的 `foreground_recheck_cost --ignored --nocapture` 因游戏在后台未能启动计时，暂不报告开销。不据此验收 06。

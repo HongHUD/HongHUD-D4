@@ -999,11 +999,23 @@ impl Direct2DOverlay {
         self.board_target_active
     }
 
+    // Offscreen replays own the destination and have no live foreground.
+    #[cfg(test)]
     pub fn render(
         &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
         paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
         expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
+    ) -> bool {
+        self.render_if(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class, || true)
+    }
+
+    pub fn render_if(
+        &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
+        paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
+        expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
+        game_class: Option<CharacterClass>,
+        mut authorize: impl FnMut() -> bool,
     ) -> bool {
         if self
             .resize_surface(target.width as i32, target.height as i32)
@@ -1013,12 +1025,12 @@ impl Direct2DOverlay {
         }
         self.select_board_target(self.visible && paragon.and_then(|v| v.marks.first())
             .is_some_and(|m| m.pitch >= target.height as f32 * 0.054), target);
-        if self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class) {
+        if self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class, &mut authorize) {
             return true;
         }
         if self.board_target_active && self.board_unavailable {
             self.select_board_target(true, target);
-            return self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class);
+            return self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class, &mut authorize);
         }
         false
     }
@@ -1028,6 +1040,7 @@ impl Direct2DOverlay {
         paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
         expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
+        authorize: &mut impl FnMut() -> bool,
     ) -> bool {
         self.rim_records.clear();
         let captions = paragon.filter(|_| self.visible)
@@ -1437,6 +1450,9 @@ impl Direct2DOverlay {
             if self.d2d_rt.EndDraw(None, None).is_err() {
                 self.equipment_dc = EquipmentDc::default();
                 self.board_unavailable = self.board_target_active;
+                return false;
+            }
+            if !authorize() {
                 return false;
             }
             if self.board_target_active {

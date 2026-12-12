@@ -92,11 +92,22 @@ impl WorkMode {
 #[derive(Default)]
 struct Presentation {
     retry_at: Option<Instant>,
+    cancelled: bool,
+    reattach: bool,
 }
 
 impl Presentation {
     fn ready(&self, now: Instant) -> bool {
         self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    // Run after EndDraw, before either presentation backend. A move only
+    // invalidates screen coordinates. Even a short observed focus loss
+    // invalidates the session, including a return to the same HWND.
+    fn authorize(&mut self, expected: WindowTarget, latest: Option<WindowTarget>) -> bool {
+        self.cancelled = latest != Some(expected);
+        self.reattach = latest.is_none_or(|w| !w.same_surface(expected));
+        !self.cancelled
     }
 
     fn record(&mut self, submitted: bool, now: Instant) {
@@ -249,6 +260,48 @@ mod equipment_replay;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "release timing while Diablo IV remains in foreground"]
+    fn foreground_recheck_cost() {
+        let target = get_foreground_diablo().expect("focus Diablo IV before measuring");
+        let mut layer = Presentation::default();
+        for round in 1..=2 {
+            let mut costs = Vec::with_capacity(200);
+            for _ in 0..200 {
+                thread::sleep(Duration::from_millis(10));
+                let start = Instant::now();
+                let accepted = layer.authorize(target, get_foreground_diablo());
+                costs.push(start.elapsed().as_nanos());
+                assert!(accepted, "target changed, discard this run");
+            }
+            costs.sort_unstable();
+            eprintln!("foreground {round} n=200 p50={} p95={} max={} ns", costs[99], costs[189], costs[199]);
+        }
+    }
+
+    #[test]
+    fn window_change_during_draw_cancels_the_submission() {
+        use windows::Win32::Foundation::HWND;
+        let a = WindowTarget { hwnd: HWND(std::ptr::dangling_mut()), left: 0, top: 0, width: 2560, height: 1440 };
+        let moved = WindowTarget { left: -2560, ..a };
+        let mut presentation = Presentation::default();
+        for next in [None, Some(WindowTarget { hwnd: HWND::default(), ..a }),
+                     Some(WindowTarget { width: 1920, ..a })] {
+            assert!(!presentation.authorize(a, next));
+            assert!(presentation.cancelled && presentation.reattach);
+            // The normal foreground poll now sees the initial surface again.
+            // Without remembering the interruption, the queued frame survives.
+            let mut active = Some(a);
+            assert!(!update_foreground(&mut active, Some(a), &mut ClassTracker::default()));
+            assert!(std::mem::take(&mut presentation.reattach));
+            assert!(presentation.retry_at.is_none());
+        }
+        assert!(!presentation.authorize(a, Some(moved)));
+        assert!(presentation.cancelled && !presentation.reattach);
+        assert!(presentation.authorize(moved, Some(moved)));
+        assert!(!presentation.cancelled && !presentation.reattach);
+    }
 
     #[test]
     fn failed_submission_stays_unpublished_until_retry_succeeds() {
@@ -663,7 +716,12 @@ fn run_overlay(
         }
 
         let foreground = get_foreground_diablo();
-        let surface_changed = update_foreground(&mut active_target, foreground, &mut class_tracker);
+        let reattach = std::mem::take(&mut presentation.reattach);
+        if reattach {
+            capturer.detach();
+            class_tracker = ClassTracker::default();
+        }
+        let surface_changed = update_foreground(&mut active_target, foreground, &mut class_tracker) || reattach;
         if reset_context || surface_changed {
             if let Some(trace) = &mut affix_trace { trace.end_hover(); }
             overlay.set_window_active(false);
@@ -1130,10 +1188,20 @@ fn run_overlay(
         }
         if dirty && presentation.ready(Instant::now()) {
             let _render = telemetry::span("render");
-            let submitted = overlay.render(
+            let submitted = overlay.render_if(
                 &build, &current, target, overlay_frame, paragon_view.as_ref(), warplan_view.as_ref(),
                 expertise_view, affix_views, feedback, game_class,
+                || presentation.authorize(target, get_foreground_diablo()),
             );
+            if std::mem::take(&mut presentation.cancelled) {
+                // A target change is not a graphics failure. Never publish
+                // feedback or a successful timing for this rejected frame.
+                overlay.set_window_active(false);
+                if let Some(trace) = &mut warplan_trace { trace.hide(); }
+                presented = None;
+                need_redraw = true;
+                continue;
+            }
             presentation.record(submitted, Instant::now());
             if !submitted {
                 overlay.set_window_active(false);
