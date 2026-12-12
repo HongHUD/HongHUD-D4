@@ -62,3 +62,18 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- c
 | 14 时 54 分 42 秒，进入原赛季独狼巅峰 34 野蛮人 | idle | Barbarian | 空 | 空 |
 
 三处 visible 均为 true，error 和 affix_issue 均为空，屏幕均无上一角色的巅峰标记。新角色随后实读头盔强度 789。此次未复现 14 时 20 分在断线弹窗上的残留。对照 `cargo test --offline --locked --manifest-path overlay_native/Cargo.toml -- scene:: desktop_session:: character_class:: --test-threads=1`，其中包含角色选择、断线时装备仍可见、同方案历史、失去前台和手柄切页。结论限于这条同职业重连路径，未测直接跨职业换号及断线时有未完成读卡的实机情形。
+## 手柄双卡上方的已装备横幅
+
+2026-12-12，只用历史 1024×576 手柄背包和仓库两图。两侧卡靠近顶边时，固定在左上角的摘要会压住浅色“已装备”横幅。现在按双卡外沿预留间距，优先靠左，否则避开中部仓库切页按钮后靠右。窄处用两行显示焦点、已装、判断状态和操作提示，强度数值按整段取舍。两边都容不下 176 像素时省略这一条顶部摘要，卡上标记保留。未改变手柄输入和热键。
+
+| 样本 | 按 06 记录的双卡范围 x | 旧长摘要估算压住横幅亮像素 | 新摘要可用范围 x | 仍相交 |
+| --- | --- | ---: | --- | ---: |
+| pad-bag | 210–643 | 2451 | 14–196 | 0 |
+| pad-stash | 66–490 | 2441 | 608–1010 | 0 |
+
+[只读复算](../scripts/check-equipment-controller.ps1)从原图 y=18..37 统计，旧宽用 GDI+ 估算，另查 08 回归记录共 8 侧，并非新录制。DirectWrite 使用实际 HUD 字体验证“无法判断”与 F8、Alt 同屏时 160 像素会折成 3 行。提高下限后，176、182、402 像素各 7 种状态都恰为 2 行且不高于 44 像素。另验上边距安全的双卡、单卡、无足够空间，合并反馈和 F8 共 9 项通过。待接入实际手柄操作，在本机原生分辨率复查焦点切换、按钮、摘要和横幅。
+
+```powershell
+./scripts/check-equipment-controller.ps1
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- comparison_summary_clears compact_comparison_status loose_f8 compact_f8 feedback:: --include-ignored --test-threads=1
+```

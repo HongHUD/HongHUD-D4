@@ -1197,7 +1197,7 @@ impl Direct2DOverlay {
             };
 
             let status = single_line(&status, self.width - 68);
-            let wide: Vec<u16> = status.encode_utf16().collect();
+            let mut wide: Vec<u16> = status.encode_utf16().collect();
             // CJK glyphs are much wider than the old 9.2px guess, which wrapped the
             // status line mid-word. Measure the real advance with DirectWrite.
             let text_w = self
@@ -1214,43 +1214,63 @@ impl Direct2DOverlay {
                     }
                 })
                 .unwrap_or_else(|| status.chars().count() as f32 * 13.0);
-            let pill_w = (text_w + 40.0).clamp(160.0, (self.width - 28).max(160) as f32);
-            let pill_rect = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: 14.0,
-                    top: 12.0,
-                    right: 14.0 + pill_w,
-                    bottom: 40.0,
-                },
-                radiusX: 6.0,
-                radiusY: 6.0,
-            };
-            self.d2d_rt
-                .FillRoundedRectangle(&pill_rect, &self.brushes.hud_bg);
-            self.d2d_rt
-                .DrawRoundedRectangle(&pill_rect, &self.brushes.hud_border, 1.2, None);
-            let fg = if (m.locked || paragon.is_some_and(|p| p.visible_marks(self.width, self.height).next().is_some() || !p.controls.is_empty())
-                || affixes.into_iter().flatten().any(|view| !view.rows.is_empty()
-                    || !view.sockets.marks.is_empty() || view.power_matches())) && self.visible
-            {
-                &self.brushes.hud_locked
-            } else {
-                &self.brushes.hud_idle
-            };
-            let trect = D2D_RECT_F {
-                left: 24.0,
-                top: 12.0,
-                right: 14.0 + pill_w - 8.0,
-                bottom: 40.0,
-            };
-            self.d2d_rt.DrawText(
-                &wide,
-                &self.hud_font,
-                &trect,
-                fg,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
+            let mut pill_w = (text_w + 40.0).clamp(160.0, (self.width - 28).max(160) as f32);
+            let (mut top, mut bottom) = (12.0, 40.0);
+            if let Some((x, available)) = feedback.status_space(
+                (self.width, self.height), pill_w.ceil() as i32,
+            ) {
+                let left = x as f32;
+                if pill_w > available as f32 {
+                    let key = if hidden_details > 0 { format!(" F8另{hidden_details}条") }
+                        else if self.affix_details { " F8收起".into() }
+                        else if affixes[0].is_some() { " F8对照".into() }
+                        else { String::new() };
+                    let compact = feedback.comparison_status(
+                        available, affixes.map(|v| v.and_then(AffixView::item_power)), &key,
+                        affix_view.is_some_and(|v| v.choices.len() > 1),
+                    );
+                    wide = compact.encode_utf16().collect();
+                    pill_w = available as f32;
+                    (top, bottom) = (4.0, 48.0);
+                }
+                let pill_rect = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left,
+                        top,
+                        right: left + pill_w,
+                        bottom,
+                    },
+                    radiusX: 6.0,
+                    radiusY: 6.0,
+                };
+                self.d2d_rt
+                    .FillRoundedRectangle(&pill_rect, &self.brushes.hud_bg);
+                self.d2d_rt
+                    .DrawRoundedRectangle(&pill_rect, &self.brushes.hud_border, 1.2, None);
+                let fg = if (m.locked || paragon.is_some_and(|p| p.visible_marks(self.width, self.height).next().is_some() || !p.controls.is_empty())
+                    || affixes.into_iter().flatten().any(|view| !view.rows.is_empty()
+                        || !view.sockets.marks.is_empty() || view.power_matches())) && self.visible
+                {
+                    &self.brushes.hud_locked
+                } else {
+                    &self.brushes.hud_idle
+                };
+                let trect = D2D_RECT_F {
+                    left: left + 10.0,
+                    top,
+                    right: left + pill_w - 8.0,
+                    bottom,
+                };
+                self.d2d_rt.DrawText(
+                    &wide,
+                    &self.hud_font,
+                    &trect,
+                    fg,
+                    if top == 4.0 { windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP }
+                    else { D2D1_DRAW_TEXT_OPTIONS_NONE },
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
 
             if self.d2d_rt.EndDraw(None, None).is_err() {
                 self.board_unavailable = self.board_target_active;
@@ -1615,6 +1635,31 @@ impl Drop for Direct2DOverlay {
             let _ = DestroyWindow(self.hwnd);
             let _ = DeleteDC(self.mem_dc);
             let _ = DeleteObject(self.bitmap);
+        }
+    }
+}
+
+#[test]
+fn compact_comparison_status_fits_above_details() {
+    use crate::affix::CardStatus::*;
+    unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+        let font = hud_text_format(&factory).unwrap();
+        for w in [176, 182, 402] {
+            for status in [Reading, NoTarget, NoMatch, Unknown, MarkedOnly,
+                Matched { hits: 2, total: 4, uncertain: false },
+                Matched { hits: 2, total: 4, uncertain: true }]
+            {
+                let f = Feedback { cards: [status; 2], ..Default::default() };
+                let text = f.comparison_status(w, [Some((850, 900)); 2], " F8另12条", true);
+                assert!(text.contains("焦点") && text.contains("已装") && text.contains("F8另12条"));
+                let wide: Vec<_> = text.encode_utf16().collect();
+                let layout = factory.CreateTextLayout(&wide, &font, (w - 18) as f32, 44.).unwrap();
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut metrics).unwrap();
+                assert_eq!(metrics.lineCount, 2, "{text}");
+                assert!(metrics.height <= 44. && metrics.width <= (w - 18) as f32);
+            }
         }
     }
 }
