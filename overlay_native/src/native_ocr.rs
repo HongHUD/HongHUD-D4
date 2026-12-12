@@ -163,7 +163,7 @@ impl OcrWorker {
         let mut lines = self.recognize_detected(pixels, w, h, screen_height, equipment, cancelled)?;
         // An obsolete partial read must not trigger a full-card fallback.
         if cancelled() { return Ok(None); }
-        let fallback = reduced && !has_footer(&lines, screen_height);
+        let fallback = reduced && !has_footer(&lines, screen_height, None);
         if fallback {
             telemetry::count("ocr_detector_full_fallback");
             self.detect(pixels, w, whole, full_w, full_h, equipment)?;
@@ -259,9 +259,9 @@ impl OcrWorker {
                 });
             }
         }
-        self.read_rows(pixels, w, boxes, &mut lines, equipment, false, cancelled)?;
+        self.read_rows(pixels, w, boxes, &mut lines, screen_height, equipment, false, cancelled)?;
         if !lower.is_empty() {
-            if has_footer(&lines, screen_height) {
+            if has_footer(&lines, screen_height, None) {
                 // A loss heading ends ordinary affixes. Its signed rows
                 // may straddle the split. Keep only nearby red boxes from
                 // this same detection pass, not another full card read.
@@ -275,7 +275,7 @@ impl OcrWorker {
                 for _ in lower.len()..count { crate::telemetry::count("ocr_skip_after_footer"); }
             }
             if !lower.is_empty() {
-                self.read_rows(pixels, w, lower, &mut lines, equipment, false, cancelled)?;
+                self.read_rows(pixels, w, lower, &mut lines, screen_height, equipment, false, cancelled)?;
             }
         }
         lines.sort_by_key(|line| (line.y, line.x));
@@ -303,7 +303,7 @@ impl OcrWorker {
         }
         if retry.is_empty() { return Ok(()); }
         let mut second = Vec::new();
-        self.read_rows(pixels, w, &mut retry, &mut second, true, true, cancelled)?;
+        self.read_rows(pixels, w, &mut retry, &mut second, 0, true, true, cancelled)?;
         for candidate in second {
             if let Some(line) = lines[title + 1..].iter_mut().find(|r| {
                 (r.x, r.y, r.w, r.h) == (candidate.x, candidate.y, candidate.w, candidate.h)
@@ -322,20 +322,55 @@ impl OcrWorker {
         w: usize,
         boxes: &mut [RectI],
         lines: &mut Vec<OcrLine>,
+        screen_height: usize,
         equipment: bool,
         enhance: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
         boxes.sort_by(|a, b| (a.w * b.h).cmp(&(b.w * a.h)));
         let argmax = if std::is_x86_feature_detected!("avx2") { argmax_avx2 } else { argmax_sse2 };
-        for group in boxes.chunks(6) {
+        // A geometric hint can postpone right-aligned metadata, never
+        // discard it. Confirm the actual level text and the card header
+        // before skipping it. Ambiguity reads just the deferred rows.
+        let level = if equipment && !enhance && screen_height == 1440 {
+            level_hint(boxes, w as i32)
+        } else {
+            None
+        };
+        let mut batches = boxes.chunks(6);
+        let mut deferred = false;
+        let mut selected = [RectI::default(); 6];
+        loop {
+            let Some(original) = batches.next() else {
+                if deferred || level.is_none() || has_footer(lines, screen_height, level) {
+                    break;
+                }
+                deferred = true;
+                batches = boxes.chunks(6);
+                continue;
+            };
             // Includes the first batch after detection, any lower rows
             // and a possible red-sign retry. infer_crop drops partial lines.
             if cancelled() { break; }
             let width = |r: &RectI| ((48 * r.w + r.h - 1) / r.h).clamp(1, 3200) as usize;
             // Retain the model's padding context for short lines. Grouping
             // similar widths bounds the extra padding for longer lines.
-            let stride = width(group.last().unwrap()).max(320);
+            let stride = width(original.last().unwrap()).max(320);
+            // Even when the widest row is deferred, keep the exact stride
+            // used for this batch by the full read. It affects CTC output.
+            let group = if let Some(level) = level {
+                let mut n = 0;
+                for &r in original {
+                    if below_level(r, level, w as i32) == deferred {
+                        selected[n] = r;
+                        n += 1;
+                    }
+                }
+                if n == 0 { continue; }
+                &selected[..n]
+            } else {
+                original
+            };
             let len = group.len() * 3 * 48 * stride;
             self.tensor.resize(self.tensor.len().max(len), 0.);
             let tensor = &mut self.tensor[..len];
@@ -501,7 +536,37 @@ pub(crate) fn change_ink(pixels: &[u8], pitch: usize, r: RectI, gain: bool) -> b
     false
 }
 
-fn has_footer(lines: &[OcrLine], height: usize) -> bool {
+// Only the small right-hand column below the level can be deferred.
+// Keep all body rows, loss rows, socket descriptions and adjacent cards.
+fn below_level(r: RectI, level: RectI, width: i32) -> bool {
+    r.y > level.y + level.h / 2
+        && r.x >= width * 2 / 5
+        && (r.x + r.w - level.x - level.w).abs() < level.h / 2
+}
+
+fn level_hint(boxes: &[RectI], width: i32) -> Option<RectI> {
+    boxes.iter().copied().filter(|r| {
+        r.x * 5 >= width * 3 && r.y * 5 >= width * 3
+            && r.x + r.w > width * 4 / 5
+            && r.w * 2 >= r.h * 7 && r.w * 2 <= r.h * 11
+            && r.w * 5 >= width && r.w * 3 <= width
+    }).filter(|&r| {
+        boxes.iter().filter(|&&b| below_level(b, r, width)).take(2).count() == 2
+    }).min_by_key(|r| r.y)
+}
+
+fn level_line(line: &OcrLine, rect: RectI) -> bool {
+    if (line.x, line.y, line.w, line.h) != (rect.x, rect.y, rect.w, rect.h) {
+        return false;
+    }
+    let text: String = line.text.chars().filter(|c| !c.is_whitespace()).collect();
+    text.strip_prefix("需要等级").is_some_and(|suffix| {
+        let value = suffix.strip_prefix([':', '：']).unwrap_or(suffix);
+        value.bytes().all(|c| c.is_ascii_digit()) && value.parse::<u8>().is_ok_and(|n| (1..=100).contains(&n))
+    })
+}
+
+fn has_footer(lines: &[OcrLine], height: usize, level: Option<RectI>) -> bool {
     let mut powers = lines.iter().filter(|row| {
         let s: String = row.text.chars().filter(|c| !c.is_whitespace()).collect();
         s.strip_suffix("物品强度")
@@ -525,6 +590,7 @@ fn has_footer(lines: &[OcrLine], height: usize) -> bool {
         r.y > power.y + power.h.max((80. * scale) as i32)
             && r.x >= power.x - 8
             && r.x <= power.x + (height as f32 * 0.34) as i32
+            && level.is_none_or(|hint| level_line(r, hint))
             && matches!(
                 r.text
                     .chars()
@@ -766,6 +832,40 @@ fn text_regions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_needs_an_exact_level_below_a_unique_header() {
+        let level = RectI { x: 366, y: 434, w: 133, h: 28 };
+        let price = RectI { x: 281, y: 486, w: 217, h: 31 };
+        let durability = RectI { x: 325, y: 519, w: 173, h: 31 };
+        let body = RectI { x: 72, y: 312, w: 233, h: 28 };
+        assert_eq!(level_hint(&[price, body, level, durability], 533), Some(level));
+        assert_eq!(level_hint(&[price, body, level], 533), None);
+        assert!(below_level(price, level, 533));
+        for r in [body, level, RectI { x: 75, y: 520, w: 425, h: 31 }, RectI { x: 246, ..price }] {
+            assert!(!below_level(r, level, 533));
+        }
+
+        let line = |text: &str, r: RectI| OcrLine {
+            text: text.into(), x: r.x, y: r.y, w: r.w, h: r.h,
+        };
+        let power = RectI { x: 42, y: 176, w: 154, h: 31 };
+        let kind = RectI { y: 142, ..power };
+        let mut lines = vec![line("稀有胸甲", kind), line("850物品强度", power), line("需要等级: 70", level)];
+        assert!(has_footer(&lines, 1440, Some(level)));
+        assert!(!has_footer(&lines, 1440, Some(RectI { x: 365, ..level })));
+        for text in ["需要等级", "需要等级:0", "需要等级:+70", "需要等级:101", "出售价格:70", "空插槽"] {
+            lines[2] = line(text, level);
+            assert!(!has_footer(&lines, 1440, Some(level)), "{text}");
+        }
+        lines[2] = line("需要等级：70", level);
+        assert!(has_footer(&lines, 1440, Some(level)));
+        lines.push(line("900物品强度", power));
+        assert!(!has_footer(&lines, 1440, Some(level)));
+        lines.pop();
+        lines.remove(0);
+        assert!(!has_footer(&lines, 1440, Some(level)));
+    }
 
     #[test]
     fn loss_retry_preserves_a_signed_read_and_requires_same_number_and_label() {
