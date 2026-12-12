@@ -143,7 +143,7 @@ pub struct Direct2DOverlay {
     pub num_variants: usize,
     pub affix_style: AffixStyle,
     pub affix_details: bool,
-    pub(crate) talisman_plan: Option<crate::talisman::Plan>,
+    pub(crate) talisman_plan: Option<std::sync::Arc<crate::talisman::Plan>>,
     pub detail_panel: Option<crate::matcher::RectI>,
     listening_for_alt: bool,
     alt_down: bool,
@@ -891,6 +891,14 @@ impl Direct2DOverlay {
             let mut hidden_details = 0;
             let mut skill_summary = None;
             if let Some(view) = feedback.talisman.filter(|_| self.visible) {
+                for row in affixes.into_iter().flatten().filter(|v| v.talisman_summary.is_some())
+                    .flat_map(|v| &v.rows)
+                {
+                    self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                        left: row.x as f32, top: row.y as f32,
+                        right: (row.x + row.w) as f32, bottom: (row.y + row.h) as f32,
+                    }, &self.brushes.cyan_ring);
+                }
                 // Two short corners stay outside the lock and the slot frame.
                 for (x, y) in view.lock_centers() {
                     for (dx, dy, w, h) in [(-26, -32, 13, 3), (-26, -29, 3, 10),
@@ -1094,7 +1102,9 @@ impl Direct2DOverlay {
                 }
                 line
             } else if let Some((view, plan)) = feedback.talisman.zip(self.talisman_plan.as_ref()) {
-                format!("{}  |  {} · {}", plan.summary(view), build.bd, variant.name)
+                let cards = affixes.map(|v| v.and_then(|card| card.talisman_summary.as_deref()));
+                let status = plan.card_summary(view, cards, feedback.cards, feedback.issue);
+                format!("{status}  |  {} · {}", build.bd, variant.name)
             } else if !feedback.empty() {
                 let switch = affix_view.filter(|v| v.choices.len() > 1)
                     .map(|v| format!("{} · Alt 切换  |  ", single_line(&v.slot, 135)))

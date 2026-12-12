@@ -379,6 +379,7 @@ pub(super) fn finish(job: &ScanJob, lines: &[Line], plan: &Plan) -> ScanOutcome 
         title: label,
         rows,
         rune_summary: Some(summary),
+        talisman_summary: None,
         effect_details: details,
         stats: Vec::new(),
         rolls: Vec::new(),

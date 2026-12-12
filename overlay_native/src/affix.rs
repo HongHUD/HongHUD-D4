@@ -21,6 +21,8 @@ pub(crate) mod sockets;
 mod traits;
 #[path = "rune_item.rs"]
 mod rune_item;
+#[path = "talisman_card.rs"]
+mod talisman_card;
 
 const LOCATE_WHILE_TRACKING: Duration = Duration::from_millis(100);
 const MAX_OPENING_WAIT: Duration = Duration::from_millis(85);
@@ -81,6 +83,7 @@ pub struct AffixView {
     traits: traits::Observed,
     pub(crate) effect_details: Vec<String>,
     pub(crate) rune_summary: Option<String>,
+    pub(crate) talisman_summary: Option<String>,
     pub(crate) sockets: sockets::Hints,
     pub weapon_type: Option<WeaponTypeCheck>,
     power_line: Option<(u32, RectI)>,
@@ -138,7 +141,7 @@ impl AffixView {
     }
 
     fn status(&self) -> CardStatus {
-        if self.rune_summary.is_some() {
+        if self.rune_summary.is_some() || self.talisman_summary.is_some() {
             return if !self.rows.is_empty() { CardStatus::MarkedOnly }
                 else if self.complete { CardStatus::NoMatch } else { CardStatus::Unknown };
         }
@@ -187,7 +190,14 @@ struct Line {
 
 enum ScanRequest {
     Prepare,
-    Read(ScanJob, Option<Arc<rune_item::Plan>>),
+    Read(ScanJob, ScanTarget),
+}
+
+// Share the model and cancellation protocol, never the matching rules.
+enum ScanTarget {
+    Equipment,
+    Rune(Arc<rune_item::Plan>),
+    Talisman(Arc<crate::talisman::Plan>),
 }
 
 struct ScanJob {
@@ -290,7 +300,7 @@ impl AffixScanner {
                         }
                     },
                 };
-                let ScanRequest::Read(job, runes) = request else {
+                let ScanRequest::Read(job, target) = request else {
                     prewarm_ms = started.map(|at| at.elapsed().as_secs_f64() * 1000.0);
                     continue;
                 };
@@ -307,7 +317,8 @@ impl AffixScanner {
                 } else {
                     let _ocr = crate::telemetry::span("equipment_ocr");
                     worker.read_cancellable(
-                        job.crop, job.height, &job.pixels, runes.is_none(), job.timing.is_some(), &cancelled,
+                        job.crop, job.height, &job.pixels, matches!(target, ScanTarget::Equipment),
+                        job.timing.is_some(), &cancelled,
                     ).map(|mut response| {
                         read_complete = opened.map(|_| Instant::now());
                         if cancelled() { return Ok(None); }
@@ -315,10 +326,12 @@ impl AffixScanner {
                         if let Some(response) = response.as_mut() {
                             worker_timing = response.timing.take();
                         }
-                        if let Some(plan) = runes.as_deref() {
-                            scan_lines(&job, response).and_then(|lines| rune_item::finish(&job, &lines, plan))
-                        } else {
-                            finish_scan(&job, response)
+                        match &target {
+                            ScanTarget::Equipment => finish_scan(&job, response),
+                            ScanTarget::Rune(plan) => scan_lines(&job, response)
+                                .and_then(|lines| rune_item::finish(&job, &lines, plan)),
+                            ScanTarget::Talisman(plan) => scan_lines(&job, response)
+                                .and_then(|lines| talisman_card::finish(&job, &lines, plan)),
                         }
                     })
                 };
@@ -519,7 +532,35 @@ impl AffixScanner {
         new_frame: bool,
         trace_hover: Option<Instant>,
     ) -> bool {
-        if targets.is_empty() || self.unavailable.get().is_some() {
+        self.update_cards(frame, size, targets, equipment_tab, cursor_x, new_frame, trace_hover, None)
+    }
+
+    pub(crate) fn update_talisman(
+        &mut self,
+        frame: &[u8],
+        size: (usize, usize),
+        plan: &Arc<crate::talisman::Plan>,
+        cursor_x: i32,
+        new_frame: bool,
+        trace_hover: Option<Instant>,
+    ) -> bool {
+        // The scene router has already confirmed the wheel. Do not start
+        // the OCR worker for a wheel with no visible item tooltip.
+        self.update_cards(frame, size, &[], false, cursor_x, new_frame, trace_hover, Some(plan))
+    }
+
+    fn update_cards(
+        &mut self,
+        frame: &[u8],
+        size: (usize, usize),
+        targets: &[GearAffixes],
+        equipment_tab: bool,
+        cursor_x: i32,
+        new_frame: bool,
+        trace_hover: Option<Instant>,
+        wheel: Option<&Arc<crate::talisman::Plan>>,
+    ) -> bool {
+        if (targets.is_empty() && wheel.is_none()) || self.unavailable.get().is_some() {
             return self.clear();
         }
         // The scene router only enters this path on confirmed equipment
@@ -551,7 +592,12 @@ impl AffixScanner {
             self.focus = rune_item::Focus::Empty;
         }
         if new_frame {
-            let focus = rune_item::Focus::detect(frame, size, cursor_x, self.inventory_y);
+            let focus = if wheel.is_some() {
+                // Wheel cards have full paired rails even at the bag grid.
+                rune_item::Focus::Equipment
+            } else {
+                rune_item::Focus::detect(frame, size, cursor_x, self.inventory_y)
+            };
             if focus != self.focus {
                 changed |= self.clear();
                 self.focus = focus;
@@ -626,7 +672,14 @@ impl AffixScanner {
             return changed;
         };
         let crop = self.focus.crop(card.bounds, size.1);
-        let runes = if self.focus != rune_item::Focus::Equipment { self.runes.clone() } else { None };
+        let target = if let Some(plan) = wheel {
+            ScanTarget::Talisman(Arc::clone(plan))
+        } else if self.focus != rune_item::Focus::Equipment {
+            let Some(plan) = &self.runes else { return changed };
+            ScanTarget::Rune(Arc::clone(plan))
+        } else {
+            ScanTarget::Equipment
+        };
         let copy_started = self.trace.then(Instant::now);
         let (width, height) = size;
         let mut pixels = std::mem::take(&mut self.crop_buffer);
@@ -642,8 +695,8 @@ impl AffixScanner {
             crop,
             height,
             pixels,
-            core: if runes.is_none() { self.core.clone() } else { Vec::new() },
-            targets: if runes.is_none() { targets.to_vec() } else { Vec::new() },
+            core: if matches!(target, ScanTarget::Equipment) { self.core.clone() } else { Vec::new() },
+            targets: if matches!(target, ScanTarget::Equipment) { targets.to_vec() } else { Vec::new() },
             vocabulary: self.vocabulary.clone(),
             timing: copy_started.map(|started| ScanDispatch {
                 scan: self.scans_started + 1,
@@ -651,7 +704,7 @@ impl AffixScanner {
                 queued_at: Instant::now(),
                 copy_ms: started.elapsed().as_secs_f64() * 1000.0,
             }),
-        }, runes)) {
+        }, target)) {
             Ok(()) => {
                 if comparison_only {
                     self.queued_equipped = Some(generation);
@@ -1781,7 +1834,7 @@ fn match_tooltip(
         rolls: Vec::new(),
         changes: Vec::new(),
         traits: traits::Observed::default(),
-        effect_details: Vec::new(), rune_summary: None,
+        effect_details: Vec::new(), rune_summary: None, talisman_summary: None,
         sockets: sockets::Hints::default(),
         weapon_type,
         power_line: read_item_power(&power.text).map(|value| (value, power.rect)),
@@ -2826,7 +2879,7 @@ mod tests {
             rolls: Vec::new(),
             changes: Vec::new(),
             traits: traits::Observed::default(),
-            effect_details: Vec::new(), rune_summary: None,
+            effect_details: Vec::new(), rune_summary: None, talisman_summary: None,
             sockets: sockets::Hints::default(),
             power_line: None, power_target: None,
             total: 1, card: bounds, target_index: 0, choices: vec![0], kind_rect: row,

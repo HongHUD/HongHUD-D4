@@ -76,9 +76,9 @@ impl WorkMode {
         match self {
             Self::Idle => CaptureScene::Idle,
             Self::Temper => CaptureScene::Warplan,
-            Self::Equipment => CaptureScene::Equipment,
+            Self::Equipment | Self::Talisman => CaptureScene::Equipment,
             Self::SkillCandidate | Self::Paragon => CaptureScene::Tree,
-            Self::Warplan | Self::Expertise | Self::Mercenary | Self::Talisman => CaptureScene::Warplan,
+            Self::Warplan | Self::Expertise | Self::Mercenary => CaptureScene::Warplan,
         }
     }
 }
@@ -548,7 +548,7 @@ fn run_overlay(
     let mut temper = None;
     let mut mercenary_plan = mercenary_panel::Plan::new(&build, initial_variant);
     let mut mercenary = None;
-    overlay.talisman_plan = talisman::Plan::new(&build, initial_variant);
+    overlay.talisman_plan = talisman::Plan::new(&build, initial_variant).map(Arc::new);
     let mut talisman = None;
     let mut class_tracker = ClassTracker::default();
     let mut scene_tracker = SceneTracker::default();
@@ -615,7 +615,8 @@ fn run_overlay(
         let prior_variant = overlay.variant_idx;
         let cards = affix_scanner.views();
         let primary = cards[0].or(cards[1]);
-        let event = match overlay.poll_events(cards[0].is_some(), primary.is_some_and(|v| v.choices.len() > 1)) {
+        let has_details = mode == WorkMode::Equipment && cards[0].is_some();
+        let event = match overlay.poll_events(has_details, primary.is_some_and(|v| v.choices.len() > 1)) {
             OverlayEvent::AffixHelp if mode != WorkMode::Equipment => OverlayEvent::None,
             event => event,
         };
@@ -644,7 +645,7 @@ fn run_overlay(
             has_guidance = build.has_guidance(variant);
             recipes = temper::Plan::new(&build, variant);
             mercenary_plan = mercenary_panel::Plan::new(&build, overlay.variant_idx);
-            overlay.talisman_plan = talisman::Plan::new(&build, overlay.variant_idx);
+            overlay.talisman_plan = talisman::Plan::new(&build, overlay.variant_idx).map(Arc::new);
         }
         if !has_guidance && mercenary_plan.is_none() && overlay.talisman_plan.is_none() {
             overlay.visible = false;
@@ -722,10 +723,10 @@ fn run_overlay(
             capture_pace.expedite_confirmation(now);
         }
         drag_settle.update((x, y), pressed, now);
-        if mode == WorkMode::Equipment {
+        if matches!(mode, WorkMode::Equipment | WorkMode::Talisman) {
             if button_changed || equipment_pointer.is_none_or(|(px, py)| x.abs_diff(px).max(y.abs_diff(py)) > 5) {
                 equipment_pointer = Some((x, y));
-                if has_affix_targets {
+                if (mode == WorkMode::Equipment && has_affix_targets) || talisman.is_some() {
                     capture_pace.equipment_hover(now);
                 } else {
                     capture_pace.activity(now, CaptureScene::Equipment);
@@ -921,11 +922,17 @@ fn run_overlay(
             }
         }
         let scanning_affixes = mode == WorkMode::Equipment && has_affix_targets;
+        let wheel_plan = overlay.talisman_plan.as_ref().filter(|_| talisman.is_some());
+        let scanning_cards = scanning_affixes || wheel_plan.is_some();
         let had_affix = affix_scanner.views().iter().any(Option::is_some);
         let trace_hover = affix_trace.as_mut().and_then(|trace| {
-            trace.observe_pointer(cursor, (target.width, target.height), scanning_affixes)
+            trace.observe_pointer(cursor, (target.width, target.height), scanning_cards)
         });
-        let affix_changed = if scanning_affixes {
+        let affix_changed = if let Some(plan) = wheel_plan {
+            affix_scanner.update_talisman(
+                &frame_bgra, (target.width, target.height), plan, cursor.0 as i32, new_frame, trace_hover,
+            )
+        } else if scanning_affixes {
             affix_scanner.set_inventory_y(cursor.1 as i32);
             affix_scanner.update(
                 &frame_bgra, (target.width, target.height), &variant.gear_affixes,
@@ -934,7 +941,7 @@ fn run_overlay(
         } else {
             false
         };
-        if scanning_affixes && new_frame {
+        if scanning_cards && new_frame {
             if let Some(ocr_ready) = capture_pace.equipment_hover_started()
                 .and_then(|hover| affix_scanner.hovered_card_ocr_ready(hover))
             {
@@ -962,7 +969,7 @@ fn run_overlay(
             }
         }
         let affix_views = affix_scanner.views();
-        let cards = if scanning_affixes { affix_scanner.card_status() } else { Default::default() };
+        let cards = if scanning_cards { affix_scanner.card_status() } else { Default::default() };
         if affix_views[0].is_none() {
             overlay.affix_details = false;
         }
@@ -984,7 +991,11 @@ fn run_overlay(
                 ..Default::default()
             }
         } else {
-            feedback::Feedback { temper, mercenary, talisman, ..Default::default() }
+            feedback::Feedback {
+                temper, mercenary, talisman, cards,
+                issue: wheel_plan.and_then(|_| affix_scanner.issue()),
+                ..Default::default()
+            }
         };
         let mut solved_frame = None;
         if let Some(matcher) = matcher.as_mut().filter(|_| usable && mode == WorkMode::SkillCandidate) {

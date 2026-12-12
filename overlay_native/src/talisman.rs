@@ -6,7 +6,7 @@ pub(crate) struct Plan {
     pub(crate) seal: Option<String>,
     pub(crate) charms: Vec<String>,
     groups: String,
-    partial: bool,
+    pub(crate) partial: bool,
 }
 
 impl Plan {
@@ -104,6 +104,43 @@ impl Plan {
         text.push_str("  |  ");
         text.push_str(view.status());
         text
+    }
+
+    pub(crate) fn card_summary(
+        &self,
+        view: View,
+        readings: [Option<&str>; 2],
+        states: [crate::affix::CardStatus; 2],
+        issue: Option<crate::affix::AffixIssue>,
+    ) -> String {
+        use crate::affix::{AffixIssue, CardStatus};
+        if issue == Some(AffixIssue::OcrUnavailable) {
+            return format!("识别模型不可用  |  {}", self.summary(view));
+        }
+        if states == [CardStatus::Absent; 2] && readings == [None; 2] {
+            return self.summary(view);
+        }
+        let mut parts = Vec::new();
+        for (i, (reading, state)) in readings.into_iter().zip(states).enumerate() {
+            if let Some(text) = reading {
+                parts.push(text);
+            } else if state != CardStatus::Absent {
+                parts.push(match (i, state) {
+                    (0, CardStatus::Reading) => "读取护身符中",
+                    (_, CardStatus::Reading) => "读取对照卡中",
+                    (0, _) => "护身符卡面待核",
+                    _ => "对照卡待核",
+                });
+            }
+        }
+        // A readable equipped card does not prove the entire wheel.
+        // Keep the lock count separate from both the set and unlock counts.
+        parts.push(match view.locks.count_ones() {
+            2 => "可见 2 处锁定",
+            1 => "可见 1 处锁定",
+            _ => "锁定待核",
+        });
+        parts.join("  |  ")
     }
 }
 
