@@ -66,3 +66,6 @@ cargo test --release --offline --locked -j 1 --manifest-path overlay_native/Carg
 ```powershell
 cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- adjacent_weapon_rims selected_socketables_do hovering_above_gems --include-ignored --test-threads=1 --nocapture
 ```
+### 在原先漏读的位置复测
+
+[同一次实机复查](highlight-runes.md#实机复查)第 2、3 次依次移到 (2193,800)、(2273,797)，白框和装备卡均跟随。主手 421.489 ms 提交，元素命运标题、剑种类、力量、生命、暴击伤害增倍及威能正文 9 行共 14 行，头骨 ×18% 物理伤害增倍未算入普通词缀。副手 320.375 ms 提交，剑种类、力量、生命共 3 行，×10% 全伤害增倍不在当前重击目标中，未亮。两次均为强度 850，目标 900。只确认这两个位置已能派发和定位，尚未实测手柄。

@@ -709,8 +709,13 @@ mod tests {
             match name {
                 "helm" => assert_eq!(v.sockets.marks.len(), 6),
                 "pants" => assert!(v.sockets.marks.is_empty()),
-                // A separate check is needed for the sword's wrapped descriptions.
-                _ => assert!(!v.sockets.marks.is_empty()),
+                "sword-panel" => {
+                    assert_eq!(v.sockets.marks.len(), 6);
+                    let lines = v.sockets.group("");
+                    assert!(lines.iter().any(|line| line.contains("实读 移动速度提高10%，持续10秒，最多可提高50%")));
+                    assert!(lines.iter().any(|line| line.contains("目录基础持续5秒 · 冷却1秒")));
+                }
+                _ => unreachable!(),
             }
             assert_eq!(scanner.scans_started(), before + 1);
             if name != "sword-panel" {

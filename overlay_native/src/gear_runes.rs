@@ -149,7 +149,9 @@ fn span<T>(lines: &[String], start: usize, read: impl Fn(&str) -> Option<T>) -> 
 }
 
 fn repeats(s: &str) -> Option<u32> {
-    positive(s.strip_prefix('(')?.strip_suffix("次)")?)
+    // A colon can separate the complete count from the next clause.
+    let count = s.strip_suffix(':').unwrap_or(s);
+    positive(count.strip_prefix('(')?.strip_suffix("次)")?)
 }
 
 // A multi-stack tooltip can display a different percentage from the
@@ -166,6 +168,21 @@ fn variable_percent<'a>(base: &'a str, observed: &str) -> Option<&'a str> {
     positive(value)?;
     positive(actual)?;
     Some(value)
+}
+
+// An extended duration changes only the positive seconds. The complete
+// increase and cap must still be present, and the caller checks overflow.
+fn extended_duration(base: &str, observed: &str) -> Option<u32> {
+    let (prefix, rest) = base.split_once(",持续")?;
+    let (seconds, suffix) = rest.split_once("秒,最多可提高")?;
+    let original = positive(seconds)?;
+    let actual = observed
+        .strip_prefix(prefix)?
+        .strip_prefix(",持续")?
+        .strip_suffix(suffix)?
+        .strip_suffix("秒,最多可提高")?;
+    (prefix.ends_with('%') && suffix.ends_with('%') && positive(actual)? > original)
+        .then_some(original)
 }
 
 impl RuneTarget {
@@ -270,10 +287,12 @@ impl RuneTarget {
             if body == base {
                 return Some((body.to_owned(), None));
             }
-            if overflow != Some("(溢出:获得多层效果)") {
-                return None;
-            }
-            Some((body.to_owned(), Some(variable_percent(base, body)?)))
+            let note = match overflow? {
+                "(溢出:获得多层效果)" => format!("基础 {}%", variable_percent(base, body)?),
+                "(溢出:增加持续时间)" => format!("基础持续{}秒", extended_duration(base, body)?),
+                _ => return None,
+            };
+            Some((body.to_owned(), Some(note)))
         }) else {
             return Some(out);
         };
@@ -283,7 +302,7 @@ impl RuneTarget {
         }
         out.rows.extend((end..body_end).map(|n| (i + 1 + n, RuneKind::Effect)));
         out.details.push(format!("实读 {}", reading.replace(',', "，")));
-        let mut note = amount.map(|n| format!("基础 {n}%")).into_iter().collect::<Vec<_>>();
+        let mut note = amount.into_iter().collect::<Vec<_>>();
         if let Some(cooldown) = &self.cooldown {
             note.push(cooldown.clone());
         }
@@ -321,6 +340,15 @@ mod tests {
         "多可提高10%。",
         "(溢出:获得多层效果)",
         "需要等级:65",
+    ];
+    // equipped-socket-sword-panel, original contiguous OCR rows.
+    const SWORD: [&str; 6] = [
+        "莫尼夸(100/50)-轻盈疾行如风",
+        "施放 2个机动或骇术技能。(1",
+        "次):",
+        "移动速度提高10%,持续10 秒,最",
+        "多可提高50%。",
+        "(溢出:增加持续时间)",
     ];
     const KINDS: [RuneKind; 6] = [Pair, Condition, Condition, Effect, Effect, Overflow];
 
@@ -369,6 +397,60 @@ mod tests {
     }
 
     #[test]
+    fn extended_time_needs_a_complete_trigger_unchanged_amount_cap_and_matching_overflow() {
+        let target = RuneTarget {
+            conditions: vec![Part {
+                id: 2063887,
+                name: "莫尼".into(),
+                word: "轻盈".into(),
+                offering: 100,
+                condition: Some("施放2个机动或骇术技能".into()),
+            }],
+            effects: vec![Part {
+                id: 2043182,
+                name: "夸".into(),
+                word: "疾行如风".into(),
+                offering: 50,
+                condition: None,
+            }],
+            wanted: [2063887, 2043182],
+            names: ["莫尼".into(), "夸".into()],
+            effect: Some("移动速度提高10%,持续5秒,最多可提高50%".into()),
+            overflow: Some("(溢出:增加持续时间)".into()),
+            cooldown: Some("冷却1秒".into()),
+        };
+        let reading = target.inspect(&SWORD);
+        assert_eq!(reading.rows, (0..).zip(KINDS).collect::<Vec<_>>());
+        assert_eq!(reading.details, [
+            "符文 莫尼 + 夸 · 供品 100/50",
+            "条件 施放2个机动或骇术技能（1次）",
+            "实读 移动速度提高10%，持续10秒，最多可提高50%",
+            "目录基础持续5秒 · 冷却1秒",
+            "溢出 增加持续时间",
+        ]);
+        for bad in ["次:", "次)::", "次):其他", "", "次)（2次）:"] {
+            let mut rows = SWORD;
+            rows[2] = bad;
+            assert_eq!(target.inspect(&rows).rows, [(0, Pair)], "{bad}");
+        }
+        for (i, bad) in [
+            (3, "移动速度提高20%,持续10秒,最"),
+            (3, "移动速度提高10%,持续4秒,最"),
+            (3, "移动速度提高10%,持续01秒,最"),
+            (3, "移动速度提高10%,持续10,最"),
+            (4, "多可提高60%。"),
+            (5, "(溢出:获得多层效果)"),
+            (5, ""),
+        ] {
+            let mut rows = SWORD;
+            rows[i] = bad;
+            let reading = target.inspect(&rows);
+            assert_eq!(reading.rows, [(0, Pair), (1, Condition), (2, Condition)], "{bad}");
+            assert_eq!(reading.details.len(), 2);
+        }
+    }
+
+    #[test]
     fn no_pair_across_a_gap_reversed_title_or_loss_section() {
         let mut target = helm();
         for bad in [
@@ -412,6 +494,7 @@ mod tests {
     fn all_selected_rune_pairs_and_partial_matches() {
         let root = std::env::var_os("D4_IMPORT_EXPORT").unwrap();
         let mut counts = [0usize; 6];
+        let mut sword = [0usize; 4];
         let mut unique = std::collections::HashSet::new();
         for entry in std::fs::read_dir(root).unwrap() {
             let path = entry.unwrap().path();
@@ -442,6 +525,21 @@ mod tests {
                 assert_eq!(target.inspect(&[&synthetic]).rows, [(0, Pair)]);
                 unique.insert((a.key.clone(), z.key.clone()));
                 counts[2] += 1;
+                // Decoder replay only. Hosts differ, so this tests the resolver
+                // for each pair without claiming the sword occupies those slots.
+                let reading = target.inspect(&SWORD);
+                let moni = a.key == "Rune_Condition_OnStutterStep";
+                let qua = z.key == "Rune_Effect_MobilityBuff";
+                sword[2 * usize::from(moni) + usize::from(qua)] += 1;
+                match (moni, qua) {
+                    (true, true) => {
+                        assert_eq!(reading.rows, (0..).zip(KINDS).collect::<Vec<_>>());
+                        assert_eq!(reading.details[3], "目录基础持续5秒 · 冷却1秒");
+                    }
+                    (true, false) => assert_eq!(reading.rows, [(1, Condition), (2, Condition)]),
+                    (false, true) => assert_eq!(reading.rows, [(3, Effect), (4, Effect), (5, Overflow)]),
+                    (false, false) => assert!(reading.rows.is_empty()),
+                }
                 if slot != "0" {
                     continue;
                 }
@@ -476,5 +574,6 @@ mod tests {
         );
         assert_eq!(counts, [55, 530, 93, 2, 3, 3]);
         assert_eq!(unique.len(), 41);
+        assert_eq!(sword, [73, 8, 10, 2]);
     }
 }
