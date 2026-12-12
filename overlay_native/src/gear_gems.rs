@@ -163,7 +163,7 @@ fn socket(job: &ScanJob, left: i32, line: RectI) -> Option<(i32, i32, Option<Ico
                 || x + 15 > crop.x + crop.w
                 || y - 16 < crop.y
                 || y + 16 > crop.y + crop.h
-                || !(10..=26).contains(&(line.x - x))
+                || !(0..=26).contains(&(line.x - x))
             {
                 continue;
             }
@@ -269,7 +269,7 @@ pub(super) fn inspect(job: &ScanJob, lines: &[Line], header: RectI, end: Option<
         let r = line.rect;
         if r.y < header.y + header.h
             || r.y + r.h > end.unwrap_or(job.crop.y + job.crop.h)
-            || !(18..=46).contains(&(r.x - header.x))
+            || !(8..=46).contains(&(r.x - header.x))
             || !(19..=40).contains(&r.h)
             || r.w < 60
             || line.number_x.is_none()
@@ -292,7 +292,17 @@ pub(super) fn inspect(job: &ScanJob, lines: &[Line], header: RectI, end: Option<
         let Some(icon) = icon.filter(|_| end.is_some()) else {
             continue;
         };
-        if !visible(job, r) {
+        // A shifted detector crop can include the right half of a ruby
+        // in the text box. Only after all four rim tips and the interior
+        // agree, exclude that ring from text-color and ink checks. Keep
+        // the original OCR string, right edge, row identity and cache stamp.
+        let overlap = (x + 15 - r.x).max(0);
+        let text = RectI {
+            x: r.x + overlap,
+            w: r.w - overlap,
+            ..r
+        };
+        if text.w < 60 || !visible(job, text) {
             continue;
         }
         if found.entries.len() == 2 {
@@ -503,6 +513,24 @@ mod tests {
         let evidence = seen.compare(&plan);
         assert_eq!(evidence.rows, [3]);
         assert_eq!(evidence.observed, [3, 4]);
+        // The second detector box from the same 1440p item, with the
+        // left rail four pixels farther right, includes the red gemstone.
+        let mut shifted = lines;
+        shifted[4] = line("+90点力量", 1463, 757, 143, 35);
+        let header = RectI { x: 1446, ..header };
+        assert!(!visible(&job, shifted[4].rect));
+        let mixed = inspect(&job, &shifted, header, end).compare(&plan);
+        assert_eq!(mixed, evidence);
+        assert_eq!(mixed.details[2], "宝石效果不同 · +90点力量");
+        // Never borrow a value from the first gem or discard a real
+        // negative change in the remaining text area.
+        shifted[4].text = "+90点力量[60-120]".into();
+        assert_eq!(
+            inspect(&job, &shifted, header, end).compare(&plan).observed,
+            [3]
+        );
+        shifted[4].text = "+90点力量".into();
+        let lines = shifted;
         // A covered socket cannot be replaced by an overlapping ordinary
         // strength row or the other gem on the card.
         for y in 724..757 {
@@ -511,6 +539,82 @@ mod tests {
         let covered = inspect(&job, &lines, header, end).compare(&plan);
         assert!(covered.rows.is_empty());
         assert_eq!(covered.observed, [4]);
+        for y in 763..785 {
+            let start = (y * 2560 + 1494) * 4;
+            job.pixels[start..start + 4].copy_from_slice(&[20, 20, 220, 255]);
+        }
+        assert!(inspect(&job, &lines, header, end)
+            .compare(&plan)
+            .observed
+            .is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires ORT, 25BM-5 D4_IMPORT_EXPORT and D4_RUBY_REPEAT WGC image"]
+    fn shifted_card_crop_keeps_mixed_ruby_grades_separate() {
+        use crate::affix::{finish_scan, AffixScanner};
+        let root = PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let sel: crate::desktop_session::Selection =
+            serde_json::from_slice(&std::fs::read(root.join("25BM-5.json")).unwrap()).unwrap();
+        let build = sel.build.with_item_power();
+        let mut scanner = AffixScanner::new(Path::new("../data"), false);
+        scanner.set_build(&build, vec![]);
+        scanner.select_sockets(&build, sel.variant);
+        let mut worker = OcrWorker::start(Path::new("../data/assets/ocr")).unwrap();
+        let mut im = image::open(std::env::var_os("D4_RUBY_REPEAT").unwrap())
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(im.dimensions(), (2560, 1440));
+        for pixel in im.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        // Same right edge. The second crop and detector input come from
+        // the live scan trace, the first from the stable screenshot.
+        let live = RectI {
+            x: 1387,
+            y: 0,
+            w: 540,
+            h: 1158,
+        };
+        let stable = CardLocator::default()
+            .find::<false>(im.as_raw(), (2560, 1440), 1991)
+            .unwrap()
+            .hovered;
+        for crop in [stable, live] {
+            let mut job = empty_job(1440);
+            job.crop = crop;
+            job.vocabulary = scanner.vocabulary.clone();
+            job.targets = build.variants[sel.variant].gear_affixes.clone();
+            for y in crop.y..crop.y + crop.h {
+                let start = (y * 2560 + crop.x) as usize * 4;
+                job.pixels
+                    .extend_from_slice(&im.as_raw()[start..start + crop.w as usize * 4]);
+            }
+            let response = worker
+                .read_crop_with_trace(crop, 1440, &job.pixels, true, true)
+                .unwrap()
+                .unwrap();
+            if crop == live {
+                let timing = response.timing.as_ref().unwrap();
+                assert_eq!(
+                    timing["detector_crop"],
+                    serde_json::json!([7, 0, 526, 1158])
+                );
+                assert_eq!(timing["detector_input"], serde_json::json!([480, 1024]));
+                assert_eq!(timing["full_fallback"], false);
+            }
+            let result = finish_scan(&job, Some(response)).unwrap().unwrap();
+            let view = &result.views[0];
+            let details = view.sockets.group("焦点");
+            println!("{crop:?} {:?} {details:?}", view.sockets.marks);
+            assert_eq!(view.sockets.marks.len(), 1);
+            assert!(view.sockets.marks[0].0.y.abs_diff(720) <= 5);
+            assert_eq!(
+                &details[1..],
+                ["宝石效果相符 · +120点力量", "宝石效果不同 · +90点力量"]
+            );
+            assert_eq!(view.stats.len(), 4);
+        }
     }
 
     #[test]
