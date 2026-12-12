@@ -254,6 +254,8 @@ pub struct GearAffixes {
     // Derived only from the selected variant's original gear (v1).
     #[serde(skip)]
     pub item_power: Option<u32>,
+    #[serde(skip)]
+    pub(crate) effects: Option<std::sync::Arc<gear_effects::Plan>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -351,9 +353,17 @@ impl BuildData {
                     slots.push(Some(key));
                     targets.push(GearAffixes {
                         slot: slot.into(), name: name.into(), labels: vec![],
-                        unresolved: 0, item_power: power,
+                        unresolved: 0, item_power: power, effects: None,
                     });
                 }
+            }
+        }
+        // Resolve once from the original slot. A pending scan keeps its own
+        // immutable selection across a later variant change.
+        for v in 0..self.variants.len() {
+            for i in 0..self.variants[v].gear_affixes.len() {
+                let plan = self.gear_effects(v, i).map(|e| std::sync::Arc::new(e.into()));
+                self.variants[v].gear_affixes[i].effects = plan;
             }
         }
         self

@@ -394,6 +394,17 @@ mod tests {
                     println!("{file} {lines:?} {:?}", view.stats);
                     assert_eq!(view.traits.base, Some(("基础护甲", base)));
                     assert_eq!(view.stats.len(), stat_count);
+                    if file == "25cq-helm.png" {
+                        assert!(view.effect_details[0].contains("路西昂之冠 6.0%"), "{:?}", view.effect_details);
+                        assert_eq!(view.rows.len(), stat_count + 4);
+                        for y in [582, 617, 651, 686] {
+                            assert_eq!(view.rows.iter().filter(|r| r.y <= y && y < r.y+r.h).count(), 1);
+                        }
+                        assert!(view.rows.iter().all(|r| r.x < 1340 && r.w > 100));
+                    } else {
+                        assert_eq!(view.rows.len(), stat_count);
+                        assert!(!view.effect_details.iter().any(|line| line.contains("已读")));
+                    }
                     assert_eq!(view.stats.iter().filter(|(_, name, _)| name == expected).count(), 1);
                     assert!(lines.contains(&"制作候选 · 老练持久".to_string()));
                     assert!(lines.contains(&"攻略回火 · 生命上限 1500".to_string()));

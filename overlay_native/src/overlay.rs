@@ -1085,6 +1085,7 @@ impl Direct2DOverlay {
         if let Some(other) = equipped {
             view.append_comparison(other, &mut lines);
         }
+        lines.extend(view.effect_details.iter().cloned());
         lines.extend(view.trait_lines(build, variant));
         let line_height = (25.0 * scale).max(22.0);
         let padding = (12.0 * scale).max(9.0);

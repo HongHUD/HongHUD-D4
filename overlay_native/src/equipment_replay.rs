@@ -99,7 +99,7 @@ fn both_25cq_screens_highlight_matching_affixes() {
         };
         let targets = [GearAffixes {
             slot: slot.into(),
-            item_power: None,
+            item_power: None, effects: None,
             name: if slot == "裤子" { "汹涌风暴威能" } else { title }.into(),
             unresolved: 0,
             labels: labels.iter().map(|s| s.to_string()).collect(),

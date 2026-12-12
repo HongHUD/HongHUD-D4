@@ -139,3 +139,19 @@ cargo test --locked --offline --release --manifest-path overlay_native/Cargo.tom
 ## 快切撤销和双卡排队
 
 [三版交错和合入复测](highlight-equipment-performance.md)分开记录。修复 32 ms 窗口内新画面沿用旧文字，预热复用唯一 OCR 引擎，允许已确认的已装侧在焦点处理期间排队。两轮静态 27/27 行及头盔双卡切单卡通过。
+
+## 威能与套装逐行核对
+
+按槽位预先解析效果，交给同一张裁图的识别任务。完整卡片的标题、正文、单位、增减方向、可见区间与代价分开检查。仅在两个端点分属相邻行且与目录完全相符时容许漏掉连接号。正文不能跨过符文标题、损失区或页脚。主效果还需核对装备标题，附加效果另行判定。缺少效果目录的旧缓存保留原有名称前缀路径。每个效果只画实读证据行，数值与攻略范围分列。附加效果、威能不增加普通目标命中数。
+
+| 真实输入 | 正例 | 反例 |
+| --- | --- | --- |
+| 25BM 第 5 套 [双卡](../overlay_native/tests/fixtures/equipment/helm-combo.png)与[单卡](../overlay_native/tests/fixtures/equipment/helm-equipped.png) | 已装 789，两图分别读主宰的威能 100%，目录 100–150%，闪避冷却时间增加 100%。标题 1、威能 3、普通力量 1 | 目标 900 不亮。焦点 850 只读 2 行普通词缀，右卡生命上限、下方策尔加尔都不属于主宰 |
+| 25Cq 第 4 套 [路西昂之冠](../overlay_native/tests/fixtures/25cq-helm.png) | 暗金 6.0%，目录 5.0–7.5%，效果 4 行，另有普通 3 行 | 13 × 12 的行首图标不另占一行。[裤子](../overlay_native/tests/fixtures/25cq-pants.png)仅 2 行普通词缀 |
+| 25BM 第 5 套 [双手锤](../overlay_native/tests/fixtures/equipment/set-damage.png) | 焦点在 y=568、599 读到“赛斯切隆怒火”和 +18%[x] 伤害，显示区间 12–20%。类型 1、普通 2、套装 2 | 已装类型 1、普通 3。“全伤害增倍”同为 18%，未填套装。焦点屏障 80% 和损失区不计，不推断已装状态 |
+
+套装提示计数至少 2，激活未知。对照来源的 88 条神符与 91 条计数目标，未见样例所说“至少 1 件对应神符”的独立字段。头盔 +11% 怒气上限仅用合成行验证，不能从同名双手锤或来源的 rolls 推断。
+
+按上文导出后用 release 跑 `gear_effects`、`equipment_replay::browse`、`affix::`、`exported_plans` 和 `offscreen_smith_feedback`，加 `-- --include-ignored --test-threads=1 --nocapture`。默认 166 通过、28 忽略，另验 5、3、49、1、1 项通过。浏览两次各 26 行并丢弃两份旧回包。独立头盔双卡两侧齐为 419.808、353.873 ms，单卡为 174.275、176.502 ms。两侧齐的两次均超 300 ms。
+
+游戏在前台时按 02 回放，`node scripts/check-equipment-stash.cjs overlay_native/tests/equipment-08-effects.jsonl` 复算[逐侧记录](../overlay_native/tests/equipment-08-effects.jsonl)。每轮 9 正侧 27 行全中、3 负侧正确，零闪烁或超时。冷 3 侧 P50 / P95 为 215.950 / 257.274、216.026 / 242.692 ms，均无超 300 ms。热 6 侧为 173.986 / 321.517、165.006 / 280.274 ms，超 300 ms 分别 1/6、0/6。符合 02 静态门槛。

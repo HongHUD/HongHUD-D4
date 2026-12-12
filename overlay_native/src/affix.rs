@@ -1,5 +1,5 @@
 use crate::affix_card::CardLocator;
-use crate::build_data::{BuildData, GearAffixes};
+use crate::build_data::{gear_effects::EffectKind, BuildData, GearAffixes};
 use std::collections::HashMap;
 use crate::matcher::RectI;
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,7 @@ pub struct AffixView {
     rolls: Vec<comparison::Roll>,
     changes: Vec<comparison::Change>,
     traits: traits::Observed,
+    pub(crate) effect_details: Vec<String>,
     pub weapon_type: Option<WeaponTypeCheck>,
     power_line: Option<(u32, RectI)>,
     power_target: Option<u32>,
@@ -1553,6 +1554,7 @@ fn match_tooltip(
         rolls: Vec::new(),
         changes: Vec::new(),
         traits: traits::Observed::default(),
+        effect_details: Vec::new(),
         weapon_type,
         power_line: read_item_power(&power.text).map(|value| (value, power.rect)),
         power_target: target.item_power,
@@ -1677,7 +1679,7 @@ fn match_core_rows(
             .or_else(|| details.clone().rfind(|line| has_aspect_star(line.rect, left, job)));
         if let Some(first) = first {
             stop = first.rect.y;
-            if aspect_matches {
+            if aspect_matches && target.effects.is_none() {
                 let mut bottom = stop - scaled(2.0);
                 for line in details.filter(|line| line.rect.y >= stop) {
                     let mut row = mark_row(left, line.rect, height);
@@ -1690,6 +1692,47 @@ fn match_core_rows(
                         bottom = next_bottom;
                     }
                 }
+            }
+        }
+    }
+    let mut effect_rows = Vec::new();
+    if let Some(plan) = &target.effects {
+        let effects = plan.effects();
+        let mut body = Vec::new();
+        let limit = content_end.unwrap_or(start);
+        // Only text from this complete card may supply observed values. A
+        // separate bullet can be recognized as a character in the gutter.
+        if end.is_some() && view.weapon_type.as_ref().is_none_or(WeaponTypeCheck::matched) {
+            for line in lines {
+                let inset = line.rect.x - left;
+                if (start..limit).contains(&line.rect.y)
+                    && (-scaled(8.0)..=scaled(58.0)).contains(&inset)
+                    && !(inset < scaled(18.0) && line.rect.w <= scaled(14.0)
+                        && line.rect.h <= scaled(14.0))
+                {
+                    body.push(line);
+                }
+            }
+        }
+        let observed: Vec<_> = body.iter().map(|line| line.text.as_str()).collect();
+        let title_ok = aspect_matches || letters(&view.title) == letters(&target.name);
+        let (hits, details) = effects.inspect(&observed, title_ok);
+        view.effect_details = details;
+        let mut bottom = start;
+        for (index, kind) in hits {
+            let line = body[index];
+            if matches!(kind, EffectKind::Primary | EffectKind::Transfigured) {
+                stop = stop.min(line.rect.y);
+            }
+            effect_rows.push(line.rect.y);
+            let mut row = mark_row(left, line.rect, height);
+            let next_bottom = (row.y + row.h).min(limit);
+            row.y = row.y.max(bottom);
+            row.h = next_bottom - row.y;
+            row.w = row.w.min(job.crop.x + job.crop.w - row.x);
+            if row.h > 4 && row.w > 0 {
+                view.rows.push(row);
+                bottom = next_bottom;
             }
         }
     }
@@ -1708,7 +1751,8 @@ fn match_core_rows(
     let core_labels: Vec<_> = job.core.iter().map(|name| affix_name(name)).collect();
     let mut found = vec![false; target_labels.len()];
     for line in lines {
-        if line.rect.y < start || line.rect.y >= stop || (line.rect.x - left).abs() > scaled(58.0) {
+        if line.rect.y < start || line.rect.y >= stop || (line.rect.x - left).abs() > scaled(58.0)
+            || effect_rows.contains(&line.rect.y) {
             continue;
         }
         let mut raw = line
@@ -1792,7 +1836,7 @@ mod tests {
     pub(super) fn target(slot: &str, name: &str, labels: &[&str]) -> GearAffixes {
         GearAffixes {
             slot: slot.into(),
-            item_power: None,
+            item_power: None, effects: None,
             name: name.into(),
             labels: labels.iter().map(|label| (*label).into()).collect(),
             unresolved: 0,
@@ -2465,6 +2509,7 @@ mod tests {
             rolls: Vec::new(),
             changes: Vec::new(),
             traits: traits::Observed::default(),
+            effect_details: Vec::new(),
             power_line: None, power_target: None,
             total: 1, card: bounds, target_index: 0, choices: vec![0], kind_rect: row,
             title_rect: row, legendary: true, complete: true, has_affix_body: true, header: row,
@@ -2889,7 +2934,7 @@ mod tests {
         let target = GearAffixes {
             slot: "胸甲".into(),
             name: "任意".into(),
-            item_power: None,
+            item_power: None, effects: None,
             labels: ["点意力", "愤怒回复", "生命上限", "护甲值"]
                 .map(String::from)
                 .into(),

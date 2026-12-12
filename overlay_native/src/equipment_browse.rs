@@ -181,6 +181,9 @@ fn imprinted_helm_stops_before_socket_text() {
             let pair = scanner.views();
             if let Some(helm) = pair[side] {
                 assert_eq!(helm.item_power(), Some((789, 900)));
+                assert_eq!(helm.effect_details[0], "主宰的威能 100%  目录 100–150%");
+                assert!(helm.effect_details[1].replace(' ', "").contains("闪避的冷却时间增加100%"));
+                assert!(!helm.effect_details.iter().any(|s| s.contains("实读 +11%")));
                 assert_eq!(helm.stats.len(), 1);
                 let mut centers: Vec<_> = helm.rows.iter().map(|r| r.y + r.h / 2).collect();
                 centers.sort_unstable();
@@ -193,6 +196,7 @@ fn imprinted_helm_stops_before_socket_text() {
                 if side == 1 {
                     let other = pair[0].unwrap();
                     assert_eq!(other.item_power(), Some((850, 900)));
+                    assert!(other.effect_details[0].starts_with("目标 "), "{:?}", other.effect_details);
                     assert_eq!(other.rows.len(), 2);
                 }
                 break;
@@ -200,5 +204,46 @@ fn imprinted_helm_stops_before_socket_text() {
             assert!(start.elapsed() < WINDOW, "{file} {:?}", scanner.card_status());
             thread::sleep(Duration::from_millis(2));
         }
+    }
+}
+
+#[test]
+#[ignore = "requires packaged ORT and the 25BM-5 desktop session"]
+fn seal_is_tied_to_its_slot_and_is_not_an_ordinary_damage_roll() {
+    let root = PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+    let raw = std::fs::read(root.join("25BM-5.json")).unwrap();
+    let selection: Selection = serde_json::from_slice(&raw).unwrap();
+    let build = selection.build.with_item_power();
+    let targets = &build.variants[selection.variant].gear_affixes;
+    let mut scanner = affix::AffixScanner::new(Path::new("../data"), true);
+    scanner.set_build(&build, vec![]);
+    let image = screenshot("equipment/set-damage.png");
+    let size = (image.width() as usize, image.height() as usize);
+    let start = Instant::now();
+    let mut next = start;
+    loop {
+        let fresh = Instant::now() >= next;
+        if fresh { next = Instant::now() + STEP; }
+        scanner.update(image.as_raw(), size, targets, true, 1804, fresh, Some(start));
+        if let [Some(focus), Some(equipped)] = scanner.views() {
+            for v in [focus, equipped] {
+                let centers: Vec<_> = v.rows.iter().map(|r| r.y + r.h/2).collect();
+                println!("{} {:?} {:?} {:?}", v.title, centers, v.effect_details, v.stats);
+                assert_eq!(v.item_power(), Some((850, 900)));
+                assert!(v.effect_details.iter().any(|l| l.contains("计数≥2") && l.ends_with("激活未知")));
+                assert!(!v.effect_details.iter().any(|l| l.contains("怒气上限")));
+            }
+            assert!(focus.effect_details.iter().any(|l| l == "实读 +18%[x] 伤害"));
+            assert!(!equipped.effect_details.iter().any(|l| l.starts_with("实读")));
+            for y in [568, 598] {
+                assert_eq!(focus.rows.iter().filter(|r| r.y <= y && y < r.y+r.h).count(), 1);
+            }
+            assert!(focus.rows.iter().all(|r| r.y+r.h < 618));
+            assert_eq!([focus.stats.len(), equipped.stats.len()], [2, 3]);
+            assert_eq!([focus.rows.len(), equipped.rows.len()], [5, 4]);
+            break;
+        }
+        assert!(start.elapsed() < WINDOW, "{:?}", scanner.card_status());
+        thread::sleep(Duration::from_millis(2));
     }
 }

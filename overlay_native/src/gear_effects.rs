@@ -3,7 +3,7 @@
 use super::BuildData;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
-use std::{collections::HashMap, ops::Range};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EffectKind {
@@ -55,6 +55,33 @@ pub(crate) struct Effects<'a> {
     pub legacy: Option<&'a Effect>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct Plan {
+    primary: Option<Effect>,
+    transfigured: Option<Effect>,
+    extra: Option<Extra>,
+    set: Option<ItemSet>,
+    legacy: Option<Effect>,
+}
+
+impl From<Effects<'_>> for Plan {
+    fn from(e: Effects<'_>) -> Self {
+        Self {
+            primary: e.primary.cloned(), transfigured: e.transfigured.cloned(),
+            extra: e.extra.cloned(), set: e.set.cloned(), legacy: e.legacy.cloned(),
+        }
+    }
+}
+
+impl Plan {
+    pub(crate) fn effects(&self) -> Effects<'_> {
+        Effects {
+            primary: self.primary.as_ref(), transfigured: self.transfigured.as_ref(),
+            extra: self.extra.as_ref(), set: self.set.as_ref(), legacy: self.legacy.as_ref(),
+        }
+    }
+}
+
 impl BuildData {
     pub(crate) fn unique_item(&self, key: &str) -> Option<&Value> {
         self.gear_effects.unique.get(key).map(|(_, raw)| raw)
@@ -71,7 +98,7 @@ impl BuildData {
                 None if !c.unique.contains_key(key) => c.aspect.get(key),
                 _ => None,
             }?;
-            (item["name"].as_str()? == effect.name).then_some(effect)
+            (effect.key == key && item["name"].as_str()? == effect.name).then_some(effect)
         });
         let transfigured = item["transfiguredAspect"].as_str().and_then(|k| c.aspect.get(k));
         let key = item["horadric"]["key"].as_str();
@@ -166,9 +193,13 @@ impl Extra {
                 if !matches!(suffix, "%" | "%x" | "x%" | "") { return None; }
                 // Only the on-screen value can fill the slot. In particular,
                 // source rolls[0] is not a percentage.
-                let (_, label) = tail.split_once('¤')?;
+                let (prefix, label) = tail.split_once('¤')?;
+                if normalized(prefix) != "+" || label.trim().is_empty() || label.contains('¤') {
+                    return None;
+                }
                 let unit = match suffix { "%x" => "%[x]", "x%" => "[x]%", s => s };
-                let rule = Rule::compile(&plain.replace('¤', &format!("¤{unit}")))?;
+                let mut rule = Rule::compile(&plain.replace('¤', &format!("¤{unit}")))?;
+                rule.seal_ranges = Some(seal_ranges(attr, &slots[0], unit));
                 (EffectKind::Seal, Some(positive(&cond["value"])?), label.trim().to_owned(), rule)
             }
             "setCount" => {
@@ -183,6 +214,27 @@ impl Extra {
         };
         Some(Self { kind, set_key: set_key.into(), required, label, rule })
     }
+}
+
+// Validate a displayed interval against an intact pair from one catalog
+// tier. Never infer the roll, the active tier, or the player's set count.
+fn seal_ranges(attr: &Value, slot: &Value, unit: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    let Some(precision @ 0..=1) = slot["precision"].as_u64() else { return result };
+    let precision = precision as usize;
+    let (scale, suffix) = if unit.contains('%') { (100, "%") } else { (1, "") };
+    if slot["multiplier"].as_u64() != Some(scale) { return result; }
+    for row in attr["ranges"].as_array().into_iter().flatten() {
+        let Some(tier) = row.as_array().filter(|a| a.len() == 5 && positive(&a[0]).is_some()) else { continue };
+        for pair in tier[1..].chunks_exact(2) {
+            let (Some(lo), Some(hi)) = (pair[0].as_f64(), pair[1].as_f64()) else { continue };
+            if lo >= 0. && hi >= lo {
+                let (lo, hi) = (lo * scale as f64, hi * scale as f64);
+                result.push(format!("[{lo:.precision$}-{hi:.precision$}]{suffix}"));
+            }
+        }
+    }
+    result
 }
 
 // Preserve fixed numbers and signs. Only bracketed min/max spans from the
@@ -207,7 +259,7 @@ fn untag(mut text: &str) -> Option<String> {
 fn normalized(text: &str) -> String {
     text.chars().filter_map(|c| match c {
         '％' => Some('%'), '＋' => Some('+'), '－' | '–' => Some('-'),
-        '×' | 'X' => Some('x'), '【' => Some('['), '】' => Some(']'),
+        '×' | 'X' => Some('x'), '【' | '［' => Some('['), '】' | '］' => Some(']'),
         '%' | '+' | '-' | '.' | '[' | ']' | '¤' => Some(c),
         _ if c.is_alphanumeric() => Some(c), _ => None,
     }).collect::<String>().replace("[+]", "⊕").replace("[x]", "⊗")
@@ -228,10 +280,13 @@ fn interval(s: &str) -> Option<(&str, &str)> {
 struct Rule {
     parts: Vec<String>,
     range: Option<String>,
+    // Optional literal intervals shown in advanced tooltips, one per roll.
+    intervals: Vec<String>,
+    seal_ranges: Option<Vec<String>>,
 }
 
 struct Reading {
-    rows: Range<usize>,
+    rows: Vec<usize>,
     value: Option<String>,
 }
 
@@ -254,12 +309,14 @@ impl Rule {
         let mut rest = s.as_str();
         let mut pattern = String::new();
         let mut range = None;
+        let mut intervals = Vec::new();
         while let Some((prefix, after)) = rest.split_once('[') {
             let (inside, tail) = after.split_once(']')?;
             pattern.push_str(prefix);
             if let Some((lo, hi)) = interval(inside) {
                 let unit = if tail.starts_with('%') { "%" } else { "" };
                 range.get_or_insert_with(|| format!("{lo}–{hi}{unit}"));
+                intervals.push(format!("[{lo}-{hi}]{unit}"));
                 pattern.push('¤');
             } else {
                 pattern.push_str(inside);
@@ -268,26 +325,48 @@ impl Rule {
         }
         pattern.push_str(rest);
         let parts = pattern.split('¤').map(String::from).collect();
-        Some(Self { parts, range })
+        Some(Self { parts, range, intervals, seal_ranges: None })
     }
 
     fn matches(&self, body: &str) -> Option<Option<String>> {
         let mut rest = consume(body, &self.parts[0])?;
         let mut reading = None;
-        for part in &self.parts[1..] {
+        for (i, part) in self.parts[1..].iter().enumerate() {
             let n = rest.bytes().take_while(|c| c.is_ascii_digit() || *c == b'.').count();
             let digits = &rest[..n];
             if !number(digits) { return None; }
-            if reading.is_none() {
-                let unit = if part.trim_start_matches(['⊗', '⊕']).starts_with('%') { "%" } else { "" };
-                reading = Some(format!("{digits}{unit}"));
+            // Consume the measured value and its own unit first. A visible
+            // interval can never supply a missing value, sign or percentage.
+            let unit = part.find(|c| !matches!(c, '%' | '⊕' | '⊗')).unwrap_or(part.len());
+            let (suffix, literal) = part.split_at(unit);
+            if self.seal_ranges.is_some() {
+                // A seal's multiplicative suffix distinguishes it from
+                // other stats bearing the very same set name.
+                rest = rest[n..].strip_prefix(suffix)?;
+                reading = Some(format!("{digits}{}", suffix.replace('⊗', "[x]")));
+            } else {
+                if reading.is_none() {
+                    let unit = if suffix.contains('%') { "%" } else { "" };
+                    reading = Some(format!("{digits}{unit}"));
+                }
+                rest = consume(&rest[n..], suffix)?;
             }
-            rest = consume(&rest[n..], part)?;
+            if rest.starts_with('[') {
+                let printed = match &self.seal_ranges {
+                    Some(ranges) => ranges.iter().find(|s| rest.starts_with(s.as_str()))?,
+                    None => self.intervals.get(i)?,
+                };
+                rest = rest.strip_prefix(printed)?;
+                let (lo, hi) = interval(printed.strip_prefix('[')?.split_once(']')?.0)?;
+                let actual = digits.parse::<f64>().ok()?;
+                if actual < lo.parse::<f64>().ok()? || actual > hi.parse::<f64>().ok()? { return None; }
+            }
+            rest = consume(rest, literal)?;
         }
         rest.is_empty().then_some(reading)
     }
 
-    fn find(&self, lines: &[String]) -> Option<Reading> {
+    fn find(&self, lines: &[(usize, String)]) -> Option<Reading> {
         // Full literal evidence across consecutive OCR rows, not keywords
         // shared by a base stat, an implicit affix and a legendary effect.
         let prefix = self.parts[0].split(['⊕', '⊗']).next()?;
@@ -295,21 +374,34 @@ impl Rule {
             return None;
         }
         let mut found = None;
-        for (i, line) in lines.iter().enumerate() {
+        for (i, (_, line)) in lines.iter().enumerate() {
             let first = line.strip_prefix("已刻印").unwrap_or(line);
             if first.is_empty() || !(first.starts_with(prefix) || prefix.starts_with(first)) {
                 continue;
             }
             let mut body = first.to_owned();
-            for (j, next) in lines.iter().enumerate().skip(i) {
+            for (j, (_, next)) in lines.iter().enumerate().skip(i) {
                 if j != i {
                     if next.is_empty() { break; }
+                    // OCR sometimes drops the dash precisely at the wrap.
+                    // Never split an unbroken number or invent an endpoint.
+                    // matches() still requires both literal catalog bounds.
+                    if next.starts_with(|c: char| c.is_ascii_digit())
+                        && body.rsplit_once('[').is_some_and(|(_, lo)| number(lo)) {
+                        body.push('-');
+                    }
                     body.push_str(next);
                 }
                 if !body.starts_with(prefix) && !prefix.starts_with(&body) { break; }
                 if let Some(value) = self.matches(&body) {
+                    // A break before 减免 must not turn 伤害减免 into 伤害.
+                    if self.seal_ranges.is_some() && body.ends_with("伤害")
+                        && lines.get(j + 1).is_some_and(|(_, s)| s.starts_with("减免")) {
+                        break;
+                    }
                     if found.is_some() { return None; }
-                    found = Some(Reading { rows: i..j + 1, value });
+                    let rows = lines[i..=j].iter().map(|r| r.0).collect();
+                    found = Some(Reading { rows, value });
                     break;
                 }
             }
@@ -320,8 +412,12 @@ impl Rule {
 
 impl Effects<'_> {
     fn readings(&self, observed: &[&str]) -> Vec<(EffectKind, Reading)> {
-        let lines: Vec<_> = observed.iter().map(|s| normalized(s))
-            .take_while(|s| !["装备时损失", "装备时失去", "需要等级", "耐久度", "出售价格"]
+        // A detached star is a separate box inside a wrapped effect.
+        // Keep original OCR indices and never paint the icon or skip prose.
+        let lines: Vec<_> = observed.iter().enumerate()
+            .filter(|(_, s)| s.trim() != "★")
+            .map(|(i,s)| (i, normalized(s)))
+            .take_while(|(_,s)| !["装备时损失", "装备时失去", "需要等级", "耐久度", "出售价格"]
                 .iter().any(|w| s.contains(w))).collect();
         let mut hits = Vec::new();
         for (kind, effect) in [(EffectKind::Primary, self.primary),
@@ -332,22 +428,33 @@ impl Effects<'_> {
             if let Some(hit) = e.rule.find(&lines) { hits.push((e.kind, hit)); }
         }
         // Shared text cannot prove which of two requested effects is present.
-        let mut used = vec![0; lines.len()];
-        for (_, r) in &hits { for i in r.rows.clone() { used[i] += 1; } }
-        hits.retain(|(_, r)| r.rows.clone().all(|i| used[i] == 1));
+        let mut used = vec![0; observed.len()];
+        for (_, r) in &hits { for &i in &r.rows { used[i] += 1; } }
+        hits.retain(|(_, r)| r.rows.iter().all(|&i| used[i] == 1));
         hits
     }
 
-    pub(crate) fn evidence(&self, observed: &[&str]) -> Vec<(usize, EffectKind)> {
-        let mut rows: Vec<_> = self.readings(observed).into_iter().flat_map(|(kind, reading)| {
-            reading.rows.map(move |i| (i, kind))
-        }).collect();
-        rows.sort_unstable_by_key(|r| r.0);
-        rows
+    #[cfg(test)]
+    fn evidence(&self, observed: &[&str]) -> Vec<(usize, EffectKind)> {
+        self.inspect(observed, true).0
     }
 
-    pub(crate) fn detail_lines(&self, observed: &[&str]) -> Vec<String> {
-        let hits = self.readings(observed);
+    #[cfg(test)]
+    fn detail_lines(&self, observed: &[&str]) -> Vec<String> {
+        self.inspect(observed, true).1
+    }
+
+    pub(crate) fn inspect(&self, observed: &[&str], title_matches: bool)
+        -> (Vec<(usize, EffectKind)>, Vec<String>)
+    {
+        let mut hits = self.readings(observed);
+        // A seal can match on a different item of the same slot, even
+        // when the guide's main aspect or unique item does not match.
+        hits.retain(|(kind, _)| *kind != EffectKind::Primary || title_matches);
+        let mut rows: Vec<_> = hits.iter().flat_map(|&(kind, ref reading)| {
+            reading.rows.iter().map(move |&i| (i, kind))
+        }).collect();
+        rows.sort_unstable_by_key(|r| r.0);
         let read = |kind| hits.iter().find(|h| h.0 == kind).map(|h| &h.1);
         let mut out = Vec::new();
         for (kind, effect, label) in [(EffectKind::Primary, self.primary, "目标"),
@@ -369,17 +476,17 @@ impl Effects<'_> {
         if let (Some(extra), Some(set)) = (self.extra, self.set) {
             let actual = read(extra.kind);
             if let Some(needed) = extra.required {
-                out.push(format!("{} · 条件 {needed} 件", set.name));
+                out.push(format!("{} · 计数≥{needed} · 激活未知", set.name));
                 out.push(match actual.and_then(|r| r.value.as_deref()) {
                     Some(v) => format!("实读 +{v} {}", extra.label),
                     None => format!("附加目标 {}", extra.label),
                 });
             } else {
                 let prefix = if actual.is_some() { "实读" } else { "目标" };
-                out.push(format!("{prefix} {} {}", set.name, extra.label));
+                out.push(format!("{prefix} {} {} · 激活未知", set.name, extra.label));
             }
         }
-        out
+        (rows, out)
     }
 }
 
@@ -430,7 +537,7 @@ mod tests {
         ]);
         assert_eq!(effects.detail_lines(&lines), [
             "主宰的威能 124%  目录 100–150%", "嬗变 引导之威能 63%  目录 50–70%",
-            "赛斯切隆怒火 · 条件 2 件", "实读 +11% 怒气上限"
+            "赛斯切隆怒火 · 计数≥2 · 激活未知", "实读 +11% 怒气上限"
         ]);
         for invalid in [
             &lines[..2], &lines[4..5], &["主宰重盔", "+100% 总护甲值", "怒气上限"][..],
@@ -443,6 +550,79 @@ mod tests {
             assert!(effects.evidence(invalid).is_empty(), "{invalid:?}");
         }
         assert!(effects.detail_lines(&[]).iter().all(|s| !s.contains("实读") && !s.contains("1%")));
+    }
+
+    #[test]
+    fn imprinted_helm_keeps_the_roll_separate_from_its_wrapped_interval() {
+        let b = build(sample());
+        let effects = b.gear_effects(0, 0).unwrap();
+        // Original PP-OCR output on the two masked WGC captures. The
+        // indices below refer to the original lines in each excerpt.
+        let equipped = ["+2至蛮力投掷[2- 3]", "已刻印:你获得100%[+][100", "★",
+            "150]%总护甲值,但闪避的冷却时", "间增加100%。", "策尔加尔(300/25) -倦怠精准"];
+        let combo = ["+2至蛮力投掷[2-3]", "已刻印:你获得 100%[+][100",
+            "150]%总护甲值,但闪避的冷却时", "间增加100%。", "策尔加尔(300/25)- 倦怠精准"];
+        let other = ["施放武器精通技能会强固相当于你", "★",
+            "生命上限5%的数值。你的生命上", "限提高 38%[+][30- 40]%。"];
+        let primary = EffectKind::Primary;
+        assert_eq!(effects.evidence(&equipped), [(1, primary), (3, primary), (4, primary)]);
+        assert_eq!(effects.evidence(&combo), [(1, primary), (2, primary), (3, primary)]);
+        for lines in [&equipped[..], &combo[..]] {
+            assert_eq!(effects.detail_lines(lines)[0], "主宰的威能 100%  目录 100–150%");
+        }
+        assert!(effects.evidence(&other).is_empty());
+        let tail = "总护甲值,但闪避的冷却时间增加100%。";
+        let exact = format!("你获得 128%［＋］[100 - 150]%{tail}");
+        assert_eq!(effects.evidence(&[&exact]), [(0, primary)]);
+        assert!(effects.detail_lines(&[&exact])[0].contains("128%"));
+        for bad in ["128%[+][100150]%", "128%[+][100-160]%", "128%[x][100-150]%",
+            "999%[+][100-150]%", "10%[+][100-150]%",
+            "[100-150]%", "128[+][100-150]%", "128%[+][100-150]"] {
+            let raw = format!("你获得 {bad}{tail}");
+            assert!(effects.evidence(&[&raw]).is_empty(), "{raw}");
+        }
+        let mut interrupted = equipped;
+        interrupted[2] = "其他说明";
+        assert!(effects.evidence(&interrupted).is_empty());
+        assert!(effects.evidence(&["你获得128%[+][110", "150]%总护甲值,但闪避的冷却时间增加100%"]).is_empty());
+    }
+
+    // Original CPU OCR excerpts from the two sides of set-damage.png.
+    const HAMMER: [&str; 9] = [
+        "x20%物理伤害增倍[14 - 20]%(", "+20%)", "赛斯切隆怒火:", "+18%[x][12-20]%伤害",
+        "你有激活的屏障时,你造成的伤害提", "高80%[x]。", "装备时损失属性:",
+        "x28%暴击伤害增倍", "×18%全伤害增倍",
+    ];
+    const EQUIPPED: [&str; 4] = [
+        "×18%全伤害增倍[12-20]%", "x28%暴击伤害增倍[26-50]%", "×18%物理伤害增倍", "a",
+    ];
+
+    #[test]
+    fn same_set_requires_its_specific_seal_and_never_implies_activation() {
+        let b = build(sample());
+        assert!(b.gear_effects(0, 0).unwrap().evidence(&HAMMER).is_empty());
+        let mut raw = sample();
+        let seal = &mut raw["gearEffects"]["horadric"]["seal"];
+        seal["descTpl"] = json!("{c_set}赛斯切隆怒火{/c}:\r\n+{c_number}{h0}{/c} 伤害");
+        seal["attributes"] = json!([{"id":253,"ranges":[[760,0.06,0.1,0.12,0.2]]}]);
+        seal["slots"] = json!([{"attribute":0,"multiplier":100,"precision":0,"suffix":"%x"}]);
+        let b = build(raw);
+        let e = b.gear_effects(0, 0).unwrap();
+        let seal = EffectKind::Seal;
+        assert_eq!(e.evidence(&HAMMER), [(2, seal), (3, seal)]);
+        assert_eq!(e.detail_lines(&HAMMER)[2..], ["赛斯切隆怒火 · 计数≥2 · 激活未知", "实读 +18%[x] 伤害"]);
+        assert!(e.evidence(&EQUIPPED).is_empty());
+        for bad in [
+            "+18%[x][12-20]%伤害减免", "+18%[x][12-20]%怒气上限", "+18%[+][12-20]%伤害",
+            "+18%[12-20]%伤害", "+18%[x][6-20]%伤害", "+18%[x][6-10]%伤害",
+            "+18%[x][12-20]伤害", "+[12-20]%伤害", "+18%[x]全伤害增倍",
+        ] {
+            assert!(e.evidence(&[HAMMER[2], bad]).is_empty(), "{bad}");
+        }
+        assert!(e.evidence(&[HAMMER[2], HAMMER[3], "减免"]).is_empty());
+        assert!(e.evidence(&["其他套装:", HAMMER[3]]).is_empty());
+        assert!(e.evidence(&[HAMMER[2], HAMMER[6], HAMMER[3]]).is_empty());
+        assert!(e.evidence(&[HAMMER[6], HAMMER[2], HAMMER[3]]).is_empty());
     }
 
     #[test]
@@ -502,13 +682,25 @@ mod tests {
                     assert!(e.evidence(&[]).is_empty());
                     assert!(e.detail_lines(&[]).len() <= 4);
                     if b.bd == "25Cq" && index == 3 && slot == "0" {
-                        // 25cq-helm.png CPU replay. Four body lines, excluding
-                        // the separate 13x12 bullet to the left of the text.
-                        let lines = ["6.8%资源消耗减免", "每当你使用会消耗主要资源的技能",
-                            "时,获得6.0%增伤,并且资源消耗", "增加30%,持续6秒,最多叠加6", "次。"];
-                        assert_eq!(e.evidence(&lines), (1..=4).map(|i| (i, EffectKind::Primary)).collect::<Vec<_>>());
-                        assert!(e.detail_lines(&lines)[0].contains("6.0%"));
+                        // 25cq-helm.png CPU replay. Only the caller has the
+                        // 13×12 box geometry to classify 米 as an icon.
+                        let mut lines = ["6.8%资源消耗减免", "每当你使用会消耗主要资源的技能",
+                            "米", "时,获得6.0%增伤,并且资源消耗", "增加30%,持续6秒,最多叠加6", "次。"];
+                        assert!(e.evidence(&lines).is_empty());
+                        lines[2] = "★";
+                        assert_eq!(e.evidence(&lines), [1,3,4,5].map(|i| (i, EffectKind::Primary)));
+                        assert_eq!(e.detail_lines(&lines)[0], "路西昂之冠 6.0%  目录 5.0–7.5%");
                         println!("25Cq/4 equipped {:?}", e.detail_lines(&lines));
+                    }
+                    if b.bd == "25BM" && index == 4 {
+                        assert!(e.evidence(&EQUIPPED).is_empty());
+                        if slot == "5" {
+                            assert_eq!(e.evidence(&HAMMER), [(2, EffectKind::Seal), (3, EffectKind::Seal)]);
+                            assert_eq!(e.detail_lines(&HAMMER)[1..], ["赛斯切隆怒火 · 计数≥2 · 激活未知", "实读 +18%[x] 伤害"]);
+                            println!("25BM/5 set-damage {:?}", e.detail_lines(&HAMMER));
+                        } else {
+                            assert!(e.evidence(&HAMMER).is_empty(), "wrong slot {slot}");
+                        }
                     }
                     if b.bd == "25BM" && index == 4 && slot == "0" {
                         let lines = ["你获得 122% 总护甲值，但闪避的冷却时间增加 100%。", "赛斯切隆怒火：+11% 怒气上限"];
