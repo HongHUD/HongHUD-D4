@@ -134,17 +134,19 @@ fn orange_number(job: &ScanJob, row: RectI) -> bool {
 }
 
 // Only these complete name/range pairs are unambiguous in the 74415
-// catalog: S04_Armor and S04_Life at 850, or their Tier3 defense recipes.
+// catalog. Both S04 and transfigured cooldown differ from the 3–6% recipe.
 // This rules out a conflicting target, never proves the icon on its own.
-fn defense_temper(name: &str, text: &str) -> Option<bool> {
-    if !matches!(name, "护甲值" | "生命上限") {
+fn temper_range(name: &str, text: &str) -> Option<bool> {
+    if !matches!(name, "护甲值" | "生命上限" | "冷却时间缩减") {
         return None;
     }
     let (label, range) = text.trim().split_once('[')?;
-    if !label.trim_end().ends_with(name) {
+    let value = label.trim_end().strip_suffix(name)?.trim_end();
+    if value.ends_with('%') != (name == "冷却时间缩减") || value.chars().any(char::is_alphabetic) {
         return None;
     }
     match (name, range.replace(' ', "").as_str()) {
+        ("冷却时间缩减", "5.0-8.0]%" | "6.0-8.0]%") => Some(false),
         ("护甲值", "780-980]") | ("生命上限", "1,016-1,225]") => Some(false),
         ("护甲值", "1,250-2,000]") | ("生命上限", "1,000-1,500]") => Some(true),
         _ => None,
@@ -197,7 +199,7 @@ impl Observed {
             self.marks.push(format!("强化待核 · {name} +{value}（橙字）"));
         }
         if icon == Some(Badge::Defense) {
-            if prefix.ends_with('%') || n.contains('.') || defense_temper(name, body) != Some(true) {
+            if prefix.ends_with('%') || n.contains('.') || temper_range(name, body) != Some(true) {
                 return None;
             }
             self.marks.push(format!("本件回火 · {name} +{value}"));
@@ -335,7 +337,7 @@ impl Observed {
         }
         // A rerolled regular affix and an orange masterwork can lose
         // their hollow diamond. Neither satisfies a temper-only request.
-        match defense_temper(name, &line.text) {
+        match temper_range(name, &line.text) {
             Some(false) => return ordinary,
             Some(true) => {
                 self.uncertain_temper |= temper.is_some();
@@ -883,6 +885,29 @@ mod eternal_tests {
         lines[1] = line("31品质", 1444, 278, 88, 32);
         let ambiguous = read_header(header, &lines, 1440);
         assert_eq!((ambiguous.quality, ambiguous.quality_bonus), (None, None));
+    }
+
+    #[test]
+    fn cooldown_range_excludes_ordinary_and_transmuted_rows_from_temper_targets() {
+        let job = crate::affix::tests::empty_job(1440);
+        let name = "冷却时间缩减";
+        let labels = [name.to_owned(), format!("{name}（回火）")];
+        let norm = [name.to_owned(), name.to_owned()];
+        for row in [
+            line("14.0%冷却时间缩减[5.0 -8.0]%", 1965, 492, 365, 26),
+            line("8.0%冷却时间缩减[6.0-8.0]%", 1964, 596, 353, 26),
+        ] {
+            let mut seen = Observed::default();
+            assert_eq!(seen.pick(&job, 1931, &row, name, &labels, &norm, &[false; 2]), Some(0));
+            assert_eq!(seen.pick(&job, 1931, &row, name, &labels, &norm, &[true, false]), None);
+            assert!(!seen.uncertain_temper);
+        }
+        for raw in [
+            "8.0%冷却时间缩减[3.0-6.0]%", "8.0%冷却时间缩减[6.0-8.0]", "8.0%冷却时间缩减",
+            "8.0%机动技能冷却时间缩减[5.0-8.0]%", "机动技能8.0%冷却时间缩减[5.0-8.0]%",
+        ] {
+            assert_eq!(temper_range(name, raw), None, "{raw}");
+        }
     }
 
     #[test]

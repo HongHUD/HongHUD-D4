@@ -413,3 +413,9 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bi
 2026-12-12 永恒术士 2560×1440，25xA 第 5 套。实机 F8 护符 900 命中 2/5、戒指 850 命中 1/5。护符名称折行，末行只有“焰”和强效星，原读数 `焰·*`。在原有两行字号、行距、对齐及排除装备提示的检查内，仅神话暗金的一字汉字续行可带窄范围的星号读数 `·` 或 `·*`，不把星号并入名称。
 
 用同次 WGC 的 `tests/fixtures/gems/we-amulet.png` 和 `we-ring.png` 复测，读全“摩洛克的跳动之焰”，只标 y=432、575 两行，攻略“赫马特之石”仍列目标。八重神像只标 y=467，未把 +58% 暴击伤害当成伤害增倍，丰饶符印仍列目标。`D4_IMPORT_EXPORT` 指向已导出的会话，运行 `cargo test --bin HongHUD-Overlay -- wrapped_unique empty_socket_cards elemental_sword_includes --include-ignored --test-threads=1` 通过 5 项，覆盖错品质、星号单独成行、过宽、错位和原有剑名。该修复只验证名称及现有攻略行，不证明其他配方的词条来源。
+
+### 普通冷却与回火冷却
+
+2026-12-12 对照目录 74415，通用冷却缩减 `S04_CooldownReductionCDR` 和 `X2_Transfiguration_CooldownReductionCDR` 的范围分别为 5.0–8.0% 与 6.0–8.0%，回火 `Tempered_Generic_CDR_Tier3` 为 3.0–6.0%。护符实读 14.0% [5.0–8.0]%，戒指实读 8.0% [6.0–8.0]%。完整通用名、单位和区间一致时排除只要求回火的目标。缺区间、技能专属冷却及来源无法区分时保持待核，不能从数值超过上限推出强化次数。
+
+对四张永恒术士 WGC（王冠、护符、戒指、聚能器）逐张跑全部 55 套，逐项比较 182 个有首选目标的结果，护符 y=504 撤回 12 次，戒指 y=609 撤回 7 次。目标、标签及其他行均未变。例 25xA 第 4 套对八重神像只保留 y=467，26c7 第 1 套对该戒指从只亮 y=609 改成零行。两卡沿用 `tests/fixtures/gems/we-{amulet,ring}.png`。按上节同一环境运行 `affix::traits:: wrapped_unique --include-ignored --test-threads=1` 通过 18 项。
