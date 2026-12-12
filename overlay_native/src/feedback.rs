@@ -19,7 +19,7 @@ impl Feedback {
             && match scene {
                 Scene::Temper => wrong_class || self.temper.is_some(),
                 Scene::Equipment => wrong_class || (self.temper.is_none() && !self.empty()),
-                Scene::SkillTree(_) | Scene::Paragon(_) | Scene::Warplan => true,
+                Scene::SkillTree(_) | Scene::Paragon(_) | Scene::Warplan | Scene::Expertise => true,
                 Scene::Idle | Scene::Unknown | Scene::CharacterSelection => false,
             }
     }

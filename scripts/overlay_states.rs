@@ -12,6 +12,8 @@ macro_rules! overlay_states {
             NoAffixTarget => "no_affix_target", "idle", "装备页 · 无对应攻略词条";
             OtherMarks => "other_marks", "neutral", "装备页 · 另有标记，请查看卡片";
             Affixes => "affixes", "active", "装备页 · 已识别目标词条";
+            WaitingExpertise => "waiting_expertise", "idle", "武器专精 · 未确认攻略行，请检查方案和遮挡";
+            ExpertiseTarget => "expertise_target", "active", "武器专精 · 已标出攻略目标";
             WaitingWarplan => "waiting_warplan", "idle", "战争计划 · 正在定位分支或节点";
             WarplanTargets => "warplan_targets", "active", "战争计划 · 已标出可见攻略目标";
             MissingWarplan => "missing_warplan", "neutral", "战争计划 · 未确认本分支的攻略目标";

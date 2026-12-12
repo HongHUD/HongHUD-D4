@@ -63,6 +63,10 @@ mod feedback_replay;
 #[path = "warplan_replay.rs"]
 mod warplan_replay;
 
+#[cfg(test)]
+#[path = "expertise_replay.rs"]
+mod expertise_replay;
+
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
 const HK_AFFIX_DETAILS: i32 = 3;
@@ -782,7 +786,7 @@ impl Direct2DOverlay {
     pub fn render(
         &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
         paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
-        affixes: [Option<&AffixView>; 2], feedback: Feedback,
+        expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
     ) -> bool {
         if self
@@ -793,12 +797,12 @@ impl Direct2DOverlay {
         }
         self.select_board_target(self.visible && paragon.and_then(|v| v.marks.first())
             .is_some_and(|m| m.pitch >= target.height as f32 * 0.054), target);
-        if self.draw(build, m, target, frame, paragon, warplan, affixes, feedback, game_class) {
+        if self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class) {
             return true;
         }
         if self.board_target_active && self.board_unavailable {
             self.select_board_target(true, target);
-            return self.draw(build, m, target, frame, paragon, warplan, affixes, feedback, game_class);
+            return self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class);
         }
         false
     }
@@ -806,7 +810,7 @@ impl Direct2DOverlay {
     fn draw(
         &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
         paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
-        affixes: [Option<&AffixView>; 2], feedback: Feedback,
+        expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
     ) -> bool {
         self.rim_records.clear();
@@ -878,6 +882,13 @@ impl Direct2DOverlay {
                         &self.brushes.gold_ring, 3.0, None,
                     );
                 }
+            } else if let Some(view) = expertise.filter(|_| self.visible) {
+                // The title and the numeric progress stay unobstructed.
+                let (x, y, width) = view.line();
+                let brush = if view.matched() { &self.brushes.green_ring } else { &self.brushes.gold_ring };
+                self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                    left: x as f32, top: y as f32, right: (x + width) as f32, bottom: (y + 3) as f32,
+                }, brush);
             } else if let Some(view) = warplan.filter(|_| self.visible) {
                 for mark in &view.marks {
                     self.draw_warplan_mark(mark);
@@ -985,6 +996,8 @@ impl Direct2DOverlay {
 
             let status = if let Some(class) = game_class.filter(|class| class.id() != build.class_name) {
                 format!("游戏角色是{}，当前配装适用于{}", class_label(class.id()), build.class_label())
+            } else if let Some(view) = expertise {
+                format!("{}  |  {} · {}", view.summary(), build.bd, variant.name)
             } else if let Some(view) = warplan {
                 format!("{}  |  {} · {}", view.summary(build), build.bd, variant.name)
             } else if let Some(view) = paragon {

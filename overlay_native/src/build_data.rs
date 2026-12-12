@@ -383,6 +383,7 @@ impl BuildData {
         (variant.unmatched == 0 && !variant.nodes.is_empty())
             || !variant.paragon.is_empty()
             || !variant.gear_affixes.is_empty()
+            || (self.class_name == "Barbarian" && variant.class_hint.is_some())
             || self
                 .warplan_catalog
                 .iter()

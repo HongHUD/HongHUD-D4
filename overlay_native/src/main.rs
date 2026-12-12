@@ -25,6 +25,7 @@ mod diagnostics_log;
 #[path = "../../scripts/diagnostics_settings.rs"]
 mod diagnostics_settings;
 mod telemetry;
+mod expertise;
 mod warplan;
 mod warplan_display;
 mod warplan_trace;
@@ -62,6 +63,7 @@ enum WorkMode {
     SkillCandidate,
     Paragon,
     Warplan,
+    Expertise,
 }
 
 impl WorkMode {
@@ -71,7 +73,7 @@ impl WorkMode {
             Self::Temper => CaptureScene::Warplan,
             Self::Equipment => CaptureScene::Equipment,
             Self::SkillCandidate | Self::Paragon => CaptureScene::Tree,
-            Self::Warplan => CaptureScene::Warplan,
+            Self::Warplan | Self::Expertise => CaptureScene::Warplan,
         }
     }
 }
@@ -532,6 +534,7 @@ fn run_overlay(
     let mut frame_ready = false;
     let mut selection_error = None;
     let mut paragon_view = None;
+    let mut expertise_view = None;
     let mut warplan_view: Option<warplan::WarplanView> = None;
     let mut warplan_departure = None;
     let mut warplan_trace = warplan_trace::Trace::open();
@@ -649,6 +652,7 @@ fn run_overlay(
             equipment_pointer = None;
             frame_ready = false;
             paragon_view = None;
+            expertise_view = None;
             warplan_view = None;
             warplan_departure = None;
             paragon_guide.clear();
@@ -752,7 +756,7 @@ fn run_overlay(
             height: target.height,
         };
         let usable = frame_ready && dimensions_match && !matches!(status, CaptureStatus::Error);
-        let previous_class = class_tracker.confirmed();
+        let previous_class = expertise::confirmed(class_tracker.confirmed(), scene_tracker.actionable());
         if !usable {
             scene_tracker = SceneTracker::default();
         } else if new_frame {
@@ -771,7 +775,7 @@ fn run_overlay(
                 );
             }
         }
-        let game_class = class_tracker.confirmed();
+        let game_class = expertise::confirmed(class_tracker.confirmed(), scene_tracker.actionable());
         let class_confirmed = game_class.is_some_and(|class| class.id() == build.class_name);
         let wrong_class = game_class.is_some() && !class_confirmed;
         if game_class != previous_class {
@@ -798,6 +802,7 @@ fn run_overlay(
                 Scene::Temper => WorkMode::Temper,
                 Scene::Equipment => WorkMode::Equipment,
                 Scene::Warplan => WorkMode::Warplan,
+                Scene::Expertise => WorkMode::Expertise,
                 Scene::SkillTree(_) => WorkMode::SkillCandidate,
                 Scene::Paragon(_) => WorkMode::Paragon,
                 // Carry the selected gate across the board -> picker animation,
@@ -814,6 +819,7 @@ fn run_overlay(
                 drag_settle = DragSettle::default();
                 equipment_pointer = None;
                 paragon_view = None;
+                expertise_view = None;
                 warplan_view = None;
                 warplan_departure = None;
                 paragon_guide.clear();
@@ -827,6 +833,15 @@ fn run_overlay(
                 capture_pace.wake();
                 capture_pace.activity(now, mode.capture_scene());
                 need_redraw = true;
+            }
+            if mode == WorkMode::Expertise {
+                let _probe = telemetry::span("expertise_probe");
+                let next = expertise::read(&frame, &build, overlay.variant_idx, game_class);
+                if next != expertise_view {
+                    expertise_view = next;
+                    need_redraw = true;
+                    capture_pace.activity(now, mode.capture_scene());
+                }
             }
             if mode == WorkMode::Warplan {
                 let _probe = telemetry::span("warplan_probe");
@@ -1006,6 +1021,7 @@ fn run_overlay(
         }
         let draw_start = (affix_trace.is_some() || warplan_trace.is_some()).then(Instant::now);
         let show = warplan_departure.is_none()
+            && (mode != WorkMode::Expertise || expertise_view.is_some())
             && feedback.visible_in(scene_tracker.actionable(), overlay.visible && usable, wrong_class);
         let dirty = show && (need_redraw || changed || hud_due || paragon_redraw || affix_changed
             || presented_feedback.cards != feedback.cards || presented_feedback.issue != feedback.issue
@@ -1020,7 +1036,7 @@ fn run_overlay(
             let _render = telemetry::span("render");
             let submitted = overlay.render(
                 &build, &current, target, overlay_frame, paragon_view.as_ref(), warplan_view.as_ref(),
-                affix_views, feedback, game_class,
+                expertise_view, affix_views, feedback, game_class,
             );
             presentation.record(submitted, Instant::now());
             if !submitted {
@@ -1090,6 +1106,8 @@ fn run_overlay(
                 WorkMode::SkillCandidate if matcher.is_none() => OverlayState::TreeUnavailable,
                 WorkMode::SkillCandidate => OverlayState::WaitingTree,
                 WorkMode::Paragon => OverlayState::WaitingParagon,
+                WorkMode::Expertise if expertise_view.is_some() => OverlayState::ExpertiseTarget,
+                WorkMode::Expertise => OverlayState::WaitingExpertise,
                 WorkMode::Warplan => warplan_view.as_ref().map_or(OverlayState::WaitingWarplan, warplan::WarplanView::state),
             }
         };

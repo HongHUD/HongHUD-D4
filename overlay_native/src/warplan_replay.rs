@@ -77,6 +77,7 @@ fn offscreen_warplan_feedback() {
             Some(frame.pixels),
             None,
             Some(&view),
+            None,
             [None, None],
             Feedback::default(),
             None

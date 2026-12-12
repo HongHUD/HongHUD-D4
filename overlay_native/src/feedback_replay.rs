@@ -94,6 +94,7 @@ fn offscreen_smith_feedback() {
             None,
             None,
             None,
+            None,
             views,
             feedback,
             None

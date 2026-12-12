@@ -5,6 +5,7 @@ use crate::paragon::{CharacterTab, Field, Frame, ParagonGuide};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Scene {
     Equipment,
+    Expertise,
     Warplan,
     SkillTree(ViewKind),
     Paragon(Field),
@@ -58,6 +59,13 @@ const RULES: &[&[Rule]] = &[
         any: &[|class| class.character_selection()],
         exclude: &[],
         detect: |_| Some(Scene::CharacterSelection),
+    }],
+    &[Rule {
+        // Equipment's edge probe also matches the vertical row decorations
+        // on this page. The active tab and both text masks are specific.
+        any: &[],
+        exclude: &[],
+        detect: |frame| crate::expertise::page(frame).then_some(Scene::Expertise),
     }],
     &[Rule {
         // The right-side equipment column can remain open beside an activity.
