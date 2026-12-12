@@ -369,7 +369,7 @@ fn observe_bar(frame: &RimFrame<'_>, class: &str, view: ViewKind) -> Bar {
 // Native 1440p, normal zoom. These are the complete 13-row text masks
 // from the small rank badge (not the tooltip and not the available counter).
 // Unknown fonts, scales and numerators do not become zero.
-const BADGES: [(u32, [u64; 13]); 4] = [
+const BADGES: [(u32, [u64; 13]); 5] = [
     (
         0,
         [
@@ -418,6 +418,24 @@ const BADGES: [(u32, [u64; 13]); 4] = [
             0xc20806630c,
             0x7e08063e0c,
             0x3c00031c00,
+        ],
+    ),
+    (
+        19,
+        [
+            0x7e0c313f0e,
+            0x20e30630f,
+            0x20b38610d,
+            0x20818610c,
+            0x3e0818630c,
+            0x66080c7f0c,
+            0x40080c3e0c,
+            0x40080c300c,
+            0xc00806300c,
+            0x400806180c,
+            0x4208061c0c,
+            0x7e08030c0c,
+            0x1800030000,
         ],
     ),
 ];
@@ -496,6 +514,26 @@ fn badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<Badge> {
                         let (r, g, b) = pixel(x + d, y - 28);
                         r > 100 && r > g.saturating_add(55) && r > b.saturating_add(50)
                     })
+                {
+                    continue;
+                }
+                // An above-cap badge must have two blue digits, a slash and
+                // both denominator digits. Check each glyph independently:
+                // a missing thin "1" can pass a whole-badge error budget.
+                if *rank > 15
+                    && (wrong_n > 8
+                        || (0..5).any(|glyph| {
+                            let mask = 0xff << (8 * glyph);
+                            let source = if glyph < 2 { &blue } else { &rows };
+                            let mut ink = 0;
+                            let mut matched = 0;
+                            for (i, template) in expected.iter().enumerate() {
+                                let want = template & mask;
+                                ink += want.count_ones();
+                                matched += (want & (source[top + i] >> dx)).count_ones();
+                            }
+                            matched * 4 < ink * 3
+                        }))
                 {
                     continue;
                 }
@@ -578,6 +616,42 @@ impl<'a> SkillFeedback<'a> {
 
     pub(crate) fn summary(&self) -> Option<String> {
         self.focus.clone().or_else(|| self.bar.summary(self.plan))
+    }
+
+    /// Only called after the regular fit failed on a visible node. A
+    /// one-pixel shift of the search origin can restore a dim inner trim.
+    /// Require the actual icon, not just a nearby square, before retrying.
+    pub(crate) fn recover_square(
+        &self,
+        frame: &RimFrame<'_>,
+        node: &SkillNode,
+        x: f32,
+        y: f32,
+        scale: f32,
+    ) -> Option<(IconRim, f32)> {
+        if node.kind != "skill" || frame.height != 1440 || !(0.85..=0.92).contains(&scale) {
+            return None;
+        }
+        let target = self.plan.reward(node)?;
+        if self.bar.binding(target.icon) != Binding::Absent
+            || !self
+                .plan
+                .slots
+                .iter()
+                .flatten()
+                .any(|s| s.icon == target.icon)
+            || !supported(&self.plan.class, target.icon)
+            || icon_at(frame, templates(&self.plan.class)?, x, y, 50. * scale) != Some(target.icon)
+        {
+            return None;
+        }
+        [-1., 1.].into_iter().find_map(|dx| {
+            let (rim, score) = frame.locate_skill(RimShape::Square, x + dx, y, scale)?;
+            let trim = RimShape::Square.nominal_rim(x, y, 0.84 * scale);
+            ((rim.x - x).abs().max((rim.y - y).abs()) <= 3.
+                && (rim.rx - trim.rx).abs().max((rim.ry - trim.ry).abs()) <= 2.)
+                .then_some((rim, score))
+        })
     }
 
     pub(crate) fn inspect(
@@ -796,8 +870,12 @@ mod tests {
     }
 
     fn read_image(name: &str) -> image::RgbaImage {
-        let path = std::path::PathBuf::from(std::env::var("D4_SKILL_FRAMES").unwrap())
-            .join(format!("{name}.png"));
+        let folder = if matches!(name, "eternal-tree-start" | "eternal-tree-pan") {
+            std::path::PathBuf::from("tests/fixtures/class")
+        } else {
+            std::path::PathBuf::from(std::env::var("D4_SKILL_FRAMES").unwrap())
+        };
+        let path = folder.join(format!("{name}.png"));
         let mut img = image::open(path).unwrap().into_rgba8();
         for p in img.pixels_mut() {
             p.0.swap(0, 2);
@@ -963,6 +1041,114 @@ mod tests {
                     bonus: false
                 })
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires D4_SKILL_EXPORT and D4_SKILL_HUBS"]
+    fn eternal_displayed_rank_is_not_an_investment() {
+        use crate::matcher::SkillTreeMatcher;
+        let folder = |key| std::path::PathBuf::from(std::env::var(key).unwrap());
+        let data: Value = serde_json::from_slice(
+            &std::fs::read(folder("D4_SKILL_EXPORT").join("25BM-5.json")).unwrap(),
+        )
+        .unwrap();
+        let b = serde_json::from_value::<BuildData>(data["build"].clone())
+            .unwrap()
+            .with_skill_plans();
+        let mut matcher = SkillTreeMatcher::for_build(
+            std::path::Path::new("../data/assets"),
+            &folder("D4_SKILL_HUBS"),
+            &b,
+        )
+        .unwrap();
+        for name in ["eternal-tree-start", "eternal-tree-pan"] {
+            let img = read_image(name);
+            let f = frame(&img);
+            matcher.set_skill_view(Some(ViewKind::Panel), true);
+            let m = matcher.acquire_bgra(f.pixels, f.width, f.height, (800., 800.));
+            println!("{name}: {m:?}");
+            assert!(m.locked);
+            let mut feedback = SkillFeedback::read(&b, 4, Some("Barbarian"), &f, m.view).unwrap();
+            println!("bar {:?} {:?}", feedback.bar, feedback.summary());
+            assert_eq!(
+                feedback.summary().unwrap(),
+                "技能栏 5/6 同位 · 突刺打击 未装·目标5"
+            );
+            let n = b.variants[4].nodes.iter().find(|n| n.id == 396).unwrap();
+            let (x, y) = m.canvas_to_screen(n.x, n.y);
+            let (rim, _) = f
+                .locate_skill(RimShape::for_node(n), x, y, m.scale)
+                .unwrap();
+            let cursor = Some((x.round() as i32, y.round() as i32));
+            let label = feedback.inspect(&f, n, rim, cursor);
+            println!("rank at {rim:?}: {label:?} {:?}", feedback.summary());
+            assert_eq!(label.as_deref(), Some("旋风斩 目标15 · 现19含加成"));
+            assert_eq!(
+                feedback.summary().unwrap(),
+                "旋风斩 · 目标 15 · 已装第 6 栏"
+            );
+            // A missing digit (including the narrow denominator "1")
+            // or a plain white numerator must invalidate the reading.
+            let (left, top) = if name == "eternal-tree-pan" {
+                (2109, 1004)
+            } else {
+                (2030, 1263)
+            };
+            let mut masked = img.clone();
+            for glyph in 0..5 {
+                for y in top..top + 14 {
+                    for x in left + 8 * glyph..left + 8 * (glyph + 1) {
+                        masked.put_pixel(x, y, image::Rgba([0; 4]));
+                    }
+                }
+                assert_eq!(badge(&frame(&masked), rim), None, "{name} glyph {glyph}");
+                masked.clone_from(&img);
+            }
+            for y in top..top + 14 {
+                for x in left..left + 16 {
+                    let p = masked.get_pixel_mut(x, y);
+                    if p[0].saturating_sub(p[2]) > 45 && p[0] > 100 {
+                        p[1] = p[0];
+                        p[2] = p[0];
+                    }
+                }
+            }
+            assert_eq!(badge(&frame(&masked), rim), None);
+            if name == "eternal-tree-pan" {
+                let lunge = b.variants[4].nodes.iter().find(|n| n.id == 487).unwrap();
+                let (x, y) = m.canvas_to_screen(lunge.x, lunge.y);
+                assert!(f.locate_skill(RimShape::Square, x, y, m.scale).is_none());
+                let (rim, score) = feedback.recover_square(&f, lunge, x, y, m.scale).unwrap();
+                println!(
+                    "lunge ({x:.2}, {y:.2}) -> ({:.2}, {:.2}) {score:.1}",
+                    rim.x, rim.y
+                );
+                assert!((rim.x - 2024.).abs() < 1. && (rim.y - 461.).abs() < 1.);
+                assert_eq!(feedback.inspect(&f, lunge, rim, Some((2024, 461))), None);
+                assert_eq!(
+                    feedback.summary().unwrap(),
+                    "突刺打击 · 目标 1 · 未装入技能栏"
+                );
+                // Occluded icon, covered upper rail, and a different
+                // unobscured square in the same tree must all stay blank.
+                for (x1, y1, w, h) in [(2005, 442, 38, 38), (1990, 423, 68, 24)] {
+                    let mut covered = img.clone();
+                    for y in y1..y1 + h {
+                        for x in x1..x1 + w {
+                            covered.put_pixel(x, y, image::Rgba([0; 4]));
+                        }
+                    }
+                    assert!(feedback
+                        .recover_square(&frame(&covered), lunge, x, y, m.scale)
+                        .is_none());
+                }
+                assert!(feedback
+                    .recover_square(&f, lunge, 2118., 839., m.scale)
+                    .is_none());
+                feedback.bar.0[4] = None;
+                assert!(feedback.recover_square(&f, lunge, x, y, m.scale).is_none());
+            }
         }
     }
 

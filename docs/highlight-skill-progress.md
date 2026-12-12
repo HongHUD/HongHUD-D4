@@ -87,3 +87,19 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bi
 永恒巅峰 266 的侧栏上，原版「突刺打击 目标1/15」分成两行，数字越出底框并压住图标。「旋风斩 目标15/15」还盖到右上方圆形分支。改用 [DirectWrite 实测单行](../overlay_native/src/skill_captions.rs)，同一个布局直接绘制，常规倍率的字号从 20 调到 16 像素。优先贴近图标上方，必要时横移或放在游戏数字之下。保留攻略各节点、枢纽、已排标签和游戏原生等级的空间。没有完整位置时仅画外框。未出现在攻略中的其他分支仍需实机复查。
 
 两张平移前后的原生坐标各测三种文本，微软雅黑粗体下两条目标标签宽 152、146 像素，含加成的长标签宽 219 像素，均为单行 24 像素高。验证边缘放不下、重复占用、换行字符，以及六处排版与相邻节点、等级数字无交集。用 `cargo test --offline --locked --manifest-path overlay_native/Cargo.toml -- skill_captions --test-threads=1`，两项通过。
+
+### 永恒旋风斩的加成与平移
+
+2026-12-12，永恒巅峰 266 野蛮人、25BM 第 5 套、键鼠侧栏。旋风斩说明写明 19/15、物品贡献 4。树上只用原生小字的证据。新增 19/15 的 13 行模板，要求蓝色两位分子、斜杠和分母各自至少覆盖模板的四分之三，且分子错位不超过 8 个像素。标记「旋风斩 目标15 · 现19含加成」，不推算投入点数。未知等级仍只画目标。
+
+[原位](../overlay_native/tests/fixtures/class/eternal-tree-start.png)和[平移后](../overlay_native/tests/fixtures/class/eternal-tree-pan.png)各读到一处，中心分别为 (2039, 1231) 与 (2118, 972)。另在本机原位悬停图复核。分别遮住五个字符及去掉分子蓝色均撤回读数，旧图 0、1、10、15 也通过。两张仓内图只保留树与技能栏。
+
+平移后的突刺打击原搜索失败。限定侧栏六个图标全部确认、攻略要求且未装备的主技能，画面高度 1440，倍率 0.85–0.92，中心图标唯一匹配后才将搜索起点水平移 1 像素。仍需内框半径差不超过 2 像素、中心差不超过 3 像素。恢复到 (2024.11, 461.03)。遮心、遮上缘、错图标及栏位不全均不恢复。游戏没有给出树上等级时不报零级。
+
+含 Direct2D 离屏的六项回归通过。两图四个目标中心误差均小于 2 像素，四个标签中线各有 26 个有色像素，等级和分支中心留白。复验用上述目录。前两项只需 `D4_SKILL_EXPORT` 和 `D4_SKILL_HUBS`。
+
+```powershell
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- skill_captions eternal_displayed_rank live_action_slots follow_visible_rims --include-ignored --test-threads=1 --nocapture
+```
+
+16:30 前台 release 复测。树已打开时冷启动持续等待职业，按 S 收起后识别出野蛮人，再按 S 回树。原位和平移后均见「突刺打击 目标1/15」和「旋风斩 目标15 · 现19含加成」。前者在图标上方，后者在原生 19/15 下方，邻近圆形分支及数字完整可见。启动时的职业等待另查。

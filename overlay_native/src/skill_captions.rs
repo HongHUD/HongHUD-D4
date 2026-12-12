@@ -248,3 +248,82 @@ mod tests {
         }
     }
 }
+
+#[test]
+#[ignore = "Windows Direct2D, D4_SKILL_EXPORT for 25BM and D4_SKILL_HUBS"]
+fn real_eternal_captions_follow_the_tree_and_leave_its_rank_unpainted() {
+    use crate::matcher::SkillTreeMatcher;
+    use windows::Win32::Graphics::Gdi::GetPixel;
+    let root = |var| std::path::PathBuf::from(std::env::var_os(var).unwrap());
+    let data: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root("D4_SKILL_EXPORT").join("25BM-5.json")).unwrap(),
+    )
+    .unwrap();
+    let build = serde_json::from_value::<BuildData>(data["build"].clone())
+        .unwrap()
+        .with_skill_plans();
+    let mut matcher = SkillTreeMatcher::for_build(
+        std::path::Path::new("../data/assets"),
+        &root("D4_SKILL_HUBS"),
+        &build,
+    )
+    .unwrap();
+    let mut layer = Direct2DOverlay::layer(
+        2560,
+        1440,
+        build.variants.iter().map(|v| v.name.clone()).collect(),
+    )
+    .unwrap();
+    layer.variant_idx = 4;
+    let target = WindowTarget {
+        hwnd: layer.hwnd,
+        left: -30000,
+        top: -30000,
+        width: 2560,
+        height: 1440,
+    };
+    for (file, x, y, a, b) in [
+        ("eternal-tree-start", 2039, 1231, 1944, 720),
+        ("eternal-tree-pan", 2118, 972, 2024, 461),
+    ] {
+        let mut img = image::open(format!("tests/fixtures/class/{file}.png"))
+            .unwrap()
+            .into_rgba8();
+        for p in img.pixels_mut() {
+            p.0.swap(0, 2);
+        }
+        matcher.set_skill_view(Some(ViewKind::Panel), true);
+        let m = matcher.acquire_bgra(img.as_raw(), 2560, 1440, (800., 800.));
+        assert!(m.locked);
+        assert!(layer.render(
+            &build,
+            &m,
+            target,
+            Some(img.as_raw()),
+            None,
+            None,
+            None,
+            [None, None],
+            Feedback::default(),
+            Some(CharacterClass::Barbarian)
+        ));
+        for (id, cx, cy) in [(396, x, y), (487, a, b)] {
+            let record = layer.rim_records.iter().find(|r| r.id == id).unwrap();
+            let [rx, ry, _, _] = record.rim.unwrap();
+            assert!((rx - cx as f32).abs() < 2. && (ry - cy as f32).abs() < 2.);
+        }
+        let ink = |x, y| unsafe { GetPixel(layer.mem_dc, x, y) }.0 != 0;
+        let painted = |cx, start, end| (start..end).filter(|y| ink(cx, *y)).count();
+        println!(
+            "{file} lunge={} whirlwind={}",
+            painted(a, b - 75, b - 32),
+            painted(x, y + 56, y + 100)
+        );
+        assert!(painted(a, b - 75, b - 32) >= 20);
+        assert!(painted(x, y + 56, y + 100) >= 20);
+        assert_eq!(painted(a, b - 29, b - 27), 0);
+        assert!((y + 32..y + 46).all(|j| (x - 9..x + 31).all(|i| !ink(i, j))));
+        assert!((y - 61..y - 49).all(|j| (x + 58..x + 70).all(|i| !ink(i, j))));
+    }
+    layer.set_window_active(false);
+}

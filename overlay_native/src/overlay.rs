@@ -1081,7 +1081,9 @@ impl Direct2DOverlay {
                         let nominal = shape.nominal_rim(x, y, m.scale);
                         let visible = node_in_view(nominal, m.clip_rect, target);
                         let located = if visible {
-                            frame.locate_skill(shape, x, y, m.scale)
+                            frame.locate_skill(shape, x, y, m.scale).or_else(|| {
+                                progress.as_ref()?.recover_square(&frame, node, x, y, m.scale)
+                            })
                         } else {
                             None
                         };
