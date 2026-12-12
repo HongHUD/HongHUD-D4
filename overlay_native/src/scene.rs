@@ -292,6 +292,50 @@ mod tests {
     }
 
     #[test]
+    fn controller_pages_revoke_expertise_mercenary_skill_and_paragon_feedback() {
+        let classify_file = |file: &str| {
+            let mut image = image::open(std::path::Path::new("tests/fixtures").join(file)).unwrap().into_rgba8();
+            for p in image.pixels_mut() { p.0.swap(0, 2); }
+            let (width, height) = image.dimensions();
+            let frame = Frame { pixels: image.as_raw(), width: width as _, height: height as _ };
+            let scene = classify_pixels(frame.pixels, frame.width, frame.height);
+            if matches!(scene, Scene::Equipment | Scene::Warplan) {
+                assert!(!crate::expertise::page(&frame));
+                assert!(!crate::mercenary_panel::tab(&frame));
+                assert!(ParagonGuide::modal_field(&frame).is_none());
+            }
+            println!("{file} {width}x{height} {scene:?}");
+            scene
+        };
+        let starts = [
+            classify_file("class/expertise-current.png"),
+            classify_file("mercenary/eternal-mercenary.png"),
+            classify_file("skill-pair-panel.webp"),
+            classify_file("paragon/eternal-zoom.png"),
+        ];
+        assert_eq!(starts[0], Scene::Expertise);
+        assert_eq!(starts[1], Scene::Mercenary);
+        assert!(matches!(starts[2], Scene::SkillTree(_)));
+        assert!(matches!(starts[3], Scene::Paragon(_)));
+        for (file, next) in [
+            ("controller-inventory.jpg", Scene::Equipment),
+            ("controller-stash.jpg", Scene::Equipment),
+            ("war-plans.png", Scene::Warplan),
+        ] {
+            assert_eq!(classify_file(file), next);
+            for from in starts {
+                let mut tracker = SceneTracker::default();
+                for scene in [from, next, from] {
+                    tracker.observe(scene);
+                    assert_eq!(tracker.actionable(), Scene::Idle, "{file} {scene:?}");
+                    tracker.observe(scene);
+                    assert_eq!(tracker.actionable(), scene);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_new_equipment_context_must_be_confirmed_even_with_the_same_column() {
         let mut tracker = SceneTracker::default();
         for (file, panel) in [

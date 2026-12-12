@@ -782,6 +782,7 @@ pub struct ParagonGuide {
     last_cursor: (f32, f32),
     source: Option<Portal>,
     modal_open: bool,
+    picker_controller: Option<bool>,
     missing_since: Option<Instant>,
     portals_seen: Option<Instant>,
     next_controller_scan: Option<Instant>,
@@ -805,6 +806,7 @@ impl ParagonGuide {
             last_cursor: (0.0, 0.0),
             source: None,
             modal_open: false,
+            picker_controller: None,
             missing_since: None,
             portals_seen: None,
             next_controller_scan: None,
@@ -864,6 +866,7 @@ impl ParagonGuide {
         self.last_portals.clear();
         self.source = None;
         self.modal_open = false;
+        self.picker_controller = None;
         self.missing_since = None;
         self.portals_seen = None;
         self.next_controller_scan = None;
@@ -988,6 +991,14 @@ impl ParagonGuide {
             clip: field.clip,
             ..ParagonView::default()
         };
+        if let Modal::Picker { controller, .. } = mode {
+            // A mouse gate is under the pointer. A controller gate is at
+            // screen centre. A matching board name cannot transfer that proof.
+            if self.picker_controller.is_some_and(|old| old != controller) {
+                self.clear_modal();
+            }
+            self.picker_controller = Some(controller);
+        }
         if !self.modal_open {
             self.tracking.clear();
             self.modal_open = true;
@@ -1120,7 +1131,7 @@ impl ParagonGuide {
                 }
                 if turns > 0 {
                     result.controls.push(rotate);
-                    result.instruction = Some(format!("「{name}」再点 {turns} 次「旋转面板」"));
+                    result.instruction = Some(format!("「{name}」还需旋转面板 {turns} 次"));
                     return result;
                 }
                 let [dx, dy] = SIDES[side];
@@ -1137,10 +1148,10 @@ impl ParagonGuide {
                     if existing.is_some() {
                         result.controls.push(attach);
                         result.instruction =
-                            Some(format!("「{name}」方向和接门一致，点击「附接面板」"));
+                            Some(format!("「{name}」方向和接门一致，可选择「附接面板」"));
                     } else {
                         result.instruction =
-                            Some(format!("「{name}」方向正确，拖动预览露出相邻盘以确认接入"));
+                            Some(format!("「{name}」方向正确，移动视图露出相邻盘以确认接入"));
                     }
                 } else {
                     result.instruction = Some(format!("「{name}」方向正确，先解锁连接关口"));
@@ -1335,6 +1346,84 @@ mod tests {
         drop(results);
         guide.poll_background();
         assert!(!guide.reader.running && !guide.needs_update());
+    }
+
+    #[test]
+    fn controller_picker_cannot_reuse_a_mouse_gate_without_a_visible_board() {
+        let selection: crate::desktop_session::Selection = serde_json::from_str(
+            include_str!("../tests/fixtures/paragon/25bm-v5.json")).unwrap();
+        let build = &selection.build;
+        let variant = &build.variants[selection.variant];
+        let (mut guide, jobs, results) = delayed_picker();
+        let mut image = image::open("tests/fixtures/paragon/eternal-paragon-center.png").unwrap().into_rgba8();
+        for p in image.pixels_mut() { p.0.swap(0, 2); }
+        let (w, h) = (2560usize, 1440usize);
+        let cursor = (2094., 663.);
+        let update = |guide: &mut ParagonGuide, pixels: &[u8]| {
+            let frame = Frame { pixels, width: w, height: h };
+            let class = crate::ClassFrame::new(pixels, w, h).unwrap();
+            let crate::scene::Scene::Paragon(field) = crate::scene::classify(&frame, class)
+                else { panic!("expected a board or picker"); };
+            guide.update(&frame, field, build, variant, true, cursor, false)
+        };
+        let board = update(&mut guide, image.as_raw());
+        assert_eq!(board.portals.len(), 1);
+        // Same screen, same pointer. Neither picker shows a centred board.
+        let picker = |controller| {
+            let mut pixels = vec![0; w*h*4];
+            let mut paint = |cx: usize, cy: usize, dx, dy, bgr: [u8;3]| {
+                for y in cy-dy..=cy+dy {
+                    for x in cx-dx..=cx+dx {
+                        let i = (y*w+x)*4;
+                        pixels[i..i+3].copy_from_slice(&bgr);
+                    }
+                }
+            };
+            paint(2119, 163, 336, 10, [200;3]);
+            if controller {
+                paint(2017,1260,12,12,[63,188,237]);
+                paint(2155,1260,12,12,[55,48,224]);
+            } else {
+                for x in [2019,2217] {
+                    paint(x,1256,84,24,[40,40,170]);
+                }
+            }
+            pixels
+        };
+        let mouse = picker(false);
+        let pad = picker(true);
+        update(&mut guide, &mouse);
+        let title = jobs.try_recv().unwrap();
+        results.send((title.generation,Some("血怒".into()))).unwrap();
+        guide.poll_background();
+        let first = update(&mut guide, &mouse);
+        assert_eq!(first.controls.len(), 2);
+        let handed = update(&mut guide, &pad);
+        assert!(handed.controls.is_empty());
+        if let Ok(next) = jobs.try_recv() {
+            results.send((next.generation, Some("血怒".into()))).unwrap();
+            guide.poll_background();
+        }
+        let again = update(&mut guide, &pad);
+        assert!(again.controls.is_empty() && guide.source.is_none(),
+            "controller has no centred gate but got {:?} {:?}", again.instruction, again.controls);
+        // Isolate the return transition by supplying a solved gate. Only the
+        // picker artwork and title reply are simulated; this is not a test of
+        // the controller lattice solver or of physical input.
+        guide.source = board.portals.first().cloned();
+        update(&mut guide, &pad);
+        let next = jobs.try_recv().unwrap();
+        results.send((next.generation, Some("血怒".into()))).unwrap();
+        guide.poll_background();
+        let confirmed = update(&mut guide, &pad);
+        assert!(confirmed.instruction.as_deref().unwrap().contains("按 Y 预览"));
+        let [_, preview] = confirmed.controls.as_slice() else { panic!("expected name and Y action") };
+        // Keep a 3px stroke outside the Y badge and away from B.
+        assert!(preview.x + 3 < 2017 - 12 && preview.y + 3 < 1260 - 12);
+        assert!(preview.x + preview.w - 3 > 2017 + 12 && preview.y + preview.h - 3 > 1260 + 12);
+        assert!(preview.x + preview.w + 3 < 2155 - 12);
+        let back = update(&mut guide, &mouse);
+        assert!(back.controls.is_empty() && guide.source.is_none());
     }
 
     #[test]

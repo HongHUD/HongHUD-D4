@@ -19,6 +19,18 @@ Windows 设备枚举显示 Xbox Wireless Controller、Xbox 控制器与 XINPUT �
 
 现有[手柄背包](../overlay_native/tests/fixtures/controller-inventory.jpg)、[手柄仓库](../overlay_native/tests/fixtures/controller-stash.jpg)和[幽暗之城回放](highlight-warplan.md)只支持对应画面与已验坐标，旧图的角色领域未核实。实机项继续保留空框。
 
+### 新页切换回归
+
+2026-12-12 用已有画面离线验证。起点为[野蛮人专精](../overlay_native/tests/fixtures/class/expertise-current.png)、[佣兵主页](../overlay_native/tests/fixtures/mercenary/eternal-mercenary.png)、[技能侧栏](../overlay_native/tests/fixtures/skill-pair-panel.webp)及[巅峰局部](../overlay_native/tests/fixtures/paragon/eternal-zoom.png)。每页分别换到两张 1024 × 576 手柄装备图及一张 2560 × 1440 [手柄幽暗之城](../overlay_native/tests/fixtures/war-plans.png)，再返回。12 组往返的首张异页帧都撤销旧页授权，第二张才确认新场景。三张手柄图分别路由到装备、装备、战争计划，均未误进专精、佣兵、技能或巅峰，不会触发这些新页的标记。两张装备图只作回归，未据其调整参数。
+
+[巅峰选盘](../overlay_native/src/paragon_guide.rs)另有输入切换缺陷。由真实 [25BM 第 5 套起始盘](../overlay_native/tests/fixtures/paragon/eternal-paragon-center.png)的接门进入模拟选盘页，保持指针不动，把红色鼠标按钮换为手柄 Y、B 色块，两次模拟返回相同的「血怒」标题。旧版沿用鼠标关口，手柄页没有可核实的居中关口却提示按 Y，并亮出两个框。现在切换布局时丢弃原关口和标题，手柄须重新确认居中关口。反向切回鼠标同样清除。单独提供已解算的关口后，模拟预览框的 3 px 描边避开 Y、B 色块。旋转或附接提示不指定输入方式。
+
+```powershell
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- controller_pages_revoke controller_picker_cannot controller_picker_requires closed_picker_drains_late_title same_pixels_after_reopening --test-threads=1 --nocapture
+```
+
+以上验证了画面路由和合成控件边界，未得到真实手柄专精、佣兵、技能或巅峰选盘的完整配对图，不能证明这些页面在实体手柄切换时的按键、遮挡或动态焦点。普通键鼠图、系统设备名和文件名均不作为手柄证据。
+
 ## 领域切换
 
 - [ ] 04、08。经角色选择切到非赛季，核对旧卡、职业、状态和后台任务失效。同职业、异职业分开记录。
