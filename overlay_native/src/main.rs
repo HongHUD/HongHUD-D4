@@ -942,6 +942,16 @@ fn run_overlay(
             false
         };
         if scanning_cards && new_frame {
+            if scanning_affixes && affix_scanner.equipment_hover_empty()
+                && capture_pace.recover_equipment_hover(now)
+            {
+                if let (Some(trace), Some(hover)) = (&mut affix_trace, trace_hover) {
+                    trace.write(serde_json::json!({
+                        "event":"hover_recovered",
+                        "ms":now.saturating_duration_since(hover).as_secs_f64() * 1000.0
+                    }));
+                }
+            }
             if let Some(ocr_ready) = capture_pace.equipment_hover_started()
                 .and_then(|hover| affix_scanner.hovered_card_ocr_ready(hover))
             {

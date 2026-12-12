@@ -50,6 +50,7 @@ pub struct CapturePace {
     next: Option<Instant>,
     active_until: Option<Instant>,
     equipment_hover: Option<EquipmentHover>,
+    recovered_hover: bool,
     still_samples: usize,
 }
 
@@ -60,6 +61,7 @@ enum EquipmentHover {
 }
 
 const EQUIPMENT_ACTIVE_INTERVAL: Duration = Duration::from_millis(30);
+const EQUIPMENT_HOVER_WINDOW: Duration = Duration::from_millis(320);
 const EQUIPMENT_CONFIRMATION_WINDOW: Duration = Duration::from_millis(100);
 
 impl CapturePace {
@@ -87,8 +89,9 @@ impl CapturePace {
 
     pub fn equipment_hover(&mut self, now: Instant) {
         self.equipment_hover = Some(EquipmentHover::Waiting(now));
+        self.recovered_hover = false;
         // Keep sampling through the tooltip's hover delay and fade-in.
-        self.start_burst(now, Duration::from_millis(320));
+        self.start_burst(now, EQUIPMENT_HOVER_WINDOW);
     }
 
     pub fn equipment_hover_started(&self) -> Option<Instant> {
@@ -107,6 +110,23 @@ impl CapturePace {
             self.equipment_hover = Some(EquipmentHover::Confirming { started, reads_left: 3 });
             self.active_until = Some(now + EQUIPMENT_CONFIRMATION_WINDOW);
         }
+    }
+
+    // A fading rail from the previous slot can consume all three
+    // confirmation reads before the new card exists. Only after the
+    // scanner discarded it, resume this pointer move's original wait.
+    pub fn recover_equipment_hover(&mut self, now: Instant) -> bool {
+        let Some(EquipmentHover::Confirming { started, .. }) = self.equipment_hover else {
+            return false;
+        };
+        let until = started + EQUIPMENT_HOVER_WINDOW;
+        if self.recovered_hover || now + EQUIPMENT_CONFIRMATION_WINDOW > until {
+            return false;
+        }
+        self.recovered_hover = true;
+        self.equipment_hover = Some(EquipmentHover::Waiting(started));
+        self.active_until = Some(until);
+        true
     }
 
     fn finish_equipment_hover(&mut self) {
@@ -669,6 +689,69 @@ mod tests {
         assert!(pace.ready(at(850)));
         pace.sampled(at(950), CaptureStatus::NewFrame, scene);
         assert!(pace.ready(at(980)));
+    }
+
+    #[test]
+    fn an_abandoned_rail_resumes_the_same_hover_until_real_confirmation() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let scene = CaptureScene::Equipment;
+        let mut pace = CapturePace::default();
+        pace.equipment_hover(start);
+        // First-row slot 4. The early rail disappeared on two fresh
+        // frames. The original cadence dropped to 70 ms at ~154 ms.
+        pace.observe_equipment_hover(at(55), false);
+        pace.sampled(at(55), CaptureStatus::NewFrame, scene);
+        pace.sampled(at(88), CaptureStatus::NewFrame, scene);
+        assert!(pace.recover_equipment_hover(at(121)));
+        pace.sampled(at(121), CaptureStatus::NewFrame, scene);
+        pace.sampled(at(154), CaptureStatus::NewFrame, scene);
+        assert_eq!(pace.equipment_hover_started(), Some(start));
+        assert!(!pace.ready(at(183)));
+        assert!(pace.ready(at(184)));
+        pace.sampled(at(184), CaptureStatus::NewFrame, scene);
+        pace.observe_equipment_hover(at(215), false);
+        pace.sampled(at(215), CaptureStatus::NewFrame, scene);
+        assert!(pace.ready(at(245)));
+        pace.observe_equipment_hover(at(245), true);
+        pace.sampled(at(245), CaptureStatus::NewFrame, scene);
+        pace.recover_equipment_hover(at(250));
+        assert_eq!(pace.equipment_hover_started(), None);
+        assert!(!pace.ready(at(314)));
+        assert!(pace.ready(at(315)));
+    }
+
+    #[test]
+    fn repeated_blanks_and_stationary_controller_frames_never_rearm_a_burst() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let scene = CaptureScene::Equipment;
+        let mut pace = CapturePace::default();
+        pace.recover_equipment_hover(start);
+        pace.sampled(start, CaptureStatus::NewFrame, scene);
+        assert!(!pace.ready(at(69)));
+        pace.equipment_hover(at(100));
+        pace.observe_equipment_hover(at(160), false);
+        pace.recover_equipment_hover(at(220));
+        assert_eq!(pace.active_until, Some(at(420)));
+        pace.recover_equipment_hover(at(280));
+        pace.sampled(at(420), CaptureStatus::NewFrame, scene);
+        assert!(!pace.ready(at(489)));
+        assert!(pace.ready(at(490)));
+        pace.equipment_hover(at(500));
+        pace.observe_equipment_hover(at(555), false);
+        pace.recover_equipment_hover(at(615));
+        pace.observe_equipment_hover(at(650), false);
+        assert!(!pace.recover_equipment_hover(at(710)));
+        assert_eq!(pace.active_until, Some(at(750)));
+        pace.sampled(at(740), CaptureStatus::NewFrame, scene);
+        for frame in 0..60 {
+            let ms = 740 + 70 * frame;
+            pace.recover_equipment_hover(at(ms));
+            assert!(!pace.ready(at(ms + 69)));
+            assert!(pace.ready(at(ms + 70)));
+            pace.sampled(at(ms + 70), CaptureStatus::NewFrame, scene);
+        }
     }
 
     #[test]

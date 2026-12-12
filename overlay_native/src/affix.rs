@@ -514,6 +514,12 @@ impl AffixScanner {
             .map(|opening| opening.attempts != 0 || opening.can_scan(Instant::now()))
     }
 
+    pub fn equipment_hover_empty(&self) -> bool {
+        self.focus == rune_item::Focus::Equipment
+            && self.in_flight.is_none() && self.queued_equipped.is_none()
+            && self.cards.iter().all(|track| track.opening.is_none() && track.cached.is_none())
+    }
+
     pub fn capture_activity(&self, now: Instant) -> bool {
         self.cards.iter().any(|track| {
             track.missed_frames == 1 || track.opening.as_ref().is_some_and(|card| {
@@ -2915,6 +2921,28 @@ mod tests {
         frame.fill(32);
         assert!(scanner.observe_frame(&frame, size, true, 1900, now + Duration::from_millis(1), false));
         assert!(scanner.views()[0].is_none());
+    }
+
+    #[test]
+    fn only_a_fully_discarded_equipment_candidate_can_restore_the_hover_wait() {
+        let mut scanner = AffixScanner::new(Path::new("."), false);
+        let size = (2560, 1440);
+        let frame = vec![32; size.0 * size.1 * 4];
+        let bounds = RectI { x: 1278, y: 0, w: 540, h: 1000 };
+        let start = Instant::now();
+        for side in [0, 1] {
+            scanner.cards[side].observe(&frame, size, Some(bounds), false, start);
+            assert!(!scanner.equipment_hover_empty());
+            scanner.cards[side].observe(&frame, size, None, false, start + Duration::from_millis(32));
+            assert!(!scanner.equipment_hover_empty());
+            scanner.cards[side].observe(&frame, size, None, false, start + Duration::from_millis(64));
+            assert!(scanner.equipment_hover_empty());
+        }
+        scanner.in_flight = Some((0, 1));
+        assert!(!scanner.equipment_hover_empty());
+        scanner.in_flight = None;
+        scanner.focus = rune_item::Focus::Empty;
+        assert!(!scanner.equipment_hover_empty());
     }
 
     #[test]
