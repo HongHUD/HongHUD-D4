@@ -186,11 +186,22 @@ struct DetailPanel {
     blocks: Vec<DetailBlock>,
 }
 
+fn detail_heading(loose_slot: Option<&str>, paired: bool, has_stats: bool) -> &'static str {
+    match (loose_slot, paired, has_stats) {
+        (Some("宝石"), _, _) => "宝石对照",
+        (Some(_), _, _) => "符文对照",
+        (None, true, true) => "焦点对照 · 双线核心 单线推荐",
+        (None, false, true) => "装备对照 · 双线核心 单线推荐",
+        (None, true, false) => "焦点对照",
+        (None, false, false) => "装备对照",
+    }
+}
+
 // Measured layouts are also the exact objects drawn. Never cut a line
 // between the name and its value, a cost, or an activation qualifier.
 unsafe fn detail_layout(
     factory: &IDWriteFactory, font: &IDWriteTextFormat, feedback: Feedback,
-    screen: (i32, i32), groups: &[Vec<String>],
+    screen: (i32, i32), heading: &str, groups: &[Vec<String>],
 ) -> Result<DetailPanel, usize> {
     let total: usize = groups.iter().map(Vec::len).sum();
     let (w, h) = feedback.detail_space(screen).ok_or(total)?;
@@ -208,7 +219,7 @@ unsafe fn detail_layout(
         layout.SetMaxHeight(height as f32).ok()?;
         Some(DetailBlock { layout, width: metrics.width.ceil() as i32, height, count })
     };
-    let header = measure("焦点对照 · 双线核心 单线推荐", 0).ok_or(total)?;
+    let header = measure(heading, 0).ok_or(total)?;
     let mut height = header.height + 2 * padding;
     let mut blocks = vec![header];
     let mut hidden = total;
@@ -249,12 +260,53 @@ unsafe fn detail_layout(
 
 
 #[test]
+fn loose_f8_uses_the_item_kind_and_keeps_quantity_grade_and_pairing_together() {
+    use crate::matcher::RectI;
+    use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+    assert_eq!(detail_heading(None, false, false), "装备对照");
+    assert_eq!(detail_heading(None, true, false), "焦点对照");
+    assert!(detail_heading(None, true, true).contains("双线核心"));
+    unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+        let font = hud_text_format(&factory).unwrap();
+        for (slot, expected, lines) in [
+            ("宝石", "宝石对照", vec!["背包 · 无瑕的紫宝石 × 2 · 需要等级 20".into(),
+                "品阶不同 · 攻略赫拉迪姆紫宝石".into(), "仅核对背包卡 · 镶嵌状态未知".into()]),
+            ("仪祭符文", "符文对照", vec!["背包 · 莫尼 × 2 · 仪祭符文".into(), "获得 100 份供品".into(),
+                "方案 · 双手剑 · 搭配夸".into(), "仅确认背包单枚 · 镶嵌状态未知".into()]),
+            ("祈告符文", "符文对照", vec!["背包 · 兹克 × 4 · 祈告符文".into(),
+                "需要 200 份供品".into(), "本方案未指定该符文".into()]),
+        ] {
+            let heading = detail_heading(Some(slot), false, false);
+            assert_eq!(heading, expected);
+            let groups = std::slice::from_ref(&lines);
+            let feedback = Feedback {
+                bounds: [Some(RectI { x: 216, y: 100, w: 608, h: 368 }), None],
+                ..Default::default()
+            };
+            let panel = detail_layout(&factory, &font, feedback, (1024, 576), heading, groups).unwrap();
+            assert!(!feedback.overlaps(panel.rect));
+            assert_eq!(panel.blocks.len(), 2);
+            let body = &panel.blocks[1];
+            assert_eq!(body.count, lines.len());
+            let mut metrics = [DWRITE_LINE_METRICS::default(); 12];
+            let mut count = 0;
+            body.layout.GetLineMetrics(Some(&mut metrics), &mut count).unwrap();
+            let rows = &metrics[..count as usize];
+            assert!(rows.iter().all(|r| !r.isTrimmed.as_bool()));
+            assert_eq!(rows.iter().map(|r| r.length).sum::<u32>() as usize, lines.join("\n").encode_utf16().count());
+        }
+    }
+}
+
+#[test]
 fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
     use crate::matcher::RectI;
     use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
     unsafe {
         let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
         let font = hud_text_format(&factory).unwrap();
+        let heading = detail_heading(None, true, true);
         let groups = vec![
             vec!["物品强度 850   目标 900".into(), "头盔   目标词条 2/5".into()],
             vec!["主宰的威能 100%  目录 100–150%".into(), "目录代价 闪避的冷却时间增加 100%".into(),
@@ -270,7 +322,7 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
             ((2560, 1440), [rail(1207, 551, 1057), rail(675, 536, 862)]),
         ] {
             let feedback = Feedback { bounds, ..Default::default() };
-            let panel = detail_layout(&factory, &font, feedback, screen, &groups).unwrap();
+            let panel = detail_layout(&factory, &font, feedback, screen, heading, &groups).unwrap();
             let rect = panel.rect;
             assert!(!feedback.overlaps(rect));
             assert!(rect.y >= 52 && rect.y + rect.h <= screen.1 * 7 / 8);
@@ -294,7 +346,7 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
                     "条件 施放5个技能后会陷入3秒的疲惫状态（1次）".into(),
                     "实读 暴击几率提高24%，持续5秒，最多可提高10%".into(),
                     "目录基础 2% · 冷却1秒".into(), "溢出 获得多层效果".into()]);
-                let both = detail_layout(&factory, &font, feedback, screen, &inserts).unwrap();
+                let both = detail_layout(&factory, &font, feedback, screen, heading, &inserts).unwrap();
                 assert!(!feedback.overlaps(both.rect));
                 assert_eq!(both.blocks.len(), inserts.len() + 1);
                 for (block, group) in both.blocks[1..].iter().zip(&inserts) {
@@ -308,7 +360,7 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
                 vec!["回火词条 · 冷却时间缩减待确认".into()],
                 vec!["攻略固有 · 不可摧毁待核".into()],
             ];
-            let fit = detail_layout(&factory, &font, feedback, screen, &armor).unwrap();
+            let fit = detail_layout(&factory, &font, feedback, screen, heading, &armor).unwrap();
             assert!(!feedback.overlaps(fit.rect));
             assert_eq!(fit.blocks.len(), armor.len() + 1);
             for (block, group) in fit.blocks[1..].iter().zip(&armor) {
@@ -320,13 +372,13 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
             }
             let mut overflow = groups.clone();
             overflow.push(vec!["过长".repeat(200), "制作候选 · 老练持久".into()]);
-            let brief = detail_layout(&factory, &font, feedback, screen, &overflow).unwrap();
+            let brief = detail_layout(&factory, &font, feedback, screen, heading, &overflow).unwrap();
             assert_eq!(brief.blocks.len(), groups.len() + 2);
             assert_eq!(brief.blocks.last().unwrap().count, 2);
             assert_eq!(brief.blocks.iter().map(|b| b.count).sum::<usize>(), 14);
             assert!(!feedback.overlaps(brief.rect));
             overflow.extend((0..80).map(|i| vec![format!("未读到  目标词条 {i}")]));
-            let brief = detail_layout(&factory, &font, feedback, screen, &overflow).unwrap();
+            let brief = detail_layout(&factory, &font, feedback, screen, heading, &overflow).unwrap();
             let (footer, shown) = brief.blocks.split_last().unwrap();
             assert_eq!(footer.count, 94 - shown.iter().map(|b| b.count).sum::<usize>());
             assert!(brief.rect.y + brief.rect.h <= screen.1 * 7 / 8);
@@ -334,7 +386,7 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
         let blocked = Feedback {
             bounds: [rail(5, 510, 576), rail(520, 500, 576)], ..Default::default()
         };
-        assert_eq!(detail_layout(&factory, &font, blocked, (1024, 576), &groups).err(), Some(12));
+        assert_eq!(detail_layout(&factory, &font, blocked, (1024, 576), heading, &groups).err(), Some(12));
     }
 }
 
@@ -1105,6 +1157,10 @@ impl Direct2DOverlay {
                 let cards = affixes.map(|v| v.and_then(|card| card.talisman_summary.as_deref()));
                 let status = plan.card_summary(view, cards, feedback.cards, feedback.issue);
                 format!("{status}  |  {} · {}", build.bd, variant.name)
+            } else if self.detail_panel.is_some() && affix_view.is_some_and(|v| v.rune_summary.is_some()) {
+                // A loose item is a single atomic group. Only suppress its
+                // duplicate summary if the whole panel actually fits.
+                format!("F8 收起  |  {} · {}", build.bd, variant.name)
             } else if !feedback.empty() {
                 let switch = affix_view.filter(|v| v.choices.len() > 1)
                     .map(|v| format!("{} · Alt 切换  |  ", single_line(&v.slot, 135)))
@@ -1303,10 +1359,10 @@ impl Direct2DOverlay {
         }
     }
 
-    unsafe fn draw_affix_details(
-        &self, view: &AffixView, equipped: Option<&AffixView>, feedback: Feedback,
+    fn equipment_details(
+        view: &AffixView, equipped: Option<&AffixView>, role: &str,
         build: &BuildData, variant: &crate::build_data::BuildVariant,
-    ) -> Result<crate::matcher::RectI, usize> {
+    ) -> Vec<Vec<String>> {
         let mut lines = Vec::new();
         let mut missing = Vec::new();
         if let Some((actual, target)) = view.item_power() {
@@ -1348,17 +1404,31 @@ impl Direct2DOverlay {
         }
         // Preserve related rows together. In particular a partial set or
         // crafting group must not leave a value without its condition.
-        let mut groups = if view.rune_summary.is_some() {
-            vec![view.effect_details.clone()]
-        } else {
-            let mut groups = vec![lines, view.effect_details.clone(), comparison, view.sockets.group("焦点")];
-            if let Some(other) = equipped { groups.push(other.sockets.group("已装")); }
-            groups.push(view.trait_lines(build, variant));
-            groups
-        };
+        let mut groups = vec![lines, view.effect_details.clone(), comparison, view.sockets.group(role)];
+        if let Some(other) = equipped { groups.push(other.sockets.group("已装")); }
+        groups.push(view.trait_lines(build, variant));
         groups.extend(missing.into_iter().map(|line| vec![line]));
+        groups
+    }
+
+    unsafe fn draw_affix_details(
+        &self, view: &AffixView, equipped: Option<&AffixView>, feedback: Feedback,
+        build: &BuildData, variant: &crate::build_data::BuildVariant,
+    ) -> Result<crate::matcher::RectI, usize> {
+        let loose = view.rune_summary.as_ref().map(|_| view.slot.as_str());
+        let paired = equipped.is_some() || feedback.bounds[1].is_some();
+        let has_stats = !view.stats.is_empty() || equipped.is_some_and(|other| !other.stats.is_empty());
+        let heading = detail_heading(loose, paired, has_stats);
+        let equipment;
+        let groups = if loose.is_some() {
+            std::slice::from_ref(&view.effect_details)
+        } else {
+            let role = if paired { "焦点" } else { "本件" };
+            equipment = Self::equipment_details(view, equipped, role, build, variant);
+            equipment.as_slice()
+        };
         let DetailPanel { rect, padding, blocks } = detail_layout(
-            &self.dwrite_factory, &self.hud_font, feedback, (self.width, self.height), &groups,
+            &self.dwrite_factory, &self.hud_font, feedback, (self.width, self.height), heading, groups,
         )?;
         let background = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {

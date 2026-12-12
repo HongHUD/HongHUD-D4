@@ -69,3 +69,30 @@ node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-08-socket
 ```powershell
 node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-08-sockets-fixed.jsonl overlay_native/tests/equipment-08-sockets.json
 ```
+
+## F8 详情按卡片区分
+
+简中键鼠 2560×1440，25BM 第 5 套，正式 CPU OCR 与 Windows Direct2D 离屏回放。单枚宝石或符文没有个人核心词条，原先也会显示“双线核心 单线推荐”，且顶栏重复物品、数量与用途。[F8 详情](../overlay_native/src/overlay.rs)现在分别使用“宝石对照”和“符文对照”。成功展开后顶栏保留收起键和当前方案，收起后恢复原摘要。单独一张装备卡使用“装备对照”，插孔组写“本件”，不凭焦点位置推断已穿戴。两张装备仍分“焦点”和“已装”，读出词条才显示线型说明。
+
+- [红、黄、紫三张宝石卡](../overlay_native/tests/fixtures/gems)与[莫尼、雅克斯、兹克](highlight-loose-runes.md)共 19 条详情，展开后顶栏重复由 6/6 降为 0/6。强制遮满可用空间时六张均回到物品摘要，另报未展示 3 或 4 条。1024×576 人工窄窗用 DirectWrite 核对紫宝石、莫尼和兹克的全部 UTF-16 字符，无裁切。
+- 单卡检查镶嵌物页上方的头盔、裤子、双手剑，加永恒裤子。双卡检查头盔和双红宝石裤子。加入双手剑完整条件和效果后，六组装备共 105 条详情。双手剑的 305×377 面板同时保留实读持续 10 秒、目录基础持续 5 秒与冷却 1 秒。12 个面板合计 124 条均装下，任一卡与详情框均无交叠。这里统计分组前的文字条目，不用于推算识别准确率。
+- 另回放[轮盘](highlight-sockets.md)空闲、双封印、两套装双卡与蓝黄双卡六帧。沿用独立顶栏和可见锁数，无 F8 装备详情，也无单行省略。未改识别、焦点或快捷键。
+
+### 实机打开和换物
+
+[赛季 25BM 第 5 套同次记录](../overlay_native/tests/socket-09-sword.jsonl)按第 1、3、4、5 张的顺序分别展开 F8。诊断 single_detail 报告四次 overlap 均为 false，矩形按原屏像素 x、y、宽、高列出。
+
+| 卡片 | F8 框 | 现场核对 |
+| --- | --- | --- |
+| 双手剑 | 1554,273,305,377 | 装备对照、本件与实读持续时间 |
+| 副手 | 1455,386,205,271 | 2/5，重击威能目标和未读到的普通词缀 |
+| 策尔 | 1061,637,205,115 | 符文对照、4 枚、300 份供品、未确认镶嵌 |
+| 红宝石 | 1082,690,212,98 | 宝石对照、2 枚、等级 15、品阶不同 |
+
+两张背包卡展开后顶栏仅留 F8 收起和方案。换到红宝石时先恢复其品阶摘要，再按 F8 展开。回到头盔时宝石面板消失。按键间隔为人工操作，未作快捷键延迟测量。
+
+复核排版与既有面板回归可沿用 09 的 `D4_IMPORT_EXPORT` 和测试用 ORT。
+
+```powershell
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- loose_f8 compact_f8 feedback::tests:: talisman::tests:: offscreen_smith_feedback --include-ignored --test-threads=1 --nocapture
+```
