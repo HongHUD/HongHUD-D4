@@ -115,17 +115,12 @@ impl Presentation {
     }
 }
 
-// The HWND usually survives focus loss and a character switch. Never carry
-// class evidence across an interval that we did not observe.
+// Focus changes invalidate captured pixels, not the confirmed character.
 fn update_foreground(
     active: &mut Option<WindowTarget>,
     next: Option<WindowTarget>,
-    class: &mut ClassTracker,
 ) -> bool {
     let previous = std::mem::replace(active, next);
-    if previous.map(|window| window.hwnd) != next.map(|window| window.hwnd) {
-        *class = ClassTracker::default();
-    }
     match (previous, next) {
         (Some(previous), Some(next)) => !previous.same_surface(next),
         (None, None) => false,
@@ -293,7 +288,7 @@ mod tests {
             // The normal foreground poll now sees the initial surface again.
             // Without remembering the interruption, the queued frame survives.
             let mut active = Some(a);
-            assert!(!update_foreground(&mut active, Some(a), &mut ClassTracker::default()));
+            assert!(!update_foreground(&mut active, Some(a)));
             assert!(std::mem::take(&mut presentation.reattach));
             assert!(presentation.retry_at.is_none());
         }
@@ -719,9 +714,11 @@ fn run_overlay(
         let reattach = std::mem::take(&mut presentation.reattach);
         if reattach {
             capturer.detach();
-            class_tracker = ClassTracker::default();
         }
-        let surface_changed = update_foreground(&mut active_target, foreground, &mut class_tracker) || reattach;
+        let surface_changed = update_foreground(&mut active_target, foreground) || reattach;
+        if surface_changed {
+            class_tracker.interrupt_sampling();
+        }
         if reset_context || surface_changed {
             if let Some(trace) = &mut affix_trace { trace.end_hover(); }
             overlay.set_window_active(false);
@@ -763,7 +760,7 @@ fn run_overlay(
                     visible: overlay.visible,
                     state: OverlayState::WaitingGame,
                     error: selection_error.clone(),
-                    game_class: None,
+                    game_class: class_tracker.confirmed().map(|class| class.id()),
                     reset_character: false,
                     affix_issue: affix_scanner.issue().filter(|_| has_affix_targets)
                         .map(affix::AffixIssue::message),
@@ -846,7 +843,7 @@ fn run_overlay(
             height: target.height,
         };
         let usable = frame_ready && dimensions_match && !matches!(status, CaptureStatus::Error);
-        let previous_class = expertise::confirmed(class_tracker.confirmed(), scene_tracker.actionable());
+        let previous_class = class_tracker.confirmed();
         if !usable {
             scene_tracker = SceneTracker::default();
         } else if new_frame {
@@ -863,9 +860,10 @@ fn run_overlay(
                     Instant::now(),
                     scene_tracker.stable().ends_character(),
                 );
+                class_tracker.remember_panel(scene_tracker.actionable());
             }
         }
-        let game_class = expertise::confirmed(class_tracker.confirmed(), scene_tracker.actionable());
+        let game_class = class_tracker.confirmed();
         let class_confirmed = game_class.is_some_and(|class| class.id() == build.class_name);
         let wrong_class = game_class.is_some() && !class_confirmed;
         if game_class != previous_class {

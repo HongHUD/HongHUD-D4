@@ -38,6 +38,19 @@ pub(crate) struct ClassTracker {
 }
 
 impl ClassTracker {
+    pub(crate) fn interrupt_sampling(&mut self) {
+        // Never combine a partial vote from before Alt+Tab with a new frame.
+        self.candidate = None;
+        self.next_sample = None;
+        self.equipment_visible = false;
+    }
+
+    pub(crate) fn remember_panel(&mut self, scene: crate::scene::Scene) {
+        if self.confirmed().is_none() {
+            self.hud = crate::expertise::confirmed(None, scene);
+        }
+    }
+
     pub(crate) fn confirmed(&self) -> Option<CharacterClass> {
         self.weapon.or(self.hud)
     }
@@ -663,24 +676,55 @@ mod tests {
     }
 
     #[test]
-    fn leaving_the_game_clears_class_even_when_the_window_handle_is_reused() {
+    fn focus_loss_preserves_class_but_discards_unconfirmed_votes() {
         use crate::{update_foreground, WindowTarget};
         let pixels = hud_with_orb([150, 62, 9]);
         let target = WindowTarget { hwnd: Default::default(), left: 0, top: 0, width: 2048, height: 1152 };
         let mut active = None;
         let mut class = ClassTracker::default();
-        assert!(update_foreground(&mut active, Some(target), &mut class));
+        assert!(update_foreground(&mut active, Some(target)));
         let frame = ClassFrame::new(&pixels, target.width, target.height).unwrap();
         let now = Instant::now();
         class.update(frame, now, false);
         class.update(frame, now + Duration::from_millis(150), false);
         assert_eq!(class.confirmed(), Some(Barbarian));
         let moved = WindowTarget { left: -2048, ..target };
-        assert!(!update_foreground(&mut active, Some(moved), &mut class));
+        assert!(!update_foreground(&mut active, Some(moved)));
         assert_eq!(class.confirmed(), Some(Barbarian));
-        assert!(update_foreground(&mut active, None, &mut class));
-        assert!(update_foreground(&mut active, Some(target), &mut class));
-        assert!(class.confirmed().is_none());
+        let blue = hud_with_orb([23, 72, 174]);
+        let next = ClassFrame::new(&blue, 2048, 1152).unwrap();
+        class.update(next, now + Duration::from_millis(300), false);
+        for surface in [None, Some(target)] {
+            assert!(update_foreground(&mut active, surface));
+            class.interrupt_sampling();
+            assert_eq!(class.confirmed(), Some(Barbarian));
+        }
+        let blank = vec![0; pixels.len()];
+        let covered = ClassFrame::new(&blank, 2048, 1152).unwrap();
+        class.update(covered, now + Duration::from_millis(420), false);
+        class.update(next, now + Duration::from_millis(540), false);
+        assert_eq!(class.confirmed(), Some(Barbarian));
+        class.update(next, now + Duration::from_millis(660), false);
+        assert_eq!(class.confirmed(), Some(Sorcerer));
+    }
+
+    #[test]
+    fn confirmed_panel_and_equipment_survive_a_capture_restart() {
+        use crate::scene::Scene;
+        let mut tracker = ClassTracker::default();
+        tracker.remember_panel(Scene::SoulShards);
+        tracker.interrupt_sampling();
+        tracker.remember_panel(Scene::Unknown);
+        assert_eq!(tracker.confirmed(), Some(Warlock));
+        let mut img = image::open("tests/fixtures/realms/realm-eternal-weapons.png").unwrap().into_rgba8();
+        for pixel in img.pixels_mut() { pixel.0.swap(0, 2); }
+        let frame = ClassFrame::new(img.as_raw(), img.width() as _, img.height() as _).unwrap();
+        let now = Instant::now();
+        tracker.update(frame, now, false);
+        tracker.interrupt_sampling();
+        assert_eq!(tracker.confirmed(), Some(Barbarian));
+        tracker.update(frame, now, true);
+        assert_eq!(tracker.confirmed(), None);
     }
 
     #[test]

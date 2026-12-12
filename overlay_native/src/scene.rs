@@ -306,6 +306,38 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_a_board_without_class_cues_keeps_the_confirmed_class() {
+        use crate::character_class::{CharacterClass, ClassTracker};
+        use std::time::{Duration, Instant};
+        let mut pixels = image::open("tests/fixtures/class/window-board.png")
+            .unwrap().into_rgba8().into_raw();
+        for pixel in pixels.chunks_exact_mut(4) { pixel.swap(0, 2); }
+        let mut tracker = ClassTracker::default();
+        let now = Instant::now();
+        let frame = ClassFrame::new(&pixels, 2560, 1351).unwrap();
+        for ms in [0, 120] {
+            tracker.update(frame, now + Duration::from_millis(ms), false);
+        }
+        assert_eq!(tracker.confirmed(), Some(CharacterClass::Barbarian));
+        tracker.interrupt_sampling();
+        // Keep the actual Paragon tab but cover the class emblem and action bar.
+        pixels[..2560 * 64 * 4].fill(0);
+        pixels[2560 * 1200 * 4..].fill(0);
+        let scene = classify_pixels(&pixels, 2560, 1351);
+        assert!(matches!(scene, Scene::Paragon(_)));
+        let frame = ClassFrame::new(&pixels, 2560, 1351).unwrap();
+        let mut cold = ClassTracker::default();
+        for ms in [60000, 60120] {
+            for t in [&mut tracker, &mut cold] {
+                t.update(frame, now + Duration::from_millis(ms), false);
+                t.remember_panel(scene);
+            }
+        }
+        assert_eq!(cold.confirmed(), None);
+        assert_eq!(tracker.confirmed(), Some(CharacterClass::Barbarian));
+    }
+
+    #[test]
     fn maximized_client_identifies_panels_on_cold_start() {
         use crate::character_class::{CharacterClass, ClassTracker};
         use std::time::{Duration, Instant};
