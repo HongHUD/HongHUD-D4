@@ -234,3 +234,28 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- t
 [威能匹配](../overlay_native/src/gear_effects.rs)只在同名、同型传奇双手武器且主威能完整匹配时，允许单个乘法百分比的可见区间两端均为目录两倍。仍须实值落在卡面区间内。显示 138%、卡面 [100–140]%、目录 50–70%，不把攻略值当实读值。固定代价、嬗变、套装、不同武器或区间边界有误均不适用此路径。
 
 [原生回放](../overlay_native/src/equipment_browse.rs) `eternal_equipment_keeps_weapon_ranges_separate_from_the_catalog` 两轮均 16/16 行、3/3 强度。冷侧 310.969、280.597 ms，热侧 P50 / P95 分别 174.350 / 197.606、156.983 / 209.027 ms，4 个热侧均在 300 ms 内。release 默认 178 通过、31 忽略，另跑效果 6、整包浏览 4、职业 8、铁匠离屏 1、反馈 5 项。修后实机、星号和品质另验。
+
+## 永恒装备的强效、回火与品质
+
+2026-12-12，以 [25BM 第 5 套](https://www.d2core.com/d4/planner?bd=25BM&var=5) 对照三张已装的简中 2560 × 1440 WGC 单卡。F8 将实读属性和攻略目标分开。品质沿用游戏的主值和括号加值，不相加。三件均有独立的“已嬗变”标题，只表示该状态，不代表已经识别出具体嬗变效果。
+
+| WGC 实图 | 标题区和基础值 | 本件标记 | 避免的误判 |
+| --- | --- | --- | --- |
+| [暗金头盔](../overlay_native/tests/fixtures/equipment/eternal-helm.png) | 25（+25）品质，基础护甲 2,004 | 护甲值 +3,000 带强效星，点全元素抗性 +800 为橙字 | +1,232 护甲值是另一行。星标只证明强效，未见独立回火图形，保留回火来源待核 |
+| [迪博特的意志](../overlay_native/tests/fixtures/equipment/eternal-pants.png) | 31（+25）品质，基础护甲 2,505 | +2,524 护甲值有防御回火图形，范围 [1,250–2,000] | 归到攻略回火护甲，保留普通护甲未读到。攻略 2,000 和实际 2,524 分列。卡内词条 +6 物品品质不能再加到 31，黄色 +141 点力量不能当作橙字 |
+| [引导之长者钉锤](../overlay_native/tests/fixtures/equipment/eternal-hammer.png) | 25（+25）品质，基础每秒伤害 4,446 | 点力量 +720 同时有强效星和橙字，暴击几率 +7.5% 有强效星 | 威能前的金色小星和 x25% 物理伤害的蓝环不算强效。单独亮星不能确认回火来源。攻略暴击几率 5% 与实值独立 |
+
+[识别实现和回放](../overlay_native/src/gear_traits.rs)复用原生 OCR 已定位的行。在同一行左侧小范围内核对图形轮廓与颜色。仅验证原生 1440p 上两种强效星和一款防御回火标记。护甲回火还要求名称和可见区间吻合。01 目录中，`Tempered_Generic_Armor_Tier3` 对应 [1,250–2,000]，而普通 `X2_Armor_Greater` 的 900 强度范围为 [1,963–2,500]。不能只按实值高低或名称里的 Greater 分配目标。
+
+橙字独立标注“强化待核”。三图没有单条强化等级文本，不能用颜色、星标、品质加值或原配装的 `critLevel` 猜当前等级。未验证其他图标、缩放及实际精造操作。现有证据为三张游戏原图的 F8 内容回放，未测修后实机可见时间。
+
+在测试程序目录提供 `onnxruntime.dll`，`D4_IMPORT_EXPORT` 指向含 `25BM-5.json` 的 55 套会话目录。
+
+```powershell
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml affix::traits::eternal_tests:: -- --include-ignored --nocapture --test-threads=1
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml recipes_are_candidates_only_for_the_current_class_and_item -- --include-ignored --nocapture --test-threads=1
+```
+
+独立调试回放三项通过，含三次原生装备卡识别，每卡仍为四条目标词条。品质冲突、损坏括号、图标遮住、错误区间、相邻行误认有负例。常规 `affix::` 45 通过、8 忽略。另跑 55 套、530 件目录回归，仍有 480 条回火与 356 条攻略强化。
+
+主仓 debug 复验永恒三项、55 套目录、三张已装卡浏览共 5 项通过。常规装备识别 45 项通过、8 项默认忽略。
