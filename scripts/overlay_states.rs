@@ -21,6 +21,8 @@ macro_rules! overlay_states {
             WaitingWarplan => "waiting_warplan", "idle", "战争计划 · 正在定位分支或节点";
             WarplanTargets => "warplan_targets", "active", "战争计划 · 已标出可见攻略目标";
             MissingWarplan => "missing_warplan", "neutral", "战争计划 · 未确认本分支的攻略目标";
+            WaitingAssignment => "waiting_assignment", "idle", "技能分配 · 请确认职业、攻略目标和底栏可见性";
+            AssignmentTargets => "assignment_targets", "active", "技能分配 · 已对照技能栏与攻略位置";
             WaitingTree => "waiting_tree", "idle", "技能树 · 正在定位";
             TreeUnavailable => "tree_unavailable", "error", "技能定位模板缺失，请刷新配装或检查安装文件";
             Locked => "locked", "active", "技能树 · 已定位";

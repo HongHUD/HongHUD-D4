@@ -13,6 +13,7 @@ pub(crate) struct Feedback {
     pub temper: Option<crate::temper::View>,
     pub mercenary: Option<crate::mercenary_panel::View>,
     pub talisman: Option<crate::talisman::View>,
+    pub assignment: Option<crate::skill_progress::assignment::View>,
 }
 
 impl Feedback {
@@ -20,7 +21,9 @@ impl Feedback {
         enabled
             && (self.mercenary.is_none() || (scene == Scene::Mercenary && !wrong_class))
             && (self.talisman.is_none() || (scene == Scene::Talisman && !wrong_class))
+            && (self.assignment.is_none() || (scene == Scene::Assignment && !wrong_class))
             && match scene {
+                Scene::Assignment => wrong_class || self.assignment.is_some(),
                 Scene::Talisman => wrong_class || self.talisman.is_some(),
                 Scene::Mercenary => wrong_class || self.mercenary.is_some(),
                 Scene::Temper => wrong_class || self.temper.is_some(),
@@ -33,6 +36,7 @@ impl Feedback {
     pub fn empty(self) -> bool {
         self.cards == [CardStatus::Absent; 2] && self.issue.is_none()
             && self.temper.is_none() && self.mercenary.is_none() && self.talisman.is_none()
+            && self.assignment.is_none()
     }
 
     pub fn state(self) -> OverlayState {

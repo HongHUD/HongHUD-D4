@@ -72,6 +72,9 @@ mod mercenary_replay;
 #[cfg(test)]
 #[path = "talisman_replay.rs"]
 mod talisman_replay;
+#[cfg(test)]
+#[path = "assignment_replay.rs"]
+mod assignment_replay;
 
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
@@ -912,7 +915,7 @@ impl Direct2DOverlay {
         let font_px = (22.0 * m.scale).clamp(11.0, 28.0).round() as i32;
         if warplan.is_some() && self.visible {
             self.ensure_skill_font((self.height / 80).clamp(11, 24));
-        } else if paragon.is_some() && self.visible {
+        } else if (paragon.is_some() || feedback.assignment.is_some()) && self.visible {
             self.ensure_skill_font(15);
         } else if self.visible && m.locked {
             self.ensure_skill_font(font_px);
@@ -942,7 +945,13 @@ impl Direct2DOverlay {
             self.detail_panel = None;
             let mut hidden_details = 0;
             let mut skill_summary = None;
-            if let Some(view) = feedback.talisman.filter(|_| self.visible) {
+            if let Some(view) = feedback.assignment.filter(|_| self.visible) {
+                for (x, slot) in view.marks(variant) {
+                    self.draw_label(&format!("目标{slot}"), crate::matcher::RectI {
+                        x: x - 26, y: 1282, w: 52, h: 20,
+                    }, &self.brushes.gold_ring);
+                }
+            } else if let Some(view) = feedback.talisman.filter(|_| self.visible) {
                 for row in affixes.into_iter().flatten().filter(|v| v.talisman_summary.is_some())
                     .flat_map(|v| &v.rows)
                 {
@@ -994,7 +1003,7 @@ impl Direct2DOverlay {
                     self.draw_paragon_mark(mark, position);
                 }
                 for &(text, rect) in &captions.placed {
-                    self.draw_paragon_label(text, rect);
+                    self.draw_label(text, rect, &self.brushes.violet_ring);
                 }
                 self.d2d_rt.PopAxisAlignedClip();
                 for rect in &view.controls {
@@ -1153,6 +1162,8 @@ impl Direct2DOverlay {
                     line.push_str(label);
                 }
                 line
+            } else if let Some(summary) = feedback.assignment.and_then(|v| v.summary(variant)) {
+                format!("{summary}  |  {} · {}", build.bd, variant.name)
             } else if let Some((view, plan)) = feedback.talisman.zip(self.talisman_plan.as_ref()) {
                 let cards = affixes.map(|v| v.and_then(|card| card.talisman_summary.as_deref()));
                 let status = plan.card_summary(view, cards, feedback.cards, feedback.issue);
@@ -1516,7 +1527,7 @@ impl Direct2DOverlay {
         }
     }
 
-    unsafe fn draw_paragon_label(&self, label: &str, rect: crate::matcher::RectI) {
+    unsafe fn draw_label(&self, label: &str, rect: crate::matcher::RectI, brush: &ID2D1SolidColorBrush) {
         if let Some(font) = &self.cached_skill_font {
             let pill = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
@@ -1527,9 +1538,9 @@ impl Direct2DOverlay {
                 radiusY: 4.0,
             };
             self.d2d_rt.FillRoundedRectangle(&pill, &self.brushes.badge_bg);
-            self.d2d_rt.DrawRoundedRectangle(&pill, &self.brushes.violet_ring, 1.0, None);
+            self.d2d_rt.DrawRoundedRectangle(&pill, brush, 1.0, None);
             let wide: Vec<u16> = label.encode_utf16().collect();
-            self.d2d_rt.DrawText(&wide, font, &pill.rect, &self.brushes.violet_ring,
+            self.d2d_rt.DrawText(&wide, font, &pill.rect, brush,
                 windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
     }

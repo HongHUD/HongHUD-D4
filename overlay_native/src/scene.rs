@@ -8,6 +8,7 @@ pub(crate) enum Scene {
     Expertise,
     Mercenary,
     Talisman,
+    Assignment,
     Warplan,
     SkillTree(ViewKind),
     Paragon(Field),
@@ -69,6 +70,10 @@ const RULES: &[&[Rule]] = &[
         any: &[],
         exclude: &[],
         detect: |frame| crate::temper::page(frame).then_some(Scene::Temper),
+    }, Rule {
+        any: &[],
+        exclude: &[],
+        detect: |frame| crate::skill_progress::assignment::page(frame).then_some(Scene::Assignment),
     }, Rule {
         any: &[|class| class.character_selection()],
         exclude: &[],

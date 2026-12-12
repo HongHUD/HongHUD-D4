@@ -9,6 +9,9 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+#[path = "skill_assignment.rs"]
+pub(crate) mod assignment;
+
 fn number(v: &Value) -> Option<u32> {
     u32::try_from(v.as_u64()?).ok()
 }
@@ -151,7 +154,7 @@ enum Binding {
     Absent,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Bar([Option<u32>; 6]);
 
 impl Bar {

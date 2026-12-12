@@ -69,13 +69,14 @@ enum WorkMode {
     Expertise,
     Mercenary,
     Talisman,
+    Assignment,
 }
 
 impl WorkMode {
     fn capture_scene(self) -> CaptureScene {
         match self {
             Self::Idle => CaptureScene::Idle,
-            Self::Temper => CaptureScene::Warplan,
+            Self::Temper | Self::Assignment => CaptureScene::Warplan,
             Self::Equipment | Self::Talisman => CaptureScene::Equipment,
             Self::SkillCandidate | Self::Paragon => CaptureScene::Tree,
             Self::Warplan | Self::Expertise | Self::Mercenary => CaptureScene::Warplan,
@@ -550,6 +551,8 @@ fn run_overlay(
     let mut mercenary = None;
     overlay.talisman_plan = talisman::Plan::new(&build, initial_variant).map(Arc::new);
     let mut talisman = None;
+    let mut assignment = None;
+    let mut assignment_reader = skill_progress::assignment::Reader::default();
     let mut class_tracker = ClassTracker::default();
     let mut scene_tracker = SceneTracker::default();
     let mut mode = WorkMode::Idle;
@@ -647,7 +650,9 @@ fn run_overlay(
             mercenary_plan = mercenary_panel::Plan::new(&build, overlay.variant_idx);
             overlay.talisman_plan = talisman::Plan::new(&build, overlay.variant_idx).map(Arc::new);
         }
-        if !has_guidance && mercenary_plan.is_none() && overlay.talisman_plan.is_none() {
+        if !has_guidance && mercenary_plan.is_none() && overlay.talisman_plan.is_none()
+            && !skill_progress::assignment::available(variant)
+        {
             overlay.visible = false;
         }
 
@@ -671,6 +676,8 @@ fn run_overlay(
             expertise_view = None;
             mercenary = None;
             talisman = None;
+            assignment = None;
+            assignment_reader = Default::default();
             warplan_view = None;
             warplan_departure = None;
             paragon_guide.clear();
@@ -823,6 +830,7 @@ fn run_overlay(
                 Scene::Expertise => WorkMode::Expertise,
                 Scene::Mercenary => WorkMode::Mercenary,
                 Scene::Talisman => WorkMode::Talisman,
+                Scene::Assignment => WorkMode::Assignment,
                 Scene::SkillTree(_) => WorkMode::SkillCandidate,
                 Scene::Paragon(_) => WorkMode::Paragon,
                 // Carry the selected gate across the board -> picker animation,
@@ -832,6 +840,7 @@ fn run_overlay(
                 Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => WorkMode::Idle,
             };
             if mode != next_mode {
+                if mode == WorkMode::Assignment { assignment_reader = Default::default(); }
                 if let Some(matcher) = &mut matcher { matcher.reset(); }
                 current = MatchResult::idle(0.0);
                 skill_search.reset();
@@ -877,6 +886,15 @@ fn run_overlay(
                         capture_pace.activity(now, CaptureScene::Warplan);
                     }
                 }
+            }
+            let bar = if mode == WorkMode::Assignment {
+                let _probe = telemetry::span("assignment_probe");
+                assignment_reader.read(&frame, variant, game_class.map(|class| class.id()))
+            } else { None };
+            if assignment != bar {
+                assignment = bar;
+                need_redraw = true;
+                if assignment.is_some() { capture_pace.activity(now, mode.capture_scene()); }
             }
             let wheel = if mode == WorkMode::Talisman {
                 let _probe = telemetry::span("talisman_probe");
@@ -1002,7 +1020,7 @@ fn run_overlay(
             }
         } else {
             feedback::Feedback {
-                temper, mercenary, talisman, cards,
+                temper, mercenary, talisman, assignment, cards,
                 issue: wheel_plan.and_then(|_| affix_scanner.issue()),
                 ..Default::default()
             }
@@ -1177,6 +1195,8 @@ fn run_overlay(
                 WorkMode::Mercenary => OverlayState::WaitingMercenary,
                 WorkMode::Talisman if talisman.is_some() => OverlayState::TalismanTargets,
                 WorkMode::Talisman => OverlayState::WaitingTalisman,
+                WorkMode::Assignment if assignment.is_some() => OverlayState::AssignmentTargets,
+                WorkMode::Assignment => OverlayState::WaitingAssignment,
                 WorkMode::Warplan => warplan_view.as_ref().map_or(OverlayState::WaitingWarplan, warplan::WarplanView::state),
             }
         };
