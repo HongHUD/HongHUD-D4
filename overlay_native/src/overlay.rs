@@ -1016,7 +1016,11 @@ impl Direct2DOverlay {
                     format!("{switch}{summary}{key}  |  {} · {}", build.bd, variant.name)
                 }
             } else if m.locked {
-                format!("{} · {} | 技能树已定位 · 显示攻略目标点数 · F9 显隐", build.bd, variant.name)
+                if let Some(hint) = build.class_hint(self.variant_idx, game_class.map(|class| class.id())) {
+                    format!("{} · {} | 技能树已定位 · 攻略目标 {hint} · F9 显隐", build.bd, variant.name)
+                } else {
+                    format!("{} · {} | 技能树已定位 · 显示攻略目标点数 · F9 显隐", build.bd, variant.name)
+                }
             } else if let Some(class) = game_class {
                 format!(
                     "洪哥暗黑4助手 · {} | 已识别{} · F9隐藏",

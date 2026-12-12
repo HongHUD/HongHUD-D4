@@ -29,6 +29,28 @@ function panel() {
 
 const legacy = {bd:'25BM', class:'Barbarian', variants:[{name:'开荒', nodes:[]}]};
 
+test('class hint follows the active skills tab, variant and build, including an old cache', () => {
+  const {context, elements} = panel();
+  const hint = elements['class-hint'];
+  const variants = [{name:'第一套',nodes:[]},{name:'空',nodes:[]}];
+  context.show({...legacy,variants},0,12,false,null,['长柄武器专精  /  旋风斩·自动',null]);
+  assert.equal(hint.hidden,true);
+  context.browse('skills');
+  assert.equal(hint.textContent,'攻略目标 · 长柄武器专精  /  旋风斩·自动');
+  assert.equal(hint.hidden,false);
+  context.selected(1);
+  assert.equal(hint.hidden,true);
+  assert.equal(hint.textContent,'');
+  context.selected(0);
+  assert.equal(hint.hidden,false);
+  context.browse('boards');
+  assert.equal(hint.hidden,true);
+  context.show({...legacy, class:'Rogue'},0,13,true,null);
+  context.browse('skills');
+  assert.equal(hint.hidden,true);
+  assert.equal(hint.textContent,'');
+});
+
 test('old builds open without a network request and refresh failure keeps the active plan', () => {
   const {context, elements, messages} = panel();
   context.show(legacy,0,11,true,null);

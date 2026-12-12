@@ -119,7 +119,8 @@ test("v1 preserves author choices, duplicates, grouping and unknowns without pro
     const {build} = await importBuild(store, "test");
     assert.equal(build.class, "Barbarian");
     assert.deepEqual(build.source, {version:1, revision:"1797043679434", season:16, channel:"ptr",
-        catalogs:{skilltree:catalogURL("skilltree"), paragon:catalogURL("paragon")}, issues:[]});
+        catalogs:{skilltree:catalogURL("skilltree"), paragon:catalogURL("paragon"), expertise:catalogURL("expertise")},
+        issues:["职业机制目录缺失或键未解析"]});
     const [first, second] = build.variants;
     assert.deepEqual(first.source, {number:1, name:null, ...chosen, filters:[{title:"甲", config:"opaque"}]});
     assert.deepEqual(first.gearAffixes[0].labels, ["护甲值"]);
@@ -215,6 +216,33 @@ test("ambiguous or oversized optional effects leave the original choices intact"
     assert.equal(build.gearEffects, undefined);
     assert.equal(build.variants[0].source.gear[0].key, "A");
     assert.match(build.source.issues.join(" "), /装备效果目录超过/);
+});
+
+test("class choices project only referenced definitions and keep the raw weapon slot", async () => {
+    const key = "Barbarian_WeaponExpertise_2HPolearm";
+    const source = {expertise:[key],equipSkills:[{key:"barbarian_whirlwind",arsenal:"auto",
+        arsenalOptions:["auto","dual","blunt","slash"], icon:7, rank:1, mods:[]}, {arsenal:null}]};
+    const store = planner(source);
+    store.data.zhCN_expertise = [{char:"Rogue", key,name:"错误职业"},
+        {char:"Barbarian",key,name:"长柄武器专精",ranks:10,desc:"private"},
+        {char:"Barbarian",key:"other",name:"private"}];
+    store.data.zhCN_skills.push({char:"Barbarian", id:99,key:"barbarian_whirlwind", name:"旋风斩",
+        icon:7,mods:[{engName:"Tornado",icon:1,desc:"private"}]});
+    const {build} = await importBuild(store, "test");
+    assert.deepEqual(build.classCatalog, {char:"Barbarian",
+        expertise:[{char:"Barbarian",key,name:"长柄武器专精",ranks:10}],
+        skills:[{char:"Barbarian",id:99,key:"barbarian_whirlwind",name:"旋风斩",icon:7,
+            mods:[{engName:"Tornado",icon:1}]}]});
+    assert.deepEqual(build.variants[0].source.equipSkills, source.equipSkills);
+    store.data.zhCN_expertise.push(store.data.zhCN_expertise[1]);
+    const duplicate = (await importBuild(store,"test")).build;
+    assert.deepEqual(duplicate.classCatalog.expertise, []);
+    assert.ok(duplicate.source.issues.some(s=>s.includes("职业机制")));
+    delete store.data.zhCN_expertise;
+    const offline = (await importBuild(store,"test",undefined,async () => { throw Error("offline"); })).build;
+    assert.deepEqual(offline.variants[0].source.expertise, [key]);
+    assert.deepEqual(offline.classCatalog.skills, build.classCatalog.skills);
+    assert.deepEqual(offline.classCatalog.expertise, []);
 });
 
 test("one war plan catalog serves all variants, with branch-local IDs and no inferred order", async () => {
@@ -419,7 +447,15 @@ if (process.env.HONGHUD_PLANNER_FIXTURES) {
     for (const id of builds) test("offline 01 capture " + id, async () => {
         const {sample, result} = await replay(process.env.HONGHUD_PLANNER_FIXTURES, id);
         assert.ok(Buffer.byteLength(JSON.stringify(result)) < 4_000_000);
-        const {source, variants, warplanCatalog, gearEffects, gearMods, ...build} = result.build;
+        const {source, variants, warplanCatalog, gearEffects, gearMods, classCatalog, ...build} = result.build;
+        assert.equal(classCatalog.char, build.class);
+        const choices = new Set(sample.variants.flatMap(v => v.expertise.flat()));
+        assert.deepEqual(classCatalog.expertise.map(e => e.key).sort(), [...choices].sort());
+        for (const e of classCatalog.expertise) {
+            const raw = catalogs.zhCN_expertise.find(r => r.char === build.class && r.key === e.key);
+            assert.ok(raw);
+            for (const [k,v] of Object.entries(e)) assert.deepEqual(v, raw[k]);
+        }
         const items = sample.variants.flatMap(v => Object.values(v.gear));
         const used = new Set(items.flatMap(g => g.mods.map(m => m.name)));
         const selected = catalogs.zhCN_affix.filter(row => used.has(row.key));

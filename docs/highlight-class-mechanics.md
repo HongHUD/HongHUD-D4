@@ -1,0 +1,59 @@
+# 10 职业机制取样和实机检查
+
+2026-12-12。已核对 [01 采样](highlight-coverage.md)中的 10 份公开配装、55 套变体、8 职业。下表是攻略声明及待核对的游戏场景，尚未验证角色当前选择、解锁状态和屏幕位置。
+
+## 字段和核验方法
+
+[配装页面](https://www.d2core.com/d4/planner?bd=25BM&var=5)的技能标签使用公开的 `state.ssr.data["d4_build_" + bd].data.variants`。按来源职业 `char` 和原始键连接[简中职业目录](https://cloudstorage.d2core.com/data/d4/74415/expertise_zhCN.json?env=prod&v=2026120301)与[技能目录](https://cloudstorage.d2core.com/data/d4/74415/skills_zhCN.json?env=prod&v=2026120301)。03 协议将原始数组保存在 `variants[].source.expertise` 和 `variants[].source.equipSkills`，`source.number` 从 1 开始。对照时带上配装、修订、职业和变体号。来源的 ptr/live 仅描述配装渠道。
+
+[离线样本](../overlay_native/tests/fixtures/class-mechanics.json)保留两类数组、修订、112 条职业目录的必要字段以及相关技能的名称、图标和修饰键。用 [node scripts/check-class-mechanics.cjs](../scripts/check-class-mechanics.cjs) 核对。另传 01 样本根目录可从 `dirs.json`、原始配装和 `exports` 内 55 份会话逐项复算。8 职业共 118 个选择均能在本职业唯一解析，涵盖 36 个不同键，其中 88 个为平铺数组项，30 个来自德鲁伊分组。只有 25xz 第 6 套为空。
+
+## 八职业采样
+
+| 职业及变体数 | 公开方案与实际选择 | 界面上需确认的证据 | 对照与易错条件 |
+| --- | --- | --- | --- |
+| 野蛮人 6 | [25BM 第 5 套](https://www.d2core.com/d4/planner?bd=25BM&var=5) 长柄武器专精，突刺打击双持，旋风斩双手钝击 | 武器专精页的技巧槽与当前选中项，技能分配页每招的武器文字 | 悬停、熟练等级、技巧槽选择分别读。第 4 套旋风斩为自动。 |
+| 德鲁伊 7 | [25xz 第 1 套](https://www.d2core.com/d4/planner?bd=25xz&var=1) 鹿灵、镰爪、狼性焕发与灾祸持久、施虐 | 恩惠页鹿、鹰、狼、蛇四组，核对狼组两项及绑定状态 | 第 2 套狼组顺序反转，第 3 套双选转到蛇组。第 6 套无选择，须撤旧标。 |
+| 死灵法师 4 | [25Ks 第 1 套](https://www.d2core.com/d4/planner?bd=25Ks&var=1) 夺魂者升级 B、暗影法师升级 B、钢铁傀儡牺牲 | 仆从面板先辨兵种和子类，再辨升级 A/B 或牺牲 | 三种兵种重复使用“升级 B”“牺牲”。第 3 套夺魂者改 A，第 4 套钢铁傀儡改 A。 |
+| 游侠 5 | [25GM 第 1 套](https://www.d2core.com/d4/planner?bd=25GM&var=1) 心眼，`T1_N1` | 专精页当前选中边框、详情与锁定文字 | 第 2 套变为预备 `T1_N2`，目录还有连击点数。悬停其他项后已选状态应不变。 |
+| 巫师 17 | [25Cq 第 1 套](https://www.d2core.com/d4/planner?bd=25Cq&var=1) 焚烧、寒冰甲 | 技能分配界面两个附魔位及解锁标志。按 `keywordMode=enchantment` 和 `keywordSkillId` 核对技能 | [25I3 第 1 套](https://www.d2core.com/d4/planner?bd=25I3&var=1) 与 25Cq 第 2 套对同一对技能顺序相反。勿将常规技能栏的同图标计作附魔。 |
+| 魂灵师 7 | [25At 第 1 套](https://www.d2core.com/d4/planner?bd=25At&var=1) `eagle_sun` 与 `eagle_moon` 都叫天鹰 | 核验主副灵分组及日月标识，按目录 `category` 分开定位 | 第 4 套为天鹰与猎豹。主副槽同名时也须分别确认，勿依据数组位置断定分组。 |
+| 圣骑士 1 | [26c7 第 1 套](https://www.d2core.com/d4/planner?bd=26c7&var=1) 狂热者，`Paladin_Oath_Zealot` | 誓言页确认当前誓言和锁定提示 | 目录另有主宰者、审判者、虔信者。本样本无另一誓言变体，需另采。 |
+| 术士 8 | [25xA 第 1 套](https://www.d2core.com/d4/planner?bd=25xA&var=1) 战术大师碎片与亵渎残片 | 碎片和残片分别核对 `category=shard/fragment`，两项 `group=mastermind` | 第 5 套为仪祭者碎片与深渊残片。切换主组后须撤旧子选，禁止跨组配对。 |
+
+## 野蛮人操作记录建议
+
+1. 打开角色页，按当前键位提示进入职业专精。记录全景、当前技巧槽、长柄武器专精悬停及相邻非目标悬停。来源只有 `Barbarian_WeaponExpertise_2HPolearm`，目录 `ranks=10` 表示上限。巅峰等级不能证明已选中或已解锁。
+2. 打开技能分配页，只悬停不切换武器。25BM 第 5 套第 5 个来源栏位是突刺打击，键 `barbarian_lunging_strike`，图标 3162284554，分配 `dual`。第 6 个是旋风斩，键 `barbarian_whirlwind`，图标 3374508764，分配 `blunt`。核对文字和图标，另记实际游戏键位。此处槽号是配装数组序号。
+3. 同一画面改选第 4 套，旋风斩改为 `auto`，图标 142917427。第 3 套双重横扫和第 4 套狂乱都只列备选 `[dual]`，实际 `arsenal=null`，不据此宣布已分配。关页、切错职业、遮挡和失焦都应撤销过期结果。
+
+## 与 12 技能栏共用的边界
+
+330 个来源栏位中，空槽 8 个，322 个有技能键。逐招武器字段仅 6 个明确赋值，分别为 `blunt` 4 次、`dual` 和 `auto` 各 1 次，另有 301 个 null、23 个缺键。26 个备选值不能当作 26 次分配。
+
+322 个技能按职业和技能键均能定位，889 个修饰键均在相应技能的 `mods[].engName` 中唯一匹配。仅 230 个槽位与默认图标相同，90 个与已选修饰的图标相同。另 2 个是 [25At 第 4 套](https://www.d2core.com/d4/planner?bd=25At&var=4) 第 1 槽吞噬者和 [26b0 第 2 套](https://www.d2core.com/d4/planner?bd=26b0&var=2) 第 3 槽魔宠，等级为 0、修饰为空，图标却与目录中未选的修饰一致。保留原值，不能反推已选修饰。总计有 22 个非空槽的等级为 0，不能仅据此宣布玩家已学、已装或未装。
+
+## 第 10 项已验证范围
+
+- [公开配装导入](../desktop_native/src/read_build.js)在 v1 的 `source` 和原始数组之外可选地携带 `classCatalog`。仅保存本职业引用的机制行、巫师附魔和明确分配武器的技能条目。缺失或重复的条目不借用其他职业的同名选项。目录超出 IPC 限制时优先保留原始方案。旧缓存无目录仍可读取。
+- [共享解析](../overlay_native/src/class_mechanics.rs)用职业与原始键核对，按变体检查互斥、绑定和分组。德鲁伊双选限定同一兽灵，死灵法师按兵种核对升级或牺牲，巫师核对附魔技能 ID，魂灵师以日月区分同名，术士拒绝跨组残片。野蛮人的实际分配字段必须在对应技能备选中且图标能由本技能或已选修饰解释。机制与武器分配独立验证。目录等级上限和技能投入分别保存，不产生游戏等级提示。
+- 桌面技能页展示“攻略目标”，切换变体、配装、标签页或载入缺目录的缓存会更新或隐藏。角色职业已确认且与配装相符、技能树已定位时，浮层状态栏可复用同一提示。提示在载入快照时生成，读帧时只核对职业并取当前变体。该文案没有标注角色在职业面板中实际已选、已解锁或已绑定。
+- 2026-12-12 在独立副本串行验证。10 份公开快照导入后的 IPC 为 60,142 至 315,045 字节，25GM 和 26b0 保持原有部分导入状态。新导出 55 份桌面会话，浮层复算得到 8 职业、118 项选择、6 项武器分配、1 套无目标。Node 导入与面板模拟 38 项通过，桌面 debug 默认 18 项通过、4 项忽略，另跑真实会话往返 1 项通过。浮层的来源、角色职业判定和桌面会话测试含手动项 23 项通过。职业颜色测试含构造帧，不能据此认定八个专属页面已实测。各职业上表列出的实机槽位、等级、锁定、已选边框与悬停对照均待核验。
+
+### 复跑
+
+沿用 [02 本机原生工具链](highlight-baseline.md)与 [03 离线快照](highlight-import.md)。先运行不需要联网的目录核对，再开启 01 原始快照回放。导出目录使用本轮专用位置，避免混入旧会话。
+
+```powershell
+node scripts/check-class-mechanics.cjs
+$env:D4_IMPORT_REPLAY = Join-Path $env:TEMP 'honghud-coverage-20261212'
+$env:HONGHUD_PLANNER_FIXTURES = $env:D4_IMPORT_REPLAY
+Remove-Item Env:D4_IMPORT_EXPORT -ErrorAction SilentlyContinue
+node --test --test-concurrency=1 desktop_native/tests/read_build.test.cjs desktop_native/tests/selection.test.cjs
+$env:D4_IMPORT_EXPORT = Join-Path $env:TEMP 'honghud-class-10-export'
+cargo test --offline --locked -j1 --manifest-path desktop_native/Cargo.toml -- --test-threads=1
+cargo test --offline --locked -j1 --manifest-path desktop_native/Cargo.toml public_plans_round_trip_through_desktop_selection -- --ignored --test-threads=1 --nocapture
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- build_data:: character_class:: desktop_session:: --include-ignored --test-threads=1
+```
+
+本分支接入装备和回火后复验。Node 全部 41 项、桌面端默认 21 项和真实往返 1 项通过。浮层 release 默认 182 项通过，32 项默认忽略。另单跑职业机制 4 项、两项真实导出检查、回火 4 项和铁匠绘制 1 项均通过。55 份新会话逐一传到浮层，包含 118 项职业选择、6 项武器分配和 1 套空选择。

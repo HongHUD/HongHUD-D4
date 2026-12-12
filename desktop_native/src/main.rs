@@ -194,7 +194,8 @@ fn show(panel: &WebView, engine: &Engine, b: &Value, i: usize, cached: bool) {
     let backup = if build_cache::complete(b) { None } else {
         build_cache::backup(&engine.home).map(|(previous, _)| previous["bd"].clone())
     };
-    ui(panel, &format!("show({b},{i},{},{cached},{})", engine.key, json!(backup)));
+    let class_hints = json!(build_cache::class_hints(b));
+    ui(panel, &format!("show({b},{i},{},{cached},{},{class_hints})", engine.key, json!(backup)));
 }
 fn build_error(diagnostics: &mut Diagnostics, panel: &WebView, error: impl std::fmt::Display) {
     diagnostics.record(Level::Error, "desktop_build_sync_failed", &error);

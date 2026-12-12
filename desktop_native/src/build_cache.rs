@@ -21,7 +21,7 @@ pub fn complete(build: &Value) -> bool {
         .is_some_and(Vec::is_empty)
 }
 
-fn validate(build: &Value, allow_legacy: bool) -> Result<usize> {
+fn validate(build: &Value, allow_legacy: bool) -> Result<BuildData> {
     if !build["bd"].as_str().is_some_and(valid_id) || !build["title"].is_string() {
         return Err("配装编号或标题无效".into());
     }
@@ -32,7 +32,7 @@ fn validate(build: &Value, allow_legacy: bool) -> Result<usize> {
     {
         return Err("配装来源版本或内容无效，请重新导入".into());
     }
-    Ok(parsed.variants.len())
+    Ok(parsed)
 }
 
 pub fn imported(home: &Path, id: &str, raw: &str) -> Result<Value> {
@@ -44,7 +44,14 @@ pub fn imported(home: &Path, id: &str, raw: &str) -> Result<Value> {
     if build["bd"] != id {
         return Err("配装编号校验失败".into());
     }
-    validate(&build, false)?;
+    let parsed = validate(&build, false)?;
+    if build.get("classCatalog").is_some() && (0..parsed.variants.len())
+        .any(|i| parsed.class_plan(i).is_none_or(|plan| plan.incomplete)) {
+        let issues = build["source"]["issues"].as_array_mut().unwrap();
+        if !issues.iter().any(|v| v.as_str().is_some_and(|s| s.starts_with("职业机制"))) {
+            issues.push(json!("职业机制的分组或武器分配未确认"));
+        }
+    }
     // Personal highlights only come from the local profile.
     build.as_object_mut().unwrap().remove("coreAffixes");
     apply_preferences(home, &mut build);
@@ -58,6 +65,13 @@ fn apply_preferences(home: &Path, build: &mut Value) {
             build["coreAffixes"] = json!(keys);
         }
     }
+}
+
+// Derived for this panel only. Do not store or trust cached display text.
+pub fn class_hints(build: &Value) -> Vec<Option<String>> {
+    if build.get("classCatalog").is_none() { return Vec::new(); }
+    let Ok(parsed) = BuildData::deserialize(build) else { return Vec::new() };
+    (0..parsed.variants.len()).map(|i| parsed.class_plan(i).and_then(|p| p.summary())).collect()
 }
 
 pub enum Request {
@@ -105,7 +119,7 @@ pub fn remember(home: &Path, build: &Value, variant: usize) -> io::Result<()> {
 fn load(home: &Path, name: &str) -> Option<(Value, usize)> {
     let mut data: Value = serde_json::from_slice(&fs::read(home.join(name)).ok()?).ok()?;
     let mut build = data.get_mut("build")?.take();
-    let count = validate(&build, true).ok()?;
+    let count = validate(&build, true).ok()?.variants.len();
     let index = usize::try_from(data["variant"].as_u64()?).ok()?;
     if index >= count || (name == COMPLETE && !complete(&build)) {
         return None;

@@ -6,6 +6,12 @@
         let json = JSON.stringify(value), bytes = encoder.encode(json).length;
         // The native IPC handler rejects messages >= 4 MB. An optional
         // directory must not displace the author's original choices.
+        if (bytes >= 4_000_000 && value.build?.classCatalog) {
+            delete value.build.classCatalog;
+            value.build.source.issues.push("职业机制目录超过导入大小限制");
+            json = JSON.stringify(value);
+            bytes = encoder.encode(json).length;
+        }
         if (bytes >= 4_000_000 && value.build?.gearMods) {
             delete value.build.gearMods;
             value.build.source.issues.push("装备词缀说明超过导入大小限制");
@@ -139,7 +145,8 @@
             const needsBoards = rawVariants.some(v => Object.values(v.paragon ?? {}).some(b => b && !b.deleted));
             const needsAffix = rawVariants.some(v => Object.values(v.gear ?? {}).some(g => g?.mods?.length));
             const needsWarplan = rawVariants.some(v => populated(v.warplan));
-            const needed = [needsSkills && "skilltree", needsSkills && "skills",
+            const needsExpertise = rawVariants.some(v => populated(v.expertise));
+            const needed = [needsExpertise && "expertise", needsSkills && "skilltree", needsSkills && "skills",
                 needsAffix && "affix", needsBoards && "paragon", needsWarplan && "warplan"].filter(Boolean);
             if (!clicked && needsSkills && (!cachedDirectory(store, catalogs, "skilltree") ||
                     !cachedDirectory(store, catalogs, "skills"))) {
@@ -152,12 +159,12 @@
             }
             directoryDeadline ??= Math.min(now + 3000, deadline);
             if (now >= directoryDeadline || needed.every(k => catalogs[k] || cachedDirectory(store, catalogs, k))) {
-                return {store, build, rawVariants, catalogs, needsSkills, needsBoards, needsAffix, needsWarplan};
+                return {store, build, rawVariants, catalogs, needsExpertise, needsSkills, needsBoards, needsAffix, needsWarplan};
             }
         }
     }
     try {
-        const {store, build, rawVariants, catalogs, needsSkills, needsBoards, needsAffix, needsWarplan} = await waitForPlanner();
+        const {store, build, rawVariants, catalogs, needsExpertise, needsSkills, needsBoards, needsAffix, needsWarplan} = await waitForPlanner();
         // One deadline also covers the optional legacy effect lookup.
         let signal;
         async function directory(kind) {
@@ -247,9 +254,50 @@
             directory("skilltree"), directory("skills"),
             needsAffix ? directory("affix") : null, needsBoards ? directory("paragon") : null,
             needsWarplan ? directory("warplan") : null,
+            needsExpertise ? directory("expertise") : null,
             equipmentEffects().catch(() => { issues.add("装备效果目录不可用"); })
         ]);
-        const [trees, skills, affix, paragon, warplan, gearEffects] = results.map(r => r.value);
+        const [trees, skills, affix, paragon, warplan, expertise, gearEffects] = results.map(r => r.value);
+
+        // Project only definitions, never a second copy of a variant's choices.
+        // A foreign class or duplicate key cannot supply a name or an assignment.
+        function classDefinitions() {
+            const choices = new Set(), bindings = new Set();
+            for (const v of rawVariants) {
+                if (v.expertise != null && !Array.isArray(v.expertise)) issues.add("职业机制格式异常");
+                if (Array.isArray(v.expertise)) for (const key of v.expertise.flat()) {
+                    if (typeof key === "string" && key.length) choices.add(key);
+                    else issues.add("职业机制键异常");
+                }
+                if (Array.isArray(v.equipSkills)) for (const slot of v.equipSkills) {
+                    if (slot?.arsenal == null) continue;
+                    if (typeof slot.key === "string" && slot.key) bindings.add(slot.key);
+                    else issues.add("职业机制的技能键异常");
+                }
+            }
+            if (build.char === "Sorcerer") for (const key of choices) bindings.add(key);
+            if (!choices.size && !bindings.size) return;
+            const fields = (row, keys) => Object.fromEntries(keys.filter(k => Object.hasOwn(row,k))
+                .map(k => [k,row[k]]));
+            const select = (keys, data, project) => {
+                const rows = new Map();
+                for (const row of Array.isArray(data) ? data : []) {
+                    if (row?.char !== build.char || !keys.has(row.key)) continue;
+                    rows.set(row.key, rows.has(row.key) || typeof row.name !== "string" || !row.name.trim()
+                        ? null : project(row));
+                }
+                const found = [...rows.values()].filter(Boolean);
+                if (found.length !== keys.size) issues.add("职业机制目录缺失或键未解析");
+                return found;
+            };
+            return {char:build.char,
+                expertise:select(choices, expertise, e => fields(e,
+                    ["char","key","name","category","group","ranks","keywordSkillId","keywordMode"])),
+                skills:select(bindings, skills, s => ({...fields(s, ["char","key","id","name","icon"]),
+                    mods:(Array.isArray(s.mods) ? s.mods : []).filter(m=>typeof m?.engName === "string")
+                        .map(m=>fields(m, ["engName","icon"]))}))};
+        }
+        const classCatalog = classDefinitions();
         const branches = new Map();
         for (const raw of Array.isArray(warplan) ? warplan : []) {
             const branch = branches.has(raw?.key) ? null : warplanBranch(raw);
@@ -442,6 +490,7 @@
             catalogs, issues:[...issues]
         };
         post({build:{bd:expected,title:String(build.title || expected),class:build.char,source,variants,affixVocabulary,
+          classCatalog,
           gearMods:Object.keys(gearMods).length ? gearMods : undefined,
           gearEffects, warplanCatalog:warplanCatalog.length ? warplanCatalog : undefined,
           paragonBoards:definitions,paragonCatalogComplete,hubs:hubs.map((h,i)=>({...xy(h.pos),icon:icons[i],

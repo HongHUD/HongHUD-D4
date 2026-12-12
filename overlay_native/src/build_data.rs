@@ -3,6 +3,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
+#[path = "class_mechanics.rs"]
+pub(crate) mod class_mechanics;
 #[path = "gear_effects.rs"]
 pub(crate) mod gear_effects;
 
@@ -15,8 +17,10 @@ pub struct BuildData {
     pub core_affixes: Vec<String>,
     #[allow(dead_code)]
     pub title: String,
-    #[serde(rename = "class", default = "default_class")]
+    #[serde(rename = "class", default)]
     pub class_name: String,
+    #[serde(rename = "classCatalog", default)]
+    pub(crate) class_catalog: serde_json::Value,
     #[serde(default)]
     pub hubs: Vec<BuildHub>,
     #[serde(rename = "paragonBoards", default)]
@@ -62,10 +66,6 @@ pub struct VariantSource {
     pub fields: HashMap<String, serde_json::Value>,
 }
 
-fn default_class() -> String {
-    "Barbarian".into()
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct BuildHub {
     pub icon: u32,
@@ -96,6 +96,8 @@ pub struct BuildVariant {
     // Index of each resolved target into the original variant's gear map.
     #[serde(skip)]
     gear_slots: Vec<Option<&'static str>>,
+    #[serde(skip)]
+    class_hint: Option<String>,
 }
 
 // The catalog describes all nodes for registration, including unselected
@@ -316,6 +318,10 @@ impl BuildData {
     // Resolve once per import, including old v1 caches with no power
     // projection. Keep the raw slot keys, values and mods unchanged.
     pub(crate) fn with_item_power(mut self) -> Self {
+        // Only the original bundled, unversioned format omitted its class.
+        if self.source.is_none() && self.class_name.is_empty() {
+            self.class_name = "Barbarian".to_owned();
+        }
         if self.source.as_ref().map(|source| source.version) != Some(1) {
             return self;
         }
@@ -446,7 +452,7 @@ mod warplan_tests {
             })
         };
         json!({
-            "bd":"test", "title":"test",
+            "bd":"test", "title":"test", "class":"Barbarian",
             "source":{"version":1,"revision":"abc","catalogs":{},"issues":[]},
             "warplanCatalog":[branch("A","甲",3),branch("B","乙",1)],
             "variants":[

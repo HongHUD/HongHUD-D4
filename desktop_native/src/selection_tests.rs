@@ -271,6 +271,29 @@ fn invalid_protocol_and_unsafe_cache_ids_are_rejected() {
 }
 
 #[test]
+fn class_mechanics_conflict_does_not_displace_complete_cache() {
+    let home = TestHome::new();
+    let mut v = sample();
+    let key = "Barbarian_WeaponExpertise_2HPolearm";
+    v["classCatalog"] = json!({"char":"Barbarian","expertise":[
+        {"char":"Barbarian","key":key,"name":"长柄武器专精","ranks":10}
+    ]});
+    v["variants"][0]["source"]["expertise"] = json!([key]);
+    let import = |v: &Value| build_cache::imported(&home.0, "25BM", &json!({"build":v}).to_string()).unwrap();
+    let valid = import(&v);
+    build_cache::remember(&home.0, &valid, 0).unwrap();
+    assert!(build_cache::complete(&valid));
+    assert_eq!(build_cache::class_hints(&valid), [Some("长柄武器专精".to_owned()), None]);
+    v["variants"][0]["source"]["expertise"] = json!([key, key]);
+    let bad = import(&v);
+    assert!(!build_cache::complete(&bad));
+    assert_eq!(build_cache::class_hints(&bad), [None, None]);
+    build_cache::remember(&home.0, &bad, 0).unwrap();
+    assert_eq!(build_cache::backup(&home.0), Some((valid, 0)));
+    assert_eq!(build_cache::startup(&home.0), Some((bad, 0)));
+}
+
+#[test]
 #[ignore = "requires Node and the public planner captures in D4_IMPORT_REPLAY"]
 fn public_plans_round_trip_through_desktop_selection() {
     let input = std::env::var_os("D4_IMPORT_REPLAY").unwrap();
@@ -302,7 +325,10 @@ fn public_plans_round_trip_through_desktop_selection() {
         assert!(ipc.len() < 4_000_000);
         let build = build_cache::imported(&home.0, id, &ipc).unwrap();
         let count = build["variants"].as_array().unwrap().len();
+        let hints = build_cache::class_hints(&build);
+        assert_eq!(hints.len(), count);
         for n in 1..=count {
+            assert_eq!(hints[n - 1].is_none(), id == "25xz" && n == 6);
             let url = format!("https://www.d2core.com/d4/planner?bd={id}&var={n}");
             let (bd, requested) = parse_entry(&url).unwrap();
             assert_eq!(bd, id);

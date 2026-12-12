@@ -8,6 +8,7 @@ const stateId = Object.fromEntries(Object.entries(overlayStates).map(([name, [id
 const states = Object.fromEntries(Object.values(overlayStates).map(([id, tone, label]) => [id, [tone, label]]));
 let build = null;
 let buildKey = null;
+let classHints = [];
 let variantIndex = 0;
 let offerTicket = null;
 let category = 'gear';
@@ -278,6 +279,9 @@ function browse(page) {
   }
   $('reader').setAttribute('aria-labelledby','tab-' + page);
   $('list-title').textContent = pages[page].title;
+  const hint = page === 'skills' && classHints[variantIndex];
+  $('class-hint').hidden = !hint;
+  $('class-hint').textContent = hint ? '攻略目标 · ' + hint : '';
   $('context-hint').textContent = {gear:'Alt 切换同部位目标，F8 展开装备词条对照',skills:'金框 · 技能　青色或绿色轮廓 · 分支',boards:'金色 · 节点　紫色 · 雕文　青色 · 接门'}[page];
   $('empty').hidden = entries.length > 0;
   $('empty').textContent = emptyText(page);
@@ -317,7 +321,8 @@ function selected(i) {
   }
   browse(category);
 }
-function show(b,i,key,cached,backup) {
+function show(b,i,key,cached,backup,hints=[]) {
+  classHints = hints;
   const moveFocus = $('importer').contains(document.activeElement) || $('offer').contains(document.activeElement);
   $('offer').hidden = true;
   offerTicket = null;

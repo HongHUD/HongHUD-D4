@@ -167,6 +167,50 @@ mod tests {
 
     #[test]
     #[ignore = "requires the desktop round trip in D4_IMPORT_EXPORT"]
+    fn class_mechanics_reach_the_selected_overlay_session() {
+        let root = std::env::var_os("D4_IMPORT_EXPORT").unwrap();
+        let mut classes = std::collections::HashSet::new();
+        let (mut total, mut choices, mut bindings, mut empty) = (0, 0, 0, 0);
+        for entry in fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "json") { continue; }
+            let sel: Selection = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let i = sel.variant;
+            sel.build.validate_selection(i).unwrap();
+            let b = sel.build.with_class_hints();
+            assert_eq!(path.file_stem().unwrap().to_str().unwrap(), format!("{}-{}", b.bd, i + 1));
+            let raw = &b.variants[i].source.as_ref().unwrap().fields;
+            let plan = b.class_plan(i).unwrap();
+            assert!(!plan.incomplete, "{} #{}", b.bd, i + 1);
+            assert!(b.class_hint(i, None).is_none());
+            let text = b.class_hint(i, Some(&b.class_name));
+            assert_eq!(text, plan.summary().as_deref());
+            if text.is_none() {
+                assert_eq!((b.bd.as_str(), i), ("25xz", 5));
+                empty += 1;
+            }
+            for choice in &plan.choices {
+                assert!(raw["expertise"].as_array().unwrap().iter().any(|v|
+                    v == choice.key || v.as_array().is_some_and(|list| list.iter().any(|k| k == choice.key))));
+            }
+            for w in &plan.weapons {
+                assert_eq!(b.class_name, "Barbarian");
+                let slot = &raw["equipSkills"][w.position - 1];
+                assert_eq!(slot["key"], w.key);
+                assert!(slot["arsenal"].is_string());
+                assert_eq!(slot["icon"], w.icon);
+                assert_eq!(slot["rank"].as_u64(), w.rank.map(u64::from));
+            }
+            choices += plan.choices.len();
+            bindings += plan.weapons.len();
+            classes.insert(b.class_name.clone());
+            total += 1;
+        }
+        assert_eq!((classes.len(), total, choices, bindings, empty), (8, 55, 118, 6, 1));
+    }
+
+    #[test]
+    #[ignore = "requires the desktop round trip in D4_IMPORT_EXPORT"]
     fn exported_plans_reach_the_overlay_with_their_original_keys() {
         let root = std::env::var_os("D4_IMPORT_EXPORT").unwrap();
         let mut ids = std::collections::HashSet::new();

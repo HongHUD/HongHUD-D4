@@ -68,6 +68,7 @@ form[data-result=error] input {border-color:#be7767}
 .section-heading {justify-content:space-between;gap:12px;margin-bottom:8px}
 h2 {font-size:16px}
 #context-hint {color:var(--muted);font-size:12px}
+#class-hint {margin:0 0 8px;padding-left:9px;border-left:2px solid #bf995f;color:#ecd3a4;font-size:13px;overflow-wrap:anywhere}
 .gear-grid {display:grid;grid-template-columns:minmax(240px,.82fr) minmax(280px,1.18fr);gap:14px;align-items:start}
 #slots {min-width:0;display:grid;gap:4px;max-height:max(230px,calc(100dvh - 320px));overflow:auto;padding:3px;scrollbar-color:#655a4e transparent}
 .slot {width:100%;display:grid;grid-template-columns:minmax(54px,auto) 1fr auto;align-items:center;gap:10px;text-align:left;border:1px solid var(--line);background:#202022;padding:8px 11px}
