@@ -66,6 +66,9 @@ mod warplan_replay;
 #[cfg(test)]
 #[path = "expertise_replay.rs"]
 mod expertise_replay;
+#[cfg(test)]
+#[path = "mercenary_replay.rs"]
+mod mercenary_replay;
 
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
@@ -880,7 +883,21 @@ impl Direct2DOverlay {
             self.detail_panel = None;
             let mut hidden_details = 0;
             let mut skill_summary = None;
-            if let Some(view) = feedback.temper.filter(|_| self.visible) {
+            if let Some(view) = feedback.mercenary.filter(|_| self.visible) {
+                use crate::mercenary_panel::Mark;
+                for mark in view.marks().into_iter().flatten() {
+                    let color = |matched| if matched { &self.brushes.cyan_ring } else { &self.brushes.gold_ring };
+                    match mark {
+                        Mark::Line { x, y, w, matched } => self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                            left: x as f32, top: y as f32, right: (x + w) as f32, bottom: (y + 3) as f32,
+                        }, color(matched)),
+                        Mark::Ring { x, y, radius, matched } => self.d2d_rt.DrawEllipse(&D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: x as f32, y: y as f32 },
+                            radiusX: radius as f32, radiusY: radius as f32,
+                        }, color(matched), 2., None),
+                    }
+                }
+            } else if let Some(view) = feedback.temper.filter(|_| self.visible) {
                 for (x, y, width) in view.lines() {
                     self.d2d_rt.FillRectangle(&D2D_RECT_F {
                         left: x as f32, top: y as f32, right: (x + width) as f32, bottom: (y + 3) as f32,

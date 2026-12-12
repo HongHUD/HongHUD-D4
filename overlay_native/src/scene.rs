@@ -6,6 +6,7 @@ use crate::paragon::{CharacterTab, Field, Frame, ParagonGuide};
 pub(crate) enum Scene {
     Equipment,
     Expertise,
+    Mercenary,
     Warplan,
     SkillTree(ViewKind),
     Paragon(Field),
@@ -78,6 +79,13 @@ const RULES: &[&[Rule]] = &[
         any: &[],
         exclude: &[],
         detect: |frame| crate::expertise::page(frame).then_some(Scene::Expertise),
+    }, Rule {
+        // An unrecognised tab body must not fall through to gear-column OCR.
+        any: &[],
+        exclude: &[],
+        detect: |frame| crate::mercenary_panel::tab(frame).then(|| {
+            if crate::mercenary_panel::page(frame) { Scene::Mercenary } else { Scene::Unknown }
+        }),
     }],
     &[Rule {
         // The right-side equipment column can remain open beside an activity.

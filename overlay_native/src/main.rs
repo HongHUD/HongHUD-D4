@@ -27,6 +27,7 @@ mod diagnostics_log;
 mod diagnostics_settings;
 mod telemetry;
 mod expertise;
+mod mercenary_panel;
 mod warplan;
 mod warplan_display;
 mod warplan_trace;
@@ -65,6 +66,7 @@ enum WorkMode {
     Paragon,
     Warplan,
     Expertise,
+    Mercenary,
 }
 
 impl WorkMode {
@@ -74,7 +76,7 @@ impl WorkMode {
             Self::Temper => CaptureScene::Warplan,
             Self::Equipment => CaptureScene::Equipment,
             Self::SkillCandidate | Self::Paragon => CaptureScene::Tree,
-            Self::Warplan | Self::Expertise => CaptureScene::Warplan,
+            Self::Warplan | Self::Expertise | Self::Mercenary => CaptureScene::Warplan,
         }
     }
 }
@@ -542,6 +544,8 @@ fn run_overlay(
     let mut has_guidance = build.has_guidance(&build.variants[initial_variant]);
     let mut recipes = temper::Plan::new(&build, &build.variants[initial_variant]);
     let mut temper = None;
+    let mut mercenary_plan = mercenary_panel::Plan::new(&build, initial_variant);
+    let mut mercenary = None;
     let mut class_tracker = ClassTracker::default();
     let mut scene_tracker = SceneTracker::default();
     let mut mode = WorkMode::Idle;
@@ -635,8 +639,9 @@ fn run_overlay(
         if reset_context {
             has_guidance = build.has_guidance(variant);
             recipes = temper::Plan::new(&build, variant);
+            mercenary_plan = mercenary_panel::Plan::new(&build, overlay.variant_idx);
         }
-        if !has_guidance {
+        if !has_guidance && mercenary_plan.is_none() {
             overlay.visible = false;
         }
 
@@ -658,6 +663,7 @@ fn run_overlay(
             frame_ready = false;
             paragon_view = None;
             expertise_view = None;
+            mercenary = None;
             warplan_view = None;
             warplan_departure = None;
             paragon_guide.clear();
@@ -808,6 +814,7 @@ fn run_overlay(
                 Scene::Equipment => WorkMode::Equipment,
                 Scene::Warplan => WorkMode::Warplan,
                 Scene::Expertise => WorkMode::Expertise,
+                Scene::Mercenary => WorkMode::Mercenary,
                 Scene::SkillTree(_) => WorkMode::SkillCandidate,
                 Scene::Paragon(_) => WorkMode::Paragon,
                 // Carry the selected gate across the board -> picker animation,
@@ -862,6 +869,15 @@ fn run_overlay(
                         capture_pace.activity(now, CaptureScene::Warplan);
                     }
                 }
+            }
+            let roster = if mode == WorkMode::Mercenary {
+                let _probe = telemetry::span("mercenary_probe");
+                mercenary_plan.as_ref().and_then(|plan| plan.read(&frame))
+            } else { None };
+            if mercenary != roster {
+                mercenary = roster;
+                need_redraw = true;
+                if mercenary.is_some() { capture_pace.activity(now, mode.capture_scene()); }
             }
             let rows = if mode == WorkMode::Temper { recipes.read(&frame) } else { None };
             if rows != temper {
@@ -949,10 +965,10 @@ fn run_overlay(
                 cards,
                 bounds: affix_scanner.card_bounds(),
                 issue: affix_issue,
-                temper: None,
+                ..Default::default()
             }
         } else {
-            feedback::Feedback { temper, ..Default::default() }
+            feedback::Feedback { temper, mercenary, ..Default::default() }
         };
         let mut solved_frame = None;
         if let Some(matcher) = matcher.as_mut().filter(|_| usable && mode == WorkMode::SkillCandidate) {
@@ -1120,6 +1136,8 @@ fn run_overlay(
                 WorkMode::Paragon => OverlayState::WaitingParagon,
                 WorkMode::Expertise if expertise_view.is_some() => OverlayState::ExpertiseTarget,
                 WorkMode::Expertise => OverlayState::WaitingExpertise,
+                WorkMode::Mercenary if mercenary.is_some() => OverlayState::MercenaryTargets,
+                WorkMode::Mercenary => OverlayState::WaitingMercenary,
                 WorkMode::Warplan => warplan_view.as_ref().map_or(OverlayState::WaitingWarplan, warplan::WarplanView::state),
             }
         };

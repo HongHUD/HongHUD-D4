@@ -23,7 +23,7 @@
 
 - [导入器](../desktop_native/src/read_build.js)保留每个变体的原值。仅有选择时按网站公布的 URL 或页面缓存取一次 `zhCN_mercenary`。人选表的实际拼法为 `mecenaries`。以 `skillTree.mercenary` 和 `skills.char` 核对归属，再按完整键联接。原始键有无 `NPC_` 均不改写。超限先舍弃可选目录，解析失败保留配装及上次完整缓存。
 - [运行时映射](../overlay_native/src/mercenary.rs)按所选变体调用 `BuildData::mercenary_plan(index)`，返回主佣兵、作者指定点数及分支、援兵、主动技能和可选时机。校验等级、互斥、前置和已分配点数。固定特质不计可操作点。节点的 `left/top` 是网页布局坐标，不能用作屏幕落点。
-- `Plan::action(role, owner, node_id, unlocked)` 只在当前界面、人选键、局部节点与解锁证据齐备时给出可操作目标。已锁、解锁未知、同号换人和固定特质均无结果。尚未接入游戏画面。真实雇用与支援页的定位、换人、锁定、已学技能及实际触发仍需独立实测。
+- `Plan::action(role, owner, node_id, unlocked)` 只在当前界面、人选键、局部节点与解锁证据齐备时给出可操作目标。已锁、解锁未知、同号换人和固定特质均无结果。首页两行仅说明已显示的人选，不能据此调用技能动作。
 
 ## 复验
 
@@ -43,3 +43,27 @@ node scripts/check-mercenary.cjs $env:D4_IMPORT_REPLAY $env:D4_IMPORT_EXPORT
 ```
 
 隔离 debug 版桌面常规测试 32 项通过、6 项忽略，另跑公开导入全量回放通过。当前分支复验 Node 48 项通过，包含逐份对照独立佣兵目录、原始人选与旧投影，以及 Chromium 渲染。悬浮层佣兵 4 项、精简及完整目录核对均通过。完整导入消息最大 401508 字节，25GM 和 26b0 保持部分导入状态。
+
+## 雇佣兵首页的当前人选
+
+[脱敏实图](../overlay_native/tests/fixtures/mercenary/eternal-mercenary.png)来自永恒角色的 2560×1440 简中键鼠界面。上行“已招募的雇佣兵”显示拉赫尔激活，下行“援兵”显示奥德金激活。两行分别核对角色类型、激活字形、姓名、头像和本行下边框。已选页签、“雇佣兵”双标题和标题底板先确认当前页。当前只读取这两种已核实的行与人选组合，不从画像位置、等级、勾选色或攻略内容猜测状态。遇到遮挡只撤对应行，两行都无法核实时隐藏。切页、断线或改选方案会清空旧结果。
+
+| 使用同一实图切换攻略 | 主佣兵 | 援兵 |
+| --- | --- | --- |
+| 25BM 第 5 套 | 拉赫尔相符 | 当前奥德金，攻略选瓦尔亚纳 |
+| 25BM 第 4 套 | 拉赫尔相符 | 奥德金相符 |
+| 25Cq 第 4 套 | 当前拉赫尔，攻略选苏波 | 当前奥德金，攻略选拉赫尔 |
+| 25At 第 6 套 | 当前拉赫尔，攻略选苏波 | 未指定，保留残留时机原值，不标人选 |
+| 25xz 第 6 套 | 无目标 | 无目标 |
+
+相符时在人名下方画青色短线。人选不同时只在角色类型下方画金线，状态栏分列当前与攻略人选。55 份桌面快照的 52 个主佣兵及 46 个援兵目标中，分别有 19 和 14 个与这张图相符。对同一张图换方案不能证明实机已换人。其余角色、未激活、非原生比例、已解锁与已学技能以及援兵实战触发均未由本图验证。
+
+`D4_MERCENARY_FRAMES` 指向含 `eternal-raheir`、`eternal-raheir-choice`、`eternal-raheir-inspire`、`eternal-aldkin`、`eternal-sockets` 和 `eternal-expertise` 原始 PNG 的目录。沿用 [技能回放](highlight-skill-progress.md) 的 `D4_SKILL_FRAMES`，另需 `expertise-axe.png`，以及本页 55 份 `D4_IMPORT_EXPORT`。执行以下命令实读并复验。
+
+```powershell
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml mercenary -- --include-ignored --test-threads=1 --nocapture
+```
+
+隔离 debug 版佣兵 8 项通过。12 张其他面板均未识别成首页。Direct2D 离屏复验两种颜色、目标切换时清除旧线、等级与姓名未被覆盖、鼠标点击穿透。离线回放 5,000 次读取，完整首页平均 92.67 微秒，背包反例平均 0.08 微秒。这里计入 `Plan::read`，不含截图、路由、解析配装和绘制。首页不调用 OCR 或后台模型。
+
+当前分支合并后重跑佣兵、场景、反馈 23 项全过。单独优化编译同一读取函数，按 64 批每批 1024 次、最近秩每次均值的 P50 / P95 计，首页 5.697 / 8.147 微秒，拉赫尔详情 0.711 / 1.468 微秒，背包 0.00264 / 0.00332 微秒。只计页签、首页及读取，不含全局场景路由、绘制或游戏帧时间。
