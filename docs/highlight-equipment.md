@@ -359,7 +359,8 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- m
 
 已装卡有独立的 25（+25）品质行。实值超过基础区间时，还须核对同槽、完整名称与区间、单位、两侧实值和游戏红字差值。单侧损失只认损失区红字与已装唯一同名值完全相符的目标。折行须在正文内紧接未闭合括号，带负号并闭合，位置和颜色都要符合。缺少依据仍显示待确认。实图首轮扫描两次完成双卡，切换比较无需重扫，单独遮住 −13% 下一帧焦点撤销。
 
-修前除回放外，14 时 48 分实机 F8 同样为“同名词条差值待确认”。修后合入版 release 224 项通过、57 项按条件忽略。再跑比较、永恒品质、插槽、中断读卡、巅峰文字及手柄切换 25 项全过。设置 `D4_IMPORT_EXPORT` 后按 [02 环境](highlight-baseline.md)运行 `cargo test --release --offline --locked --manifest-path overlay_native/Cargo.toml eternal_flail_keeps -- --ignored --nocapture` 可复核三条具体变化。未改模型，独立铁匠小号红字仍漏 388 生命。该角色修后 F8 实机复测待补。
+修前除回放外，14 时 48 分实机 F8 同样为“同名词条差值待确认”。修后合入版 release 224 项通过、57 项按条件忽略。再跑比较、永恒品质、插槽、中断读卡、巅峰文字及手柄切换 25 项全过。设置 `D4_IMPORT_EXPORT` 后按 [02 环境](highlight-baseline.md)运行 `cargo test --release --offline --locked --manifest-path overlay_native/Cargo.toml eternal_flail_keeps -- --ignored --nocapture` 可复核三条具体变化。未改模型，独立铁匠小号红字仍漏 388 生命。修后双卡实测见下文。
+
 ## 主手元素命运的完整标题与效果
 
 [赛季实机的第 2 张卡](../overlay_native/tests/socket-09-sword.jsonl)有 14 行。核对 25BM 第 5 套 `gear.13` 的 `Affix_legendary_generic_114`，目录 id 1485369。说明中间有空行，最后三行包括最多叠加 6 次的限制，仍属于同一威能。实读 48%，目录 40–60%。9 行正文独立于威能标题、剑种类、3 条普通命中与底部的 ×18% 物理伤害增倍头骨。攻略头骨为 ×28%，不作相符标记。
@@ -369,3 +370,13 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- m
 ```powershell
 cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- elemental_sword wrapped_unique mythic_sword_range equipped_sword_skull --include-ignored --test-threads=1
 ```
+
+## 永恒连枷和神话剑前台复测
+
+16:31–16:32，简中键鼠，2560×1440，永恒巅峰 266 野蛮人。临时 release，沿用上方两件 900 装备。用 `node scripts/check-eternal-flail.cjs` 复算 [五侧提交](../overlay_native/tests/equipment-08-eternal-flail.jsonl)。三次双卡和一次单卡 F8 均未与游戏卡片重叠。
+
+- 实机悬停 (1782, 1000)，25BM 第 5 套，焦点 2/5、已装 3/5，三项损失逐一为力量 65、暴击伤害增倍 13 个百分点、暴击几率 6.3 个百分点。
+- 原位切第 2 套，焦点 2/4、已装 3/4，第三项换成暴击伤害 63 个百分点。Alt 对照拉玛兰迪后，焦点 2/5、已装 4/5，多列资源上限损失 35，左卡效果四行全亮，Alt 间没有新扫描。此时双卡 F8 **仅列目录范围**，遗漏已装实值 0.65% 和卡面范围，另修。
+- 移到已装剑 (2197, 793)，双卡撤下，单卡 9 行分别为武器类型 1、技能效果 4、普通词条 4。F8 见实值 0.65%、卡面 [0.46-0.65]% 与目录 0.35–0.50%，头骨 ×20% 与攻略 ×28% 分列。未换装或改造。
+
+首对从指针观测起 511.726 / 679.493 ms，从首可读起 209.875 / 377.642 ms。原位切套首帧可读，两侧 174.862 / 364.182 ms。移到单卡 570.212 ms，首可读起 268.765 ms。总时延 4/5 超过 300 ms，可读起 2/5 超过。构建与回归同时进行，仅用于功能核对。
