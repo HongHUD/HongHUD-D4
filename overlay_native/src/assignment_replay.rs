@@ -16,7 +16,7 @@ fn load() -> BuildData {
 }
 
 fn pixels(name: &str) -> Vec<u8> {
-    let root = if matches!(name, "seasonal-assign" | "eternal-assign") {
+    let root = if matches!(name, "seasonal-assign" | "eternal-assign") || name.ends_with("-rim") {
         std::path::PathBuf::from("tests/fixtures/class")
     } else {
         std::path::PathBuf::from(std::env::var_os("D4_SKILL_FRAMES").unwrap())
@@ -276,6 +276,128 @@ fn offscreen_assignment_only_marks_swapped_skills_and_clears_on_exit() {
             }
         }
         assert_eq!(color(1163, 961), 0);
+    }
+    layer.set_window_active(false);
+}
+
+#[test]
+fn weapon_hover_and_assignment_share_a_scene_but_lost_evidence_stops_it() {
+    let mut tracker = SceneTracker::default();
+    for name in [
+        "seasonal-assign",
+        "seasonal-assign-whirl-rim",
+        "seasonal-assign-lunge-rim",
+        "eternal-assign-whirl-rim",
+    ] {
+        let data = pixels(name);
+        let observed = scene(&frame(&data));
+        assert_eq!(observed, Scene::Assignment, "{name}");
+        tracker.observe(observed);
+        if name == "seasonal-assign" {
+            assert_eq!(tracker.actionable(), Scene::Idle);
+            tracker.observe(observed);
+        }
+        assert_eq!(tracker.actionable(), Scene::Assignment);
+    }
+    let unlearned = pixels("eternal-assign-lunge-rim");
+    tracker.observe(scene(&frame(&unlearned)));
+    assert_ne!(tracker.actionable(), Scene::Assignment);
+}
+
+#[test]
+#[ignore = "Windows Direct2D and D4_SKILL_EXPORT with the skill requirements"]
+fn offscreen_arsenal_switches_targets_without_carrying_the_bar_or_old_line() {
+    use windows::Win32::Graphics::Gdi::GetPixel;
+    let build = load();
+    let mut layer = Direct2DOverlay::layer(
+        2560,
+        1440,
+        build.variants.iter().map(|v| v.name.clone()).collect(),
+    )
+    .unwrap();
+    let target = WindowTarget {
+        hwnd: layer.hwnd,
+        left: -30000,
+        top: -30000,
+        width: 2560,
+        height: 1440,
+    };
+    let mut reader = Reader::default();
+    let class = Some(CharacterClass::Barbarian);
+    let bar = pixels("seasonal-assign");
+    let whirl = pixels("seasonal-assign-whirl-rim");
+    let lunge = pixels("seasonal-assign-lunge-rim");
+    let eternal = pixels("eternal-assign-whirl-rim");
+    let unlearned = pixels("eternal-assign-lunge-rim");
+    let mut covered = whirl.clone();
+    for y in 1205..1233 {
+        covered[4 * (2560 * y + 940)..4 * (2560 * y + 1048)].fill(0);
+    }
+    let mut old_bar = None;
+    let mut old_feedback = Feedback::default();
+    for (data, index, actual, expected) in [
+        (&bar, 4, class, None),
+        (&whirl, 4, class, Some((1190, 901, false))),
+        (&whirl, 3, class, Some((1069, 901, true))),
+        (&whirl, 2, class, None),
+        (&lunge, 4, class, Some((1046, 961, false))),
+        (&unlearned, 4, class, None),
+        (&eternal, 4, class, Some((1190, 936, false))),
+        (&whirl, 4, None, None),
+        (&whirl, 4, Some(CharacterClass::Rogue), None),
+        (&whirl, 4, class, Some((1190, 901, false))),
+        (&covered, 4, class, None),
+        (&whirl, 4, class, Some((1190, 901, false))),
+        (&bar, 4, class, None),
+    ] {
+        layer.variant_idx = index;
+        let f = frame(data);
+        let (assignment, arsenal) = reader.views(&f, &build, index, actual.map(|c| c.id()));
+        assert_eq!(arsenal.map(|v| (v.x, v.y, v.matched)), expected);
+        let on_bar = std::ptr::eq(data, &bar);
+        assert_eq!(assignment.is_some(), on_bar);
+        let feedback = Feedback { assignment, arsenal, ..Default::default() };
+        if on_bar { old_bar = assignment; }
+        if arsenal.is_some() {
+            assert!(!Feedback { assignment: old_bar, ..feedback }.visible_in(Scene::Assignment, true, false));
+            assert!(!feedback.visible_in(Scene::Equipment, true, false));
+            assert!(!feedback.visible_in(Scene::Assignment, true, true));
+            assert!(!feedback.visible_in(Scene::Assignment, false, false));
+        }
+        if !old_feedback.empty() && scene(&f) != Scene::Assignment {
+            assert!(!old_feedback.visible_in(scene(&f), true, false));
+        }
+        old_feedback = feedback;
+        assert_eq!(feedback.visible_in(Scene::Assignment, true, false), on_bar || expected.is_some());
+        // Force a blank submission on exit as an extra pixel-level check.
+        // In the live loop the entire window is hidden immediately.
+        assert!(layer.render(
+            &build, &MatchResult::idle(0.), target, Some(data), None, None, None,
+            [None, None], feedback, actual,
+        ));
+        let color = |x, y| unsafe { GetPixel(layer.mem_dc, x, y) }.0;
+        for y in [901, 936, 961] {
+            for dy in 14..=18 {
+                for x in 960..1270 {
+                    let pixel = color(x, y + dy);
+                    let marked = expected.is_some_and(|(cx, cy, _)| {
+                        cy == y && (cx - 14..cx + 14).contains(&x) && (15..18).contains(&dy)
+                    });
+                    assert_eq!(pixel != 0, marked, "variant {} at {x},{}", index + 1, y + dy);
+                    if let Some((_, _, matched)) = expected.filter(|_| marked) {
+                        assert_eq!((pixel & 255) < ((pixel >> 8) & 255), matched);
+                    }
+                }
+            }
+        }
+        for (x, y) in [(1190, 901), (1069, 901), (1046, 961), (1190, 936), (1069, 936)] {
+            for dy in [-46, 0, 14, 18, 39] {
+                assert_eq!(color(x, y + dy), 0);
+            }
+        }
+        for x in [1154, 1238] {
+            assert_eq!((1282..1302).any(|y| color(x, y) != 0), on_bar);
+        }
     }
     layer.set_window_active(false);
 }

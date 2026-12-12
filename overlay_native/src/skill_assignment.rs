@@ -3,7 +3,7 @@
 //! and the separate six-slot action bar exposed. Never read the skill grid
 //! as bindings or treat an item-granted rank as a learned skill.
 use super::{observe_bar, supported, Bar, Binding, RimFrame, ViewKind};
-use crate::build_data::BuildVariant;
+use crate::build_data::{BuildData, BuildVariant};
 use crate::paragon::Frame;
 
 pub(crate) fn page(f: &Frame<'_>) -> bool {
@@ -79,6 +79,23 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
+    // A verified weapon card owns this frame even when the selected variant
+    // has no weapon goal. Do not reuse an earlier bar reading underneath it.
+    pub(crate) fn views(
+        &mut self,
+        f: &Frame<'_>,
+        build: &BuildData,
+        index: usize,
+        class: Option<&str>,
+    ) -> (Option<View>, Option<crate::arsenal::View>) {
+        let bar = build.variants.get(index).and_then(|v| self.read(f, v, class));
+        if bar.is_some() && !crate::arsenal::page(f) {
+            (bar, None)
+        } else {
+            (None, crate::arsenal::read(f, build, index, class))
+        }
+    }
+
     pub(crate) fn read(
         &mut self,
         f: &Frame<'_>,

@@ -73,7 +73,9 @@ const RULES: &[&[Rule]] = &[
     }, Rule {
         any: &[],
         exclude: &[],
-        detect: |frame| crate::skill_progress::assignment::page(frame).then_some(Scene::Assignment),
+        // A tall weapon card covers the category emblems and part of the bar.
+        detect: |frame| (crate::skill_progress::assignment::page(frame) || crate::arsenal::page(frame))
+            .then_some(Scene::Assignment),
     }, Rule {
         any: &[|class| class.character_selection()],
         exclude: &[],

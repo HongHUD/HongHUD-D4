@@ -105,3 +105,29 @@ node scripts/check-class-mechanics.cjs "$env:D4_IMPORT_REPLAY" "$env:D4_IMPORT_E
 cargo test --offline --locked -j1 --manifest-path desktop_native/Cargo.toml -- build_data::class_mechanics:: class_mechanics_conflict public_plans_round_trip_through_desktop_selection --include-ignored --test-threads=1
 cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- build_data::class_mechanics:: desktop_session::tests::class_mechanics_reach --include-ignored --test-threads=1
 ```
+## 野蛮人技能分配页的兵器选择
+
+简中键鼠 2560 × 1440 的四张原生 WGC 脱敏图，均只查看提示卡。[兵器选择识别](../overlay_native/src/arsenal.rs)同时要求技能格白框和图标、卡顶图标可见部分及技能名、“需要装备任意兵器类武器”、“兵器选择”、亮起的自动图标与“自动选择”、其余三个未亮图标、页脚“设置技能”和滚轮“循环武器”。候选坐标来自屏幕图标。技能的伤害、投入、等级和自动选用的装备图均不用于判断当前分配。已覆盖的当前值只有自动。旧缓存缺独立目录要求、职业未知、来源冲突、无明确分配或证据不足时撤销提示。
+
+| 脱敏画面 | 25BM 第 5 套攻略目标中心 | 第 4 套同帧对照 |
+| --- | --- | --- |
+| [赛季旋风斩](../overlay_native/tests/fixtures/class/seasonal-assign-whirl-rim.png) 15/15，当前自动 | 双手钝击 (1190, 901)，不同 | 自动 (1069, 901)，相符 |
+| [赛季突刺打击](../overlay_native/tests/fixtures/class/seasonal-assign-lunge-rim.png) 1/15，当前自动 | 双持 (1046, 961)，不同 | 无明确分配，撤销 |
+| [永恒旋风斩](../overlay_native/tests/fixtures/class/eternal-assign-whirl-rim.png) 19/15，物品贡献 4，当前自动 | 双手钝击 (1190, 936)，不同 | 自动 (1069, 936)，相符 |
+| [永恒突刺打击](../overlay_native/tests/fixtures/class/eternal-assign-lunge-rim.png) 有白框，尚未学习，缺少选择栏 | 撤销 | 撤销 |
+
+独立副本单线程 debug 共 6 项通过。55 份真实会话逐一在赛季两图回放，旋风斩仅命中 25BM 第 1、2、4、5、6 套，突刺打击仅命中第 5 套。第 3 套两图无提示。另查 10 张相邻画面，包括无提示卡、只有卡且白框被挡、腾空斩同样有自动选择。逐项遮挡 12 处证据及点亮第二图标后均撤销。每图重复 2000 次，仅测内存画面，判页和完整读取平均分别为无卡 49/73 ns，赛季旋风 39.865/63.026 µs、突刺 43.191/64.612 µs，永恒旋风 53.464/74.428 µs。完整读取本身包含判页。未计入采集、切场景和绘制。
+
+```powershell
+$env:D4_ARSENAL_WGC = Join-Path $env:TEMP 'honghud-tree-12-20261212/wgc'
+# D4_IMPORT_EXPORT 使用含职业技能要求的 55 份当前桌面导出
+cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- arsenal:: --include-ignored --test-threads=1 --nocapture
+```
+
+没有本机扩展样本时去掉 `--include-ignored`，仍可运行 5 项仓库实图及遮挡测试。
+
+### 兵器选择前台复测
+
+16:33，永恒角色临时 release，25BM 第 5 套悬停旋风斩，状态 `arsenal_target`，金色短线位于第 3 个图标双手钝击下方，摘要分列当前自动与攻略双手钝击。原位换第 4 套，线移动到第 1 个自动图标，变为绿色，摘要两侧均为自动。第 3 套无明确分配，标记撤掉。16:33:21 出现[职业颜色漂移](highlight-input-realms.md#资源球动画与职业误判)，16:33:28 状态恢复为野蛮人 `waiting_assignment`。本轮未操作循环选择，不据此认定其他当前选项可读。
+
+合并后运行 `arsenal:: assignment_replay:: skill_progress::assignment:: feedback:: scene:: desktop_session::tests::protocol_serializes_the_shared_state_ids`，浮层 33 项通过，独立副本桌面注册 1 项通过。13 次离屏切换逐像素检查 28×3 短线、左右及上下留白、原底栏标记清除、错职业、未学习和无目标。

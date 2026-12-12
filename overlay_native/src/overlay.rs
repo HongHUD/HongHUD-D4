@@ -948,7 +948,14 @@ impl Direct2DOverlay {
             self.detail_panel = None;
             let mut hidden_details = 0;
             let mut skill_summary = None;
-            if let Some(view) = feedback.assignment.filter(|_| self.visible) {
+            if let Some(view) = feedback.arsenal.filter(|_| self.visible) {
+                // Leave the option, the automatic label and the wheel hint unobstructed.
+                let brush = if view.matched { &self.brushes.green_ring } else { &self.brushes.gold_ring };
+                self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                    left: (view.x - 14) as f32, top: (view.y + 15) as f32,
+                    right: (view.x + 14) as f32, bottom: (view.y + 18) as f32,
+                }, brush);
+            } else if let Some(view) = feedback.assignment.filter(|_| self.visible) {
                 for (x, slot) in view.marks(variant) {
                     self.draw_label(&format!("目标{slot}"), crate::matcher::RectI {
                         x: x - 26, y: 1282, w: 52, h: 20,
@@ -1172,6 +1179,8 @@ impl Direct2DOverlay {
                     line.push_str(label);
                 }
                 line
+            } else if let Some(view) = feedback.arsenal {
+                format!("{}  |  {} · {}", view.summary, build.bd, variant.name)
             } else if let Some(summary) = feedback.assignment.and_then(|v| v.summary(variant)) {
                 format!("{summary}  |  {} · {}", build.bd, variant.name)
             } else if let Some((view, plan)) = feedback.talisman.zip(self.talisman_plan.as_ref()) {

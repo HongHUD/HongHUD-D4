@@ -3,6 +3,7 @@
 mod native_ocr;
 mod affix;
 mod affix_card;
+mod arsenal;
 mod affix_trace;
 mod background;
 mod build_data;
@@ -551,7 +552,7 @@ fn run_overlay(
     let mut mercenary = None;
     overlay.talisman_plan = talisman::Plan::new(&build, initial_variant).map(Arc::new);
     let mut talisman = None;
-    let mut assignment = None;
+    let (mut assignment, mut arsenal) = (None, None);
     let mut assignment_reader = skill_progress::assignment::Reader::default();
     let mut class_tracker = ClassTracker::default();
     let mut scene_tracker = SceneTracker::default();
@@ -676,7 +677,7 @@ fn run_overlay(
             expertise_view = None;
             mercenary = None;
             talisman = None;
-            assignment = None;
+            (assignment, arsenal) = (None, None);
             assignment_reader = Default::default();
             warplan_view = None;
             warplan_departure = None;
@@ -887,14 +888,16 @@ fn run_overlay(
                     }
                 }
             }
-            let bar = if mode == WorkMode::Assignment {
+            let views = if mode == WorkMode::Assignment {
                 let _probe = telemetry::span("assignment_probe");
-                assignment_reader.read(&frame, variant, game_class.map(|class| class.id()))
-            } else { None };
-            if assignment != bar {
-                assignment = bar;
+                assignment_reader.views(&frame, &build, overlay.variant_idx, game_class.map(|class| class.id()))
+            } else { (None, None) };
+            if (assignment, arsenal) != views {
+                (assignment, arsenal) = views;
                 need_redraw = true;
-                if assignment.is_some() { capture_pace.activity(now, mode.capture_scene()); }
+                if assignment.is_some() || arsenal.is_some() {
+                    capture_pace.activity(now, mode.capture_scene());
+                }
             }
             let wheel = if mode == WorkMode::Talisman {
                 let _probe = telemetry::span("talisman_probe");
@@ -1020,7 +1023,7 @@ fn run_overlay(
             }
         } else {
             feedback::Feedback {
-                temper, mercenary, talisman, assignment, cards,
+                temper, mercenary, talisman, assignment, arsenal, cards,
                 issue: wheel_plan.and_then(|_| affix_scanner.issue()),
                 ..Default::default()
             }
@@ -1195,6 +1198,7 @@ fn run_overlay(
                 WorkMode::Mercenary => OverlayState::WaitingMercenary,
                 WorkMode::Talisman if talisman.is_some() => OverlayState::TalismanTargets,
                 WorkMode::Talisman => OverlayState::WaitingTalisman,
+                WorkMode::Assignment if arsenal.is_some() => OverlayState::ArsenalTarget,
                 WorkMode::Assignment if assignment.is_some() => OverlayState::AssignmentTargets,
                 WorkMode::Assignment => OverlayState::WaitingAssignment,
                 WorkMode::Warplan => warplan_view.as_ref().map_or(OverlayState::WaitingWarplan, warplan::WarplanView::state),
