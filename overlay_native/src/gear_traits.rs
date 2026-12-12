@@ -8,7 +8,7 @@ use serde_json::Value;
 pub(super) struct Observed {
     base: Option<(&'static str, u32)>,
     quality: Option<u32>,
-    quality_bonus: Option<u32>,
+    pub(super) quality_bonus: Option<u32>,
     transmuted: bool,
     marks: Vec<String>,
     uncertain_temper: bool,

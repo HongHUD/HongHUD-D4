@@ -1943,7 +1943,7 @@ fn match_core_rows(
     let target_labels: Vec<_> = target.labels.iter().map(|name| affix_name(name)).collect();
     let core_labels: Vec<_> = job.core.iter().map(|name| affix_name(name)).collect();
     let mut found = vec![false; target_labels.len()];
-    for line in lines {
+    for (i, line) in lines.iter().enumerate() {
         if line.rect.y < start || line.rect.y >= stop || (line.rect.x - left).abs() > scaled(58.0)
             || effect_rows.contains(&line.rect.y) {
             continue;
@@ -1990,7 +1990,9 @@ fn match_core_rows(
         if let Some(index) = index {
             found[index] = true;
         }
-        view.observe_roll(raw, name, (index.is_some() || is_core) && line.number_x.is_some());
+        let marked = (index.is_some() || is_core) && line.number_x.is_some();
+        let next = lines.get(i + 1).filter(|l| l.rect.y + l.rect.h <= stop);
+        view.observe_roll(raw, name, marked, job, line, next);
         if index.is_some() || is_core {
             view.stats.push((view.rows.len(), name.to_owned(), is_core));
             view.rows.push(mark_row(left, line.rect, height));

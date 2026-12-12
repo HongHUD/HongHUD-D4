@@ -12,6 +12,9 @@ pub(super) struct Roll {
     hundredths: i64,
     percent: bool,
     ranged: bool,
+    multiplier: bool,
+    above_base: bool,
+    red_delta: bool,
     reported_change: Option<i64>,
 }
 
@@ -44,8 +47,13 @@ fn amount(text: &str) -> Option<i64> {
 
 impl Roll {
     fn read(raw: &str, stat: usize) -> Option<Self> {
+        Self::parse(raw, stat, false)
+    }
+
+    fn parse(raw: &str, stat: usize, upgraded: bool) -> Option<Self> {
+        let multiplier = raw.starts_with(['x', 'X', '×']);
         let text: String = raw
-            .strip_prefix('+')?
+            .strip_prefix(['+', 'x', 'X', '×'])?
             .chars()
             .filter(|c| !c.is_whitespace())
             .map(|c| match c {
@@ -75,9 +83,12 @@ impl Roll {
                 .strip_suffix(['★', '✦', '◆', '◇', '▲', '▶', '。', '+'])
                 .unwrap_or(name);
         }
-        if name.is_empty() || !name.chars().all(char::is_alphabetic) {
+        if name.is_empty() || !name.chars().all(char::is_alphabetic)
+            || multiplier != name.ends_with("增倍") || (multiplier && !(percent && ranged))
+        {
             return None;
         }
+        let mut above_base = false;
         if ranged {
             let (range, rest) = tail[1..].split_once(']')?;
             let (lo, hi) = range.split_once('-')?;
@@ -88,7 +99,11 @@ impl Roll {
                     s
                 })
             };
-            if !(endpoint(lo)?..=endpoint(hi)?).contains(&hundredths) {
+            let (lo, hi) = (endpoint(lo)?, endpoint(hi)?);
+            above_base = hundredths > hi;
+            if lo > hi || hundredths < lo || (above_base && !upgraded)
+                || ((above_base || multiplier) && percent && !rest.starts_with('%'))
+            {
                 return None;
             }
             tail = if percent {
@@ -103,6 +118,9 @@ impl Roll {
             let delta = tail.strip_prefix('(')?.strip_suffix(')')?;
             let sign = if delta.starts_with('-') { -1 } else { 1 };
             let n = delta.strip_prefix(['+', '-'])?;
+            if multiplier && !n.ends_with('%') {
+                return None;
+            }
             Some(
                 sign * amount(if percent {
                     n.strip_suffix('%').unwrap_or(n)
@@ -116,6 +134,9 @@ impl Roll {
             hundredths,
             percent,
             ranged,
+            multiplier,
+            above_base,
+            red_delta: false,
             reported_change,
         })
     }
@@ -124,7 +145,13 @@ impl Roll {
         let diff = self.hundredths - equipped.hundredths;
         // A game-supplied delta must agree. Without it, both actual values
         // have to lie within independently read ranges on their own cards.
+        // The displayed base range can be lower than the actual equipped
+        // value. For those or a multiplier insist on a printed red delta
+        // as well as both rolls. Never infer the size of a quality bonus.
         if self.percent != equipped.percent
+            || self.multiplier != equipped.multiplier
+            || self.above_base
+            || ((equipped.above_base || self.multiplier) && !(self.ranged && self.red_delta))
             || equipped.reported_change.is_some()
             || self
                 .reported_change
@@ -178,6 +205,7 @@ impl Change {
             || equipped.rolls.iter().any(|r| {
                 equipped.stats[r.stat].1 == self.name
                     && r.ranged
+                    && !r.multiplier
                     && r.reported_change.is_none()
                     && r.percent == self.percent
                     && r.hundredths == -self.signed
@@ -298,15 +326,55 @@ impl AffixView {
         }
     }
 
-    pub(super) fn observe_roll(&mut self, raw: &str, name: &str, marked: bool) {
+    pub(super) fn observe_roll(
+        &mut self,
+        raw: &str,
+        name: &str,
+        marked: bool,
+        job: &ScanJob,
+        line: &Line,
+        next: Option<&Line>,
+    ) {
         // Count even a second unmarked occurrence. One normal and one
         // tempered roll must not be paired by order or silently summed.
         if let Some(index) = self.stats.iter().position(|(_, key, _)| key == name) {
             self.rolls.retain(|r| r.stat != index);
         } else if marked {
-            if let Some(roll) = Roll::read(raw, self.stats.len()) {
-                self.rolls.push(roll);
+            let joined;
+            let wrapped = raw.trim_end().ends_with(['(', '（', '{']);
+            let (text, ink) = if wrapped {
+                // Only consume a negative delta immediately below the same
+                // line. The caller already bounded this by the affix area.
+                let Some(next) = next else { return };
+                let (r, n) = (line.rect, next.rect);
+                if job.card != 0 || n.y < r.y + r.h / 2 || n.y > r.y + 2 * r.h
+                    || (n.x - r.x).abs() > r.h || next.number_x.is_none()
+                    || !next.text.trim_start().starts_with(['-', '−', '–'])
+                {
+                    return;
+                }
+                joined = format!("{raw}{}", next.text);
+                (joined.as_str(), next)
+            } else {
+                (raw, line)
+            };
+            let upgraded = job.card == 1 && self.traits.quality_bonus.is_some_and(|n| n > 0);
+            let Some(mut roll) = Roll::parse(text, self.stats.len(), upgraded) else { return };
+            let loss = job.card == 0 && roll.reported_change.is_some_and(|n| n < 0);
+            let strict = roll.above_base || roll.multiplier || wrapped;
+            if strict && label(raw) != name {
+                return;
             }
+            if loss && (strict || label(raw) == name) {
+                let local = translated(ink.rect, (-job.crop.x, -job.crop.y));
+                roll.red_delta = crate::native_ocr::change_ink(
+                    &job.pixels, job.crop.w as usize, local, false,
+                );
+            }
+            if wrapped && (!roll.red_delta || !roll.ranged) {
+                return;
+            }
+            self.rolls.push(roll);
         }
     }
 
@@ -706,6 +774,160 @@ mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(30));
             }
+        }
+    }
+
+    #[test]
+    fn above_base_and_multiplier_need_three_consistent_readings() {
+        let upgraded = Roll::parse("+225点力量+[150 - 180]", 0, true).unwrap();
+        assert!(Roll::read("+225点力量+[150 - 180]", 0).is_none());
+        for row in ["+225点力量[180-150]", "+125点力量[150-180]", "+225点力量[150-180"] {
+            assert!(Roll::parse(row, 0, true).is_none());
+        }
+        for row in ["+160点力量[150-180]", "+160点力量[150-180](-64)", "+160点力量(-65)"] {
+            let mut roll = Roll::read(row, 0).unwrap();
+            roll.red_delta = roll.reported_change.is_some();
+            assert!(roll.difference(&upgraded).is_none());
+        }
+        let mut focus = Roll::read("+160点力量+[150-180](-65)", 0).unwrap();
+        assert!(focus.difference(&upgraded).is_none());
+        focus.red_delta = true;
+        assert_eq!(focus.difference(&upgraded).as_deref(), Some("减少 65"));
+        let multi = Roll::parse("x31%暴击伤害增倍[13-25]%", 0, true).unwrap();
+        let mut percent = Roll::read("×18%暴击伤害增倍[13-25]%(-13%)", 0).unwrap();
+        assert!(percent.difference(&multi).is_none());
+        percent.red_delta = true;
+        assert_eq!(percent.difference(&multi).as_deref(), Some("减少 13 个百分点"));
+        let mut additive = Roll::read("+18%暴击伤害[13-25]%(-13%)", 0).unwrap();
+        additive.red_delta = true;
+        assert!(additive.difference(&multi).is_none());
+        for row in [
+            "×18%暴击伤害[13-25]%(-13%)", "+18%暴击伤害增倍[13-25]%(-13%)",
+            "×18%暴击伤害增倍[13-25](-13%)", "×18%暴击伤害增倍[13-25]%(-13)",
+            "×18%暴击伤害增倍[13-25]%(", "×18%暴击伤害增倍[13-25]%(13%)",
+        ] {
+            assert!(Roll::read(row, 0).is_none(), "{row}");
+        }
+    }
+
+    #[test]
+    fn only_a_red_adjacent_negative_line_can_finish_a_split_delta() {
+        let mut job = crate::affix::tests::empty_job(1152);
+        job.crop = RectI { x: 0, y: 0, w: 240, h: 180 };
+        job.pixels = vec![0; 240 * 180 * 4];
+        let head = Line {
+            text: "×18%暴击伤害增倍[13-25]%(".into(),
+            rect: RectI { x: 35, y: 55, w: 180, h: 25 },
+            number_x: Some(35),
+        };
+        let mut tail = Line {
+            text: "-13%)".into(),
+            rect: RectI { x: 37, y: 84, w: 65, h: 25 },
+            number_x: Some(37),
+        };
+        let read = |job: &ScanJob, tail: &Line| {
+            let mut view = chest(&["需要等级 58"]);
+            view.observe_roll(&head.text, "暴击伤害增倍", true, job, &head, Some(tail));
+            view.rolls
+        };
+        assert!(read(&job, &tail).is_empty());
+        for y in 84..124 {
+            for x in 35..125 { job.pixels[4 * (240 * y + x) + 2] = 220; }
+        }
+        assert!(read(&job, &tail)[0].red_delta);
+        tail.rect.x += 35;
+        assert!(read(&job, &tail).is_empty());
+        tail.rect.x -= 35;
+        tail.rect.y += 25;
+        assert!(read(&job, &tail).is_empty());
+        tail.rect.y -= 25;
+        for text in ["+13%)", "-13%", "-13%暴击伤害)", "-13%) +10"] {
+            tail.text = text.into();
+            assert!(read(&job, &tail).is_empty());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires ORT and the 25BM-5 D4_IMPORT_EXPORT selection"]
+    fn eternal_flail_keeps_the_multiplier_and_loss_distinct() {
+        use crate::affix::AffixScanner;
+        use std::{
+            path::{Path, PathBuf},
+            time::{Duration, Instant},
+        };
+        let plan = PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap()).join("25BM-5.json");
+        let selection: crate::desktop_session::Selection =
+            serde_json::from_slice(&std::fs::read(plan).unwrap()).unwrap();
+        let build = selection.build.with_item_power();
+        let targets = &build.variants[selection.variant].gear_affixes;
+        let mut scanner = AffixScanner::new(Path::new("../data"), false);
+        scanner.set_build(&build, build.core_affixes.clone());
+        scanner.select_sockets(&build, selection.variant);
+        let mut image = image::open("tests/fixtures/equipment/eternal-flail.png").unwrap().into_rgba8();
+        for pixel in image.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        let start = Instant::now();
+        loop {
+            scanner.update(image.as_raw(), (2560, 1440), targets, true, 1783, true, None);
+            if let [Some(focus), Some(equipped)] = scanner.views() {
+                let details = compare(focus, equipped);
+                println!("eternal-flail {details:?}");
+                assert_eq!(focus.item_power(), Some((900, 900)));
+                assert_eq!(equipped.item_power(), Some((900, 900)));
+                assert_eq!(focus.title, "削骨裂肤者");
+                assert_eq!(equipped.title, "拉玛兰迪的杰作");
+                assert_eq!(focus.weapon_type.as_ref().unwrap().actual, "连枷");
+                assert!(!focus.weapon_type.as_ref().unwrap().matched());
+                assert!(equipped.weapon_type.as_ref().unwrap().matched());
+                assert_eq!(focus.slot, "剑 · 重击威能");
+                assert_eq!(equipped.traits.quality_bonus, Some(25));
+                assert_eq!(
+                    equipped.rolls.iter().map(|r| r.hundredths).collect::<Vec<_>>(),
+                    [22_500, 3_100, 630]
+                );
+                assert_eq!(
+                    focus.rolls.iter().map(|r| r.hundredths).collect::<Vec<_>>(),
+                    [16_000, 1_800]
+                );
+                assert_eq!(focus.target_index, equipped.target_index);
+                assert_eq!((focus.stats.len(), equipped.stats.len()), (2, 3));
+                assert_eq!((focus.total, equipped.total), (5, 5));
+                assert!(focus.rows.iter().all(|r| r.y + r.h < 665));
+                assert_eq!(details, [
+                    "词条变化 · 焦点相比已装", "减少 65  点力量",
+                    "减少 13 个百分点  暴击伤害增倍", "减少 6.3 个百分点  暴击几率",
+                ]);
+                // Both one-handed plans target swords. These are card
+                // readings, not evidence of which hand is equipped.
+                for (slot, index) in [("6", focus.target_index), ("13", focus.choices[1])] {
+                    let (source, item) = build.variants[selection.variant].gear_source(index).unwrap();
+                    assert_eq!(source, slot);
+                    assert_eq!(item["itemType"], "Sword");
+                    for (key, value) in [
+                        ("X2_CoreStat_Strength_Greater", 180.),
+                        ("S04_CritDamage", 0.25),
+                        ("Tempered_Generic_CritChance_BarbRogue_Tier3", 0.025),
+                    ] {
+                        let row = item["mods"].as_array().unwrap().iter().find(|m| m["name"] == key).unwrap();
+                        assert_eq!(row["value"].as_f64(), Some(value));
+                    }
+                }
+                assert!(scanner.cycle_comparison());
+                let [Some(other), Some(peer)] = scanner.views() else { panic!("pair lost") };
+                assert_eq!(other.slot, "剑 · 元素命运之威能");
+                assert_eq!(compare(other, peer), details);
+                assert_eq!(scanner.scans_started(), 2);
+                // Revoke on the next frame even if just the delta line has changed.
+                for y in 482..513 {
+                    for x in 1292..1362 { image.get_pixel_mut(x, y).0 = [0, 0, 0, 255]; }
+                }
+                scanner.update(image.as_raw(), (2560, 1440), targets, true, 1783, true, None);
+                assert!(scanner.views()[0].is_none());
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(8), "{:?}", scanner.issue());
+            std::thread::sleep(Duration::from_millis(30));
         }
     }
 }
