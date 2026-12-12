@@ -63,13 +63,14 @@ impl ClassTracker {
         if equipment {
             if let Some(class) = frame.weapon_layout() {
                 self.weapon = Some(class);
+                self.hud = None;
                 self.candidate = None;
+                return;
             }
         }
-        // Slot geometry is stronger evidence than the orb's changing hue.
-        // Only another layout, a character boundary or leaving the game can
-        // replace it. Skip the HUD scan entirely while it is authoritative.
-        if self.weapon.is_some() || !due {
+        // The same game window can load another character between samples.
+        // Recheck class-specific artwork even after a definitive slot layout.
+        if !due {
             return;
         }
         // A specific class skill is stronger evidence than an animated
@@ -78,6 +79,8 @@ impl ClassTracker {
         let observed = match self.actions.read(frame.pixels, frame.width, frame.height) {
             Vote::Skill(class) => Some(class),
             Vote::NoIcon => frame.class_tab().or_else(|| {
+                // Orb animation alone must never overturn slot geometry.
+                if self.weapon.is_some() { return None; }
                 frame.hud_center().and_then(|center| frame.resource_class(center))
             }),
             Vote::Conflict => {
@@ -88,11 +91,12 @@ impl ClassTracker {
         if let Some(class) = observed {
             // Two recent agreeing readings can span a briefly obscured orb.
             // An isolated color change must not clear the last confirmed class.
-            if self.hud == Some(class) {
+            if self.confirmed() == Some(class) {
                 self.candidate = None;
             } else if self.candidate.is_some_and(|(prior, seen)| {
                 prior == class && now.duration_since(seen) <= Duration::from_secs(1)
             }) {
+                self.weapon = None;
                 self.hud = Some(class);
                 self.candidate = None;
             } else {
@@ -423,11 +427,12 @@ impl<'a> ClassFrame<'a> {
             (Warlock, [0x000, 0x100, 0x008, 0x468, 0x7d0, 0x644, 0x454,
                        0x5fe, 0x102, 0x100, 0x510, 0x0a4, 0x028, 0x000]),
         ];
-        // Maximized window with a 38px title bar. Only this emblem has
-        // been measured in both the bag and the two ability tabs here.
-        const WINDOWED: [(CharacterClass, [u16; 14]); 1] = [
+        // Measured in maximized 2560x1351 client areas.
+        const WINDOWED: [(CharacterClass, [u16; 14]); 2] = [
             (Barbarian, [0, 0x110, 0, 0x208, 0x444, 0x8e2, 0x7fc,
                          0x3f8, 0x040, 0x0e0, 0x150, 0x1b0, 0x0a0, 0]),
+            (Warlock, [0, 0x110, 0, 0x444, 0x754, 0x2e8, 0x44c,
+                       0x5f4, 0x514, 0x514, 0x410, 0x208, 0, 0]),
         ];
         let (left, top, emblems) = if self.height == 1351 {
             (2291, 16, &WINDOWED[..])
@@ -709,6 +714,60 @@ mod tests {
             (9120, &flash, Some(Barbarian)), (9240, &old, Some(Barbarian)),
             (9360, &flash, Some(Barbarian)),
         ]);
+    }
+
+    #[test]
+    fn missed_lobby_rechecks_skills_and_emblem_after_equipment() {
+        let load = |file: &str| {
+            let mut img = image::open(format!("tests/fixtures/{file}.png")).unwrap().into_rgba8();
+            for p in img.pixels_mut() { p.0.swap(0, 2); }
+            img
+        };
+        let gear = load("realms/realm-eternal-weapons");
+        let gear = ClassFrame::new(gear.as_raw(), gear.width() as _, gear.height() as _).unwrap();
+        let now = Instant::now();
+        for (file, class) in [
+            ("class/eternal-warlock-tree", Warlock),
+            ("class/tab-paladin-tree", Paladin),
+            ("class/window-warlock", Warlock),
+        ] {
+            let next = load(file);
+            let next = ClassFrame::new(next.as_raw(), 2560, next.height() as usize).unwrap();
+            if file == "class/window-warlock" {
+                use crate::skill_progress::identity::{Reader, Vote};
+                assert_eq!(next.class_tab(), Some(Warlock));
+                assert_eq!(Reader::default().read(next.pixels, next.width, next.height), Vote::Skill(Warlock));
+                // Reuse one reader, with only the real action bars visible.
+                let mut old = load("class/window-tree");
+                let mut new = load(file);
+                for img in [&mut old, &mut new] {
+                    img.as_mut()[..1200 * 2560 * 4].fill(0);
+                }
+                let old = ClassFrame::new(old.as_raw(), 2560, 1351).unwrap();
+                let new = ClassFrame::new(new.as_raw(), 2560, 1351).unwrap();
+                let mut tracker = ClassTracker::default();
+                for (ms, frame, expected) in [
+                    (0, old, None), (110, old, Some(Barbarian)),
+                    (220, new, Some(Barbarian)), (330, new, Some(Warlock)),
+                    (440, old, Some(Warlock)), (550, old, Some(Barbarian)),
+                ] {
+                    tracker.update(frame, now + Duration::from_millis(ms), false);
+                    assert_eq!(tracker.confirmed(), expected, "windowed bar at {ms}");
+                }
+            }
+            let mut tracker = ClassTracker::default();
+            for (ms, frame, expected) in [
+                (0, gear, Barbarian),
+                (2000, next, Barbarian),
+                (2110, next, class),
+                (2300, gear, Barbarian),
+                (2500, next, Barbarian),
+                (2610, next, class),
+            ] {
+                tracker.update(frame, now + Duration::from_millis(ms), false);
+                assert_eq!(tracker.confirmed(), Some(expected), "{file} at {ms}");
+            }
+        }
     }
 
     #[test]
