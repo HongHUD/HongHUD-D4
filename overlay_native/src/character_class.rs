@@ -162,6 +162,20 @@ impl<'a> ClassFrame<'a> {
         })
     }
 
+    pub(crate) fn socketables_visible(self) -> bool {
+        // The selected socketables tab has two red rails and a light
+        // diamond. A tooltip can obscure the bag sort button and the
+        // character tabs above it, so require both sides of this control.
+        let cx = self.width as f32 / self.scale - 172.0;
+        let red = |x, y| {
+            let [r, g, b] = self.rgb(x, y);
+            r >= 70 && r - g >= 52 && r - b >= 52
+        };
+        [724., 731., 740., 750., 754.].into_iter()
+            .filter(|&y| red(cx - 19., y) && red(cx + 19., y)).count() >= 4
+            && [-3., 0., 3.].into_iter().any(|dx| self.luma(cx + dx, 741.) >= 115)
+    }
+
     pub(crate) fn equipment_visible(self) -> bool {
         // The bag header and its red sort circle are below the paper doll.
         // Their locations are shared by both character-tab arrangements.

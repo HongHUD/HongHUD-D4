@@ -894,6 +894,7 @@ fn run_overlay(
             trace.observe_pointer(cursor, (target.width, target.height), scanning_affixes)
         });
         let affix_changed = if scanning_affixes {
+            affix_scanner.set_inventory_y(cursor.1 as i32);
             affix_scanner.update(
                 &frame_bgra, (target.width, target.height), &variant.gear_affixes,
                 true, cursor.0 as i32, new_frame, trace_hover,

@@ -71,6 +71,7 @@ const RULES: &[&[Rule]] = &[
         // The right-side equipment column can remain open beside an activity.
         any: &[
             |class| class.equipment_visible(),
+            |class| class.socketables_visible(),
             |class| class.stash_visible(),
             |class| class.gear_column_visible(),
         ],
@@ -152,7 +153,7 @@ impl EquipmentPanel {
     pub(crate) fn detect(class: ClassFrame<'_>) -> Self {
         if class.activity_panel_visible() {
             Self::Activity
-        } else if class.equipment_visible() {
+        } else if class.equipment_visible() || class.socketables_visible() {
             Self::Inventory
         } else if class.stash_visible() {
             Self::Stash

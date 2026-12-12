@@ -17,6 +17,7 @@ impl AffixScanner {
         // Any in-flight read keeps its previous vocabulary until discarded
         // by the scanner's generation check.
         self.clear();
+        self.set_rune_targets(build, variant);
         let targets = build
             .variants
             .get(variant)

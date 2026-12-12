@@ -1,0 +1,560 @@
+//! Inventory socketables use the equipment worker but are not equipment.
+//! A white cell border identifies the hover. A title, type and offering
+//! identify the loose item. Neither establishes ownership of its partner.
+use super::{
+    AffixIssue, AffixScanner, AffixView, BuildData, Line, RectI, ScanJob, ScanOutcome, ScanResult,
+    TextStamp,
+};
+use crate::character_class::ClassFrame;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Focus {
+    #[default]
+    Equipment,
+    Empty,
+    Cell {
+        x: i32,
+        y: i32,
+    },
+}
+
+impl Focus {
+    pub(super) fn detect(
+        frame: &[u8],
+        (width, height): (usize, usize),
+        x: i32,
+        y: Option<i32>,
+    ) -> Self {
+        if !ClassFrame::new(frame, width, height).is_some_and(ClassFrame::socketables_visible) {
+            return Self::Equipment;
+        }
+        let scale = height as f32 / 1440.;
+        let px = |n: f32| (n * scale).round() as i32;
+        // Same right-anchored 11-column grid as the equipment bag. Never
+        // infer a rune from a drawn icon alone, including the selected tab.
+        let Some(column) = (0..11)
+            .map(|i| width as i32 - px(98.0 + i as f32 * 73.5))
+            .find(|cx| (*cx - x).abs() <= px(37.))
+        else {
+            return Self::Empty;
+        };
+        let bright = |x: i32, y: i32| {
+            if !(0..width as i32).contains(&x) || !(0..height as i32).contains(&y) {
+                return false;
+            }
+            let i = (y as usize * width + x as usize) * 4;
+            frame[i] >= 161 && frame[i + 1] >= 178 && frame[i + 2] >= 180
+        };
+        let rail = |cx: i32, cy: i32, vertical: bool, offset: f32| {
+            (-3..=3).any(|d| {
+                let a = px(offset + d as f32);
+                (-3..=3)
+                    .filter(|&k| {
+                        let b = px(k as f32 * if vertical { 12. } else { 8. });
+                        if vertical {
+                            bright(cx + a, cy + b)
+                        } else {
+                            bright(cx + b, cy + a)
+                        }
+                    })
+                    .count()
+                    >= 5
+            })
+        };
+        for i in 0..3 {
+            let row = px(1015.5 + 108.5 * i as f32);
+            if y.is_some_and(|v| (v - row).abs() > px(55.)) {
+                continue;
+            }
+            if [-53., 53.].into_iter().all(|d| rail(column, row, false, d))
+                && [-36., 36.].into_iter().all(|d| rail(column, row, true, d))
+            {
+                return Self::Cell { x: column, y: row };
+            }
+        }
+        Self::Empty
+    }
+
+    pub(super) fn left_cell(self, cursor_x: i32, cursor_y: Option<i32>, height: usize) -> bool {
+        let Self::Cell { x, y } = self else {
+            return false;
+        };
+        (cursor_x - x).abs() > (height as i32 * 37 / 1440)
+            || cursor_y.is_some_and(|v| (v - y).abs() > height as i32 * 55 / 1440)
+    }
+
+    pub(super) fn bounds(self, card: RectI, height: usize) -> Option<RectI> {
+        let Self::Cell { x, .. } = self else {
+            return None;
+        };
+        let gap = x - card.x - card.w;
+        // The tooltip sits immediately left of this cell. Reject a stale
+        // neighbour's card and the opposite side of an equipment comparison.
+        (gap >= height as i32 / 56 && gap <= height as i32 / 17).then_some(card)
+    }
+
+    pub(super) fn crop(self, card: RectI, height: usize) -> RectI {
+        if !matches!(self, Self::Cell { .. }) {
+            return card;
+        }
+        // Title through the first offering line, excluding footer, shortcuts,
+        // most description text and inventory. No second detector pass.
+        RectI {
+            w: card.w.min((height * 390 / 1440) as i32),
+            h: card.h.min((height * 340 / 1440) as i32),
+            ..card
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Entry {
+    id: u32,
+    name: String,
+    role: &'static str,
+    action: &'static str,
+    value: u32,
+    uses: Vec<String>,
+}
+
+#[derive(Debug)]
+pub(super) struct Plan {
+    catalog: Vec<Entry>,
+    incomplete: bool,
+}
+
+impl Plan {
+    fn new(build: &BuildData, index: usize) -> Option<Self> {
+        let variant = build.variants.get(index)?;
+        let source = variant.source.as_ref()?;
+        let gear = source.fields.get("gear")?.as_object()?;
+        let mut catalog: Vec<_> = build
+            .rune_catalog()
+            .map(|r| {
+                let (role, action) = if r.kind == "ConditionRune" {
+                    ("仪祭符文", "获得")
+                } else {
+                    ("祈告符文", "需要")
+                };
+                Entry {
+                    id: r.id,
+                    name: r.name.clone(),
+                    role,
+                    action,
+                    value: r.value,
+                    uses: Vec::new(),
+                }
+            })
+            .collect();
+        if catalog.is_empty() {
+            return None;
+        }
+        let mut incomplete = false;
+        for (slot, item) in gear {
+            if item["sockets"].is_null() || item["sockets"].as_array().is_some_and(Vec::is_empty) {
+                continue;
+            }
+            let Some(s) = build.sockets_for_slot(index, slot) else {
+                incomplete = true;
+                continue;
+            };
+            if s.unresolved != 0 {
+                incomplete = true;
+                continue;
+            }
+            let Some(pair) = s.pair else {
+                continue;
+            };
+            let Some((_, target)) = variant
+                .gear_affixes
+                .iter()
+                .enumerate()
+                .find(|(i, _)| variant.gear_source(*i).is_some_and(|(key, _)| key == slot))
+            else {
+                incomplete = true;
+                continue;
+            };
+            for (rune, mate) in [(pair.condition, pair.effect), (pair.effect, pair.condition)] {
+                if let Some(entry) = catalog.iter_mut().find(|e| e.id == rune.id) {
+                    entry
+                        .uses
+                        .push(format!("{} · 搭配{}", target.slot, mate.name));
+                }
+            }
+        }
+        catalog.iter().any(|r| !r.uses.is_empty()).then_some(Self {
+            catalog,
+            incomplete,
+        })
+    }
+
+    fn identify<'a, 'b>(
+        &'a self,
+        lines: &'b [Line],
+        height: usize,
+    ) -> Option<(&'a Entry, Option<u32>, [&'b Line; 3])> {
+        let scaled = |n: i32| n * height as i32 / 1440;
+        let mut roles = lines.iter().filter_map(|l| {
+            let raw = compact(&l.text);
+            let kind = raw
+                .strip_prefix("魔法")
+                .or_else(|| raw.strip_prefix("稀有"))
+                .or_else(|| raw.strip_prefix("传奇"))
+                .unwrap_or(&raw);
+            match kind {
+                "仪祭符文" => Some((l, "获得")),
+                "祈告符文" => Some((l, "需要")),
+                _ => None,
+            }
+        });
+        let (role, action) = roles.next()?;
+        if roles.next().is_some() {
+            return None;
+        }
+        let header = |r: RectI| {
+            (r.x - role.rect.x).abs() <= scaled(30)
+                && (scaled(27)..=scaled(84)).contains(&(role.rect.y - r.y))
+        };
+        let mut headers = lines.iter().filter(|l| header(l.rect));
+        let title = headers.next()?;
+        if headers.next().is_some() {
+            return None;
+        }
+        let raw = compact(&title.text);
+        let (name, quantity) = if let Some((name, n)) = raw.split_once('(') {
+            let digits = n.strip_suffix(')')?;
+            if !digits.bytes().all(|v| v.is_ascii_digit()) {
+                return None;
+            }
+            (name, Some(digits.parse::<u32>().ok().filter(|v| *v > 0)?))
+        } else {
+            (raw.as_str(), None)
+        };
+        let mut evidence = lines.iter().filter_map(|l| {
+            if !(scaled(45)..=scaled(142)).contains(&(l.rect.y - role.rect.y))
+                || !(-scaled(12)..=scaled(86)).contains(&(l.rect.x - role.rect.x))
+            {
+                return None;
+            }
+            let text = compact(&l.text);
+            let digits = text
+                .strip_prefix(action)?
+                .strip_prefix(':')?
+                .strip_suffix("份供品")?;
+            digits
+                .bytes()
+                .all(|d| d.is_ascii_digit())
+                .then_some((l, digits.parse::<u32>().ok()?))
+        });
+        let (offer, value) = evidence.next()?;
+        if evidence.next().is_some() {
+            return None;
+        }
+        // Search non-targets as well. A target never wins an ambiguous read.
+        let mut candidates = self
+            .catalog
+            .iter()
+            .filter(|r| r.name == name && r.action == action && r.value == value);
+        let rune = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        Some((rune, quantity, [title, role, offer]))
+    }
+}
+
+fn compact(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            '（' => '(',
+            '）' => ')',
+            '：' => ':',
+            x => x,
+        })
+        .collect()
+}
+
+impl AffixScanner {
+    pub(crate) fn set_rune_targets(&mut self, build: &BuildData, index: usize) {
+        self.runes = Plan::new(build, index).map(Arc::new);
+        self.focus = Focus::Equipment;
+    }
+    pub(crate) fn set_inventory_y(&mut self, y: i32) {
+        self.inventory_y = Some(y);
+    }
+}
+
+pub(super) fn finish(job: &ScanJob, lines: &[Line], plan: &Plan) -> ScanOutcome {
+    let Some((rune, quantity, [title, role, offer])) = plan.identify(lines, job.height) else {
+        return Err(AffixIssue::ReadFailed);
+    };
+    let label = quantity.map_or_else(|| rune.name.clone(), |n| format!("{} × {n}", rune.name));
+    let mut details = vec![
+        format!("背包 · {label} · {}", rune.role),
+        format!("{} {} 份供品", rune.action, rune.value),
+    ];
+    let mut rows = Vec::new();
+    let summary = if let Some(target) = rune.uses.first() {
+        // Same cyan recommendation brush, confined to the empty gutter.
+        for line in [title, offer] {
+            let w = (job.height as i32 / 360).max(2);
+            rows.push(RectI {
+                x: line.rect.x - 2 * w,
+                w,
+                ..line.rect
+            });
+        }
+        details.extend(rune.uses.iter().map(|s| format!("方案 · {s}")));
+        details.push("仅确认背包单枚 · 镶嵌状态未知".into());
+        format!("背包 · {label}  |  方案 · {target}")
+    } else if plan.incomplete {
+        details.push("方案插孔资料不全".into());
+        format!("背包 · {label}  |  方案插孔待确认")
+    } else {
+        details.push("本方案未指定该符文".into());
+        format!("背包 · {label}  |  本方案未指定")
+    };
+    // Reuse the normal positional/content validation. Moving a stack or
+    // replacing this card invalidates the result before it is drawn.
+    let stamp = TextStamp::new(job, title.rect, lines, 0);
+    let view = AffixView {
+        slot: rune.role.into(),
+        title: label,
+        rows,
+        rune_summary: Some(summary),
+        effect_details: details,
+        stats: Vec::new(),
+        rolls: Vec::new(),
+        changes: Vec::new(),
+        traits: Default::default(),
+        sockets: Default::default(),
+        weapon_type: None,
+        power_line: None,
+        power_target: None,
+        missing: Vec::new(),
+        unresolved: 0,
+        total: 0,
+        card: job.crop,
+        target_index: usize::MAX,
+        choices: Vec::new(),
+        kind_rect: role.rect,
+        title_rect: title.rect,
+        legendary: false,
+        complete: !plan.incomplete,
+        has_affix_body: false,
+        header: title.rect,
+    };
+    Ok(Some(ScanResult {
+        stamp,
+        views: vec![view],
+        issue: None,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::CardStatus;
+    use super::*;
+    use std::{
+        path::{Path, PathBuf},
+        time::{Duration, Instant},
+    };
+
+    fn text(s: &str, x: i32, y: i32) -> Line {
+        Line {
+            text: s.into(),
+            rect: RectI {
+                x,
+                y,
+                w: 148,
+                h: 32,
+            },
+            number_x: None,
+        }
+    }
+
+    #[test]
+    fn requires_title_type_and_offering_in_one_header() {
+        let entry = || Entry {
+            id: 1,
+            name: "莫尼".into(),
+            role: "仪祭符文",
+            action: "获得",
+            value: 100,
+            uses: vec!["双手剑 · 搭配夸".into()],
+        };
+        let mut plan = Plan {
+            catalog: vec![entry()],
+            incomplete: false,
+        };
+        let sample =
+            |a: &str, b: &str, c: &str| vec![text(a, 55, 80), text(b, 60, 136), text(c, 96, 225)];
+        let positive = sample("莫尼（2）", "魔法仪祭符文", "获得：100 份供品");
+        assert_eq!(plan.identify(&positive, 1440).unwrap().1, Some(2));
+        for bad in [
+            sample("莫尼(0)", "魔法仪祭符文", "获得:100份供品"),
+            sample("莫尼", "魔法祈告符文", "获得:100份供品"),
+            sample("莫尼", "魔法仪祭符文", "需要:100份供品"),
+            sample("莫尼", "魔法仪祭符文", "获得:200份供品"),
+            sample("莫尼夸", "魔法仪祭符文", "获得:100份供品"),
+            sample("莫尼", "符文小帽", "获得:100份供品"),
+            sample("莫尼", "魔法仪祭符文", "获得:100份供号"),
+        ] {
+            assert!(plan.identify(&bad, 1440).is_none());
+        }
+        assert!(plan.identify(&positive[..2], 1440).is_none());
+        let mut ambiguous = entry();
+        ambiguous.id = 2;
+        ambiguous.uses.clear();
+        plan.catalog.push(ambiguous);
+        assert!(plan.identify(&positive, 1440).is_none());
+    }
+
+    fn load(file: &str) -> image::RgbaImage {
+        let root = PathBuf::from(std::env::var_os("D4_RUNE_REPLAY").unwrap());
+        let mut im = image::open(root.join(file)).unwrap().into_rgba8();
+        for p in im.pixels_mut() {
+            p.0.swap(0, 2);
+        }
+        im
+    }
+
+    fn build(id: &str) -> BuildData {
+        let root = PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join(id)).unwrap()).unwrap();
+        serde_json::from_value::<BuildData>(raw["build"].clone())
+            .unwrap()
+            .with_item_power()
+    }
+
+    #[test]
+    #[ignore = "requires D4_RUNE_REPLAY, D4_IMPORT_EXPORT and bundled onnxruntime.dll"]
+    fn loose_runes_reuse_one_worker_and_clear_across_cell_and_variant_changes() {
+        let b = build("25BM-5.json");
+        let mut scanner = AffixScanner::new(Path::new("../data"), true);
+        scanner.set_build(&b, vec![]);
+        scanner.select_sockets(&b, 4);
+        let idle = load("eternal-sockets.png");
+        let moni = load("eternal-moni.png");
+        let yax = load("eternal-yax.png");
+        let tzic = load("eternal-tzic.png");
+        for im in [&moni, &yax, &tzic, &idle] {
+            let frame = crate::paragon::Frame {
+                pixels: im.as_raw(),
+                width: im.width() as _,
+                height: im.height() as _,
+            };
+            let category = ClassFrame::new(frame.pixels, frame.width, frame.height).unwrap();
+            assert_eq!(
+                crate::scene::classify(&frame, category),
+                crate::scene::Scene::Equipment
+            );
+        }
+        let update = |s: &mut AffixScanner,
+                      frame: &image::RgbaImage,
+                      pos: (i32, i32),
+                      i: usize,
+                      fresh: bool| {
+            s.set_inventory_y(pos.1);
+            s.update(
+                frame.as_raw(),
+                (frame.width() as _, frame.height() as _),
+                &b.variants[i].gear_affixes,
+                true,
+                pos.0,
+                fresh,
+                None,
+            )
+        };
+        let one = |s: &mut AffixScanner, f: &image::RgbaImage, pos, i, name: &str, marked| {
+            let now = Instant::now();
+            let start = s.scans_started();
+            update(s, f, pos, i, true);
+            assert!(s.views()[0].is_none());
+            assert!(matches!(s.focus, Focus::Cell { .. }), "{:?}", s.focus);
+            loop {
+                std::thread::sleep(Duration::from_millis(8));
+                update(s, f, pos, i, true);
+                if s.views()[0].is_some() {
+                    break;
+                }
+                assert!(
+                    now.elapsed() < Duration::from_millis(1200),
+                    "{} {:?} {:?} {:?}",
+                    name,
+                    s.issue(),
+                    s.focus,
+                    s.card_bounds()
+                );
+            }
+            let v = s.views()[0].unwrap();
+            let hint = v.rune_summary.as_deref().unwrap();
+            assert!(hint.contains(name), "{hint}");
+            assert_eq!(v.rows.len(), if marked { 2 } else { 0 });
+            if marked {
+                assert!(hint.contains("双手剑") && hint.contains("搭配夸"));
+                assert!(v.rows[0].x + v.rows[0].w < v.title_rect.x);
+                assert!(v.rows[1].x + v.rows[1].w < 1582);
+                assert!(v.rows[0].y.abs_diff(759) <= 8 && v.rows[1].y.abs_diff(903) <= 8);
+            }
+            assert_eq!(
+                s.card_status()[0],
+                if marked {
+                    CardStatus::MarkedOnly
+                } else {
+                    CardStatus::NoMatch
+                }
+            );
+            assert!(s.views()[1].is_none());
+            println!(
+                "{hint} {:.1}ms {:?}",
+                now.elapsed().as_secs_f64() * 1000.,
+                v.rows
+            );
+            for _ in 0..4 {
+                update(s, f, pos, i, true);
+            }
+            assert_eq!(s.scans_started() - start, 1);
+        };
+        for _ in 0..4 {
+            update(&mut scanner, &idle, (2095, 1015), 4, true);
+        }
+        assert_eq!(scanner.focus, Focus::Empty);
+        assert_eq!(scanner.scans_started(), 0);
+        one(&mut scanner, &moni, (2095, 1015), 4, "莫尼 × 2", true);
+        update(&mut scanner, &moni, (2168, 1015), 4, false);
+        assert!(scanner.views()[0].is_none());
+        one(&mut scanner, &yax, (2168, 1015), 4, "雅克斯 × 3", false);
+        one(&mut scanner, &tzic, (2168, 1124), 4, "兹克 × 4", false);
+        update(&mut scanner, &idle, (2168, 1124), 4, true);
+        assert!(scanner.views()[0].is_none());
+        scanner.select_sockets(&b, 5);
+        one(&mut scanner, &moni, (2095, 1015), 5, "莫尼 × 2", false);
+        scanner.select_sockets(&b, 4);
+        assert!(scanner.views()[0].is_none());
+        one(&mut scanner, &moni, (2095, 1015), 4, "莫尼 × 2", true);
+        update(&mut scanner, &idle, (2095, 1015), 4, true);
+        assert!(scanner.views()[0].is_none());
+    }
+
+    #[test]
+    #[ignore = "requires desktop 09 sessions in D4_IMPORT_EXPORT"]
+    fn effects_are_resolved_only_for_the_selected_plan() {
+        let b = build("25At-4.json");
+        let plan = Plan::new(&b, 3).unwrap();
+        let lines = [
+            text("兹克(4)", 55, 80),
+            text("魔法祈告符文", 60, 136),
+            text("需要:200份供品", 96, 225),
+        ];
+        let (rune, count, _) = plan.identify(&lines, 1440).unwrap();
+        assert_eq!(count, Some(4));
+        assert_eq!(rune.uses, ["裤子 · 搭配莫尼"]);
+        let b = build("25BM-5.json");
+        let plan = Plan::new(&b, 4).unwrap();
+        assert!(plan.identify(&lines, 1440).unwrap().0.uses.is_empty());
+    }
+}

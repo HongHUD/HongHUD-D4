@@ -19,6 +19,8 @@ pub(crate) mod gems;
 pub(crate) mod sockets;
 #[path = "gear_traits.rs"]
 mod traits;
+#[path = "rune_item.rs"]
+mod rune_item;
 
 const LOCATE_WHILE_TRACKING: Duration = Duration::from_millis(100);
 const MAX_OPENING_WAIT: Duration = Duration::from_millis(85);
@@ -78,6 +80,7 @@ pub struct AffixView {
     changes: Vec<comparison::Change>,
     traits: traits::Observed,
     pub(crate) effect_details: Vec<String>,
+    pub(crate) rune_summary: Option<String>,
     pub(crate) sockets: sockets::Hints,
     pub weapon_type: Option<WeaponTypeCheck>,
     power_line: Option<(u32, RectI)>,
@@ -135,6 +138,10 @@ impl AffixView {
     }
 
     fn status(&self) -> CardStatus {
+        if self.rune_summary.is_some() {
+            return if !self.rows.is_empty() { CardStatus::MarkedOnly }
+                else if self.complete { CardStatus::NoMatch } else { CardStatus::Unknown };
+        }
         let hits = self.total - self.unresolved - self.missing.len();
         if hits > 0 {
             CardStatus::Matched { hits, total: self.total, uncertain: !self.missing_is_known() }
@@ -180,7 +187,7 @@ struct Line {
 
 enum ScanRequest {
     Prepare,
-    Read(ScanJob),
+    Read(ScanJob, Option<Arc<rune_item::Plan>>),
 }
 
 struct ScanJob {
@@ -242,6 +249,9 @@ pub struct AffixScanner {
     crop_buffer: Vec<u8>,
     vocabulary: Arc<AffixVocabulary>,
     locator: CardLocator,
+    runes: Option<Arc<rune_item::Plan>>,
+    focus: rune_item::Focus,
+    inventory_y: Option<i32>,
     next_locate: Instant,
     cards: [CardTrack; 2],
     scans_started: u64,
@@ -268,7 +278,7 @@ impl AffixScanner {
             for request in jobs {
                 let started = match &request {
                     ScanRequest::Prepare => trace.then(Instant::now),
-                    ScanRequest::Read(job) => job.timing.as_ref().map(|_| Instant::now()),
+                    ScanRequest::Read(job, _) => job.timing.as_ref().map(|_| Instant::now()),
                 };
                 let worker = match &mut engine {
                     Some(worker) => worker,
@@ -280,7 +290,7 @@ impl AffixScanner {
                         }
                     },
                 };
-                let ScanRequest::Read(job) = request else {
+                let ScanRequest::Read(job, runes) = request else {
                     prewarm_ms = started.map(|at| at.elapsed().as_secs_f64() * 1000.0);
                     continue;
                 };
@@ -297,14 +307,18 @@ impl AffixScanner {
                 } else {
                     let _ocr = crate::telemetry::span("equipment_ocr");
                     worker.read_crop_with_trace(
-                        job.crop, job.height, &job.pixels, true, job.timing.is_some(),
+                        job.crop, job.height, &job.pixels, runes.is_none(), job.timing.is_some(),
                     ).map(|mut response| {
                         read_complete = opened.map(|_| Instant::now());
                         let _match = crate::telemetry::span("ocr_affix_match");
                         if let Some(response) = response.as_mut() {
                             worker_timing = response.timing.take();
                         }
-                        finish_scan(&job, response)
+                        if let Some(plan) = runes.as_deref() {
+                            scan_lines(&job, response).and_then(|lines| rune_item::finish(&job, &lines, plan))
+                        } else {
+                            finish_scan(&job, response)
+                        }
                     })
                 };
                 let outcome = match result {
@@ -376,6 +390,9 @@ impl AffixScanner {
             crop_buffer: Vec::new(),
             vocabulary: Arc::default(),
             locator: CardLocator::default(),
+            runes: None,
+            focus: rune_item::Focus::Equipment,
+            inventory_y: None,
             next_locate: Instant::now(),
             cards: Default::default(),
             scans_started: 0,
@@ -527,7 +544,23 @@ impl AffixScanner {
             stable: None,
             ready: None,
         });
-        let mut changed = new_frame && self.observe_frame(frame, size, equipment_tab, cursor_x, now);
+        let mut changed = false;
+        if !new_frame && self.focus.left_cell(cursor_x, self.inventory_y, size.1) {
+            changed |= self.clear();
+            self.focus = rune_item::Focus::Empty;
+        }
+        if new_frame {
+            let focus = rune_item::Focus::detect(frame, size, cursor_x, self.inventory_y);
+            if focus != self.focus {
+                changed |= self.clear();
+                self.focus = focus;
+            }
+            if focus == rune_item::Focus::Equipment
+                || (self.runes.is_some() && matches!(focus, rune_item::Focus::Cell { .. }))
+            {
+                changed |= self.observe_frame(frame, size, equipment_tab, cursor_x, now);
+            }
+        }
         if new_frame && (self.in_flight.is_some() || self.cards.iter().any(|t| t.opening.is_some())) {
             self.publish_generations();
         }
@@ -589,7 +622,8 @@ impl AffixScanner {
         else {
             return changed;
         };
-        let crop = card.bounds;
+        let crop = self.focus.crop(card.bounds, size.1);
+        let runes = if self.focus != rune_item::Focus::Equipment { self.runes.clone() } else { None };
         let copy_started = self.trace.then(Instant::now);
         let (width, height) = size;
         let mut pixels = std::mem::take(&mut self.crop_buffer);
@@ -605,8 +639,8 @@ impl AffixScanner {
             crop,
             height,
             pixels,
-            core: self.core.clone(),
-            targets: targets.to_vec(),
+            core: if runes.is_none() { self.core.clone() } else { Vec::new() },
+            targets: if runes.is_none() { targets.to_vec() } else { Vec::new() },
             vocabulary: self.vocabulary.clone(),
             timing: copy_started.map(|started| ScanDispatch {
                 scan: self.scans_started + 1,
@@ -614,7 +648,7 @@ impl AffixScanner {
                 queued_at: Instant::now(),
                 copy_ms: started.elapsed().as_secs_f64() * 1000.0,
             }),
-        })) {
+        }, runes)) {
             Ok(()) => {
                 if comparison_only {
                     self.queued_equipped = Some(generation);
@@ -628,7 +662,7 @@ impl AffixScanner {
                     timing.ready = Some(if card.stable { "stable" } else { "deadline" });
                 }
             }
-            Err(mpsc::TrySendError::Full(ScanRequest::Read(job))) => self.crop_buffer = job.pixels,
+            Err(mpsc::TrySendError::Full(ScanRequest::Read(job, _))) => self.crop_buffer = job.pixels,
             Err(mpsc::TrySendError::Full(ScanRequest::Prepare)) => unreachable!(),
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
@@ -673,6 +707,9 @@ impl AffixScanner {
         let locate_start = self.frame_timing.as_ref().map(|_| Instant::now());
         let found = self.locator.find::<false>(frame, size, cursor_x);
         let mut bounds = found.map_or([None, None], |cards| [Some(cards.hovered), cards.equipped]);
+        if self.focus != rune_item::Focus::Equipment {
+            bounds = [bounds[0].and_then(|card| self.focus.bounds(card, size.1)), None];
+        }
         if let [Some(only), None] = bounds {
             if verified[1] && self.cards[1].cached.as_ref().is_some_and(|card| {
                 card.stamp.inside(only, card.offset)
@@ -1003,7 +1040,7 @@ pub(crate) struct OcrResponse {
     pub(crate) timing: Option<serde_json::Value>,
 }
 
-fn finish_scan(job: &ScanJob, response: Option<OcrResponse>) -> ScanOutcome {
+fn scan_lines(job: &ScanJob, response: Option<OcrResponse>) -> Result<Vec<Line>, AffixIssue> {
     let OcrResponse { lines, .. } = response.ok_or(AffixIssue::ReadFailed)?;
     let lines: Vec<Line> = lines
         .into_iter()
@@ -1021,6 +1058,11 @@ fn finish_scan(job: &ScanJob, response: Option<OcrResponse>) -> ScanOutcome {
             },
         })
         .collect();
+    Ok(lines)
+}
+
+fn finish_scan(job: &ScanJob, response: Option<OcrResponse>) -> ScanOutcome {
+    let lines = scan_lines(job, response)?;
     let fallback;
     let vocabulary = if job.vocabulary.names.is_empty() {
         fallback = AffixVocabulary::new(
@@ -1614,7 +1656,7 @@ fn match_tooltip(
         rolls: Vec::new(),
         changes: Vec::new(),
         traits: traits::Observed::default(),
-        effect_details: Vec::new(),
+        effect_details: Vec::new(), rune_summary: None,
         sockets: sockets::Hints::default(),
         weapon_type,
         power_line: read_item_power(&power.text).map(|value| (value, power.rect)),
@@ -1934,12 +1976,12 @@ mod tests {
             track.opening.as_mut().unwrap().first_seen -= Duration::from_millis(30);
         }
         assert!(!tick(&mut scanner, true));
-        let ScanRequest::Read(first) = rx.try_recv().unwrap() else { panic!() };
+        let ScanRequest::Read(first, _) = rx.try_recv().unwrap() else { panic!() };
         assert_eq!(first.card, 0);
         assert!(!tick(&mut scanner, false));
         assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
         assert!(!tick(&mut scanner, true));
-        let ScanRequest::Read(second) = rx.try_recv().unwrap() else { panic!() };
+        let ScanRequest::Read(second, _) = rx.try_recv().unwrap() else { panic!() };
         assert_eq!(second.card, 1);
         assert_eq!(scanner.queued_equipped, Some(second.generation));
         assert_eq!(scanner.generations[0].load(Ordering::Relaxed), first.generation);
@@ -1969,7 +2011,7 @@ mod tests {
         }
         for i in 0..2 {
             assert!(!tick(&mut scanner, true));
-            let ScanRequest::Read(job) = rx.try_recv().unwrap() else { panic!() };
+            let ScanRequest::Read(job, _) = rx.try_recv().unwrap() else { panic!() };
             assert_eq!(job.card, i);
             assert_eq!(job.generation, scanner.cards[i].generation);
         }
@@ -2657,7 +2699,7 @@ mod tests {
             rolls: Vec::new(),
             changes: Vec::new(),
             traits: traits::Observed::default(),
-            effect_details: Vec::new(),
+            effect_details: Vec::new(), rune_summary: None,
             sockets: sockets::Hints::default(),
             power_line: None, power_target: None,
             total: 1, card: bounds, target_index: 0, choices: vec![0], kind_rect: row,

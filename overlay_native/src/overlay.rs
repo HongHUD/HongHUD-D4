@@ -1041,7 +1041,8 @@ impl Direct2DOverlay {
                 let switch = affix_view.filter(|v| v.choices.len() > 1)
                     .map(|v| format!("{} · Alt 切换  |  ", single_line(&v.slot, 135)))
                     .unwrap_or_default();
-                let summary = feedback.summary_with_power(affixes.map(|view| view.and_then(AffixView::item_power)));
+                let summary = affix_view.and_then(|v| v.rune_summary.clone()).unwrap_or_else(||
+                    feedback.summary_with_power(affixes.map(|view| view.and_then(AffixView::item_power))));
                 if hidden_details > 0 {
                     // Keep the count ahead of the bounded status text. A
                     // visible panel has its own single omission notice.
@@ -1279,9 +1280,14 @@ impl Direct2DOverlay {
         }
         // Preserve related rows together. In particular a partial set or
         // crafting group must not leave a value without its condition.
-        let mut groups = vec![lines, view.effect_details.clone(), comparison, view.sockets.group("焦点")];
-        if let Some(other) = equipped { groups.push(other.sockets.group("已装")); }
-        groups.push(view.trait_lines(build, variant));
+        let mut groups = if view.rune_summary.is_some() {
+            vec![view.effect_details.clone()]
+        } else {
+            let mut groups = vec![lines, view.effect_details.clone(), comparison, view.sockets.group("焦点")];
+            if let Some(other) = equipped { groups.push(other.sockets.group("已装")); }
+            groups.push(view.trait_lines(build, variant));
+            groups
+        };
         groups.extend(missing.into_iter().map(|line| vec![line]));
         let DetailPanel { rect, padding, blocks } = detail_layout(
             &self.dwrite_factory, &self.hud_font, feedback, (self.width, self.height), &groups,
