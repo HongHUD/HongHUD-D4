@@ -26,6 +26,10 @@ fn screenshot() -> image::RgbaImage {
 
 fn build(id: &str) -> BuildData {
     let raw: Value = serde_json::from_str(include_str!("../tests/mercenary-11.json")).unwrap();
+    build_from(&raw, id)
+}
+
+fn build_from(raw: &Value, id: &str) -> BuildData {
     let plan = raw["plans"]
         .as_array()
         .unwrap()
@@ -254,6 +258,8 @@ fn live_snapshots_and_separate_tabs() {
     let season = image("tests/fixtures/mercenary/season-mercenary.png");
     let mut count = [0; 5];
     let mut seasonal_support = [0; 2];
+    let reinforcement = image("tests/fixtures/mercenary/season-reinforce.png");
+    let mut slots = [0; 3];
     let tree = image("tests/fixtures/mercenary/eternal-raheir.png");
     let mut routes = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(dir("D4_IMPORT_EXPORT")).unwrap() {
@@ -267,6 +273,16 @@ fn live_snapshots_and_separate_tabs() {
         let Some(plan) = Plan::new(&sel.build, sel.variant) else {
             continue;
         };
+        if let Some(view) = plan.read(&frame(&reinforcement)) {
+            let marks = view.marks();
+            assert_eq!(plan.targets[1], Some(VARYANA.1));
+            match marks[0] {
+                Some(Mark::Ring { matched: true, .. }) => slots[0] += 1,
+                Some(Mark::Ring { matched: false, .. }) => slots[1] += 1,
+                _ => panic!("expected a confirmed or target skill"),
+            }
+            slots[2] += usize::from(marks[1].is_some());
+        }
         let tree_view = plan.read(&frame(&tree));
         if plan.primary == RAHEIR.0 {
             let view = tree_view.unwrap();
@@ -304,6 +320,8 @@ fn live_snapshots_and_separate_tabs() {
     assert_eq!(count, [55, 52, 19, 46, 14]);
     println!("season support, matching support {seasonal_support:?}");
     assert_eq!(seasonal_support, [46, 6]);
+    println!("matching skill, target skill, matching time {slots:?}");
+    assert_eq!(slots, [1, 5, 5]);
     assert_eq!(
         routes,
         std::collections::BTreeMap::from([
@@ -356,6 +374,7 @@ fn live_snapshots_and_separate_tabs() {
     for (label, frame) in [
         ("home", f),
         ("season", frame(&season)),
+        ("reinforcement", frame(&reinforcement)),
         ("inventory", other),
     ] {
         let t = std::time::Instant::now();
@@ -429,4 +448,133 @@ fn raheir_ignores_the_free_trait_and_only_counts_the_current_frames_red_rims() {
         assert!(!page(&frame(&other)));
         assert!(plan.read(&frame(&other)).is_none());
     }
+}
+
+#[test]
+fn reinforcement_separates_equipped_skill_and_timing_from_alternatives() {
+    let b = build("25BM");
+    let fifth = Plan::new(&b, 4).unwrap();
+    let shock = Plan::new(&build("26c7"), 0).unwrap();
+    let skill = Some(Mark::Ring {
+        x: 2096,
+        y: 572,
+        radius: 69,
+        matched: true,
+    });
+    let blood = Some(Mark::Ring {
+        x: 2376,
+        y: 1009,
+        radius: 57,
+        matched: false,
+    });
+    let time = Some(Mark::Ring {
+        x: 2096,
+        y: 743,
+        radius: 83,
+        matched: true,
+    });
+    for suffix in ["", "-skill", "-time", "-blood", "-choices", ""] {
+        let img = image(format!(
+            "tests/fixtures/mercenary/season-reinforce{suffix}.png"
+        ));
+        let f = frame(&img);
+        let scene = scene::classify(&f, ClassFrame::new(f.pixels, f.width, f.height).unwrap());
+        if suffix == "-blood" {
+            assert_ne!(scene, Scene::Mercenary);
+            assert_eq!(fifth.read(&f), None);
+            assert_eq!(shock.read(&f), None);
+            continue;
+        }
+        assert_eq!(scene, Scene::Mercenary);
+        let view = fifth.read(&f).unwrap();
+        // Opening the timing choices replaces all six skill icons. The
+        // slotted values remain visible but the target is no longer there.
+        let candidate = if suffix == "-choices" { None } else { blood };
+        assert_eq!(view.marks(), [candidate, time, None, None, None, None]);
+        assert_eq!(
+            view.summary(),
+            "瓦尔亚纳 · 当前震荡波，攻略选嗜血  |  战斗中施放任意技能 · 时机相符"
+        );
+        let current = shock.read(&f).unwrap();
+        assert_eq!(current.marks(), [skill, None, None, None, None, None]);
+        assert_eq!(current.summary(), "瓦尔亚纳 · 当前震荡波 · 技能相符");
+        assert_eq!(Plan::new(&b, 3).unwrap().read(&f), None);
+        assert_eq!(Plan::new(&build("25Cq"), 3).unwrap().read(&f), None);
+        assert_eq!(Plan::new(&build("25At"), 5).unwrap().read(&f), None);
+    }
+}
+
+#[test]
+fn concealed_reinforcement_slots_are_independent_of_each_other_and_the_list() {
+    let img = image("tests/fixtures/mercenary/season-reinforce.png");
+    let plan = Plan::new(&build("25BM"), 4).unwrap();
+    let marks = plan.read(&frame(&img)).unwrap().marks();
+    for (x, y, w, h) in [
+        (1997, 236, 80, 8),
+        (2020, 158, 157, 30),
+        (2011, 248, 54, 24),
+        (1744, 324, 150, 24),
+    ] {
+        let mut hidden = img.clone();
+        erase(&mut hidden, x, y, w, h);
+        assert_eq!(plan.read(&frame(&hidden)), None);
+    }
+    for (x, y, w, h) in [(2060, 538, 72, 68), (2088, 514, 16, 11)] {
+        let mut hidden = img.clone();
+        erase(&mut hidden, x, y, w, h);
+        let partial = plan.read(&frame(&hidden)).unwrap();
+        assert_eq!(partial.marks()[0], None);
+        assert_eq!(partial.marks()[1], marks[1]);
+        assert!(!partial.summary().contains("震荡波"));
+        erase(&mut hidden, 2070, 720, 52, 52);
+        assert_eq!(plan.read(&frame(&hidden)), None);
+    }
+    for (x, y, w, h) in [(2070, 720, 52, 52), (2025, 736, 15, 14)] {
+        let mut hidden = img.clone();
+        erase(&mut hidden, x, y, w, h);
+        let partial = plan.read(&frame(&hidden)).unwrap();
+        assert_eq!(partial.marks()[0], marks[0]);
+        assert_eq!(partial.marks()[1], None);
+        assert!(!partial.summary().contains("时机"));
+    }
+    for i in 0..5 {
+        let mut swapped = img.clone();
+        for y in 973..1046 {
+            for x in 2340..2412 {
+                swapped.put_pixel(x, y, *img.get_pixel(x - 120 * (i + 1), y));
+            }
+        }
+        let partial = plan.read(&frame(&swapped)).unwrap();
+        assert_eq!(partial.marks()[0], None);
+        assert_eq!(partial.marks()[1], marks[1]);
+    }
+}
+
+#[test]
+fn reinforcement_catalog_changes_do_not_invent_an_unobserved_skill_or_trigger() {
+    let img = image("tests/fixtures/mercenary/season-reinforce.png");
+    let f = frame(&img);
+    let mut raw: Value = serde_json::from_str(include_str!("../tests/mercenary-11.json")).unwrap();
+    let time = raw["catalog"]["opportunities"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|v| v["key"] == "Opportunity_Cast_When_Available")
+        .unwrap();
+    time["icon"] = json!(123);
+    let read = |raw: &Value| Plan::new(&build_from(raw, "25BM"), 4).unwrap().read(&f);
+    let partial = read(&raw).unwrap();
+    assert!(partial.marks()[0].is_some());
+    assert!(partial.marks()[1].is_none());
+    let nodes = raw["catalog"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|v| v["key"] == VARYANA.0)
+        .unwrap()["nodes"]
+        .as_array_mut()
+        .unwrap();
+    let active = nodes.iter_mut().find(|n| n["id"] == 7).unwrap();
+    active["skill"]["icon"] = json!(3619402085u32);
+    assert!(read(&raw).is_none());
 }

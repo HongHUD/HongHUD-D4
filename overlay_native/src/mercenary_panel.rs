@@ -2,6 +2,7 @@
 //! snapshot. Active members must be read again on every fresh frame.
 use crate::build_data::{mercenary::Member, BuildData};
 use crate::paragon::Frame;
+mod reinforce;
 mod tree;
 
 const RAHEIR: (&str, &str) = ("Mercenary_ShieldBearer", "拉赫尔");
@@ -18,12 +19,14 @@ pub(crate) struct Plan {
     pub(crate) primary: &'static str,
     pub(crate) selected: Vec<u32>,
     targets: [Option<&'static str>; 2],
+    reinforcement: Option<reinforce::Target>,
 }
 
 impl Plan {
     pub(crate) fn new(build: &BuildData, index: usize) -> Option<Self> {
         let plan = build.mercenary_plan(index)?;
         let (primary, name) = identity(plan.primary?)?;
+        let reinforcement = plan.support.as_ref().and_then(reinforce::Target::new);
         let support = plan.support.and_then(|p| identity(p.member));
         let selected = plan
             .selected
@@ -36,6 +39,7 @@ impl Plan {
             primary,
             selected,
             targets: [Some(name), support.map(|p| p.1)],
+            reinforcement,
         })
     }
 
@@ -46,6 +50,11 @@ impl Plan {
         if !home(f) {
             return if tree::page(f) {
                 tree::read(self, f).map(View::Tree)
+            } else if reinforce::page(f) {
+                self.reinforcement
+                    .as_ref()?
+                    .read(f)
+                    .map(View::Reinforcement)
             } else {
                 None
             };
@@ -69,6 +78,7 @@ pub(crate) struct Reading {
 pub(crate) enum View {
     Home([Option<Reading>; 2]),
     Tree(tree::Reading),
+    Reinforcement(reinforce::Reading),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +102,7 @@ impl View {
         let rows = match self {
             Self::Home(rows) => rows,
             Self::Tree(tree) => return tree.marks(),
+            Self::Reinforcement(view) => return view.marks(),
         };
         let mut marks = [None; 6];
         for (i, row) in rows.into_iter().enumerate() {
@@ -114,6 +125,7 @@ impl View {
         let rows = match self {
             Self::Home(rows) => rows,
             Self::Tree(tree) => return tree.summary(),
+            Self::Reinforcement(view) => return view.summary(),
         };
         let mut parts = Vec::new();
         for (role, row) in ["主佣兵", "援兵"].into_iter().zip(rows) {
@@ -215,7 +227,7 @@ fn home(f: &Frame<'_>) -> bool {
 }
 
 pub(crate) fn page(f: &Frame<'_>) -> bool {
-    tab(f) && (home(f) || tree::page(f))
+    tab(f) && (home(f) || tree::page(f) || reinforce::page(f))
 }
 
 // Keep the observed (role, portrait, name) combinations together.
