@@ -582,7 +582,7 @@ fn run_overlay(
 
     let mut frame_bgra = Vec::new();
     let mut current = MatchResult::idle(0.0);
-    let mut presented: Option<(WindowTarget, MatchResult)> = None;
+    let mut presented: Option<(WindowTarget, MatchResult, bool)> = None;
     let mut presentation = Presentation::default();
     let mut presented_feedback = feedback::Feedback::default();
     let mut active_target: Option<WindowTarget> = None;
@@ -784,7 +784,7 @@ fn run_overlay(
             if let Some(view) = warplan_view.as_ref().filter(|v| v.leaving(x, y, target.width, target.height)) {
                 warplan_departure = Some((view.branch.clone(), Instant::now() + Duration::from_millis(200)));
                 warplan_view = None;
-                overlay.set_window_active(false);
+                need_redraw = true;
                 if let Some(trace) = &mut warplan_trace { trace.hide(); }
             }
         }
@@ -921,8 +921,7 @@ fn run_overlay(
                 affix_scanner.clear();
                 affix_help_until = None;
                 overlay.affix_details = false;
-                // Revoke the old layer immediately without submitting an extra empty frame.
-                if mode != WorkMode::Idle { overlay.set_window_active(false); }
+                // Replace old marks and the status together in the next submission.
                 if let Some(trace) = &mut warplan_trace { trace.hide(); }
                 mode = next_mode;
                 capture_pace.wake();
@@ -1160,9 +1159,6 @@ fn run_overlay(
             None
         };
 
-        let changed = presented.is_none_or(|(pos, previous)| {
-            pos != target || markers_moved(previous, current, target.width, target.height)
-        });
         let hud_due = current.locked && last_hud_tick.elapsed() >= Duration::from_millis(250);
         // Refresh the held layer at submission, including ticks between game captures.
         if let Some(view) = paragon_view.as_mut().filter(|_| usable && overlay.visible) {
@@ -1174,9 +1170,18 @@ fn run_overlay(
             paragon_redraw |= paragon_guide.refresh_display(view, latest, down);
         }
         let draw_start = (affix_trace.is_some() || warplan_trace.is_some()).then(Instant::now);
-        let show = warplan_departure.is_none()
+        let show = feedback::status_visible(scene_tracker.stable(), overlay.visible && usable);
+        let guidance = warplan_departure.is_none()
             && (mode != WorkMode::Expertise || expertise_view.is_some())
-            && feedback.visible_in(scene_tracker.actionable(), overlay.visible && usable, wrong_class);
+            && feedback.visible_in(scene_tracker.actionable(), show, wrong_class);
+        // A persistent status must never keep a previous scene's marks alive.
+        let display = if guidance { current } else { MatchResult::idle(0.0) };
+        let feedback = if guidance { feedback } else { feedback::Feedback::default() };
+        let affix_views = if guidance { affix_views } else { [None, None] };
+        let changed = presented.is_none_or(|(pos, previous, had_guidance)| {
+            pos != target || had_guidance != guidance
+                || markers_moved(previous, display, target.width, target.height)
+        });
         let dirty = show && (need_redraw || changed || hud_due || paragon_redraw || affix_changed
             || presented_feedback.cards != feedback.cards || presented_feedback.issue != feedback.issue
             || (overlay.affix_details && overlay.detail_panel.is_some_and(|p| feedback.overlaps(p))));
@@ -1189,8 +1194,9 @@ fn run_overlay(
         if dirty && presentation.ready(Instant::now()) {
             let _render = telemetry::span("render");
             let submitted = overlay.render_if(
-                &build, &current, target, overlay_frame, paragon_view.as_ref(), warplan_view.as_ref(),
-                expertise_view, affix_views, feedback, game_class,
+                &build, &display, target, overlay_frame,
+                paragon_view.as_ref().filter(|_| guidance), warplan_view.as_ref().filter(|_| guidance),
+                expertise_view.filter(|_| guidance), affix_views, feedback, game_class,
                 || presentation.authorize(target, get_foreground_diablo()),
             );
             if std::mem::take(&mut presentation.cancelled) {
@@ -1214,7 +1220,7 @@ fn run_overlay(
             }
         }
         if dirty && presentation.retry_at.is_none() {
-            presented = Some((target, current));
+            presented = Some((target, display, guidance));
             presented_feedback = feedback;
             need_redraw = false;
             last_hud_tick = Instant::now();
