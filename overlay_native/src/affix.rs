@@ -713,11 +713,15 @@ impl AffixScanner {
         }
 
         let locate_start = self.frame_timing.as_ref().map(|_| Instant::now());
-        let found = self.locator.find::<false>(frame, size, cursor_x);
-        let mut bounds = found.map_or([None, None], |cards| [Some(cards.hovered), cards.equipped]);
-        if self.focus != rune_item::Focus::Equipment {
-            bounds = [bounds[0].and_then(|card| self.focus.bounds(card, size.1)), None];
-        }
+        let mut bounds = if let Some(card) = self.focus.magic_card(frame, size) {
+            [Some(card), None]
+        } else {
+            let found = self.locator.find::<false>(frame, size, cursor_x);
+            match self.focus {
+                rune_item::Focus::Equipment => found.map_or([None, None], |cards| [Some(cards.hovered), cards.equipped]),
+                _ => [found.and_then(|cards| self.focus.bounds(cards.hovered, size.1)), None],
+            }
+        };
         if let [Some(only), None] = bounds {
             if verified[1] && self.cards[1].cached.as_ref().is_some_and(|card| {
                 card.stamp.inside(only, card.offset)

@@ -84,6 +84,61 @@ impl Focus {
             || cursor_y.is_some_and(|v| (v - y).abs() > height as i32 * 55 / 1440)
     }
 
+    // The rails of a loose card can continue straight into the equipment
+    // rows behind it. For magic items use the horizontal blue trim instead,
+    // but only in a confirmed, hovered socketables cell. Both tips must be at
+    // this cell's offset; a neighbouring card can cover most of the middle.
+    pub(super) fn magic_card(self, frame: &[u8], (width, height): (usize, usize)) -> Option<RectI> {
+        let Self::Cell { x, y } = self else {
+            return None;
+        };
+        let px = |n: i32| (height as i32 * n + 720) / 1440;
+        let left = x - px(596);
+        let right = x - px(44);
+        if left < 0 || right > width as i32 || height < 480 || frame.len() < width * height * 4 {
+            return None;
+        }
+        let pixel = |offset, row: i32| {
+            let i = (row as usize * width + (x - px(offset)) as usize) * 4;
+            [frame[i], frame[i + 1], frame[i + 2]]
+        };
+        let trim = |offset, row| {
+            let [b, g, r] = pixel(offset, row);
+            b >= 90
+                && g >= 54
+                && b.saturating_sub(r) >= 30
+                && pixel(offset, row - px(3)).into_iter().all(|v| v < 44)
+        };
+        let top = (px(74)..y.min(height as i32) - px(90)).rev().find(|&row| {
+            trim(557, row)
+                && trim(79, row)
+                && [500, 440, 380, 320, 260, 200, 140]
+                    .into_iter()
+                    .filter(|&d| trim(d, row))
+                    .count()
+                    >= 6
+                && (20..61)
+                    .step_by(4)
+                    .filter(|&dy| {
+                        (470..550).step_by(4).any(|dx| {
+                            let [b, g, r] = pixel(dx, row + px(dy));
+                            r > 170 && g > 123 && r.saturating_sub(b) > 56
+                        })
+                    })
+                    .count()
+                    >= 4
+        })?;
+        // Use only the verified header, role and offering area. The normal
+        // worker still has to prove all three text lines before publication.
+        let top = top - px(74);
+        Some(RectI {
+            x: left,
+            y: top,
+            w: right - left,
+            h: px(340).min(height as i32 - top),
+        })
+    }
+
     pub(super) fn bounds(self, card: RectI, height: usize) -> Option<RectI> {
         let Self::Cell { x, .. } = self else {
             return None;
@@ -556,5 +611,68 @@ mod tests {
         let b = build("25BM-5.json");
         let plan = Plan::new(&b, 4).unwrap();
         assert!(plan.identify(&lines, 1440).unwrap().0.uses.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires D4_RUNE_REPLAY/eternal-moni-rails.png, D4_IMPORT_EXPORT and bundled onnxruntime.dll"]
+    fn loose_rune_under_an_equipment_rail_tracks_both_live_positions() {
+        let frame = load("eternal-moni-rails.png");
+        let pixels = frame.as_raw();
+        let size = (frame.width() as usize, frame.height() as usize);
+        let b = build("25BM-5.json");
+        let mut scanner = AffixScanner::new(Path::new("../data"), true);
+        scanner.set_build(&b, vec![]);
+        scanner.select_sockets(&b, 4);
+        let targets = &b.variants[4].gear_affixes;
+        for (x, y) in [(2091, 1010), (2096, 1016)] {
+            let focus = Focus::detect(pixels, size, x, Some(y));
+            let card = focus.magic_card(pixels, size).unwrap();
+            assert!(focus.bounds(card, size.1).is_some());
+            assert_eq!((card.w, card.h), (552, 340));
+            // Most of the stripe still lies under either adjacent column.
+            for neighbor in [2021, 2168] {
+                let other = Focus::Cell { x: neighbor, y };
+                assert!(other.magic_card(pixels, size).is_none());
+            }
+            assert!(Focus::Equipment.magic_card(pixels, size).is_none());
+            assert!(Focus::Empty.magic_card(pixels, size).is_none());
+            let start = scanner.scans_started();
+            let now = Instant::now();
+            scanner.set_inventory_y(y);
+            scanner.update(pixels, size, targets, true, x, true, Some(now));
+            let first = scanner.take_frame_timing().unwrap();
+            assert_eq!(first.located, Some([card.x, card.y, card.w, card.h]));
+            while scanner.views()[0].is_none() {
+                assert!(
+                    now.elapsed() < Duration::from_millis(1200),
+                    "{:?}",
+                    scanner.issue()
+                );
+                std::thread::sleep(Duration::from_millis(8));
+                scanner.update(pixels, size, targets, true, x, true, None);
+            }
+            let view = scanner.views()[0].unwrap();
+            assert_eq!((view.card.w, view.card.h), (390, 340));
+            let summary = view.rune_summary.as_deref().unwrap();
+            assert!(
+                summary.contains("莫尼 × 2")
+                    && summary.contains("双手剑")
+                    && summary.contains("搭配夸")
+            );
+            assert_eq!(view.rows.len(), 2);
+            assert!(view.rows[0].y.abs_diff(759) <= 8 && view.rows[1].y.abs_diff(903) <= 8);
+            assert!(view.rows[0].x + view.rows[0].w < view.title_rect.x);
+            assert!(view.rows[1].x + view.rows[1].w < 1582);
+            println!(
+                "({x},{y}) locate={:?} crop={:?} {summary} {:?}",
+                first.located, view.card, view.rows
+            );
+            for _ in 0..4 {
+                scanner.update(pixels, size, targets, true, x, true, None);
+            }
+            assert_eq!(scanner.scans_started() - start, 1);
+            scanner.update(pixels, size, targets, true, 2168, false, None);
+            assert!(scanner.views()[0].is_none());
+        }
     }
 }

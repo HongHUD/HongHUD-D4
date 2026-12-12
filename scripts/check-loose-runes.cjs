@@ -15,6 +15,7 @@ assert.deepEqual(selected("25BM",5).find(g => g[0] === 12),[12,"rune",moni,20431
 assert(!selected("25BM",6).some(r => r.includes(moni)));
 assert.deepEqual(selected("25At",4).find(g => g[0] === 3),[3,"rune",moni,tzic]);
 const images = {
+    "eternal-moni-rails.png":"4ccd300085580d46bc6c8152ff5e67192da6e9ac02f84ac48b5bc9c140254f61",
     "eternal-moni.png":"77ab5030c52414d250d058f880c647a475d437142cd5eb12f7a71a333daa8760",
     "eternal-sockets.png":"d833f02e580f3be43381dd9e4788009b6618e0e6cc3243b8088a9672c9c90879",
     "eternal-tzic.png":"d3ebf192b2f7f8dd6ec21ac138cf5e9ff2873cb49690feee1f9d4cf9d22b39ec",
@@ -24,4 +25,28 @@ if (process.argv[2]) for (const [file,hash] of Object.entries(images)) {
     const bytes = readFileSync(join(process.argv[2],file));
     assert.equal(createHash("sha256").update(bytes).digest("hex"),hash,file);
 }
-console.log("55 selections / Moni 12 / Yax 0 / Tzic 6",process.argv[2] ? "/ 4 matching WGC files" : "");
+console.log("55 selections / Moni 12 / Yax 0 / Tzic 6",process.argv[2] ? "/ 5 matching WGC files" : "");
+
+// Live submissions, separate from the static WGC replays above.
+function trace(stage) {
+    return readFileSync(join(__dirname, "../overlay_native/tests/equipment-09-moni-" + stage + ".jsonl"), "utf8")
+        .trim().split(/\r?\n/).map(JSON.parse);
+}
+const before = trace("before"), after = trace("after");
+for (const x of [2091,2096]) {
+    const miss = before.find(e => e.event === "hover_end" && e.point[0] === x);
+    assert(miss.samples >= 30 && !miss.detected && !miss.presented.some(Boolean));
+}
+const submitted = after.filter(e => e.event === "present");
+assert.deepEqual(submitted.map(e => [e.slot, e.rows]), [
+    ["仪祭符文",2], ["仪祭符文",0], ["仪祭符文",2], ["裤子",4],
+]);
+for (const e of [submitted[0],submitted[2]]) {
+    assert.deepEqual(e.row_centers, [781.5,917.5]);
+    const job = after.find(d => d.event === "scan_done" && d.scan === e.scan);
+    assert.deepEqual(job.crop,[1498,667,390,340]);
+}
+assert.equal(submitted[3].socket_marks.length,1);
+assert.equal(after.filter(e => e.event === "single_detail" && !e.overlap).length,2);
+assert.equal(after.filter(e => e.event === "hidden").length,4);
+console.log("Live Moni: 2 prior misses, 2 submissions; Yax unmarked, 2 clear panels");
