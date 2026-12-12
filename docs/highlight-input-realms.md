@@ -145,3 +145,13 @@ node --test scripts/check-skill-icons.test.cjs
 cargo test --release --locked --offline --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- skill_progress::identity:: character_class:: scene:: --test-threads=1
 cargo test --release --locked --offline --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- skill_progress::identity::tests::class_cost --ignored --test-threads=1 --nocapture
 ```
+
+## 永恒术士实测与巫师长屏回放
+
+2026-12-12，16:52–16:55，前台 release。选角确认永恒术士巅峰 266，直接开技能树遮住资源球。重新启动隔离会话，野蛮人 25BM 第 3 套报 `Warlock / class_mismatch`，无历史命中；原页切术士 25xA 第 1 套变为 `Warlock / locked`。顶栏报 0/6 同位、变形 1→2、5 项待确认，树上标魔指利爪目标 15/15。未改点或换技能。
+
+- [术士城镇底栏](../overlay_native/tests/fixtures/class/eternal-warlock-hud.png)、[技能侧栏](../overlay_native/tests/fixtures/class/eternal-warlock-tree.png)的第 1、3、4、5 格分别可独立判断。第 4 格颠覆符印上方有充能条，初次隔离时两图均不满足外沿检测。改为在外沿被充能槽占用时还可用下方内沿亮线、阴影和下框交替线验证，两个单格均恢复，遮去整个上框仍拒绝。此改动为事后回放，实机冷启动时另有三格可用。
+- [第 2 格](../overlay_native/tests/fixtures/class/warlock-second.png)游戏文字为召唤阿博迪安 15/15。目录中相关条目为命令阿博迪安，未将两名称直接相等处理。[第 6 格](../overlay_native/tests/fixtures/class/warlock-sixth.png)恶鬼轰击 37/15，物品贡献 22。两格在单点采样时均未达标，不能由此推断未装。[炽焰尖啸](../overlay_native/tests/fixtures/class/warlock-fortyone.png)41/15，物品贡献 26。图标识别不使用当前点数或人物名。
+- 追加简中居中 2560×1600，以实际边线 1434、1439、1530–1532、1534–1535 校验，缓存每格 78×78。沿用 0.72 与领先 0.10。[巫师头盔](../overlay_native/tests/fixtures/25cq-helm.png)第 1、2、4、5 格可单独确认，[长裤](../overlay_native/tests/fixtures/25cq-pants.png)右半被挡，仅第 1、2 格可确认。多头蛇 0.65068 不够清晰，头盔图第六格暴风雪虽为 0.75809，栏框不清晰仍拒绝。仅回放，不将历史图计入本机 1440p 实测。
+
+沿用上节职业、场景测试，单线程调试版 26 项通过。含 1600→1440→1600、野蛮人换术士、两种职业的 24 次留单格及上下沿遮挡反例。没有手柄独立布局或另五个职业的实机结论。

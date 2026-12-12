@@ -63,19 +63,33 @@ struct Slot {
 }
 
 impl Slot {
-    fn read(&mut self, frame: &RimFrame<'_>, x: f32) -> Option<CharacterClass> {
+    fn read(&mut self, frame: &RimFrame<'_>, x: f32, scale: f32) -> Option<CharacterClass> {
         let center = x.round() as usize;
         let green = |x: usize, y| frame.pixels[4 * (y * frame.width + x) + 1];
+        // The strokes are a pixel apart. Scaling and rounding the 1440p
+        // positions misses them at 1600p.
+        let (top, shadow, trough, end, gap) = match frame.height {
+            1440 => (1290, 1295, 1377, 1380, 1382),
+            1600 => (1434, 1439, 1531, 1534, 1535),
+            _ => return None,
+        };
         // Verify the top rail and the three alternating bottom strokes of
         // this particular key. A tooltip may hide all five other keys.
         if [center - 12, center, center + 12]
             .into_iter()
             .filter(|&sx| {
-                let lower = green(sx, 1377);
-                green(sx, 1290).saturating_sub(green(sx, 1295)) >= 24
-                    && green(sx, 1376).saturating_sub(lower) >= 18
-                    && green(sx, 1378).saturating_sub(lower) >= 18
-                    && green(sx, 1380).saturating_sub(green(sx, 1382)) >= 18
+                let lower = green(sx, trough);
+                // A skill with charges (e.g. Sigil of Subversion) replaces
+                // the outer stroke with a red/empty meter. The inner edge
+                // below it stays visible even when every charge is empty.
+                let meter = frame.height == 1440
+                    && green(sx, shadow) <= 8
+                    && (40..=50).contains(&green(sx, 1297))
+                    && green(sx, 1297).saturating_sub(green(sx, 1303)) >= 15;
+                (green(sx, top).saturating_sub(green(sx, shadow)) >= 24 || meter)
+                    && green(sx, trough - 1).saturating_sub(lower) >= 18
+                    && green(sx, trough + 1).saturating_sub(lower) >= 18
+                    && green(sx, end).saturating_sub(green(sx, gap)) >= 18
             })
             .count()
             < 2
@@ -84,18 +98,23 @@ impl Slot {
         }
         // Exact comparisons cover every sample used by icon_at, including
         // the nine search offsets. This cache never substitutes for a frame.
+        let y = frame.height as f32 - 79.5 * scale;
+        let cy = y.round() as usize;
+        let radius = (28. * scale).ceil() as usize;
+        let stride = radius * 2 * 4;
+        let bytes = stride * radius * 2;
         let rows = || {
-            (1306..1376).map(|y| {
-                let start = 4 * (y * frame.width + center - 35);
-                &frame.pixels[start..start + 70 * 4]
+            (cy - radius..cy + radius).map(|row| {
+                let start = 4 * (row * frame.width + center - radius);
+                &frame.pixels[start..start + stride]
             })
         };
-        if !self.pixels.chunks_exact(70 * 4).eq(rows()) {
+        if self.pixels.len() != bytes || !self.pixels.chunks_exact(stride).eq(rows()) {
             let db = catalog()?;
-            self.owner = icon_at(frame, &db.items, x, 1340.625, 65.)
+            self.owner = icon_at(frame, &db.items, x, y, 52. * scale)
                 .and_then(|icon| db.owners.get(&icon).copied());
             self.pixels.clear();
-            self.pixels.reserve(70 * 70 * 4);
+            self.pixels.reserve(bytes);
             for row in rows() {
                 self.pixels.extend_from_slice(row);
             }
@@ -111,7 +130,7 @@ impl Reader {
     pub(crate) fn read(&mut self, pixels: &[u8], width: usize, height: usize) -> Vote {
         // Confirmed centered Simplified Chinese mouse layout only. Other
         // layouts keep the existing weapon-slot and resource detectors.
-        if (width, height, pixels.len()) != (2560, 1440, 2560 * 1440 * 4) {
+        if width != 2560 || !matches!(height, 1440 | 1600) || pixels.len() != width * height * 4 {
             return Vote::NoIcon;
         }
         let f = RimFrame {
@@ -119,10 +138,11 @@ impl Reader {
             width,
             height,
         };
+        let scale = height as f32 / 1152.;
         let mut vote = Vote::NoIcon;
         for (i, slot) in self.0.iter_mut().enumerate() {
-            let x = 1280. + (i as f32 - 2.5) * 67.35 * 1.25;
-            if let Some(class) = slot.read(&f, x) {
+            let x = 1280. + (i as f32 - 2.5) * 67.35 * scale;
+            if let Some(class) = slot.read(&f, x, scale) {
                 if vote != Vote::NoIcon && vote != Vote::Skill(class) {
                     return Vote::Conflict;
                 }
@@ -141,10 +161,13 @@ mod tests {
     use CharacterClass::*;
 
     fn image(name: &str) -> Vec<u8> {
+        image_at(name, 1440)
+    }
+    fn image_at(name: &str, height: u32) -> Vec<u8> {
         let mut img = image::open(format!("tests/fixtures/{name}"))
             .unwrap()
             .into_rgba8();
-        assert_eq!(img.dimensions(), (2560, 1440));
+        assert_eq!(img.dimensions(), (2560, height));
         for p in img.pixels_mut() {
             p.0.swap(0, 2);
         }
@@ -198,6 +221,99 @@ mod tests {
         }
         assert_eq!(r.read(&[], 2560, 1440), Vote::NoIcon);
         assert_eq!(r.read(&[], 1024, 576), Vote::NoIcon);
+    }
+
+    #[test]
+    fn real_1600p_bar_rejects_covered_slots_and_survives_resize() {
+        let mut reader = Reader::default();
+        let helm = image_at("25cq-helm.png", 1600);
+        let pants = image_at("25cq-pants.png", 1600);
+        let other = image("class/eternal-assign.png");
+        for src in [&helm, &pants] {
+            assert_eq!(reader.read(src, 2560, 1600), Vote::Skill(Sorcerer));
+            assert_eq!(read(&mut reader, &other), Vote::Skill(Barbarian));
+            assert_eq!(reader.read(src, 2560, 1600), Vote::Skill(Sorcerer));
+        }
+        // The long pants tooltip covers the right half of the bar.
+        // The third icon is below the cross-class confidence threshold,
+        // and the last key's frame is too dim in both captures.
+        let mut dst = vec![0; helm.len()];
+        for (src, accepted) in [
+            (&helm, [true, true, false, true, true, false]),
+            (&pants, [true, true, false, false, false, false]),
+        ] {
+            for (i, x) in [1046, 1140, 1233, 1327, 1420, 1514].into_iter().enumerate() {
+                dst.fill(0);
+                for y in 1430..1537 {
+                    let a = (y * 2560 + x - 40) * 4;
+                    dst[a..a + 80 * 4].copy_from_slice(&src[a..a + 80 * 4]);
+                }
+                let vote = if accepted[i] {
+                    Vote::Skill(Sorcerer)
+                } else {
+                    Vote::NoIcon
+                };
+                assert_eq!(reader.read(&dst, 2560, 1600), vote, "key {i}");
+                let f = ClassFrame::new(&dst, 2560, 1600).unwrap();
+                let mut tracker = ClassTracker::default();
+                let now = Instant::now();
+                tracker.update(f, now, false);
+                assert_eq!(tracker.confirmed(), None);
+                tracker.update(f, now + Duration::from_millis(110), false);
+                assert_eq!(tracker.confirmed(), accepted[i].then_some(Sorcerer));
+                dst[1530 * 2560 * 4..].fill(0);
+                assert_eq!(reader.read(&dst, 2560, 1600), Vote::NoIcon);
+            }
+        }
+        assert_eq!(
+            reader.read(&helm[..helm.len() - 1], 2560, 1600),
+            Vote::NoIcon
+        );
+        assert_eq!(reader.read(&helm, 2560, 1440), Vote::NoIcon);
+    }
+
+    #[test]
+    fn warlock_confirms_without_the_globe_or_a_summon_template() {
+        let mut reader = Reader::default();
+        let now = Instant::now();
+        for file in [
+            "class/eternal-warlock-hud.png",
+            "class/eternal-warlock-tree.png",
+        ] {
+            let img = image(file);
+            assert_eq!(read(&mut reader, &img), Vote::Skill(Warlock));
+            for (i, accepted) in [true, false, true, true, true, false]
+                .into_iter()
+                .enumerate()
+            {
+                let one = isolate(&img, i);
+                let vote = if accepted {
+                    Vote::Skill(Warlock)
+                } else {
+                    Vote::NoIcon
+                };
+                assert_eq!(read(&mut reader, &one), vote, "{file} {i}");
+                let mut hidden = one;
+                hidden[..1304 * 2560 * 4].fill(0);
+                assert_eq!(read(&mut reader, &hidden), Vote::NoIcon);
+            }
+        }
+        // The wrong build, a prior character and its cached skills cannot
+        // override the current bar. Do not promote the unknown second key.
+        let mut tracker = ClassTracker::default();
+        for (file, class) in [
+            ("class/eternal-tree-pan.png", Barbarian),
+            ("class/eternal-warlock-tree.png", Warlock),
+        ] {
+            let img = image(file);
+            let f = ClassFrame::new(&img, 2560, 1440).unwrap();
+            tracker.update(f, now, false);
+            assert_eq!(tracker.confirmed(), None);
+            tracker.update(f, now + Duration::from_millis(110), false);
+            assert_eq!(tracker.confirmed(), Some(class));
+            tracker.update(f, now + Duration::from_millis(120), true);
+            assert_eq!(tracker.confirmed(), None);
+        }
     }
 
     // Normalized catalog images are a synthetic test of ownership and the
