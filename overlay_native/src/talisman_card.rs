@@ -49,6 +49,10 @@ fn member(text: &str, group: &str) -> Option<String> {
         .then(|| format!("{group}之{a}{b}"))
 }
 
+fn plain_charm(role: &str) -> bool {
+    matches!(role, "魔法神符" | "稀有神符")
+}
+
 struct Reading {
     name: String,
     role: String,
@@ -72,7 +76,8 @@ fn read(lines: &[Line]) -> Option<Reading> {
             return None;
         }
         let text = compact(&l.text);
-        (text == "套装神符" || text.ends_with("赫拉迪姆封印")).then_some((text, l.rect))
+        (text == "套装神符" || plain_charm(&text) || text.ends_with("赫拉迪姆封印"))
+            .then_some((text, l.rect))
     }))?;
     let near = |r: RectI| (r.x - kind.x).abs() <= 18;
     let mut titles: Vec<_> = lines
@@ -151,6 +156,18 @@ fn read(lines: &[Line]) -> Option<Reading> {
         name = expected;
         evidence.extend([heading.rect, count.rect]);
         format!("套装 {n}/{total}")
+    } else if plain_charm(&role) {
+        // No independent member listing. Keep the literal title, quality
+        // and item power only. A quality line alone is not a title.
+        let prefix = name.strip_suffix("神符")?;
+        if prefix.chars().count() < 2
+            || !prefix.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+            || plain_charm(&name)
+            || name == "套装神符"
+        {
+            return None;
+        }
+        role.clone()
     } else {
         // The seal title has rolled prefixes. Its complete type line,
         // not those prefixes, is the only comparable catalog field.
@@ -217,14 +234,14 @@ pub(super) fn finish(job: &ScanJob, lines: &[Line], plan: &Plan) -> ScanOutcome 
             ..r.title_rect
         });
         summary.push_str(" · 攻略同名");
-    } else if r.role != "套装神符" && plan.seal.as_ref() == Some(&r.role) {
+    } else if r.role.ends_with("赫拉迪姆封印") && plan.seal.as_ref() == Some(&r.role) {
         rows.push(RectI {
             x: r.role_rect.x - 8,
             w: 4,
             ..r.role_rect
         });
         summary.push_str(" · 攻略同类");
-    } else if plan.partial {
+    } else if plan.partial && !plain_charm(&r.role) {
         summary.push_str(" · 目标待核");
     }
     let view = AffixView {
@@ -349,6 +366,34 @@ mod tests {
         assert!(read(&card).is_none());
     }
     #[test]
+    fn plain_charm_needs_its_own_title_quality_and_power() {
+        let input = [
+            (1180, 685, "和谐神符"),
+            (1186, 734, "魔法神符"),
+            (1184, 768, "850物品强度"),
+        ];
+        let card = lines(&input);
+        let r = read(&card).unwrap();
+        assert_eq!((r.name.as_str(), r.power, r.detail.as_str()), ("和谐神符", 850, "魔法神符"));
+        for (i, text) in [
+            (0, "和谐"),
+            (0, "和谐神符8"),
+            (0, "魔法神符"),
+            (1, "稀有头盔"),
+            (1, "套装神符"),
+            (1, "普通神符"),
+            (2, "850-900物品强度"),
+        ] {
+            let mut bad = lines(&input);
+            bad[i].text = text.into();
+            assert!(read(&bad).is_none(), "{text}");
+        }
+        let mut split = card;
+        split[0].rect.x -= 510;
+        assert!(read(&split).is_none());
+    }
+
+    #[test]
     fn seal_header_and_unlock_must_be_on_the_same_card() {
         let mut card = lines(&[
             (50, 60, "耐力之抗性赫拉迪"),
@@ -409,6 +454,9 @@ mod tests {
             ),
             ("-bag", 2316, [control, ""]),
             ("-wide", 2095, ["卡面 · 生存之秘络 · 654 · 套装 0/3", charm]),
+            ("-blue", 1728, ["卡面 · 和谐神符 · 850 · 魔法神符", charm]),
+            ("-yellow", 2020, ["卡面 · 绝缘之搏斗神符 · 850 · 稀有神符", charm]),
+            ("-bronze", 2266, ["已装 · 黑暗契约之斐尔 · 372 · 套装 1/2", ""]),
             ("-lock", 2266, ["", ""]),
             ("", 2088, ["", ""]),
         ] {
@@ -421,7 +469,11 @@ mod tests {
                 px.0.swap(0, 2);
             }
             let size = (2560, 1440);
-            let cards = locator.find::<false>(image.as_raw(), size, x);
+            if suffix == "-blue" {
+                let wrong = locator.find_talisman(image.as_raw(), size, 1050).unwrap();
+                assert!(wrong.equipped.is_none());
+            }
+            let cards = locator.find_talisman(image.as_raw(), size, x);
             assert_eq!(cards.is_some(), !expected[0].is_empty(), "{suffix}");
             let Some(cards) = cards else { continue };
             assert_eq!(cards.equipped.is_some(), !expected[1].is_empty());
@@ -430,6 +482,7 @@ mod tests {
             let live = match suffix {
                 "-compare" => Some([(1687, 168, 570, 1058), (1181, 168, 544, 1204)]),
                 "-wide" => Some([(1500, 0, 543, 1402), (952, 0, 559, 1155)]),
+                "-yellow" => Some([(1391, 221, 574, 1181), (877, 288, 548, 1152)]),
                 "-seals" => Some([(1762, 405, 566, 768), (1263, 348, 570, 825)]),
                 _ => None,
             };
@@ -489,7 +542,16 @@ mod tests {
                     }
                 }
                 assert_eq!(hits, if is_seal { 3 } else { 0 });
-                if !is_seal {
+                if plain_charm(&reading.role) {
+                    // Even a synthetic matching name must never mark a plain charm.
+                    let plan = &mut plans[0].1;
+                    plan.charms.push(reading.name.clone());
+                    let found = finish(&job, &lines, plan).unwrap().unwrap();
+                    plan.charms.pop();
+                    let v = &found.views[0];
+                    assert!(v.rows.is_empty());
+                    assert_eq!(v.talisman_summary.as_deref(), Some(expected[i]));
+                } else if !is_seal {
                     // None of the real selections ask for these set members.
                     let plan = &mut plans[0].1;
                     plan.charms.push(reading.name.clone());

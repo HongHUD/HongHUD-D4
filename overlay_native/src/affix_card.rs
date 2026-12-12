@@ -207,6 +207,44 @@ impl CardLocator {
         Some(LocatedCards { hovered, equipped: Some(equipped) })
     }
 
+    // A short non-set charm and its tall equipped comparison share a
+    // footer rather than a header. Only on the wheel, reuse the same rail
+    // candidates and require a unique banner and a cursor by the short card.
+    pub(crate) fn find_talisman(
+        &mut self,
+        frame: &[u8],
+        size: (usize, usize),
+        cursor_x: i32,
+    ) -> Option<LocatedCards> {
+        let cards = self.find::<false>(frame, size, cursor_x)?;
+        if cards.equipped.is_some() {
+            return Some(cards);
+        }
+        let best = *self.candidates.iter().max_by_key(|c| c.score)?;
+        let rows = self.ys.len();
+        let from_bottom = |c: Candidate| RectI {
+            y: (rows - c.bottom) as i32,
+            ..c.bounds()
+        };
+        let pair = self.candidates.iter().copied().filter_map(|other| {
+            let (left, right) = if best.left < other.left { (best, other) } else { (other, best) };
+            let gap = cursor_x - (right.right * size.1 / rows) as i32;
+            (right.top > left.top + rows / 16
+                && (0..=size.1 as i32 / 10).contains(&gap)
+                && is_left_comparison(from_bottom(left), from_bottom(right), rows))
+            .then_some((left, right))
+        }).max_by_key(|(left, right)| left.score + right.score);
+        if let Some((left, right)) = pair {
+            if self.equipped_banner(left, left.top) && !self.equipped_banner(right, right.top) {
+                return Some(LocatedCards {
+                    hovered: self.crop(right, size),
+                    equipped: Some(self.crop(left, size)),
+                });
+            }
+        }
+        Some(cards)
+    }
+
     fn equipped_banner(&self, card: Candidate, top: usize) -> bool {
         // The pale "已装备" strip spans the card above its body. Check both
         // flanks against the dark trim and require lettering in the middle.

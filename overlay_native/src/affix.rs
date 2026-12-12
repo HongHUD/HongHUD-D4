@@ -605,7 +605,7 @@ impl AffixScanner {
             if focus == rune_item::Focus::Equipment
                 || (self.runes.is_some() && matches!(focus, rune_item::Focus::Cell { .. }))
             {
-                changed |= self.observe_frame(frame, size, equipment_tab, cursor_x, now);
+                changed |= self.observe_frame(frame, size, equipment_tab, cursor_x, now, wheel.is_some());
             }
         }
         if new_frame && (self.in_flight.is_some() || self.cards.iter().any(|t| t.opening.is_some())) {
@@ -741,6 +741,7 @@ impl AffixScanner {
         equipment_tab: bool,
         cursor_x: i32,
         now: Instant,
+        wheel: bool,
     ) -> bool {
         let locate_due = now >= self.next_locate;
         let tracking = self.cards.iter().any(|track| track.cached.is_some());
@@ -770,7 +771,11 @@ impl AffixScanner {
         let mut bounds = if let Some(card) = self.focus.magic_card(frame, size) {
             [Some(card), None]
         } else {
-            let found = self.locator.find::<false>(frame, size, cursor_x);
+            let found = if wheel {
+                self.locator.find_talisman(frame, size, cursor_x)
+            } else {
+                self.locator.find::<false>(frame, size, cursor_x)
+            };
             match self.focus {
                 rune_item::Focus::Equipment => found.map_or([None, None], |cards| [Some(cards.hovered), cards.equipped]),
                 _ => [found.and_then(|cards| self.focus.bounds(cards.hovered, size.1)), None],
@@ -2905,10 +2910,10 @@ mod tests {
         let reply = rail_replay_result(&frame, size, bounds, row, "手套");
         assert!(track.apply_scan(reply, &frame, size, now));
         scanner.next_locate = now + LOCATE_WHILE_TRACKING;
-        assert!(!scanner.observe_frame(&frame, size, true, 1900, now));
+        assert!(!scanner.observe_frame(&frame, size, true, 1900, now, false));
         assert!(scanner.views()[0].is_some());
         frame.fill(32);
-        assert!(scanner.observe_frame(&frame, size, true, 1900, now + Duration::from_millis(1)));
+        assert!(scanner.observe_frame(&frame, size, true, 1900, now + Duration::from_millis(1), false));
         assert!(scanner.views()[0].is_none());
     }
 

@@ -103,6 +103,8 @@ fn queued_talisman_cards_reset_between_plans_and_compare_both_sides() {
     let seal = read("-seals");
     let pair = read("-compare");
     let wide = read("-wide");
+    let blue = read("-blue");
+    let yellow = read("-yellow");
     for _ in 0..3 {
         scanner.update_talisman(&blank, size, &barbarian, 2278, true, None);
     }
@@ -135,6 +137,20 @@ fn queued_talisman_cards_reset_between_plans_and_compare_both_sides() {
             &barbarian,
             2095,
             ["654 · 套装 0/3", "395 · 套装 3/3"],
+            0,
+        ),
+        (
+            &blue,
+            &barbarian,
+            1728,
+            ["和谐神符 · 850 · 魔法神符", "395 · 套装 3/3"],
+            0,
+        ),
+        (
+            &yellow,
+            &barbarian,
+            2020,
+            ["绝缘之搏斗神符 · 850 · 稀有神符", "395 · 套装 3/3"],
             0,
         ),
         (
