@@ -1,6 +1,6 @@
 //! Identify a character from the actual action bar, independently of the
 //! selected build. This does not establish the contents of the other slots.
-use super::{icon_at, templates, RimFrame, Template};
+use super::{icon_candidate, templates, RimFrame, Template, ICON_SCORE};
 use crate::character_class::CharacterClass;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -96,8 +96,8 @@ impl Slot {
         {
             return None;
         }
-        // Exact comparisons cover every sample used by icon_at, including
-        // the nine search offsets. This cache never substitutes for a frame.
+        // The cache covers all nine point offsets and the 3x3 area check.
+        // The rails are checked again even when the icon itself is unchanged.
         let y = frame.height as f32 - 79.5 * scale;
         let cy = y.round() as usize;
         let radius = (28. * scale).ceil() as usize;
@@ -111,8 +111,23 @@ impl Slot {
         };
         if self.pixels.len() != bytes || !self.pixels.chunks_exact(stride).eq(rows()) {
             let db = catalog()?;
-            self.owner = icon_at(frame, &db.items, x, y, 52. * scale)
-                .and_then(|icon| db.owners.get(&icon).copied());
+            let size = 52. * scale;
+            self.owner =
+                icon_candidate::<false>(frame, &db.items, x, y, size).and_then(|(icon, score)| {
+                    // A fine outline can alias point samples. Both passes must
+                    // beat every other skill by 0.10, even within one class.
+                    if score < ICON_SCORE {
+                        if frame.height != 1440 || score < 0.65 {
+                            return None;
+                        }
+                        let (area, confidence) =
+                            icon_candidate::<true>(frame, &db.items, x, y, size)?;
+                        if area != icon || confidence < ICON_SCORE {
+                            return None;
+                        }
+                    }
+                    db.owners.get(&icon).copied()
+                });
             self.pixels.clear();
             self.pixels.reserve(bytes);
             for row in rows() {
@@ -282,7 +297,7 @@ mod tests {
         ] {
             let img = image(file);
             assert_eq!(read(&mut reader, &img), Vote::Skill(Warlock));
-            for (i, accepted) in [true, false, true, true, true, false]
+            for (i, accepted) in [true, false, true, true, true, true]
                 .into_iter()
                 .enumerate()
             {
@@ -297,6 +312,20 @@ mod tests {
                 hidden[..1304 * 2560 * 4].fill(0);
                 assert_eq!(read(&mut reader, &hidden), Vote::NoIcon);
             }
+        }
+        // A complete tooltip rim obscures the icon. Recheck the same cache
+        // after the highlight leaves, then require two independent readings.
+        let original = image("class/eternal-warlock-tree.png");
+        let one = isolate(&original, 5);
+        let hidden = isolate(&image("class/warlock-sixth.png"), 5);
+        assert_eq!(read(&mut reader, &one), Vote::Skill(Warlock));
+        assert_eq!(read(&mut reader, &hidden), Vote::NoIcon);
+        assert_eq!(read(&mut reader, &one), Vote::Skill(Warlock));
+        let frame = ClassFrame::new(&one, 2560, 1440).unwrap();
+        let mut single = ClassTracker::default();
+        for ms in [0, 50, 110] {
+            single.update(frame, now + Duration::from_millis(ms), false);
+            assert_eq!(single.confirmed(), (ms >= 100).then_some(Warlock));
         }
         // The wrong build, a prior character and its cached skills cannot
         // override the current bar. Do not promote the unknown second key.
@@ -409,6 +438,7 @@ mod tests {
         use std::hint::black_box;
         let full = image("class/seasonal-assign.png");
         let single = isolate(&full, 4);
+        let sixth = isolate(&image("class/eternal-warlock-tree.png"), 5);
         let negative = image("realms/realm-season-map.png");
         let mut reader = Reader::default();
         let started = Instant::now();
@@ -420,6 +450,8 @@ mod tests {
         for (name, frame, reset, expected) in [
             ("all icons", &full, true, Vote::Skill(Barbarian)),
             ("one icon", &single, true, Vote::Skill(Barbarian)),
+            ("one fine icon", &sixth, true, Vote::Skill(Warlock)),
+            ("static fine icon", &sixth, false, Vote::Skill(Warlock)),
             ("static", &full, false, Vote::Skill(Barbarian)),
             ("no bar", &negative, false, Vote::NoIcon),
         ] {
