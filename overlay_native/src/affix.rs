@@ -1884,9 +1884,18 @@ fn match_tooltip(
     let mut title_rect = title.rect;
     let square = title.rect.w <= title.rect.h * 5 / 4
         && title_name.chars().filter(|c| c.is_alphabetic()).count() == 1;
+    // A single Han character can share a mythic continuation line with
+    // the greater-affix star. Exclude a lone star decoded as a letter.
+    let marked = title_name.strip_suffix('*').unwrap_or(&title_name);
+    let starred = marked.strip_suffix('·').filter(|s| {
+        kind_text.contains("神话暗金")
+            && (title.rect.h * 3 / 2..=title.rect.h * 9 / 4).contains(&title.rect.w)
+            && s.chars().count() == 1 && s.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+    });
     let unique_tail = kind_text.contains("暗金") && title.rect.h > kind.rect.h
         && (scaled(26.0)..=scaled(48.0)).contains(&(kind.rect.y - title.rect.y))
-        && title_name.chars().all(char::is_alphabetic) && title_name.chars().count() >= 2;
+        && (starred.is_some()
+            || (title_name.chars().all(char::is_alphabetic) && title_name.chars().count() >= 2));
     let mut weapon_tail = None;
     if square || unique_tail {
         let mut previous = lines.iter().rev().filter(|prev| {
@@ -1910,7 +1919,7 @@ fn match_tooltip(
                 && !["已装备", "物品强度", "暗金", "传奇", "装备时损失"]
                     .iter().any(|term| first.contains(term) || title_name.contains(term));
             if same_font && (completes_slot || wrapped) {
-                first.push_str(&title_name);
+                first.push_str(starred.unwrap_or(&title_name));
                 title_name = first;
                 title_rect = prev.rect;
             } else if square {
@@ -2516,6 +2525,15 @@ mod tests {
         assert_eq!(title("引导之长者钉锤", 1444, 131, 293, 38, "荟", 31, "先祖传奇双手锤(钝击)", "双手锤"),
             "引导之长者钉锤");
 
+        let mythic = "先祖 神话暗金护符";
+        let amulet = |tail, width, kind| title("摩洛克的跳动之", 1444, 131, 250, 36, tail, width, kind, "护符");
+        assert_eq!(amulet("焰·*", 72, mythic), "摩洛克的跳动之焰");
+        assert_eq!(amulet("焰·", 72, mythic), "摩洛克的跳动之焰");
+        for (tail, width, kind) in [("焰·*", 72, "传奇护符"), ("焰·*", 72, "暗金护符"),
+            ("焰·*", 120, mythic), ("X·*", 72, mythic), ("焰", 72, mythic), ("焰*", 72, mythic)] {
+            assert_eq!(amulet(tail, width, kind), tail);
+        }
+
         let sword = |tail: &str, kind: &str, x, aspect: &str| {
             let lines = [
                 make("元素命运之皇家骨", 1644, 215, 289, 40), make(tail, x, 256, 40, 39),
@@ -2529,6 +2547,44 @@ mod tests {
         for (tail, kind, x, aspect) in [("荟", kind, 1644, aspect), ("斧", kind, 1644, aspect),
             ("剑", "稀有剑", 1644, aspect), ("剑", kind, 1654, aspect), ("剑", kind, 1644, "重击威能")] {
             assert_eq!(sword(tail, kind, x, aspect), "元素命运之皇家骨");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires packaged ORT and D4_IMPORT_EXPORT 25xA-5"]
+    fn wrapped_unique_star_recovers_the_name_but_not_a_different_guide_effect() {
+        let root = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let s: crate::desktop_session::Selection =
+            serde_json::from_slice(&std::fs::read(root.join("25xA-5.json")).unwrap()).unwrap();
+        let build = s.build.with_item_power();
+        let variant = &build.variants[s.variant];
+        let mut scanner = AffixScanner::new(Path::new("../data"), false);
+        scanner.set_build(&build, vec![]);
+        for (file, title, power, guide, ys) in [
+            ("we-amulet", "摩洛克的跳动之焰", 900, "赫马特之石", &[432, 575][..]),
+            ("we-ring", "八重神像", 850, "丰饶符印", &[467]),
+        ] {
+            let path = format!("tests/fixtures/gems/{file}.png");
+            let mut image = image::open(path).unwrap().into_rgba8();
+            for px in image.pixels_mut() { px.0.swap(0, 2); }
+            scanner.clear();
+            let start = Instant::now();
+            loop {
+                scanner.update(image.as_raw(), (2560, 1440), &variant.gear_affixes, true, 1992, true, None);
+                if let [Some(v), None] = scanner.views() {
+                    assert_eq!(v.title, title);
+                    assert_eq!(v.item_power().unwrap().0, power);
+                    assert_eq!(variant.gear_affixes[v.target_index].name, guide);
+                    assert_eq!((v.stats.len(), v.rows.len()), (ys.len(), ys.len()));
+                    for &y in ys {
+                        assert_eq!(v.rows.iter().filter(|r| (r.y..r.y + r.h).contains(&y)).count(), 1);
+                    }
+                    assert!(v.effect_details[0].starts_with(&format!("目标 {guide} ")));
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10), "{file} {:?}", scanner.card_status());
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
     }
 
