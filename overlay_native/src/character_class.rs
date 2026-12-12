@@ -41,8 +41,8 @@ impl ClassTracker {
         self.weapon.or(self.hud)
     }
 
-    pub(crate) fn update(&mut self, frame: ClassFrame<'_>, now: Instant, in_character_selection: bool) {
-        if in_character_selection {
+    pub(crate) fn update(&mut self, frame: ClassFrame<'_>, now: Instant, reset_character: bool) {
+        if reset_character {
             *self = Self::default();
             return;
         }
@@ -66,7 +66,7 @@ impl ClassTracker {
             }
         }
         // Slot geometry is stronger evidence than the orb's changing hue.
-        // Only another layout, character selection or leaving the game can
+        // Only another layout, a character boundary or leaving the game can
         // replace it. Skip the HUD scan entirely while it is authoritative.
         if self.weapon.is_some() || !due {
             return;
@@ -126,6 +126,50 @@ impl<'a> ClassFrame<'a> {
     fn luma(self, x: f32, y: f32) -> i16 {
         let [r, g, b] = self.rgb(x, y);
         (3 * r + 6 * g + b) / 10
+    }
+
+    // Simplified Chinese, 2560×1440. The game behind the modal may still
+    // show equipment or a board. Never use its brightness as exit evidence.
+    pub(crate) fn disconnected(self) -> bool {
+        if (self.width, self.height) != (2560, 1440) {
+            return false;
+        }
+        let green = |x: usize, y: usize| self.pixels[(y * self.width + x) * 4 + 1];
+        // Pale banner between dark rails, two diamonds, red Accept button.
+        // Reject normal pages before reading any text. The pointer may cover
+        // one side of the button.
+        if ![1050, 1500].into_iter().all(|x| {
+            green(x, 560) >= 130 && green(x, 520) < 85 && green(x, 600) < 85
+        }) || ![875, 1682].into_iter().all(|x| green(x, 559) < 110)
+            || ![1218, 1341].into_iter().any(|x| {
+                let i = (872 * self.width + x) * 4;
+                self.pixels[i + 2].saturating_sub(self.pixels[i].max(self.pixels[i + 1])) >= 40
+            })
+        {
+            return false;
+        }
+        // 8×8 samples per glyph. Require all seven title characters
+        // 网络连接已中断 and independent light strokes across the body
+        // 游戏连接已断开…客户端已失去服务器连接. A generic modal is insufficient.
+        let glyph = |x: usize, y: usize, step: usize, light: bool, expected: u64| {
+            let mut bits = 0_u64;
+            for i in 0..64 {
+                let g = green(x + i % 8 * step, y + i / 8 * step);
+                let ink = if light { g >= 128 } else { g < 85 };
+                bits |= (ink as u64) << i;
+            }
+            (bits ^ expected).count_ones() <= 4
+        };
+        const TITLE: [u64; 7] = [
+            0x4149615555654141, 0x484b484b72364912, 0x78131252121a0a13, 0x49322aff12320212,
+            0x7e4202023e202020, 0x0808084949494808, 0x4155555f55971f45,
+        ];
+        const BODY: [(usize, u64); 4] = [
+            (1106, 0x8d220aff12024202), (1223, 0x02023e6619240100),
+            (1380, 0x1a2c4d5f7d6f4d7f), (1483, 0x8d220aff12024202),
+        ];
+        TITLE.into_iter().enumerate().all(|(i, ink)| glyph(1134 + 43 * i, 545, 4, false, ink))
+            && BODY.into_iter().all(|(x, ink)| glyph(x, 714, 3, true, ink))
     }
 
     pub(crate) fn character_selection(self) -> bool {

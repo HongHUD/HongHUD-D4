@@ -50,7 +50,7 @@ pub struct DesktopStatus {
     // Part of internal change detection even when class and state are
     // already None/Idle. There is no new desktop protocol state.
     #[serde(skip)]
-    pub selecting_character: bool,
+    pub reset_character: bool,
     pub error: Option<String>,
     pub affix_issue: Option<&'static str>,
 }
@@ -65,7 +65,7 @@ struct Snapshot {
 
 impl Snapshot {
     fn next(current: DesktopStatus, previous: Option<&Self>) -> Self {
-        if current.selecting_character {
+        if current.reset_character {
             return Self { current, last_match: None, last_problem: None };
         }
         // A background status may show where the player left off. On
@@ -268,7 +268,7 @@ mod tests {
 
     fn status(state: OverlayState) -> DesktopStatus {
         DesktopStatus { revision: 1, bd: "25BM".into(), variant: 1, visible: true,
-            state, game_class: None, selecting_character: false, error: None, affix_issue: None }
+            state, game_class: None, reset_character: false, error: None, affix_issue: None }
     }
 
     #[test]
@@ -331,14 +331,35 @@ mod tests {
         let matched = Snapshot::next(status(OverlayState::Affixes), None);
         let idle = Snapshot::next(status(OverlayState::Idle), Some(&matched));
         let lobby = Snapshot::next(DesktopStatus {
-            selecting_character: true, ..status(OverlayState::Idle)
+            reset_character: true, ..status(OverlayState::Idle)
         }, Some(&idle));
         assert!(idle.current != lobby.current);
         assert!(lobby.last_match.is_none() && lobby.last_problem.is_none());
         let json = serde_json::to_value(&lobby).unwrap();
-        assert!(json.get("selecting_character").is_none());
+        assert!(json.get("reset_character").is_none());
         let next = Snapshot::next(status(OverlayState::Idle), Some(&lobby));
         assert!(next.last_match.is_none());
+    }
+
+    #[test]
+    fn disconnect_clears_board_history_and_problems_before_reconnecting() {
+        let game = |state| DesktopStatus { game_class: Some("Barbarian"), ..status(state) };
+        let board = Snapshot::next(game(OverlayState::ParagonLocked), None);
+        let problem = Snapshot::next(game(OverlayState::WaitingParagon), Some(&board));
+        assert_eq!(problem.last_match, Some(OverlayState::ParagonLocked));
+        assert!(problem.last_problem.is_some());
+        let dialog = Snapshot::next(DesktopStatus {
+            reset_character: crate::scene::Scene::Disconnected.ends_character(),
+            ..status(OverlayState::Idle)
+        }, Some(&problem));
+        let json = serde_json::to_value(&dialog).unwrap();
+        assert_eq!(json["state"], "idle");
+        assert!(json.get("reset_character").is_none());
+        for field in ["game_class", "last_match", "last_problem"] {
+            assert_eq!(json.get(field), Some(&serde_json::Value::Null), "{field}");
+        }
+        let reconnected = Snapshot::next(game(OverlayState::Idle), Some(&dialog));
+        assert!(reconnected.last_match.is_none() && reconnected.last_problem.is_none());
     }
 
     #[test]

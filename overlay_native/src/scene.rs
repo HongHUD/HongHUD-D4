@@ -11,9 +11,16 @@ pub(crate) enum Scene {
     Paragon(Field),
     Idle,
     CharacterSelection,
+    Disconnected,
     Temper,
     #[default]
     Unknown,
+}
+
+impl Scene {
+    pub(crate) fn ends_character(self) -> bool {
+        matches!(self, Self::CharacterSelection | Self::Disconnected)
+    }
 }
 
 impl From<CharacterTab> for Scene {
@@ -49,6 +56,11 @@ impl Rule {
 // Tiers are evaluated in descending priority. Distinct matches within a tier
 // are ambiguous. Each tier can supersede weaker probes known to overlap its UI.
 const RULES: &[&[Rule]] = &[
+    &[Rule {
+        any: &[|class| class.disconnected()],
+        exclude: &[],
+        detect: |_| Some(Scene::Disconnected),
+    }],
     &[Rule {
         // This modal covers the blacksmith and can coexist with a visible
         // inventory column. Do not dispatch equipment OCR from the list.
@@ -207,7 +219,7 @@ impl SceneTracker {
         if scene == self.stable {
             self.pending = None;
         } else if self.pending == Some(scene)
-            || matches!(scene, Scene::Idle | Scene::CharacterSelection)
+            || scene == Scene::Idle || scene.ends_character()
         {
             self.stable = scene;
             self.pending = None;
@@ -257,7 +269,7 @@ mod tests {
 
     #[test]
     fn contradictory_evidence_revokes_publication_without_waiting_for_a_second_frame() {
-        for next in [Scene::Unknown, Scene::Idle, Scene::CharacterSelection, Scene::SkillTree(ViewKind::Panel)] {
+        for next in [Scene::Unknown, Scene::Idle, Scene::CharacterSelection, Scene::Disconnected, Scene::SkillTree(ViewKind::Panel)] {
             let mut tracker = SceneTracker::default();
             tracker.observe(Scene::Equipment);
             tracker.observe(Scene::Equipment);
@@ -326,6 +338,59 @@ mod tests {
             tracker.observe(observed);
             tracker.observe(observed);
             assert_eq!(tracker.stable(), expected);
+        }
+    }
+
+    #[test]
+    fn disconnect_is_a_character_boundary_even_with_equipment_visible() {
+        use crate::character_class::{CharacterClass, ClassTracker};
+        use std::time::{Duration, Instant};
+
+        let load = |file: &str| {
+            let mut image = image::open(std::path::Path::new("tests/fixtures/realms").join(file))
+                .unwrap().into_rgba8();
+            assert_eq!(image.dimensions(), (2560, 1440));
+            for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+            image.into_raw()
+        };
+        let gear = load("realm-eternal-weapons.png");
+        let dialog = load("network-dialog.png");
+        assert_eq!(classify_pixels(&dialog, 2560, 1440), Scene::Disconnected);
+        let mut covered = gear.clone();
+        for y in 498..940 {
+            let row = (y * 2560 + 800) * 4..(y * 2560 + 1760) * 4;
+            covered[row.clone()].copy_from_slice(&dialog[row]);
+        }
+        assert!(ClassFrame::new(&covered, 2560, 1440).unwrap().equipment_visible());
+        let mut class = ClassTracker::default();
+        let mut scenes = SceneTracker::default();
+        let start = Instant::now();
+        let barbarian = Some(CharacterClass::Barbarian);
+        for (ms, pixels, scene, expected) in [
+            (0, &gear, Scene::Idle, barbarian),
+            (150, &gear, Scene::Equipment, barbarian),
+            (160, &covered, Scene::Disconnected, None),
+            (170, &covered, Scene::Disconnected, None),
+            (180, &gear, Scene::Idle, None),
+            (190, &gear, Scene::Equipment, barbarian),
+        ] {
+            let frame = ClassFrame::new(pixels, 2560, 1440).unwrap();
+            scenes.observe_frame(classify_pixels(pixels, 2560, 1440), Some(frame));
+            class.update(frame, start + Duration::from_millis(ms), scenes.stable().ends_character());
+            assert_eq!(scenes.actionable(), scene);
+            assert_eq!(class.confirmed(), expected);
+        }
+        // Keep the exact modal frame but obscure one independent region.
+        // A similar button, another title or different body must not log out.
+        for (x, y, w, h) in [
+            (1346, 540, 35, 40), (1378, 710, 28, 30), (1190, 840, 180, 66), (860, 540, 32, 40),
+        ] {
+            let mut other = covered.clone();
+            for row in y..y + h {
+                let i = (row * 2560 + x) * 4;
+                other[i..i + w * 4].fill(170);
+            }
+            assert_eq!(classify_pixels(&other, 2560, 1440), Scene::Equipment);
         }
     }
 
@@ -442,7 +507,7 @@ mod tests {
 
     #[test]
     fn definite_exits_commit_immediately_and_cancel_a_pending_switch() {
-        for exit in [Scene::Idle, Scene::CharacterSelection] {
+        for exit in [Scene::Idle, Scene::CharacterSelection, Scene::Disconnected] {
             let mut tracker = SceneTracker::default();
             tracker.observe(Scene::Equipment);
             tracker.observe(Scene::Equipment);

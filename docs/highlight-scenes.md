@@ -45,3 +45,15 @@ cargo test --offline --locked --manifest-path desktop_native/Cargo.toml
 cargo test --offline --locked --release --manifest-path overlay_native/Cargo.toml
 cargo test --offline --locked --release --manifest-path overlay_native/Cargo.toml equipment_replay::both_25cq_screens_highlight_matching_affixes -- --ignored --exact
 ```
+
+### 断线弹窗与角色历史
+
+2026-12-12 野蛮人使用 25BM/5 时发生真实断线，旧版已撤下图形并返回 `idle`，桌面仍保留 `game_class=Barbarian`、`last_match=paragon_locked`。用[仅保留对话框的 WGC 画面](../overlay_native/tests/fixtures/realms/network-dialog.png)复验，简中 2560×1440，SHA-256 `e3c14de0c807eee20699e9b5788c4df9577e12a5d97815dadacff78c4a5695d2`。
+
+- 仅在左右标题底纹、上下暗边、菱形及接受按钮结构吻合后核对标题七字和正文四处字形。普通画面先短路，候选最多另抽 704 个点，无全屏搜索、模型或新后台任务。黑色遮罩不参与判断。
+- 断线优先于底层页面，第一帧即进入空闲，撤下旧画面，沿用选角清理路径。职业、上次匹配和上次问题均归空。断线期间即使背后还能看到职业装备栏，也不能重建职业或接收巅峰盘淡出期的回包。重连后需重新确认页面和职业，桌面仍使用原状态协议。
+- 回放覆盖真实断线图、将同一弹窗区域放到真实装备栏上的组合用例、100 ms 职业采样间隔内断线、同职业恢复、无职业历史，以及遮掉单字、正文、按钮、菱形的四个反例。release 常规 205 通过、48 项按原配置忽略，相关 10 项另跑全过。仓内 45 张可构造场景输入的截图及独立临时采样按内容去重后共 63 张，其中真实断线 1 张命中，62 张负例中 50 张同分辨率，均无误判。未人为触发断线。其他弹窗文案、分辨率、语言及缩放仍待实样。
+
+```powershell
+cargo test --release --locked --offline --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- disconnect scene::tests::definite_exits character_class::tests::seasonal_hud desktop_session::tests::same_plan feedback::tests::
+```

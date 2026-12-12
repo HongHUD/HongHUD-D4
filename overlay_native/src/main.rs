@@ -679,7 +679,7 @@ fn run_overlay(
                     state: OverlayState::WaitingGame,
                     error: selection_error.clone(),
                     game_class: None,
-                    selecting_character: false,
+                    reset_character: false,
                     affix_issue: affix_scanner.issue().filter(|_| has_affix_targets)
                         .map(affix::AffixIssue::message),
                 });
@@ -776,7 +776,7 @@ fn run_overlay(
                 class_tracker.update(
                     class,
                     Instant::now(),
-                    scene_tracker.stable() == Scene::CharacterSelection,
+                    scene_tracker.stable().ends_character(),
                 );
             }
         }
@@ -814,7 +814,7 @@ fn run_overlay(
                 // but never draw the old board or accept its background reply.
                 _ if active && mode == WorkMode::Paragon && (scene_tracker.changing_board_view()
                     || (scene_tracker.obscured() && paragon_guide.fading(cursor))) => WorkMode::Paragon,
-                Scene::Idle | Scene::CharacterSelection | Scene::Unknown => WorkMode::Idle,
+                Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => WorkMode::Idle,
             };
             if mode != next_mode {
                 if let Some(matcher) = &mut matcher { matcher.reset(); }
@@ -1133,7 +1133,7 @@ fn run_overlay(
                 state,
                 error: selection_error.clone(),
                 game_class: game_class.map(|class| class.id()),
-                selecting_character: scene_tracker.stable() == Scene::CharacterSelection,
+                reset_character: scene_tracker.stable().ends_character(),
                 affix_issue: affix_issue.map(affix::AffixIssue::message),
             });
         }

@@ -20,7 +20,7 @@ impl Feedback {
                 Scene::Temper => wrong_class || self.temper.is_some(),
                 Scene::Equipment => wrong_class || (self.temper.is_none() && !self.empty()),
                 Scene::SkillTree(_) | Scene::Paragon(_) | Scene::Warplan | Scene::Expertise => true,
-                Scene::Idle | Scene::Unknown | Scene::CharacterSelection => false,
+                Scene::Idle | Scene::Unknown | Scene::CharacterSelection | Scene::Disconnected => false,
             }
     }
 
@@ -263,7 +263,7 @@ mod tests {
         assert!(!Feedback::default().visible_in(Scene::Equipment, false, true));
         assert!(reading.visible_in(Scene::Equipment, true, false));
         assert!(!reading.visible_in(Scene::Equipment, false, false));
-        for scene in [Scene::Idle, Scene::Unknown, Scene::CharacterSelection] {
+        for scene in [Scene::Idle, Scene::Unknown, Scene::CharacterSelection, Scene::Disconnected] {
             assert!(!reading.visible_in(scene, true, false));
             assert!(!reading.visible_in(scene, true, true));
         }
