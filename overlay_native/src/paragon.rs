@@ -1896,7 +1896,8 @@ fn draw_selected(
         let label = match kind {
             MarkKind::Gate => gate_label(c as i32, r as i32, x, y),
             MarkKind::Glyph => board.glyphs.iter().find(|glyph| glyph.cell == *cell).map(|glyph| {
-                glyph.rank.map_or_else(|| glyph.name.clone(), |rank| format!("{} Lv.{rank}", glyph.name))
+                glyph.rank.map_or_else(|| format!("目标·{}", glyph.name),
+                    |rank| format!("目标·{} {rank}级", glyph.name))
             }),
             MarkKind::Node => None,
         };
@@ -1907,6 +1908,34 @@ fn draw_selected(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eternal_zoom_shows_a_planner_glyph_only_after_class_confirmation() {
+        let selection: crate::desktop_session::Selection =
+            serde_json::from_str(include_str!("../tests/fixtures/paragon/25bm-v5.json")).unwrap();
+        let build = &selection.build;
+        let variant = &build.variants[selection.variant];
+        let mut pixels = image::open("tests/fixtures/paragon/eternal-zoom.png").unwrap().into_rgba8();
+        assert_eq!(pixels.dimensions(), (2560, 1440));
+        for pixel in pixels.pixels_mut() { pixel.0.swap(0, 2); }
+        let f = Frame { pixels: pixels.as_raw(), width: 2560, height: 1440 };
+        let class = crate::ClassFrame::new(f.pixels, f.width, f.height).unwrap();
+        let crate::scene::Scene::Paragon(field) = crate::scene::classify(&f, class) else {
+            panic!("expected the Eternal side panel");
+        };
+        let mut guide = ParagonGuide::new(std::path::Path::new("../data"));
+        let mut solve = |confirmed| guide.update(&f, field, build, variant, confirmed, (2094.,636.), false);
+        assert!(solve(false).marks.is_empty());
+        let view = solve(true);
+        let shown: Vec<_> = view.visible_marks(2560, 1440).collect();
+        let glyphs: Vec<_> = shown.iter().filter(|(m, _)| m.kind == MarkKind::Glyph).collect();
+        assert_eq!(glyphs.len(), 1);
+        let (glyph, (x, y)) = glyphs[0];
+        assert_eq!(glyph.label.as_deref(), Some("目标·利用 150级"));
+        assert!((x - 2276.).hypot(y - 434.) <= 3., "glyph ({x}, {y})");
+        println!("visible={} glyph=({x},{y})", shown.len());
+        assert!(solve(false).marks.is_empty());
+    }
 
     #[test]
     fn guide_marks_stay_on_selected_cells_across_gate_states() {
@@ -1959,7 +1988,7 @@ mod tests {
             let marks: Vec<_> = view.marks.iter().map(|m| (m.x, m.y, m.kind)).collect();
             assert_eq!(marks, [(352.5, 32.5, MarkKind::Gate), (448.5, 320.5, MarkKind::Glyph),
                                (160.5, 448.5, MarkKind::Node)]);
-            assert_eq!(view.marks[1].label.as_deref(), Some("Glyph Lv.15"));
+            assert_eq!(view.marks[1].label.as_deref(), Some("目标·Glyph 15级"));
             assert_eq!(view.portals.len(), usize::from(matches!(state, Pending(_))));
             assert_eq!(view.instruction.as_deref(), Some("等待确认接门"));
             assert_eq!(view.marks[0].label.as_deref(), match state {

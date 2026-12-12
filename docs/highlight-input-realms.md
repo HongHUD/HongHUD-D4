@@ -33,3 +33,7 @@ Windows 设备枚举显示 Xbox Wireless Controller、Xbox 控制器与 XINPUT �
 - 从赛季背包返回世界再开全屏地图，首次见职业误变为圣骑士，第二次未复现。未捕到误判的瞬间。[实拍技能栏](../overlay_native/tests/fixtures/realms/realm-season-hud.png)单独回放读作野蛮人，[全屏地图下部](../overlay_native/tests/fixtures/realms/realm-season-map.png)没有技能栏信号。对照在确认[永恒四个武器槽](../overlay_native/tests/fixtures/realms/realm-eternal-weapons.png)后插入两次合成金色资源球，再停在地图 60 秒模拟时钟。旧追踪器第二次改为圣骑士并持续，修复后保留野蛮人。
 - [职业追踪](../overlay_native/src/character_class.rs)在打开装备页时立即核对武器栏，完整布局优先于资源球颜色。进入角色选择清空，离开前台重新确认。仅有资源球时仍需间隔采样。部分布局不得建立锁定。[桌面状态](../overlay_native/src/desktop_session.rs)在选择角色、职业变化或返回游戏时丢弃旧命中和问题。无需读角色名称或给桌面新增协议字段。
 - release 默认 177 通过、30 忽略。另跑职业 8、场景 9、同方案换号历史与铁匠离屏共 19 项通过。实机换号证据来自修复前，修后复验与跨职业实机仍待补。
+
+## 永恒角色重连与常驻面板
+
+14 时 19 分实测[巅峰盘缩放](highlight-paragon-preview.md)和[已装宝石](highlight-gems.md)，另已核对武器专精。14 时 20 分断线时旧版画面已隐藏，桌面仍留野蛮人与上次巅峰盘命中。接受后返回选角，职业、上次命中和上次错误三项全部为空，重进永恒角色后仅恢复野蛮人职业。这一轮验证了选角清理，断线弹窗本身仍需另测。
