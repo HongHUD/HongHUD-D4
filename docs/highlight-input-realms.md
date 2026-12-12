@@ -165,3 +165,12 @@ cargo test --release --locked --offline --manifest-path overlay_native/Cargo.tom
 - 独立副本另读仓内 79 张非留出原图，整栏术士 6、野蛮人 5、无票 68。每张再依次只保留各格边框及图标，474 次有 29 次术士、30 次野蛮人、415 次无票。阳性仅出现在六张术士图、四张野蛮人树页或分配页和赛季城镇。无票分母包括没有技能栏的页面及脱敏黑区，不能作为完整的图标召回率。未验证的职业不据此宣称通过。
 
 正式仓库 `cargo test --release --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- skill_progress::identity:: character_class:: scene:: --include-ignored --test-threads=1 --nocapture` 27 项通过。目录首次构建连同首帧 894 µs，每组 100 次，普通单格新读 P50/P95 156.7/200.2 µs，细线单格新读 200.4/215.2 µs，静态细线 1.1/1.4 µs。单独复跑三轮，细线新读 P95 分别 207.4、165.3、191.9 µs，静态 1.7、1.7、1.0 µs。后台负载未隔离。计时不含抓屏、等待两次独立观察和绘制。
+
+### 圣骑士六格全空时的职业判断
+
+2026-12-12，永恒等级 60 圣骑士，简中键鼠 2560×1440。原版在誓约页新启动 26c7 第 1 套，停留后职业仍空。打开背包仍空，关背包露出双球才确认圣骑士。保持原来的空技能栏、装备、73 个可用技能点和誓约，未重绑技能。
+
+保留单图标直接投票及跨职业冲突拒绝规则。无技能票时检查角色页的关闭按钮与顶部职业图案，再回退到原资源球判断。原关闭按钮在该分辨率的两个左缘采样落到弧线外，现移至 y=90、110 像素。职业图案用 13×14 点，起点 (2275,18)，间距 3，绿通道大于 98 为亮。实拍野蛮人、术士、圣骑士的三组图案两两差 46、52、52 点，选中和未选中差 0–5 点，允许至多 6 点，仍要求至少间隔 100 ms 的两次观察。未验证职业、其他分辨率和手柄不套用此规则。
+
+- [空栏技能树](../overlay_native/tests/fixtures/class/tab-paladin-tree.png)、[誓约页](../overlay_native/tests/fixtures/class/tab-paladin-oath-full.png)、[背包](../overlay_native/tests/fixtures/class/tab-paladin-bag.png)及[城镇双球](../overlay_native/tests/fixtures/class/tab-paladin-orbs.png)分别从零状态回放。另验野蛮人、术士各两页。只保留页签、关闭钮或底栏的必要区域。遮掉图案中段或关闭钮不投票，换号即清。沿用上节调试版命令，不含计时的 27 项通过。
+- 17:31–17:32 release 实机，游戏重新获得前台时已在圣骑士背包，状态从 `waiting_game`、职业空，恢复为 `Paladin / waiting_equipment`。隔离会话 26c7 第 1 套→25BM 第 3 套→26c7 第 1 套，依次等待悬停、职业不符、等待悬停。切出游戏职业清空。此项不证明圣骑士单技能实机识别，六格全空也不能证明技能未学。

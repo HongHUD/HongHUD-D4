@@ -77,7 +77,9 @@ impl ClassTracker {
         use crate::skill_progress::identity::Vote;
         let observed = match self.actions.read(frame.pixels, frame.width, frame.height) {
             Vote::Skill(class) => Some(class),
-            Vote::NoIcon => frame.hud_center().and_then(|center| frame.resource_class(center)),
+            Vote::NoIcon => frame.class_tab().or_else(|| {
+                frame.hud_center().and_then(|center| frame.resource_class(center))
+            }),
             Vote::Conflict => {
                 self.candidate = None;
                 return;
@@ -403,15 +405,53 @@ impl<'a> ClassFrame<'a> {
         self.resource_rim(center) && self.hud_center() == Some(center)
     }
 
+    // Confirmed centered mouse panels at native resolution only. With an
+    // empty bar, opening these panels hides the resource globe but leaves
+    // the class emblem visible, even on an inactive tab.
+    fn class_tab(self) -> Option<CharacterClass> {
+        use CharacterClass::*;
+        if (self.width, self.height) != (2560, 1440) || !self.character_panel_visible() {
+            return None;
+        }
+        // 13 by 14 samples, three pixels apart. Selected and inactive variants
+        // differ by at most five strokes. The closest two classes differ by 40+.
+        const EMBLEMS: [(CharacterClass, [u16; 14]); 3] = [
+            (Paladin, [0x040, 0x040, 0x44c, 0x442, 0xc44, 0x444, 0x464,
+                       0xa4e, 0x7dd, 0x2d8, 0x040, 0x040, 0x040, 0x040]),
+            (Barbarian, [0x000, 0x100, 0x208, 0x60c, 0xc46, 0xce6, 0xffe,
+                         0x7fc, 0x1f0, 0x050, 0x170, 0x190, 0x090, 0x080]),
+            (Warlock, [0x000, 0x100, 0x008, 0x468, 0x7d0, 0x644, 0x454,
+                       0x5fe, 0x102, 0x100, 0x510, 0x0a4, 0x028, 0x000]),
+        ];
+        let mut rows = [0u16; 14];
+        for (y, row) in rows.iter_mut().enumerate() {
+            let start = ((18 + y * 3) * self.width + 2275) * 4 + 1;
+            for x in 0..13 {
+                *row |= u16::from(self.pixels[start + x * 12] > 98) << x;
+            }
+        }
+        EMBLEMS.iter().find_map(|&(class, expected)| {
+            let distance: u32 = rows.iter().zip(expected).map(|(a, b)| (a ^ b).count_ones()).sum();
+            (distance <= 6).then_some(class)
+        })
+    }
+
     pub(crate) fn character_panel_visible(self) -> bool {
         // On wider windows the right-side panel can leave both globes visible.
         // Its red close button has a bright cross between the two red edges.
         let x = self.width as f32 / self.scale - 21.0;
+        // At native 1440p the old outer samples land one pixel outside
+        // the curved left rim. Keep other layouts on their original offsets.
+        let rows = if (self.width, self.height) == (2560, 1440) {
+            [72.0, 74.0, 88.0]
+        } else {
+            [70.0, 74.0, 90.0]
+        };
         let [r, g, b] = self.rgb(x, 80.0);
         r >= 130
             && g >= 115
             && b >= 95
-            && [70.0, 74.0, 90.0]
+            && rows
                 .into_iter()
                 .filter(|&y| {
                     [-10.0, 10.0].into_iter().all(|dx| {
@@ -710,6 +750,47 @@ mod tests {
         assert!(frame.equipment_visible());
         assert_eq!(frame.weapon_layout(), None);
         check_sequence(&[(0, &plain, None), (16, &opened, None), (120, &opened, Some(Paladin))]);
+    }
+
+    #[test]
+    fn empty_bar_uses_the_panel_emblem_or_the_uncovered_globe() {
+        let now = Instant::now();
+        for (name, class) in [
+            ("tab-paladin-tree", Paladin),
+            ("tab-paladin-bag", Paladin),
+            ("tab-paladin-oath-full", Paladin),
+            ("tab-paladin-orbs", Paladin),
+            ("tab-eternal-warlock-tree", Warlock),
+            ("tab-warlock-shards", Warlock),
+            ("tab-tree-side", Barbarian),
+            ("expertise-side", Barbarian),
+        ] {
+            let mut img = image::open(format!("tests/fixtures/class/{name}.png"))
+                .unwrap().into_rgba8().into_raw();
+            for px in img.chunks_exact_mut(4) { px.swap(0, 2); }
+            let mut t = ClassTracker::default();
+            let globe = name == "tab-paladin-orbs";
+            if name == "expertise-side" {
+                img[2560 * 124 * 4..].fill(0);
+            }
+            let f = ClassFrame::new(&img, 2560, 1440).unwrap();
+            assert_eq!(t.actions.read(&img, 2560, 1440), crate::skill_progress::identity::Vote::NoIcon);
+            assert_eq!(f.class_tab(), (!globe).then_some(class), "{name}");
+            t.update(f, now, false);
+            t.update(f, now + Duration::from_millis(50), false);
+            assert_eq!(t.confirmed(), None);
+            t.update(f, now + Duration::from_millis(110), false);
+            assert_eq!(t.confirmed(), Some(class), "{name}");
+            t.update(f, now + Duration::from_millis(115), true);
+            assert_eq!(t.confirmed(), None);
+            if !globe {
+                let mut covered = img.clone();
+                covered[2560 * 70 * 4..].fill(0);
+                assert_eq!(ClassFrame::new(&covered, 2560, 1440).unwrap().class_tab(), None);
+                img[2560 * 30 * 4..2560 * 51 * 4].fill(0);
+                assert_eq!(ClassFrame::new(&img, 2560, 1440).unwrap().class_tab(), None);
+            }
+        }
     }
 
     #[test]
