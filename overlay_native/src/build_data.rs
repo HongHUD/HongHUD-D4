@@ -9,6 +9,8 @@ pub(crate) mod mercenary;
 pub(crate) mod class_mechanics;
 #[path = "gear_effects.rs"]
 pub(crate) mod gear_effects;
+#[path = "consumables.rs"]
+pub(crate) mod consumables;
 #[path = "gear_sockets.rs"]
 pub(crate) mod gear_sockets;
 #[path = "gear_runes.rs"]

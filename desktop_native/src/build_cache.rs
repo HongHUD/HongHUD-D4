@@ -67,6 +67,13 @@ pub fn imported(home: &Path, id: &str, raw: &str) -> Result<Value> {
             }
         }
     }
+    if parsed.has_unresolved_consumables() {
+        let reason = "消耗品配置待核实，已保留原值";
+        let issues = build["source"]["issues"].as_array_mut().unwrap();
+        if !issues.iter().any(|v| v == reason) {
+            issues.push(json!(reason));
+        }
+    }
     // Personal highlights only come from the local profile.
     build.as_object_mut().unwrap().remove("coreAffixes");
     apply_preferences(home, &mut build);

@@ -271,6 +271,27 @@ fn invalid_protocol_and_unsafe_cache_ids_are_rejected() {
 }
 
 #[test]
+fn unverified_consumables_preserve_source_and_previous_complete_selection() {
+    let home = TestHome::new();
+    let mut v = sample();
+    let import = |v: &Value| build_cache::imported(&home.0, "25BM", &json!({"build":v}).to_string()).unwrap();
+    v["variants"][0]["source"]["elixirs"] = json!([]);
+    let valid = import(&v);
+    assert!(build_cache::complete(&valid));
+    build_cache::remember(&home.0, &valid, 0).unwrap();
+    // Synthetic inputs, not an observed schema for the public planner.
+    for pending in [json!(["unknown", "unknown"]), json!({"name":"unknown"})] {
+        v["variants"][0]["source"]["elixirs"] = pending;
+        let partial = import(&v);
+        assert_eq!(partial["variants"], v["variants"]);
+        assert!(!build_cache::complete(&partial));
+        build_cache::remember(&home.0, &partial, 0).unwrap();
+        assert_eq!(build_cache::backup(&home.0), Some((valid.clone(), 0)));
+        assert_eq!(build_cache::startup(&home.0), Some((partial, 0)));
+    }
+}
+
+#[test]
 fn incomplete_socket_catalog_cannot_replace_a_complete_selection() {
     let home = TestHome::new();
     let mut raw = sample();
