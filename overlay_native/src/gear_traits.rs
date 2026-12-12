@@ -133,6 +133,24 @@ fn orange_number(job: &ScanJob, row: RectI) -> bool {
     false
 }
 
+// Only these complete name/range pairs are unambiguous in the 74415
+// catalog: S04_Armor and S04_Life at 850, or their Tier3 defense recipes.
+// This rules out a conflicting target, never proves the icon on its own.
+fn defense_temper(name: &str, text: &str) -> Option<bool> {
+    if !matches!(name, "护甲值" | "生命上限") {
+        return None;
+    }
+    let (label, range) = text.trim().split_once('[')?;
+    if !label.trim_end().ends_with(name) {
+        return None;
+    }
+    match (name, range.replace(' ', "").as_str()) {
+        ("护甲值", "780-980]") | ("生命上限", "1,016-1,225]") => Some(false),
+        ("护甲值", "1,250-2,000]") | ("生命上限", "1,000-1,500]") => Some(true),
+        _ => None,
+    }
+}
+
 impl Observed {
     // Bind this number to this exact resolved name. Neither a loose OCR
     // match nor the upper bound of a range is an observed roll.
@@ -178,14 +196,8 @@ impl Observed {
         if orange {
             self.marks.push(format!("强化待核 · {name} +{value}（橙字）"));
         }
-        // Only the measured armor recipe is bound to the defense symbol.
-        // The matching range is from the catalog, not the requested roll.
         if icon == Some(Badge::Defense) {
-            if name != "护甲值"
-                || prefix.ends_with('%')
-                || n.contains('.')
-                || body.split_once('[')?.1.replace(' ', "") != "1,250-2,000]"
-            {
+            if prefix.ends_with('%') || n.contains('.') || defense_temper(name, body) != Some(true) {
                 return None;
             }
             self.marks.push(format!("本件回火 · {name} +{value}"));
@@ -320,6 +332,16 @@ impl Observed {
         let icon = self.read_roll(job, left, line, name);
         if temper_label(&line.text) || icon == Some(Badge::Defense) {
             return temper;
+        }
+        // A rerolled regular affix and an orange masterwork can lose
+        // their hollow diamond. Neither satisfies a temper-only request.
+        match defense_temper(name, &line.text) {
+            Some(false) => return ordinary,
+            Some(true) => {
+                self.uncertain_temper |= temper.is_some();
+                return temper;
+            }
+            None => {}
         }
         if ordinary.is_some() {
             return ordinary;
@@ -861,6 +883,87 @@ mod eternal_tests {
         lines[1] = line("31品质", 1444, 278, 88, 32);
         let ambiguous = read_header(header, &lines, 1440);
         assert_eq!((ambiguous.quality, ambiguous.quality_bonus), (None, None));
+    }
+
+    #[test]
+    fn life_temper_requires_the_defense_icon_and_its_own_range() {
+        let mut job = crate::affix::tests::empty_job(1440);
+        job.crop = RectI { x: 0, y: 0, w: 2560, h: 1440 };
+        job.pixels = frame("../gems/we-leoric.png");
+        let life = line("。+1,441生命上限[1,016- 1,225]", 1450, 469, 376, 28);
+        let armor = line("+1,711护甲值[780-980]", 1476, 505, 289, 28);
+        let mut temper = line("+1,833 生命上限[1,000 - 1,500]", 1474, 612, 353, 28);
+        let pick = |job: &ScanJob, row: &Line, name: &str, found: [bool; 2]| {
+            let mut seen = Observed::default();
+            let labels = [name.to_string(), format!("{name}（回火）")];
+            let norm = [name.to_string(), name.to_string()];
+            let index = seen.pick(job, 1444, row, name, &labels, &norm, &found);
+            (index, seen.marks)
+        };
+        for (ordinary, name) in [(&life, "生命上限"), (&armor, "护甲值")] {
+            assert_eq!(pick(&job, ordinary, name, [false; 2]), (Some(0), vec![]));
+            assert_eq!(pick(&job, ordinary, name, [true, false]), (None, vec![]));
+        }
+        let expected = "本件回火 · 生命上限 +1833".to_owned();
+        assert_eq!(pick(&job, &temper, "生命上限", [false; 2]), (Some(1), vec![expected]));
+        assert_eq!(pick(&job, &temper, "生命上限", [false, true]).0, None);
+        for text in ["+1,833生命上限[1,250-2,000]", "+1,833生命上限[1,000-1,50]",
+                     "+1,833%生命上限[1,000-1,500]", "+1,833生命上限"] {
+            temper.text = text.into();
+            assert!(pick(&job, &temper, "生命上限", [false; 2]).1.is_empty(), "{text}");
+        }
+        temper.text = "+1,833生命上限[1,000-1,500]".into();
+        for y in 616..638 {
+            job.pixels[4 * (y * 2560 + 1443)..4 * (y * 2560 + 1467)].fill(0);
+        }
+        assert!(pick(&job, &temper, "生命上限", [false; 2]).1.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires packaged ORT and desktop 25xA/5, 25BM/1, 25Cq/4"]
+    fn leoric_never_turns_ordinary_armor_into_a_temper() {
+        let root = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let pixels = frame("../gems/we-leoric.png");
+        let mut scanner = AffixScanner::new(Path::new("../data"), false);
+        for (name, expected) in [
+            ("25xA-5", &[448, 483, 626][..]),
+            ("25BM-1", &[483]),
+            ("25Cq-4", &[483, 519, 626]),
+        ] {
+            let s: crate::desktop_session::Selection = serde_json::from_slice(
+                &std::fs::read(root.join(format!("{name}.json"))).unwrap(),
+            ).unwrap();
+            let build = s.build.with_item_power();
+            scanner.clear();
+            scanner.set_build(&build, vec![]);
+            let variant = &build.variants[s.variant];
+            let start = Instant::now();
+            loop {
+                scanner.update(&pixels, (2560, 1440), &variant.gear_affixes, true, 1992, true, None);
+                if let [Some(view), None] = scanner.views() {
+                    let lines = view.trait_lines(&build, variant);
+                    println!("{name}: {lines:?} {:?} {:?}", view.rows, view.missing);
+                    assert_eq!(view.title, "李奥瑞克的王冠");
+                    assert_eq!(view.stats.len(), expected.len(), "{name}");
+                    assert_eq!(view.rows.len(), expected.len());
+                    for &y in expected {
+                        assert_eq!(view.rows.iter().filter(|r| (r.y..r.y + r.h).contains(&y)).count(), 1);
+                    }
+                    assert!(lines.contains(&"本件回火 · 生命上限 +1833".into()));
+                    assert!(lines.contains(&"强化待核 · 护甲值 +1711（橙字）".into()));
+                    assert!(!lines.contains(&"回火标记待确认".into()));
+                    assert_eq!(view.implicit_marker(&build, variant, 1.25), None);
+                    if name == "25BM-1" {
+                        assert!(view.missing.contains(&"护甲值（回火）".into()));
+                    } else {
+                        assert!(lines.contains(&"攻略回火 · 生命上限 1500".into()));
+                    }
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10), "{name} {:?}", scanner.card_status());
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
     }
 
     #[test]
