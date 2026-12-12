@@ -29,14 +29,16 @@ impl CharacterClass {
 
 #[derive(Default)]
 pub(crate) struct ClassTracker {
-    confirmed: Option<CharacterClass>,
+    weapon: Option<CharacterClass>,
+    hud: Option<CharacterClass>,
+    equipment_visible: bool,
     candidate: Option<(CharacterClass, Instant)>,
     next_sample: Option<Instant>,
 }
 
 impl ClassTracker {
     pub(crate) fn confirmed(&self) -> Option<CharacterClass> {
-        self.confirmed
+        self.weapon.or(self.hud)
     }
 
     pub(crate) fn update(&mut self, frame: ClassFrame<'_>, now: Instant, in_character_selection: bool) {
@@ -44,25 +46,40 @@ impl ClassTracker {
             *self = Self::default();
             return;
         }
-        if self.next_sample.is_some_and(|next| now < next) {
+        // A newly opened panel may be covered by a tooltip before the next
+        // orb sample. Check its layout immediately, without voting twice on
+        // the same HUD animation within 100 ms.
+        let equipment = frame.equipment_visible();
+        let opened = equipment && !self.equipment_visible;
+        self.equipment_visible = equipment;
+        let due = self.next_sample.is_none_or(|next| now >= next);
+        if !due && !opened {
             return;
         }
-        self.next_sample = Some(now + Duration::from_millis(100));
-        if let Some(class) = frame.weapon_class() {
-            // The equipment slot layout is static and survives an empty orb.
-            self.confirmed = Some(class);
-            self.candidate = None;
+        if due {
+            self.next_sample = Some(now + Duration::from_millis(100));
+        }
+        if equipment {
+            if let Some(class) = frame.weapon_layout() {
+                self.weapon = Some(class);
+                self.candidate = None;
+            }
+        }
+        // Slot geometry is stronger evidence than the orb's changing hue.
+        // Only another layout, character selection or leaving the game can
+        // replace it. Skip the HUD scan entirely while it is authoritative.
+        if self.weapon.is_some() || !due {
             return;
         }
         if let Some(class) = frame.hud_center().and_then(|center| frame.resource_class(center)) {
             // Two recent agreeing readings can span a briefly obscured orb.
             // An isolated color change must not clear the last confirmed class.
-            if self.confirmed == Some(class) {
+            if self.hud == Some(class) {
                 self.candidate = None;
             } else if self.candidate.is_some_and(|(prior, seen)| {
                 prior == class && now.duration_since(seen) <= Duration::from_secs(1)
             }) {
-                self.confirmed = Some(class);
+                self.hud = Some(class);
                 self.candidate = None;
             } else {
                 self.candidate = Some((class, now));
@@ -257,10 +274,8 @@ impl<'a> ClassFrame<'a> {
         column(65., &jewelry) || column(451., &armor)
     }
 
-    pub(crate) fn weapon_class(self) -> Option<CharacterClass> {
-        if !self.equipment_visible() {
-            return None;
-        }
+    // Only sample after confirming the equipment controls.
+    fn weapon_layout(self) -> Option<CharacterClass> {
         let slot = |inset, top, bottom| self.slot_rim(inset, top, bottom, 11, false);
         let left = slot(451.0, 590.0, 699.0);
         if left
@@ -561,6 +576,89 @@ mod tests {
             (9120, &flash, Some(Barbarian)), (9240, &old, Some(Barbarian)),
             (9360, &flash, Some(Barbarian)),
         ]);
+    }
+
+    #[test]
+    fn weapon_class_overrides_orb_even_inside_the_sampling_window() {
+        // A real four-slot controller inventory is the only equipment vote.
+        let mut gear = image::load_from_memory(include_bytes!(
+            "../tests/fixtures/controller-inventory.jpg",
+        )).unwrap().into_rgba8();
+        for pixel in gear.pixels_mut() { pixel.0.swap(0, 2); }
+        let inventory = ClassFrame::new(gear.as_raw(), gear.width() as _, gear.height() as _).unwrap();
+        let gold = hud_with_orb([174, 132, 79]);
+        let gold = ClassFrame::new(&gold, 2048, 1152).unwrap();
+        let blank = vec![0; 2048 * 1152 * 4];
+        let map = ClassFrame::new(&blank, 2048, 1152).unwrap();
+        let mut tracker = ClassTracker::default();
+        let now = Instant::now();
+        for (ms, frame, lobby, expected) in [
+            (0, gold, false, None),
+            (100, gold, false, Some(Paladin)),
+            (116, inventory, false, Some(Barbarian)),
+            (240, gold, false, Some(Barbarian)),
+            (360, gold, false, Some(Barbarian)),
+            (480, gold, false, Some(Barbarian)),
+            (60_480, map, false, Some(Barbarian)),
+            (60_496, map, true, None),
+            (60_512, gold, false, None),
+            (60_640, gold, false, Some(Paladin)),
+        ] {
+            tracker.update(frame, now + Duration::from_millis(ms), lobby);
+            assert_eq!(tracker.confirmed(), expected, "at {ms} ms");
+        }
+    }
+
+    #[test]
+    fn panel_opening_does_not_double_vote_on_an_orb_or_promote_a_partial_layout() {
+        let plain = hud_with_orb([174, 132, 79]);
+        let mut opened = plain.clone();
+        for y in [741, 746, 751] {
+            for x in 1327..=1347 { paint(&mut opened, x, y, [140, 15, 15]); }
+        }
+        for y in [21, 26, 31] {
+            for x in [1760, 1788] { paint(&mut opened, x, y, [140, 15, 15]); }
+        }
+        for x in [1597, 1750, 1818] {
+            for dy in [590, 595, 689, 699] {
+                for column in x-21..=x+21 { paint(&mut opened, column, dy-2, [75; 3]); }
+            }
+        }
+        let frame = ClassFrame::new(&opened, 2048, 1152).unwrap();
+        assert!(frame.equipment_visible());
+        assert_eq!(frame.weapon_layout(), None);
+        check_sequence(&[(0, &plain, None), (16, &opened, None), (120, &opened, Some(Paladin))]);
+    }
+
+    #[test]
+    fn seasonal_hud_and_map_preserve_the_confirmed_class() {
+        let path = std::path::Path::new("tests/fixtures/realms");
+        let load = |name: &str| {
+            let mut im = image::open(path.join(name)).unwrap().into_rgba8();
+            for pixel in im.pixels_mut() { pixel.0.swap(0, 2); }
+            im
+        };
+        let slots = load("realm-eternal-weapons.png");
+        let gear = ClassFrame::new(slots.as_raw(), slots.width() as _, slots.height() as _).unwrap();
+        assert!(gear.equipment_visible());
+        assert_eq!(gear.weapon_layout(), Some(Barbarian));
+        let hud = load("realm-season-hud.png");
+        let map = load("realm-season-map.png");
+        let hud = ClassFrame::new(hud.as_raw(), hud.width() as _, hud.height() as _).unwrap();
+        let map = ClassFrame::new(map.as_raw(), map.width() as _, map.height() as _).unwrap();
+        assert_eq!(hud.hud_center().and_then(|c| hud.resource_class(c)), Some(Barbarian));
+        assert!(map.hud_center().is_none());
+        let now = Instant::now();
+        let mut tracker = ClassTracker::default();
+        for (ms, frame, expected) in [
+            (0, hud, None), (120, hud, Some(Barbarian)), (240, map, Some(Barbarian)),
+            (60_240, map, Some(Barbarian)), (60_360, hud, Some(Barbarian)),
+            (60_480, gear, Some(Barbarian)),
+        ] {
+            assert!(!frame.character_selection());
+            tracker.update(frame, now + Duration::from_millis(ms), false);
+            assert_eq!(tracker.confirmed(), expected);
+        }
     }
 
     #[test]

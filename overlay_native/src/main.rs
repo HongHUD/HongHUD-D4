@@ -668,6 +668,7 @@ fn run_overlay(
                     state: OverlayState::WaitingGame,
                     error: selection_error.clone(),
                     game_class: None,
+                    selecting_character: false,
                     affix_issue: affix_scanner.issue().filter(|_| has_affix_targets)
                         .map(affix::AffixIssue::message),
                 });
@@ -1100,6 +1101,7 @@ fn run_overlay(
                 state,
                 error: selection_error.clone(),
                 game_class: game_class.map(|class| class.id()),
+                selecting_character: scene_tracker.stable() == Scene::CharacterSelection,
                 affix_issue: affix_issue.map(affix::AffixIssue::message),
             });
         }

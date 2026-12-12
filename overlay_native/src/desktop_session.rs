@@ -47,6 +47,10 @@ pub struct DesktopStatus {
     pub visible: bool,
     pub state: OverlayState,
     pub game_class: Option<&'static str>,
+    // Part of internal change detection even when class and state are
+    // already None/Idle. There is no new desktop protocol state.
+    #[serde(skip)]
+    pub selecting_character: bool,
     pub error: Option<String>,
     pub affix_issue: Option<&'static str>,
 }
@@ -61,6 +65,14 @@ struct Snapshot {
 
 impl Snapshot {
     fn next(current: DesktopStatus, previous: Option<&Self>) -> Self {
+        if current.selecting_character {
+            return Self { current, last_match: None, last_problem: None };
+        }
+        // A background status may show where the player left off. On
+        // return the same HWND need not belong to the same character.
+        let previous = previous.filter(|old| current.state == OverlayState::WaitingGame
+            || (old.current.state != OverlayState::WaitingGame
+                && old.current.game_class == current.game_class));
         let previous = previous.filter(|old| old.current.revision == current.revision
             && old.current.variant == current.variant && old.current.bd == current.bd);
         let recognized = current.visible && current.error.is_none()
@@ -211,7 +223,7 @@ mod tests {
 
     fn status(state: OverlayState) -> DesktopStatus {
         DesktopStatus { revision: 1, bd: "25BM".into(), variant: 1, visible: true,
-            state, game_class: None, error: None, affix_issue: None }
+            state, game_class: None, selecting_character: false, error: None, affix_issue: None }
     }
 
     #[test]
@@ -254,6 +266,34 @@ mod tests {
                 _ => None,
             });
         }
+    }
+
+    #[test]
+    fn same_plan_cannot_carry_history_across_characters_or_a_return_to_game() {
+        let game = |state, class| DesktopStatus { game_class: class, ..status(state) };
+        let matched = Snapshot::next(game(OverlayState::Affixes, Some("Barbarian")), None);
+        let idle = Snapshot::next(game(OverlayState::Idle, Some("Barbarian")), Some(&matched));
+        assert_eq!(idle.last_match, Some(OverlayState::Affixes));
+        let other = Snapshot::next(game(OverlayState::ClassMismatch, Some("Paladin")), Some(&idle));
+        assert!(other.last_match.is_none() && other.last_problem.is_some());
+        let background = Snapshot::next(status(OverlayState::WaitingGame), Some(&idle));
+        assert_eq!(background.last_match, Some(OverlayState::Affixes));
+        let back = Snapshot::next(game(OverlayState::Idle, Some("Barbarian")), Some(&background));
+        assert!(back.last_match.is_none());
+
+        // The previous character may have matched an item before their
+        // class could be read. None -> None is still a character boundary.
+        let matched = Snapshot::next(status(OverlayState::Affixes), None);
+        let idle = Snapshot::next(status(OverlayState::Idle), Some(&matched));
+        let lobby = Snapshot::next(DesktopStatus {
+            selecting_character: true, ..status(OverlayState::Idle)
+        }, Some(&idle));
+        assert!(idle.current != lobby.current);
+        assert!(lobby.last_match.is_none() && lobby.last_problem.is_none());
+        let json = serde_json::to_value(&lobby).unwrap();
+        assert!(json.get("selecting_character").is_none());
+        let next = Snapshot::next(status(OverlayState::Idle), Some(&lobby));
+        assert!(next.last_match.is_none());
     }
 
     #[test]
