@@ -164,6 +164,9 @@ fn title_matches(text: &str, name: &str) -> bool {
         })
 }
 
+#[path = "paragon_compact.rs"]
+mod compact;
+
 // Node tooltips use two long metal rails and a flat, dark text area. Look for
 // both rails at the same height before masking any of the underlying grid.
 fn hover_card(frame: &Frame<'_>, cursor: (f32, f32)) -> Option<RectI> {
@@ -235,7 +238,7 @@ fn hover_card(frame: &Frame<'_>, cursor: (f32, f32)) -> Option<RectI> {
             }
         }
     }
-    None
+    compact::compact_card(frame, cx, cy)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -129,6 +129,43 @@ mod tests {
     use std::path::Path;
 
     fn solve(file: &Path) -> ParagonView {
+        solve_at(
+            &mut ParagonGuide::new(Path::new("../data")),
+            file,
+            (640., 420.),
+        )
+    }
+
+    #[test]
+    fn compact_socket_tooltip_clears_touching_rings_but_not_the_gate() {
+        let file = |name: &str| Path::new("tests/fixtures/paragon").join(name);
+        let mut guide = ParagonGuide::new(Path::new("../data"));
+        let center = file("eternal-paragon-center.png");
+        assert_eq!(
+            solve_at(&mut guide, &center, (2094., 640.))
+                .visible_marks(2560, 1440)
+                .count(),
+            32
+        );
+        for cursor in [(2093., 832.), (2094., 833.), (2095., 834.)] {
+            let view = solve_at(&mut guide, &file("eternal-pg-socket.png"), cursor);
+            assert!(!view.marks.is_empty(), "lost board");
+            let tip = view.hover_rect.expect("short tooltip");
+            assert!(tip.x <= 1497 && tip.x + tip.w >= 2064 && tip.y <= 677 && tip.y + tip.h >= 806);
+            let visible: Vec<_> = view.visible_marks(2560, 1440).collect();
+            assert_eq!(visible.len(), 28, "cursor {cursor:?} {tip:?}");
+            for (_, (x, y)) in &visible {
+                assert!(*x + 12. < 1497. || *x - 12. > 2064. || *y + 12. < 677. || *y - 12. > 806.);
+            }
+            assert!(visible.iter().any(|(m, _)| m.kind == MarkKind::Gate));
+            assert_eq!(view.captions(2560, 1440).summary, Some("目标·利用 150级"));
+        }
+        let clear = solve_at(&mut guide, &center, (2094., 833.));
+        assert_eq!(clear.visible_marks(2560, 1440).count(), 32);
+        assert_eq!(clear.hover_rect, None);
+    }
+
+    fn solve_at(guide: &mut ParagonGuide, file: &Path, cursor: (f32, f32)) -> ParagonView {
         let selected: crate::desktop_session::Selection =
             serde_json::from_str(include_str!("../tests/fixtures/paragon/25bm-v5.json")).unwrap();
         let mut image = image::open(file).unwrap().into_rgba8();
@@ -144,14 +181,13 @@ mod tests {
         let crate::scene::Scene::Paragon(field) = crate::scene::classify(&frame, class) else {
             panic!("expected paragon at {file:?}");
         };
-        let mut guide = ParagonGuide::new(Path::new("../data"));
         guide.update(
             &frame,
             field,
             &selected.build,
             &selected.build.variants[selected.variant],
             true,
-            (640., 420.),
+            cursor,
             false,
         )
     }
