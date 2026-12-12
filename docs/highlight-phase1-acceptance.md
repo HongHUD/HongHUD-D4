@@ -4,6 +4,14 @@
 
 本轮交给玩家试用。[总清单](highlight-roadmap.md)已验收 01–05、07。06、08–12 保留分项证据和空框，13–16 未开展。阶段收尾不代表整包发布验收。未发布到远程。
 
+## 最大化窗口识别复测
+
+2026-12-12，简中键鼠，25BM 第 5 套。旧包把带标题栏的 2562×1390 整窗交给识别，背包双卡和技能树能停在空闲，巅峰盘会等待确认职业。实测游戏客户区从屏幕 (0, 38) 开始，大小 2560×1351。WGC 在原有逐行复制中跳过左侧 1 像素和顶部 38 像素，偏移来自系统窗口边界。鼠标、浮层和 GDI 使用同一客户区。无边框画面尺寸与客户区一致时直接读取。
+
+- 新包在背包启动后识别为野蛮人，同一件传奇裤子从空闲恢复到 `affixes`。本次实机日志也记录到 `paragon_locked` 和技能树 `locked`。未逐节点验收。
+- [窗口样本](../overlay_native/tests/fixtures/class/window-gear.png)仅留测试区域。用打包的 CPU ORT 运行 `item_changes_from_game_tooltips`，两张裤子卡各扫描一次，怒气回复 3 → 4、力量增加 83。生命上限不在这套裤子的目标里。原 1440p 两组胸甲回放也通过。
+- `maximized_client_identifies_panels_on_cold_start` 分别从三页启动，另测技能栏独立投票。`wgc_client_coordinates_exclude_chrome_and_reject_stale_frames` 验证窗口、无边框和尺寸不一致的帧。1351 高度的职业页签仅实测野蛮人。无边框和铁匠本次用回放，未切换游戏设置。[铁匠小号红字](highlight-equipment.md#小号红字与双侧确认)仍漏生命上限减少 388。
+
 ## 建议先试的三组操作
 
 在本机项目根目录双击 `Start-HongHUD-D4.bat` 或直接打开这次生成的 `HongHUD-D4.exe`。换用 ZIP 时先完整解压。关闭助手桌面窗口会退出它启动的浮层。

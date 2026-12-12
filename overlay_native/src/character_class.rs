@@ -410,7 +410,7 @@ impl<'a> ClassFrame<'a> {
     // the class emblem visible, even on an inactive tab.
     fn class_tab(self) -> Option<CharacterClass> {
         use CharacterClass::*;
-        if (self.width, self.height) != (2560, 1440) || !self.character_panel_visible() {
+        if self.width != 2560 || !matches!(self.height, 1351 | 1440) || !self.character_panel_visible() {
             return None;
         }
         // 13 by 14 samples, three pixels apart. Selected and inactive variants
@@ -423,14 +423,25 @@ impl<'a> ClassFrame<'a> {
             (Warlock, [0x000, 0x100, 0x008, 0x468, 0x7d0, 0x644, 0x454,
                        0x5fe, 0x102, 0x100, 0x510, 0x0a4, 0x028, 0x000]),
         ];
+        // Maximized window with a 38px title bar. Only this emblem has
+        // been measured in both the bag and the two ability tabs here.
+        const WINDOWED: [(CharacterClass, [u16; 14]); 1] = [
+            (Barbarian, [0, 0x110, 0, 0x208, 0x444, 0x8e2, 0x7fc,
+                         0x3f8, 0x040, 0x0e0, 0x150, 0x1b0, 0x0a0, 0]),
+        ];
+        let (left, top, emblems) = if self.height == 1351 {
+            (2291, 16, &WINDOWED[..])
+        } else {
+            (2275, 18, &EMBLEMS[..])
+        };
         let mut rows = [0u16; 14];
         for (y, row) in rows.iter_mut().enumerate() {
-            let start = ((18 + y * 3) * self.width + 2275) * 4 + 1;
+            let start = ((top + y * 3) * self.width + left) * 4 + 1;
             for x in 0..13 {
                 *row |= u16::from(self.pixels[start + x * 12] > 98) << x;
             }
         }
-        EMBLEMS.iter().find_map(|&(class, expected)| {
+        emblems.iter().find_map(|&(class, expected)| {
             let distance: u32 = rows.iter().zip(expected).map(|(a, b)| (a ^ b).count_ones()).sum();
             (distance <= 6).then_some(class)
         })
@@ -442,7 +453,7 @@ impl<'a> ClassFrame<'a> {
         let x = self.width as f32 / self.scale - 21.0;
         // At native 1440p the old outer samples land one pixel outside
         // the curved left rim. Keep other layouts on their original offsets.
-        let rows = if (self.width, self.height) == (2560, 1440) {
+        let rows = if self.width == 2560 && matches!(self.height, 1351 | 1440) {
             [72.0, 74.0, 88.0]
         } else {
             [70.0, 74.0, 90.0]
