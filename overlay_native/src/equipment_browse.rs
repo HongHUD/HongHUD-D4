@@ -278,6 +278,9 @@ fn eternal_equipment_keeps_weapon_ranges_separate_from_the_catalog() {
                 assert_eq!(v.slot, slot);
                 assert_eq!(v.item_power(), Some((900,900)));
                 assert_eq!(v.stats.len(), 4);
+                if slot == "头盔" {
+                    assert_eq!(v.title, "勇武的乔里茨的獠牙盔");
+                }
                 if slot == "双手钉锤" {
                     assert_eq!(v.title, "引导之长者钉锤");
                     assert_eq!(v.effect_details[0], "引导之威能 138%  卡面 [100-140]%  目录 50–70%");

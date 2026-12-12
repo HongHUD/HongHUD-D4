@@ -259,3 +259,9 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml reci
 独立调试回放三项通过，含三次原生装备卡识别，每卡仍为四条目标词条。品质冲突、损坏括号、图标遮住、错误区间、相邻行误认有负例。常规 `affix::` 45 通过、8 忽略。另跑 55 套、530 件目录回归，仍有 480 条回火与 356 条攻略强化。
 
 主仓 debug 复验永恒三项、55 套目录、三张已装卡浏览共 5 项通过。常规装备识别 45 项通过、8 项默认忽略。
+
+## 折行名称与首行撤销
+
+2026-12-12。原生 OCR 已读到“勇武的乔里茨的獠”和“牙盔”，倒序取名丢失了上行。现复用同次 OCR，在同一标题带内核对相邻两行的文字尺寸、对齐、距离和唯一上行。单字结尾要求能与上行补全物品类型，如“胸”和“甲”。[已装锤](../overlay_native/tests/fixtures/equipment/eternal-hammer.png)的单字星形误读仍丢弃。首行也纳入卡片指纹，避免只换上行时旧结果继续可见。
+
+[永恒头盔](../overlay_native/tests/fixtures/equipment/eternal-helm.png)对照 25BM 第 3 套，暗金名完整，普通属性 2 行、暗金效果 5 行，实读 47% 在目录 40–50% 内。第 5 套只保留原有 4 行普通属性。隔离对照 8 图 12 侧普通属性、效果、数值和换装差值一致。三个折行标题单独遮上行，修前全部未撤销，修后均在首帧撤销。主仓 debug 复跑 `wrapped_unique`、`equipment_replay::browse::` 和 `affix::sockets::` 含手动项，8 项通过。未新增 OCR，未以调试构建计时判定性能。

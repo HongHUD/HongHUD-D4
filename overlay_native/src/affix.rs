@@ -1112,14 +1112,21 @@ impl TextStamp {
         } else {
             header
         };
+        // Use the same two-row band as the title reader. A one-character
+        // continuation of the slot name also participates in the card stamp.
+        let ending = lines.iter().find(|l| l.rect.y == header.y)
+            .and_then(|l| l.text.trim().chars().next_back());
         let mut regions = Vec::new();
         for line in lines {
             let rect = line.rect;
-            if rect.y < header.y - scale(68.0)
+            let short_tail = rect.y < header.y && ending.is_some_and(|c| {
+                c.is_alphabetic() && line.text.trim().strip_prefix(c) == Some("")
+            });
+            if rect.y < header.y - scale(88.0)
                 || rect.y > bottom
                 || rect.x < header.x - scale(9.0)
                 || rect.x > header.x + scale(80.0)
-                || line.text.chars().filter(|c| c.is_alphanumeric()).take(2).count() < 2
+                || (!short_tail && line.text.chars().filter(|c| c.is_alphanumeric()).take(2).count() < 2)
                 || (mythic && rect.y < anchor.y)
             {
                 continue;
@@ -1542,23 +1549,49 @@ fn match_tooltip(
                 && line.text.chars().any(char::is_alphabetic)
         })
         .ok_or((AffixIssue::ReadFailed, header))?;
-    // A greater-affix star wrapped onto its own row can be decoded as
-    // one letter. Only recover a full, left-aligned name directly above
-    // the square fragment within the same two-line title band.
-    let title = if letters(&title.text).chars().count() == 1 && title.rect.w <= title.rect.h * 5 / 4 {
-        lines.iter().rev().find(|prev| {
+    let kind_text = letters(kind.text.split(['(', '（', '[', '［', '【']).next().unwrap_or_default());
+    // Stars can wrap below a long name and be decoded as a single letter.
+    // Keep a real one-letter tail only when it completes the printed slot.
+    // For uniques, also allow a second line of text in the same title font.
+    let mut title_name = title.text.replace(' ', "");
+    let mut title_rect = title.rect;
+    let square = title.rect.w <= title.rect.h * 5 / 4
+        && title_name.chars().filter(|c| c.is_alphabetic()).count() == 1;
+    let unique_tail = kind_text.contains("暗金") && title.rect.h > kind.rect.h
+        && (scaled(26.0)..=scaled(48.0)).contains(&(kind.rect.y - title.rect.y))
+        && title_name.chars().all(char::is_alphabetic) && title_name.chars().count() >= 2;
+    if square || unique_tail {
+        let mut previous = lines.iter().rev().filter(|prev| {
             let gap = title.rect.y - prev.rect.y;
             (scaled(21.0)..=scaled(39.0)).contains(&gap)
                 && kind.rect.y - prev.rect.y < scaled(88.0)
                 && (prev.rect.x - power.rect.x).abs() <= scaled(12.0)
                 && prev.rect.w >= 3 * prev.rect.h
-                && letters(&prev.text).chars().count() >= 3
-        }).unwrap_or(title)
-    } else {
-        title
-    };
-    let kind_text = letters(kind.text.split(['(', '（', '[', '［', '【']).next().unwrap_or_default());
-    let title_text = letters(&title.text);
+                && prev.text.chars().filter(|c| c.is_alphabetic()).count() >= 3
+        });
+        if let (Some(prev), None) = (previous.next(), previous.next()) {
+            let mut first = prev.text.replace(' ', "");
+            let same_font = (title.rect.x - prev.rect.x).abs() <= scaled(6.0)
+                && (title.rect.h - prev.rect.h).abs() <= scaled(6.0)
+                && (title.rect.y - prev.rect.y - prev.rect.h).abs() <= scaled(8.0)
+                && first.chars().all(char::is_alphabetic);
+            let completes_slot = square && kind_text.strip_suffix(&title_name)
+                .and_then(|s| s.chars().next_back()).is_some_and(|c| first.ends_with(c));
+            let wrapped = unique_tail && first.chars().count() >= 5 && prev.rect.w >= 5 * prev.rect.h
+                && prev.rect.w >= title.rect.w && prev.rect.h > kind.rect.h
+                && !["已装备", "物品强度", "暗金", "传奇", "装备时损失"]
+                    .iter().any(|term| first.contains(term) || title_name.contains(term));
+            if same_font && (completes_slot || wrapped) {
+                first.push_str(&title_name);
+                title_name = first;
+                title_rect = prev.rect;
+            } else if square {
+                title_name = first;
+                title_rect = prev.rect;
+            }
+        }
+    }
+    let title_text = letters(&title_name);
     let choices = target_choices(&kind_text, &title_text, targets).map_err(|issue| (issue, header))?;
     let target_index = choices[0];
     let target = &targets[target_index];
@@ -1575,7 +1608,7 @@ fn match_tooltip(
         slot: weapon_type
             .as_ref()
             .map_or_else(|| target.slot.clone(), |check| check.expected.into()),
-        title: title.text.replace(' ', ""),
+        title: title_name,
         rows,
         stats: Vec::new(),
         rolls: Vec::new(),
@@ -1592,13 +1625,13 @@ fn match_tooltip(
         target_index,
         choices,
         kind_rect: kind.rect,
-        title_rect: title.rect,
+        title_rect,
         legendary: kind_text.contains("传奇"),
         complete: false,
         has_affix_body: false,
         card: RectI {
             x: (left - scaled(710.0)).max(scaled(12.0)),
-            y: title.rect.y,
+            y: title_rect.y,
             w: scaled(256.0),
             h: 0,
         },
@@ -2080,6 +2113,82 @@ mod tests {
         assert_eq!(competing.resolve("冷却间缩减"), None);
         assert_eq!(competing.resolve("冷却期间缩减"), Some("冷却期间缩减"));
         assert_eq!(competing.resolve("冷却时问增咸"), None);
+    }
+
+    #[test]
+    fn wrapped_unique_requires_two_aligned_title_rows() {
+        let make = |text: &str, x, y, w, h| Line {
+            text: text.into(), rect: RectI { x, y, w, h },
+            number_x: text.contains("强度").then_some(x),
+        };
+        let title = |top: &str, x, y, width, height, tail: &str, tail_width, kind: &str, slot: &str| {
+            let lines = [
+                make(top, x, y, width, height), make(tail, 1443, 171, tail_width, 36),
+                make(kind, 1446, 218, 156, 28), make("900物品强度", 1446, 253, 151, 28),
+            ];
+            match_tooltip(&lines, &[target(slot, "任意", &[])], 1440).unwrap().unwrap().title
+        };
+        let name = "勇武的乔里茨的獠";
+        let kind = "先祖暗金头盔";
+        assert_eq!(title(name, 1444, 131, 287, 36, "牙盔", 154, kind, "头盔"), "勇武的乔里茨的獠牙盔");
+        for (first, x, y, width, height) in [
+            ("已装备", 1444, 131, 287, 36), ("先祖暗金头盔", 1444, 131, 287, 36),
+            ("装备时损失属性", 1444, 131, 287, 36), ("+120点力量", 1444, 131, 287, 36),
+            (name, 1544, 131, 287, 36), (name, 1444, 79, 287, 36),
+            (name, 1444, 131, 287, 20), (name, 1444, 131, 112, 36),
+        ] {
+            assert_eq!(title(first, x, y, width, height, "牙盔", 154, kind, "头盔"), "牙盔");
+        }
+        assert_eq!(title(name, 1444, 131, 287, 36, "牙盔", 154, "稀有头盔", "头盔"), "牙盔");
+        assert_eq!(title("飘忽威胁之厄运胸", 1444, 131, 288, 36, "甲", 36, "传奇胸甲", "胸甲"),
+            "飘忽威胁之厄运胸甲");
+        assert_eq!(title("引导之长者钉锤", 1444, 131, 293, 38, "荟", 31, "先祖传奇双手锤(钝击)", "双手锤"),
+            "引导之长者钉锤");
+    }
+
+    #[test]
+    #[ignore = "requires packaged ORT and a 25BM-5 desktop session containing variant 3"]
+    fn wrapped_unique_real_card_matches_only_its_own_effect() {
+        let root = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let s: crate::desktop_session::Selection =
+            serde_json::from_slice(&std::fs::read(root.join("25BM-5.json")).unwrap()).unwrap();
+        let b = s.build.with_item_power();
+        let mut image = image::open("tests/fixtures/equipment/eternal-helm.png").unwrap().into_rgba8();
+        for px in image.pixels_mut() { px.0.swap(0, 2); }
+        let size = (2560, 1440);
+        let crop = CardLocator::default().find::<false>(image.as_raw(), size, 1992).unwrap().hovered;
+        let mut job = empty_job(size.1);
+        job.crop = crop;
+        for y in crop.y..crop.y + crop.h {
+            let i = (y as usize * size.0 + crop.x as usize) * 4;
+            job.pixels.extend_from_slice(&image.as_raw()[i..i + 4 * crop.w as usize]);
+        }
+        let mut ocr = OcrWorker::start(Path::new("../data/assets/ocr")).unwrap();
+        for variant in [s.variant, 2] {
+            job.targets = b.variants[variant].gear_affixes.clone();
+            let input = ocr.read_crop(crop, size.1, &job.pixels, true).unwrap();
+            let out = finish_scan(&job, input).unwrap().unwrap();
+            let v = &out.views[0];
+            assert_eq!(v.title, "勇武的乔里茨的獠牙盔");
+            assert_eq!(v.item_power().unwrap().0, 900);
+            assert!(out.stamp.matches(image.as_raw(), size, (0, 0)));
+            let mut hidden = image.as_raw().to_vec();
+            for y in 131..167 {
+                hidden[(y * size.0 + 1444) * 4..(y * size.0 + 1731) * 4].fill(0);
+            }
+            assert!(!out.stamp.matches(&hidden, size, (0, 0)));
+            if variant == 2 {
+                assert_eq!(v.effect_details[0], "勇武的乔里茨的獠牙盔 47%  目录 40–50%");
+                assert_eq!((v.stats.len(), v.rows.len()), (2, 7));
+                for (row, y) in v.rows.iter().zip([610, 640, 673, 704, 733]) {
+                    assert!(row.y <= y && y < row.y + row.h);
+                    assert!(row.y + row.h <= 754);
+                }
+            } else {
+                assert_eq!((v.stats.len(), v.rows.len()), (4, 4));
+                assert!(v.rows.iter().all(|r| r.y + r.h <= 595));
+            }
+        }
     }
 
     #[test]
