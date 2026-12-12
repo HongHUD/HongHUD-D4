@@ -214,16 +214,21 @@ fn hover_card(frame: &Frame<'_>, cursor: (f32, f32)) -> Option<RectI> {
                     // Follow its neutral horizontal metal edge across the card.
                     let limit = (b + h / 10).min(h - offset - 1);
                     let footer = (b + 2 * step..=limit).rev().find(|&y| {
-                        let edge = |x: i32| {
-                            if !(0..w).contains(&x) { return false; }
+                        let edge = |j: i32, y: i32| {
+                            let x = l + width * j / 21;
+                            if !(0..w).contains(&x) || !(0..h - offset).contains(&y) { return false; }
                             let x = x as usize;
                             let (r, g, blue) = frame.rgb(x, y as usize);
                             let (_, below, _) = frame.rgb(x, (y + offset) as usize);
                             g >= 32.0 && r <= g + 10.0 && (g - blue).abs() < 24.0 && g - below > 10.0
                         };
-                        // A board rail can cross the whole tooltip and continue outside it.
-                        let outside = [-2, -1, 22, 23].iter().filter(|&&j| edge(l + width * j / 21)).count();
-                        outside < 3 && (1..=20).filter(|j| edge(l + width * j / 21)).count() >= 16
+                        if (1..=20).filter(|&j| edge(j, y)).count() < 16 { return false; }
+                        // A board seam may extend past just one side of the
+                        // card. Its brightest row can vary by a pixel.
+                        let continues = |a, b| {
+                            (-1..=1).any(|dy| edge(a, y + dy) && edge(b, y + dy))
+                        };
+                        !continues(-2, -1) && !continues(22, 23)
                     }).unwrap_or(b);
                     return Some(RectI { x: l-offset, y: t-step, w: width+2*offset, h: footer-t+2*step });
                 }
@@ -579,6 +584,17 @@ fn preview_title_covers(frame: &Frame<'_>, x: f32, y: f32) -> bool {
     (x - frame.width as f32 * 0.5).abs() < h * 0.225 && (h * 0.098..=h * 0.168).contains(&y)
 }
 
+fn square_preview(alignment: &Alignment, col: i32, row: i32) -> (f32, f32, f32) {
+    // The rim fit estimates separate axis steps. The preview track needs a
+    // square lattice. Preserve the fitted centre when averaging the steps,
+    // otherwise the full scale discrepancy accumulates at the far gate.
+    let mid = (SIDE / 2) as i32;
+    let (cx, cy) = alignment.point(col + mid, row + mid);
+    let pitch = alignment.pitch();
+    let radius = mid as f32 * pitch;
+    (cx - radius, cy - radius, pitch)
+}
+
 fn preview_model<'a>(
     frame: &Frame<'_>,
     models: &'a [Rotated<'a>],
@@ -619,8 +635,8 @@ fn preview_model<'a>(
         let (_, model, col, row) = best.filter(|(score, ..)| score - second > 0.11)?;
         let matched = Match { x: col, y: row, board: model, score: 0.0 };
         let alignment = super::refine_grid_visible(frame, field, grid, &[matched], |x,y,m| mask.visible(frame,x,y,m));
-        let (x, y) = alignment.point(col, row);
-        Some((model, x, y, alignment.pitch()))
+        let (x, y, pitch) = square_preview(&alignment, col, row);
+        Some((model, x, y, pitch))
     };
     let sample_board = |x, y, pitch| {
         let grid = Grid {
@@ -1134,6 +1150,46 @@ impl ParagonGuide {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn square_preview_preserves_the_measured_centre_after_cropping() {
+        for (col, row) in [(0, 0), (-5, 3), (11, -8)] {
+            let fit = Alignment { x: 70.0, y: 95.0, step_x: 39.8, step_y: 40.2 };
+            let (x, y, pitch) = square_preview(&fit, col, row);
+            let (cx, cy) = fit.point(col + 10, row + 10);
+            assert_eq!(pitch, 40.0);
+            assert!((x + pitch * 10.0 - cx).abs() < 0.001);
+            assert!((y + pitch * 10.0 - cy).abs() < 0.001);
+            for (gx, gy) in [(0, 10), (10, 0), (20, 10), (10, 20)] {
+                let (tx, ty) = fit.point(col + gx, row + gy);
+                assert!((x + pitch * gx as f32 - tx).hypot(y + pitch * gy as f32 - ty) < 2.01);
+            }
+        }
+    }
+
+    #[test]
+    fn hover_footer_stops_at_the_card_even_when_one_end_of_a_seam_is_hidden() {
+        for (start, end, footer) in [(410, 632, true), (365, 632, false), (410, 680, false)] {
+            let mut pixels = vec![20; 1024 * 576 * 4];
+            for y in 150..290 {
+                for x in 410..632 {
+                    let at = (y * 1024 + x) * 4;
+                    pixels[at..at + 3].fill(if !(412..630).contains(&x) { 95 } else { 36 });
+                }
+            }
+            for x in start..end {
+                // Slight vertical variation outside the card mimics the
+                // changing contrast of the board behind a translucent cloud.
+                let y = if (410..632).contains(&x) { 330 } else { 331 };
+                let at = (y * 1024 + x) * 4;
+                pixels[at..at + 3].fill(95);
+            }
+            let frame = Frame { pixels: &pixels, width: 1024, height: 576 };
+            let card = hover_card(&frame, (500.0, 250.0)).unwrap();
+            assert_eq!(card.y + card.h >= 330, footer);
+            assert!(card.y + card.h >= 290);
+        }
+    }
 
     const TITLE: RectI = RectI { x: 1, y: 1, w: 6, h: 4 };
 
