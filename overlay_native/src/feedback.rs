@@ -17,7 +17,7 @@ impl Feedback {
         enabled
             && match scene {
                 Scene::Equipment => wrong_class || !self.empty(),
-                Scene::SkillTree(_) | Scene::Paragon(_) => true,
+                Scene::SkillTree(_) | Scene::Paragon(_) | Scene::Warplan => true,
                 Scene::Idle | Scene::Unknown | Scene::CharacterSelection => false,
             }
     }

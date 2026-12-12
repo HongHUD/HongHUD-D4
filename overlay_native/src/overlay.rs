@@ -59,6 +59,10 @@ use windows::Win32::UI::WindowsAndMessaging::WM_INPUT;
 #[path = "feedback_replay.rs"]
 mod feedback_replay;
 
+#[cfg(test)]
+#[path = "warplan_replay.rs"]
+mod warplan_replay;
+
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
 const HK_AFFIX_DETAILS: i32 = 3;
@@ -645,7 +649,8 @@ impl Direct2DOverlay {
 
     pub fn render(
         &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
-        paragon: Option<&ParagonView>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
+        paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
+        affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
     ) -> bool {
         if self
@@ -656,25 +661,28 @@ impl Direct2DOverlay {
         }
         self.select_board_target(self.visible && paragon.and_then(|v| v.marks.first())
             .is_some_and(|m| m.pitch >= target.height as f32 * 0.054), target);
-        if self.draw(build, m, target, frame, paragon, affixes, feedback, game_class) {
+        if self.draw(build, m, target, frame, paragon, warplan, affixes, feedback, game_class) {
             return true;
         }
         if self.board_target_active && self.board_unavailable {
             self.select_board_target(true, target);
-            return self.draw(build, m, target, frame, paragon, affixes, feedback, game_class);
+            return self.draw(build, m, target, frame, paragon, warplan, affixes, feedback, game_class);
         }
         false
     }
 
     fn draw(
         &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
-        paragon: Option<&ParagonView>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
+        paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
+        affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
     ) -> bool {
         self.rim_records.clear();
 
         let font_px = (22.0 * m.scale).clamp(11.0, 28.0).round() as i32;
-        if paragon.is_some() && self.visible {
+        if warplan.is_some() && self.visible {
+            self.ensure_skill_font((self.height / 80).clamp(11, 24));
+        } else if paragon.is_some() && self.visible {
             self.ensure_skill_font(15);
         } else if self.visible && m.locked {
             self.ensure_skill_font(font_px);
@@ -731,6 +739,10 @@ impl Direct2DOverlay {
                         },
                         &self.brushes.gold_ring, 3.0, None,
                     );
+                }
+            } else if let Some(view) = warplan.filter(|_| self.visible) {
+                for mark in &view.marks {
+                    self.draw_warplan_mark(mark);
                 }
             } else if self.visible && affix_view.is_some() {
                 if let [Some(a), Some(b)] = affixes {
@@ -833,6 +845,8 @@ impl Direct2DOverlay {
 
             let status = if let Some(class) = game_class.filter(|class| class.id() != build.class_name) {
                 format!("游戏角色是{}，当前配装适用于{}", class_label(class.id()), build.class_label())
+            } else if let Some(view) = warplan {
+                format!("{}  |  {} · {}", view.summary(build), build.bd, variant.name)
             } else if let Some(view) = paragon {
                 let count = view.visible_marks(self.width, self.height).count();
                 if view.needs_class_confirmation {
@@ -1080,6 +1094,26 @@ impl Direct2DOverlay {
             );
         }
         Some(rect)
+    }
+
+    unsafe fn draw_warplan_mark(&self, mark: &crate::warplan::WarplanMark) {
+        let Some(font) = &self.cached_skill_font else { return };
+        let (x, y) = (mark.x as f32, mark.y as f32);
+        let radius = mark.radius as f32;
+        let px = self.cached_font_px as f32;
+        let brush = if mark.met() { &self.brushes.green_ring } else { &self.brushes.gold_ring };
+        let ring = D2D1_ELLIPSE { point: D2D_POINT_2F { x, y }, radiusX: radius, radiusY: radius };
+        self.d2d_rt.DrawEllipse(&ring, brush, (radius / 12.0).max(1.5), None);
+        let text = mark.badge();
+        let width = (text.chars().count() as f32 * 0.78 + 0.85) * px;
+        let top = y - radius - px * 1.25;
+        let badge = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: x - width * 0.5, top, right: x + width * 0.5, bottom: top + px * 1.25 },
+            radiusX: 4.0, radiusY: 4.0,
+        };
+        self.d2d_rt.FillRoundedRectangle(&badge, &self.brushes.badge_bg);
+        let wide: Vec<_> = text.encode_utf16().collect();
+        self.d2d_rt.DrawText(&wide, font, &badge.rect, brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
     }
 
     unsafe fn draw_paragon_mark(&self, mark: &Mark, (x, y): (f32, f32)) {

@@ -24,6 +24,9 @@ mod diagnostics_log;
 #[path = "../../scripts/diagnostics_settings.rs"]
 mod diagnostics_settings;
 mod telemetry;
+mod warplan;
+mod warplan_display;
+mod warplan_trace;
 
 use build_data::BuildData;
 use capture::{
@@ -56,6 +59,7 @@ enum WorkMode {
     Equipment,
     SkillCandidate,
     Paragon,
+    Warplan,
 }
 
 impl WorkMode {
@@ -64,6 +68,7 @@ impl WorkMode {
             Self::Idle => CaptureScene::Idle,
             Self::Equipment => CaptureScene::Equipment,
             Self::SkillCandidate | Self::Paragon => CaptureScene::Tree,
+            Self::Warplan => CaptureScene::Warplan,
         }
     }
 }
@@ -244,18 +249,18 @@ mod tests {
     }
 
     #[test]
-    fn war_plans_stays_idle() {
-        assert_panel_idle("war-plans.png");
+    fn war_plans_use_a_separate_guide() {
+        assert_panel_scene("war-plans.png", Scene::Warplan);
     }
 
     #[test]
     fn spirit_brazier_stays_idle() {
-        assert_panel_idle("spirit-brazier.png");
+        assert_panel_scene("spirit-brazier.png", Scene::Idle);
     }
 
     #[test]
     fn blacksmith_salvage_stays_idle() {
-        assert_panel_idle("blacksmith-salvage.png");
+        assert_panel_scene("blacksmith-salvage.png", Scene::Idle);
     }
 
     #[test]
@@ -279,7 +284,7 @@ mod tests {
         assert!(cards.equipped.is_some(), "should locate both comparison cards");
     }
 
-    fn assert_panel_idle(file: &str) {
+    fn assert_panel_scene(file: &str, expected: Scene) {
         let mut image = image::open(Path::new("tests/fixtures").join(file)).unwrap().into_rgba8();
         for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
         let frame = paragon::Frame {
@@ -288,7 +293,7 @@ mod tests {
             height: image.height() as usize,
         };
         let class = ClassFrame::new(frame.pixels, frame.width, frame.height).unwrap();
-        assert_eq!(scene::classify(&frame, class), Scene::Idle, "{file}");
+        assert_eq!(scene::classify(&frame, class), expected, "{file}");
     }
 
     #[test]
@@ -524,6 +529,10 @@ fn run_overlay(
     let mut frame_ready = false;
     let mut selection_error = None;
     let mut paragon_view = None;
+    let mut warplan_view: Option<warplan::WarplanView> = None;
+    let mut warplan_departure = None;
+    let mut warplan_trace = warplan_trace::Trace::open();
+    let mut has_guidance = build.has_guidance(&build.variants[initial_variant]);
     let mut class_tracker = ClassTracker::default();
     let mut scene_tracker = SceneTracker::default();
     let mut mode = WorkMode::Idle;
@@ -608,10 +617,10 @@ fn run_overlay(
         paragon_guide.set_context(&build, overlay.variant_idx);
         let variant = &build.variants[overlay.variant_idx];
         let has_affix_targets = !variant.gear_affixes.is_empty();
-        if (variant.unmatched != 0 || variant.nodes.is_empty())
-            && variant.paragon.is_empty()
-            && variant.gear_affixes.is_empty()
-        {
+        if reset_context {
+            has_guidance = build.has_guidance(variant);
+        }
+        if !has_guidance {
             overlay.visible = false;
         }
 
@@ -620,6 +629,7 @@ fn run_overlay(
         if reset_context || surface_changed {
             if let Some(trace) = &mut affix_trace { trace.end_hover(); }
             overlay.set_window_active(false);
+            if let Some(trace) = &mut warplan_trace { trace.hide(); }
             if let Some(matcher) = &mut matcher { matcher.reset(); }
             current = MatchResult::idle(0.0);
             presented = None;
@@ -631,6 +641,8 @@ fn run_overlay(
             equipment_pointer = None;
             frame_ready = false;
             paragon_view = None;
+            warplan_view = None;
+            warplan_departure = None;
             paragon_guide.clear();
             scene_tracker = SceneTracker::default();
             mode = WorkMode::Idle;
@@ -664,9 +676,21 @@ fn run_overlay(
         let (x, y, pressed) = get_mouse_state();
         let (x, y) = target.local_pointer(x, y);
         let button_changed = pressed != drag_settle.pressed;
+        if mode == WorkMode::Warplan && button_changed && pressed {
+            if let Some(trace) = &mut warplan_trace { trace.press(); }
+            if let Some(view) = warplan_view.as_ref().filter(|v| v.leaving(x, y, target.width, target.height)) {
+                warplan_departure = Some((view.branch.clone(), Instant::now() + Duration::from_millis(200)));
+                warplan_view = None;
+                overlay.set_window_active(false);
+                if let Some(trace) = &mut warplan_trace { trace.hide(); }
+            }
+        }
         let moved_during_drag = (pressed || drag_settle.pressed)
             && (button_changed || drag_settle.cursor != Some((x, y)));
         let now = Instant::now();
+        if mode == WorkMode::Warplan && drag_settle.cursor != Some((x, y)) {
+            capture_pace.expedite_confirmation(now);
+        }
         drag_settle.update((x, y), pressed, now);
         if mode == WorkMode::Equipment {
             if button_changed || equipment_pointer.is_none_or(|(px, py)| x.abs_diff(px).max(y.abs_diff(py)) > 5) {
@@ -685,7 +709,7 @@ fn run_overlay(
         }
         let sampled = capture_pace.ready(now);
         let (status, grab_timing) = if sampled {
-            let grab_start = affix_trace.as_ref().map(|_| Instant::now());
+            let grab_start = (affix_trace.is_some() || warplan_trace.is_some()).then(Instant::now);
             let _grab = telemetry::span(if mode == WorkMode::Idle {
                 "capture_grab_idle"
             } else {
@@ -763,6 +787,7 @@ fn run_overlay(
             }
             let next_mode = match scene {
                 Scene::Equipment => WorkMode::Equipment,
+                Scene::Warplan => WorkMode::Warplan,
                 Scene::SkillTree(_) => WorkMode::SkillCandidate,
                 Scene::Paragon(_) => WorkMode::Paragon,
                 // Carry the selected gate across the board -> picker animation,
@@ -779,16 +804,34 @@ fn run_overlay(
                 drag_settle = DragSettle::default();
                 equipment_pointer = None;
                 paragon_view = None;
+                warplan_view = None;
+                warplan_departure = None;
                 paragon_guide.clear();
                 affix_scanner.clear();
                 affix_help_until = None;
                 overlay.affix_details = false;
                 // Revoke the old layer immediately without submitting an extra empty frame.
                 if mode != WorkMode::Idle { overlay.set_window_active(false); }
+                if let Some(trace) = &mut warplan_trace { trace.hide(); }
                 mode = next_mode;
                 capture_pace.wake();
                 capture_pace.activity(now, mode.capture_scene());
                 need_redraw = true;
+            }
+            if mode == WorkMode::Warplan {
+                let _probe = telemetry::span("warplan_probe");
+                let next = warplan::read(&frame, &build, variant);
+                let transitioning = warplan_departure.as_ref().is_some_and(|(old, until)| {
+                    now < *until && (next.branch.is_none() || *old == next.branch)
+                });
+                if !transitioning {
+                    warplan_departure = None;
+                    if warplan_view.as_ref().is_none_or(|last| !last.same_display(&next)) {
+                        warplan_view = Some(next);
+                        need_redraw = true;
+                        capture_pace.activity(now, CaptureScene::Warplan);
+                    }
+                }
             }
             if mode == WorkMode::Paragon {
                 paragon_guide.set_composited(overlay.composited_board());
@@ -944,8 +987,9 @@ fn run_overlay(
             } else { (cursor, false) };
             paragon_redraw |= paragon_guide.refresh_display(view, latest, down);
         }
-        let draw_start = affix_trace.as_ref().map(|_| Instant::now());
-        let show = feedback.visible_in(scene_tracker.actionable(), overlay.visible && usable, wrong_class);
+        let draw_start = (affix_trace.is_some() || warplan_trace.is_some()).then(Instant::now);
+        let show = warplan_departure.is_none()
+            && feedback.visible_in(scene_tracker.actionable(), overlay.visible && usable, wrong_class);
         let dirty = show && (need_redraw || changed || hud_due || paragon_redraw || affix_changed
             || presented_feedback.cards != feedback.cards || presented_feedback.issue != feedback.issue
             || (overlay.affix_details && overlay.detail_panel.is_some_and(|p| feedback.overlaps(p))));
@@ -958,13 +1002,18 @@ fn run_overlay(
         if dirty && presentation.ready(Instant::now()) {
             let _render = telemetry::span("render");
             let submitted = overlay.render(
-                &build, &current, target, overlay_frame, paragon_view.as_ref(),
+                &build, &current, target, overlay_frame, paragon_view.as_ref(), warplan_view.as_ref(),
                 affix_views, feedback, game_class,
             );
             presentation.record(submitted, Instant::now());
             if !submitted {
                 overlay.set_window_active(false);
+                if let Some(trace) = &mut warplan_trace { trace.hide(); }
                 presented = None;
+            } else if let (Some(trace), Some(view), Some(start)) =
+                (&mut warplan_trace, &warplan_view, draw_start)
+            {
+                trace.submitted(view, overlay.variant_idx, grab_timing.filter(|_| new_frame), start);
             }
         }
         if dirty && presentation.retry_at.is_none() {
@@ -1013,6 +1062,7 @@ fn run_overlay(
                 WorkMode::SkillCandidate if matcher.is_none() => OverlayState::TreeUnavailable,
                 WorkMode::SkillCandidate => OverlayState::WaitingTree,
                 WorkMode::Paragon => OverlayState::WaitingParagon,
+                WorkMode::Warplan => warplan_view.as_ref().map_or(OverlayState::WaitingWarplan, warplan::WarplanView::state),
             }
         };
         note_state(&mut last_state, state);

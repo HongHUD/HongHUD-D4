@@ -64,7 +64,8 @@ impl Snapshot {
         let previous = previous.filter(|old| old.current.revision == current.revision
             && old.current.variant == current.variant && old.current.bd == current.bd);
         let recognized = current.visible && current.error.is_none()
-            && matches!(current.state, OverlayState::Affixes | OverlayState::Locked | OverlayState::ParagonLocked);
+            && matches!(current.state, OverlayState::Affixes | OverlayState::Locked
+                | OverlayState::ParagonLocked | OverlayState::WarplanTargets);
         let last_match = if recognized { Some(current.state) } else { previous.and_then(|s| s.last_match) };
         let last_problem = if current.state == OverlayState::WaitingGame || !current.visible {
             previous.and_then(|s| s.last_problem.clone())
@@ -78,6 +79,8 @@ impl Snapshot {
                 OverlayState::WaitingTree => Some("技能树正在定位"),
                 OverlayState::TreeUnavailable => Some("技能定位模板不可用"),
                 OverlayState::WaitingEquipment => Some("装备页等待悬停装备"),
+                OverlayState::WaitingWarplan => Some("请露出战争计划分支标题和节点"),
+                OverlayState::MissingWarplan => Some("当前方案无可确认的分支目标"),
                 _ => None,
             }).map(str::to_owned)
         };
@@ -200,7 +203,8 @@ mod tests {
             let json = serde_json::to_value(snapshot).unwrap();
             assert_eq!(json["state"], id);
             assert_eq!(json["last_match"].as_str(), match state {
-                OverlayState::Affixes | OverlayState::Locked | OverlayState::ParagonLocked => Some(id),
+                OverlayState::Affixes | OverlayState::Locked | OverlayState::ParagonLocked
+                | OverlayState::WarplanTargets => Some(id),
                 _ => None,
             });
         }

@@ -5,6 +5,7 @@ use crate::paragon::{CharacterTab, Field, Frame, ParagonGuide};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Scene {
     Equipment,
+    Warplan,
     SkillTree(ViewKind),
     Paragon(Field),
     Idle,
@@ -60,6 +61,11 @@ const RULES: &[&[Rule]] = &[
         ],
         exclude: &[],
         detect: |_| Some(Scene::Equipment),
+    }],
+    &[Rule {
+        any: &[],
+        exclude: &[],
+        detect: |frame| crate::warplan::page(frame).then_some(Scene::Warplan),
     }],
     &[Rule {
         any: &[|class| class.activity_panel_visible()],
@@ -287,7 +293,7 @@ mod tests {
             ),
             (
                 include_bytes!("../tests/fixtures/war-plans.png").as_slice(),
-                Scene::Idle,
+                Scene::Warplan,
             ),
         ] {
             let mut image = image::load_from_memory(bytes).unwrap().into_rgba8();

@@ -26,6 +26,42 @@
         if (Array.isArray(v.filters)) source.filters = v.filters.map(f => ({title:f?.title, config:f?.config}));
         return source;
     }
+    // A connection endpoint is an index in this exact node array. Resolve it
+    // before dropping any catalog fields. IDs and choice groups are branch-local.
+    function warplanBranch(b) {
+        if (!b || typeof b.key !== "string" || !b.key || typeof b.name !== "string" || !b.name ||
+            b.rulesVersion !== 2 || !uint(b.maxPoints) || !b.maxPoints || !uint(b.icon) || !uint(b.rootIcon) ||
+            !Array.isArray(b.nodes) || !Array.isArray(b.connections)) return null;
+        const ids = new Set(), nodes = [], edges = [];
+        for (const n of b.nodes) {
+            if (!uint(n?.id) || ids.has(n.id) || !hasPosition(n) ||
+                !["root","joint","passive","choice"].includes(n.type) ||
+                (n.name != null && typeof n.name !== "string") ||
+                [n.ranks,n.requiredLevel,n.group,n.icon,n.powerId].some(x => x != null && !uint(x)) ||
+                (n.noCost != null && typeof n.noCost !== "boolean")) return null;
+            if ((n.type === "passive" || n.type === "choice") && (!n.name || !n.ranks)) return null;
+            ids.add(n.id);
+            const {id,type,name,ranks,requiredLevel,group,noCost,icon,powerId,pos:{x,y}} = n;
+            nodes.push({id,type,name,ranks,requiredLevel,group,noCost,icon,powerId,x,y});
+        }
+        if (nodes.filter(n => n.type === "root").length !== 1 || nodes.length < 2) return null;
+        const neighbors = nodes.map(() => new Set());
+        for (const link of b.connections) {
+            const {node1:from,node2:to,corners} = link ?? {};
+            if (!uint(from) || !uint(to) || !nodes[from] || !nodes[to] || from === to || neighbors[from].has(to) ||
+                (corners != null && (!Array.isArray(corners) || corners.length))) return null;
+            neighbors[from].add(to);
+            neighbors[to].add(from);
+            edges.push([nodes[from].id,nodes[to].id]);
+        }
+        // Check the entire layout, never require a complete path in a user's
+        // chosen subset or derive a spending order from these undirected edges.
+        const seen = new Set([0]);
+        for (const i of seen) for (const j of neighbors[i]) seen.add(j);
+        if (seen.size !== nodes.length) return null;
+        const {key,name,icon,rootIcon,maxPoints,rulesVersion} = b;
+        return {key,name,icon,rootIcon,maxPoints,rulesVersion,nodes,edges};
+    }
     async function revisionOf(build, variants) {
         if (build._updateTime != null && build._updateTime !== "") return String(build._updateTime);
         const digest = await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify(variants)));
@@ -89,8 +125,9 @@
             const needsSkills = rawVariants.some(v => populated(v.skill));
             const needsBoards = rawVariants.some(v => Object.values(v.paragon ?? {}).some(b => b && !b.deleted));
             const needsAffix = rawVariants.some(v => Object.values(v.gear ?? {}).some(g => g?.mods?.length));
+            const needsWarplan = rawVariants.some(v => populated(v.warplan));
             const needed = [needsSkills && "skilltree", needsSkills && "skills",
-                needsAffix && "affix", needsBoards && "paragon"].filter(Boolean);
+                needsAffix && "affix", needsBoards && "paragon", needsWarplan && "warplan"].filter(Boolean);
             if (!clicked && needsSkills && (!cachedDirectory(store, catalogs, "skilltree") ||
                     !cachedDirectory(store, catalogs, "skills"))) {
                 const tab = document.getElementById("variant-tab-skills");
@@ -102,12 +139,12 @@
             }
             directoryDeadline ??= Math.min(now + 3000, deadline);
             if (now >= directoryDeadline || needed.every(k => catalogs[k] || cachedDirectory(store, catalogs, k))) {
-                return {store, build, rawVariants, catalogs, needsSkills, needsBoards, needsAffix};
+                return {store, build, rawVariants, catalogs, needsSkills, needsBoards, needsAffix, needsWarplan};
             }
         }
     }
     try {
-        const {store, build, rawVariants, catalogs, needsSkills, needsBoards, needsAffix} = await waitForPlanner();
+        const {store, build, rawVariants, catalogs, needsSkills, needsBoards, needsAffix, needsWarplan} = await waitForPlanner();
         async function directory(kind) {
             const key = "zhCN_" + kind;
             const cached = cachedDirectory(store, catalogs, kind);
@@ -125,9 +162,39 @@
         }
         const results = await Promise.allSettled([
             directory("skilltree"), directory("skills"),
-            needsAffix ? directory("affix") : null, needsBoards ? directory("paragon") : null
+            needsAffix ? directory("affix") : null, needsBoards ? directory("paragon") : null,
+            needsWarplan ? directory("warplan") : null
         ]);
-        const [trees, skills, affix, paragon] = results.map(r => r.value);
+        const [trees, skills, affix, paragon, warplan] = results.map(r => r.value);
+        const branches = new Map();
+        for (const raw of Array.isArray(warplan) ? warplan : []) {
+            const branch = branches.has(raw?.key) ? null : warplanBranch(raw);
+            if (!branch) issues.add("战争计划目录缺失或布局异常");
+            branches.set(raw?.key, branch);
+        }
+        const warplanCatalog = [...branches.values()].filter(Boolean);
+        if (needsWarplan && !warplanCatalog.length) issues.add("战争计划目录缺失或布局异常");
+        function checkWarplan(plan, warn) {
+            if (plan == null) return;
+            if (Array.isArray(plan) || typeof plan !== "object") return warn("战争计划格式异常");
+            if (!warplanCatalog.length) return;
+            for (const [key,picks] of Object.entries(plan)) {
+                const branch = branches.get(key);
+                if (!branch) { warn("战争计划分支未解析 · " + key); continue; }
+                if (!picks || Array.isArray(picks) || typeof picks !== "object") {
+                    warn("战争计划点数异常 · " + key);
+                    continue;
+                }
+                let total = 0;
+                for (const [id,value] of Object.entries(picks)) {
+                    const node = branch.nodes.find(n => String(n.id) === id);
+                    if (!node || !["passive","choice"].includes(node.type) || !uint(value) || value > node.ranks) {
+                        warn("战争计划节点或点数未解析 · " + key + "/" + id);
+                    } else total += value;
+                }
+                if (total > branch.maxPoints) warn("战争计划点数超限 · " + key);
+            }
+        }
         const tree = trees?.[build.char]?.nodes;
         const icons = catalog.icons?.[build.char];
         let hubs = Array.isArray(tree) ? tree.filter(n => n?.root === 1 && !n.reward)
@@ -256,6 +323,7 @@
         const variants=rawVariants.map((v,i)=>{
             const source = variantSource(v, i+1);
             const warn = reason => issues.add("方案 " + source.number + " · " + reason);
+            checkWarplan(source.warplan, warn);
             const selected=[];
             let unmatched=0, totalPoints=0;
             for(const [key,points] of Object.entries(v.skill || {})){
@@ -277,7 +345,9 @@
             channel:typeof build.d4DataChannel === "string" ? build.d4DataChannel : null,
             catalogs, issues:[...issues]
         };
-        post({build:{bd:expected,title:String(build.title || expected),class:build.char,source,variants,affixVocabulary,paragonBoards:definitions,paragonCatalogComplete,hubs:hubs.map((h,i)=>({...xy(h.pos),icon:icons[i],
+        post({build:{bd:expected,title:String(build.title || expected),class:build.char,source,variants,affixVocabulary,
+          warplanCatalog:warplanCatalog.length ? warplanCatalog : undefined,
+          paragonBoards:definitions,paragonCatalogComplete,hubs:hubs.map((h,i)=>({...xy(h.pos),icon:icons[i],
           distinctive:Object.entries(catalog.icons).every(([k,v])=>k===build.char || v[i]!==icons[i]),unique_icon:Object.values(catalog.icons).flat().filter(id=>id===icons[i]).length===1}))}});
     } catch(error) {post({error:String(error.message || error)});}
 })

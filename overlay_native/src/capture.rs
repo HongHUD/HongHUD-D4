@@ -42,6 +42,7 @@ pub enum CaptureScene {
     Idle,
     Equipment,
     Tree,
+    Warplan,
 }
 
 #[derive(Default)]
@@ -79,7 +80,7 @@ impl CapturePace {
         let ms = match scene {
             CaptureScene::Idle => return,
             CaptureScene::Equipment => 150,
-            CaptureScene::Tree => 100,
+            CaptureScene::Tree | CaptureScene::Warplan => 100,
         };
         self.start_burst(now, Duration::from_millis(ms));
     }
@@ -151,9 +152,15 @@ impl CapturePace {
             (_, CaptureScene::Idle, _) => Duration::from_millis(96),
             (_, CaptureScene::Equipment, true) => EQUIPMENT_ACTIVE_INTERVAL,
             (_, CaptureScene::Equipment, false) => Duration::from_millis(70),
-            (_, CaptureScene::Tree, true) => Duration::from_millis(16),
-            (_, CaptureScene::Tree, false) => {
-                let delays = [24, 32, 48, 64];
+            (_, CaptureScene::Tree | CaptureScene::Warplan, true) => Duration::from_millis(16),
+            (_, CaptureScene::Tree | CaptureScene::Warplan, false) => {
+                // The war plan is fixed while its tab, cursor and readings
+                // are still. Avoid copying a full 1440p frame at tree rates.
+                let delays = if matches!(scene, CaptureScene::Warplan) {
+                    [32, 48, 64, 112]
+                } else {
+                    [24, 32, 48, 64]
+                };
                 let delay = delays[self.still_samples];
                 self.still_samples = (self.still_samples + 1).min(delays.len() - 1);
                 Duration::from_millis(delay)
@@ -662,6 +669,24 @@ mod tests {
         assert!(pace.ready(at(850)));
         pace.sampled(at(950), CaptureStatus::NewFrame, scene);
         assert!(pace.ready(at(980)));
+    }
+
+    #[test]
+    fn still_warplan_backs_off_and_input_can_wake_it() {
+        let mut pace = CapturePace::default();
+        let mut now = Instant::now();
+        for ms in [32, 48, 64, 112, 112] {
+            pace.sampled(now, CaptureStatus::NewFrame, CaptureScene::Warplan);
+            assert!(!pace.ready(now + Duration::from_millis(ms - 1)));
+            now += Duration::from_millis(ms);
+            assert!(pace.ready(now));
+        }
+        pace.sampled(now, CaptureStatus::NewFrame, CaptureScene::Warplan);
+        pace.activity(now, CaptureScene::Warplan);
+        assert!(pace.ready(now));
+        pace.sampled(now, CaptureStatus::NewFrame, CaptureScene::Warplan);
+        assert!(!pace.ready(now + Duration::from_millis(15)));
+        assert!(pace.ready(now + Duration::from_millis(16)));
     }
 
     #[test]

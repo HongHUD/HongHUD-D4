@@ -110,6 +110,13 @@ fn live_webview_selection_and_overlay_acknowledgement() -> Result<()> {
             variant["gearAffixes"].as_array().unwrap().len(),
             variant["paragon"].as_array().unwrap().len()
         );
+        if let Some(plan) = variant["source"]["warplan"].as_object().filter(|p| !p.is_empty()) {
+            let catalog = build["warplanCatalog"].as_array().unwrap();
+            for key in plan.keys() {
+                assert_eq!(catalog.iter().filter(|b| b["key"] == key.as_str()).count(), 1);
+            }
+            println!("warplan branches={} catalog={}", plan.len(), catalog.len());
+        }
         assert!(build_cache::complete(&build));
         assert_eq!(variant["source"]["number"], i + 1);
         engine.select(&build, i, true)?;

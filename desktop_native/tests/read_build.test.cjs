@@ -84,6 +84,20 @@ function planner(variant) {
     };
 }
 
+function branch(key, name, label, ranks = 1) {
+    return {key, name, rulesVersion:2, maxPoints:7, icon:17, rootIcon:18, nodes:[
+        {id:550, type:"passive", name:label, ranks, pos:{x:-800,y:-720}, requiredLevel:2,
+            icon:200, powerId:2664793, desc:"private"},
+        {id:565, type:"root", pos:{x:0,y:-1200}},
+        {id:764, type:"joint", pos:{x:-400,y:-960}, noCost:true},
+    ], connections:[{node1:1,node2:2,corners:[]}, {node1:2,node2:0,corners:[]}]};
+}
+
+const warplanTrees = () => [
+    branch("Warplans_Helltide", "地狱狂潮", "地狱奖赏"),
+    branch("Warplans_BossLair", "巢穴首领", "炼狱欺诈"),
+];
+
 test("v1 preserves author choices, duplicates, grouping and unknowns without prose or personal metadata", async () => {
     const chosen = {
         gear: {8:{name:"太阳鸟颈饰", key:"Amulet_Unique_Spiritborn_100", core:false,
@@ -98,6 +112,7 @@ test("v1 preserves author choices, duplicates, grouping and unknowns without pro
     const store = planner({...chosen, desc:"private", guideSections:[{content:"private"}], video:"private",
         filters:[{title:"甲", config:"opaque", description:"private"}]});
     store.data.d4_build_test.data.variants.push({name:"方案 1", skillOrder:null});
+    store.data.zhCN_warplan = warplanTrees();
     const {build} = await importBuild(store, "test");
     assert.equal(build.class, "Barbarian");
     assert.deepEqual(build.source, {version:1, revision:"1797043679434", season:16, channel:"ptr",
@@ -108,6 +123,66 @@ test("v1 preserves author choices, duplicates, grouping and unknowns without pro
     assert.equal(first.name, second.name);
     assert.deepEqual(second.source, {number:2, name:"方案 1", skillOrder:null});
     assert.doesNotMatch(JSON.stringify(build), /private/);
+});
+
+test("one war plan catalog serves all variants, with branch-local IDs and no inferred order", async () => {
+    const picks = {Warplans_Helltide:{550:1}, Warplans_BossLair:{550:1}};
+    const store = planner({warplan:{}});
+    store.data.d4_build_test.data.variants.push({warplan:picks}, {warplan:null});
+    store.dataUrls.zhCN_warplan = catalogURL("warplan");
+    store.data[catalogURL("warplan")] = warplanTrees();
+    const {build} = await importBuild(store, "test");
+    assert.deepEqual(build.source.issues, []);
+    assert.equal(build.source.catalogs.warplan, catalogURL("warplan"));
+    assert.deepEqual(build.variants.map(v => v.source.warplan), [{},picks,null]);
+    assert.deepEqual(build.warplanCatalog.map(b => [b.key,b.nodes[0].id,b.nodes[0].name]), [
+        ["Warplans_Helltide",550,"地狱奖赏"], ["Warplans_BossLair",550,"炼狱欺诈"]
+    ]);
+    assert.deepEqual(build.warplanCatalog[0].edges, [[565,764],[764,550]]);
+    assert.equal(build.warplanCatalog[0].nodes[2].noCost, true);
+    assert.equal(build.warplanCatalog[0].nodes[0].x, -800);
+    assert.equal(build.warplanCatalog[0].nodes[0].y, -720);
+    assert.doesNotMatch(JSON.stringify(build.variants), /warplanCatalog|warplanOrder/i);
+    assert.doesNotMatch(JSON.stringify(build), /private/);
+});
+
+test("war plan failures preserve raw choices, skills and other branches", async () => {
+    const warplan = {Warplans_Helltide:{550:1}, Warplans_BossLair:{550:1}, New:{999:1}};
+    const store = planner({warplan, skill:{123:2}});
+    const requests = [];
+    const {build} = await importBuild(store, "test", undefined, async url => {
+        requests.push(url);
+        throw Error("offline");
+    });
+    assert.deepEqual(requests, [catalogURL("warplan")]);
+    assert.equal(build.warplanCatalog, undefined);
+    assert.deepEqual(build.variants[0].source.warplan, warplan);
+    assert.equal(build.variants[0].totalPoints, 2);
+    assert.deepEqual(build.source.issues, ["战争计划目录缺失或布局异常"]);
+    for (const corrupt of [
+        a => a.push(a[0]), a => a[0].nodes[0].id = 565, a => a[0].connections[1].node2 = 550,
+        a => a[0].nodes[0].pos = null, a => a[0].connections.pop(), a => a[0].rulesVersion = 3
+    ]) {
+        const trees = warplanTrees();
+        corrupt(trees);
+        store.data.zhCN_warplan = trees;
+        const {build} = await importBuild(store, "test");
+        assert.deepEqual(build.warplanCatalog.map(b => b.key), ["Warplans_BossLair"]);
+        assert.deepEqual(build.variants[0].source.warplan, warplan);
+        assert.match(build.source.issues.join(" "), /战争计划目录/);
+        assert.match(build.source.issues.join(" "), /分支未解析 · New/);
+    }
+});
+
+test("unknown IDs, root picks and invalid ranks cannot silently produce a complete cache", async () => {
+    for (const choice of [{999:1}, {565:1}, {550:2}, {550:0.5}, {550:"1"}, null]) {
+        const warplan = {Warplans_Helltide:choice};
+        const store = planner({warplan});
+        store.data.zhCN_warplan = warplanTrees();
+        const {build} = await importBuild(store, "test");
+        assert.match(build.source.issues.join(" "), /方案 1 · 战争计划/);
+        assert.deepEqual(build.variants[0].source.warplan, warplan);
+    }
 });
 
 test("unknown slots cannot be inferred from a known weapon type, and unknown keys remain addressable", async () => {
@@ -250,7 +325,16 @@ if (process.env.HONGHUD_PLANNER_FIXTURES) {
     for (const id of builds) test("offline 01 capture " + id, async () => {
         const {sample, result} = await replay(process.env.HONGHUD_PLANNER_FIXTURES, id);
         assert.ok(Buffer.byteLength(JSON.stringify(result)) < 4_000_000);
-        const {source, variants, ...build} = result.build;
+        const {source, variants, warplanCatalog, ...build} = result.build;
+        const hasPlan = sample.variants.some(v => Object.keys(v.warplan).length);
+        if (hasPlan) {
+            assert.equal(warplanCatalog.length, 9);
+            assert.equal(warplanCatalog.flatMap(b => b.nodes).length, 157);
+            assert.equal(warplanCatalog.flatMap(b => b.edges).length, 168);
+            const city = warplanCatalog.find(b => b.key === "Warplans_Undercity");
+            assert.equal(city.nodes.find(n => n.id === 551).name, "饰品日");
+            assert.ok(city.edges.some(([a,b]) => a === 549 && b === 551));
+        } else assert.equal(warplanCatalog, undefined);
         assert.equal(source.issues.length, ({"25GM":2, "26b0":1})[id] ?? 0);
         assert.equal(Object.keys(source.catalogs).length, 15);
         const projected = variants.map(({source, ...v}, index) => {
