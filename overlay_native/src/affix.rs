@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 
 #[path = "affix_comparison.rs"]
 mod comparison;
+#[path = "gear_gems.rs"]
+pub(crate) mod gems;
+#[path = "gear_socket_marks.rs"]
+pub(crate) mod sockets;
 #[path = "gear_traits.rs"]
 mod traits;
 
@@ -36,7 +40,7 @@ pub enum CardStatus {
     Unknown,
     NoTarget,
     NoMatch,
-    // A personal core, weapon type or aspect is highlighted independently.
+    // Core, weapon type, aspect and socket marks are independent of affix counts.
     MarkedOnly,
     Matched { hits: usize, total: usize, uncertain: bool },
 }
@@ -74,6 +78,7 @@ pub struct AffixView {
     changes: Vec<comparison::Change>,
     traits: traits::Observed,
     pub(crate) effect_details: Vec<String>,
+    pub(crate) sockets: sockets::Hints,
     pub weapon_type: Option<WeaponTypeCheck>,
     power_line: Option<(u32, RectI)>,
     power_target: Option<u32>,
@@ -133,7 +138,9 @@ impl AffixView {
         let hits = self.total - self.unresolved - self.missing.len();
         if hits > 0 {
             CardStatus::Matched { hits, total: self.total, uncertain: !self.missing_is_known() }
-        } else if !self.rows.is_empty() || (self.total == 0 && self.power_matches()) {
+        } else if !self.rows.is_empty() || !self.sockets.marks.is_empty()
+            || (self.total == 0 && self.power_matches())
+        {
             CardStatus::MarkedOnly
         } else if self.total == 0 {
             CardStatus::NoTarget
@@ -154,6 +161,9 @@ impl AffixView {
         if let Some(line) = &mut self.traits.indestructible { *line = translated(*line, offset); }
         if let Some((_, line)) = &mut self.power_line {
             *line = translated(*line, offset);
+        }
+        for (row, _) in &mut self.sockets.marks {
+            *row = translated(*row, offset);
         }
         for row in &mut self.rows {
             *row = translated(*row, offset);
@@ -1049,7 +1059,8 @@ fn finish_scan(job: &ScanJob, response: Option<OcrResponse>) -> ScanOutcome {
     };
     let change_bottom = views.iter().flat_map(|v| &v.changes)
         .map(|c| lines[c.line].rect.y).max().unwrap_or(0);
-    let stamp = TextStamp::new(job, header, &lines, change_bottom);
+    let mut stamp = TextStamp::new(job, header, &lines, change_bottom);
+    stamp.include_gem_icons(job, &views, &lines);
     Ok(Some(ScanResult { stamp, views, issue }))
 }
 
@@ -1250,9 +1261,10 @@ fn affix_name(text: &str) -> String {
     letters(text.strip_suffix("（回火）").or_else(|| text.strip_suffix("(回火)")).unwrap_or(text))
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct AffixVocabulary {
     names: HashMap<String, Vec<char>>,
+    sockets: Arc<[Option<sockets::Target>]>,
 }
 
 impl AffixVocabulary {
@@ -1262,7 +1274,7 @@ impl AffixVocabulary {
                 let chars = label.chars().collect();
                 (label, chars)
             }).collect();
-        Self { names }
+        Self { names, sockets: Arc::default() }
     }
 
     fn resolve(&self, text: &str) -> Option<&str> {
@@ -1570,6 +1582,7 @@ fn match_tooltip(
         changes: Vec::new(),
         traits: traits::Observed::default(),
         effect_details: Vec::new(),
+        sockets: sockets::Hints::default(),
         weapon_type,
         power_line: read_item_power(&power.text).map(|value| (value, power.rect)),
         power_target: target.item_power,
@@ -1625,11 +1638,15 @@ fn tooltip_end(lines: &[Line], header: RectI, height: usize) -> Option<i32> {
 // consume those rows as an aspect or a regular stat.
 fn rune_heading(text: &str) -> bool {
     let Some((name, rest)) = text.split_once(['(', '（']) else { return false };
-    let Some((ratio, _)) = rest.split_once([')', '）']) else { return false };
+    let Some((ratio, suffix)) = rest.split_once([')', '）']) else { return false };
     let Some((cost, gain)) = ratio.split_once(['/', '／']) else { return false };
     let number = |s: &str| s.trim().parse::<u32>().is_ok_and(|v| v > 0);
-    name.chars().filter(|c| c.is_alphabetic()).take(3).count() == 3
-        && number(cost) && number(gain)
+    if !number(cost) || !number(gain) { return false; }
+    let count = name.chars().filter(|c| c.is_alphabetic()).take(3).count();
+    // Two single-character runes need a named suffix as well. This only
+    // bounds the socket region. The catalog must still prove the pair.
+    count == 3 || (count == 2 && suffix.trim_start().strip_prefix(['-', '－', '–', '—'])
+        .is_some_and(|words| words.chars().filter(|c| c.is_alphabetic()).take(2).count() == 2))
 }
 
 fn has_aspect_star(line: RectI, left: i32, job: &ScanJob) -> bool {
@@ -1678,7 +1695,10 @@ fn match_core_rows(
         line.rect.y >= start && line.rect.y < end.unwrap_or(i32::MAX)
             && (line.rect.x - left).abs() <= scaled(58.0) && rune_heading(&line.text)
     });
-    let content_end = sockets.map(|line| line.rect.y).or(end);
+    let seen = gems::inspect(job, lines, view.header, end);
+    let heading = sockets.map(|line| line.rect.y);
+    view.read_sockets(job, lines, &seen, heading, end);
+    let content_end = heading.into_iter().chain(seen.start).min().or(end);
     let mut stop = content_end.unwrap_or(start + scaled(360.0));
     if let Some(footer) = content_end.filter(|_| aspect_matches || view.legendary) {
         let details = lines.iter().filter(|line| {
@@ -1839,7 +1859,7 @@ fn match_core_rows(
 mod tests {
     use super::*;
 
-    fn empty_job(height: usize) -> ScanJob {
+    pub(super) fn empty_job(height: usize) -> ScanJob {
         ScanJob {
             card: 0, generation: 0, crop: RectI { x: 0, y: 0, w: 0, h: 0 },
             height, pixels: Vec::new(), targets: Vec::new(), core: Vec::new(),
@@ -2529,6 +2549,7 @@ mod tests {
             changes: Vec::new(),
             traits: traits::Observed::default(),
             effect_details: Vec::new(),
+            sockets: sockets::Hints::default(),
             power_line: None, power_target: None,
             total: 1, card: bounds, target_index: 0, choices: vec![0], kind_rect: row,
             title_rect: row, legendary: true, complete: true, has_affix_body: true, header: row,
@@ -2888,10 +2909,16 @@ mod tests {
 
     #[test]
     fn offering_counts_are_not_percentages_or_equipment_durability() {
-        for line in ["策尔加尔(300/25)-倦怠 精准", "策尔 加尔 （300 ／ 25）"] {
+        for line in [
+            "策尔加尔(300/25)-倦怠 精准", "策尔 加尔 （300 ／ 25）",
+            "珀夸(5/50)-贪食 疾行如风", "跋 奎（50／500） — 柔若无骨 壁垒", "珀扎(5/350)-贪食 神秘",
+        ] {
             assert!(rune_heading(line));
         }
-        for text in ["耐久度:70/100", "3/3", "护甲值(100%)", "稀有胸甲（0/2）", "连击伤害(2/3秒)"] {
+        for text in [
+            "耐久度:70/100", "3/3", "护甲值(100%)", "稀有胸甲（0/2）", "连击伤害(2/3秒)",
+            "插槽(1/2)", "护甲(2/3)-100", "珀(5/50)-贪食 疾行如风",
+        ] {
             assert!(!rune_heading(text));
         }
     }

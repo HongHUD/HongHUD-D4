@@ -9,6 +9,8 @@ pub(crate) mod class_mechanics;
 pub(crate) mod gear_effects;
 #[path = "gear_sockets.rs"]
 pub(crate) mod gear_sockets;
+#[path = "gear_runes.rs"]
+pub(crate) mod gear_runes;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BuildData {

@@ -279,6 +279,21 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
                 assert!(block.width + 2 * panel.padding <= rect.w);
                 assert!(rows.iter().map(|r| r.height).sum::<f32>() <= block.height as f32);
             }
+            if screen.1 == 1440 {
+                let mut inserts = groups.clone();
+                inserts.push(vec!["焦点 · 攻略宝石 · 赫拉迪姆红宝石 +120点力量 ×2".into(),
+                    "宝石效果相符 · +120点力量".into(), "宝石效果不同 · +90点力量".into()]);
+                inserts.push(vec!["已装 · 符文 策尔 + 加尔 · 供品 300/25".into(),
+                    "条件 施放5个技能后会陷入3秒的疲惫状态（1次）".into(),
+                    "实读 暴击几率提高24%，持续5秒，最多可提高10%".into(),
+                    "目录基础 2% · 冷却1秒".into(), "溢出 获得多层效果".into()]);
+                let both = detail_layout(&factory, &font, feedback, screen, &inserts).unwrap();
+                assert!(!feedback.overlaps(both.rect));
+                assert_eq!(both.blocks.len(), inserts.len() + 1);
+                for (block, group) in both.blocks[1..].iter().zip(&inserts) {
+                    assert_eq!(block.count, group.len());
+                }
+            }
             let mut overflow = groups.clone();
             overflow.push(vec!["过长".repeat(200), "制作候选 · 老练持久".into()]);
             let brief = detail_layout(&factory, &font, feedback, screen, &overflow).unwrap();
@@ -1079,7 +1094,7 @@ impl Direct2DOverlay {
                 .DrawRoundedRectangle(&pill_rect, &self.brushes.hud_border, 1.2, None);
             let fg = if (m.locked || paragon.is_some_and(|p| p.visible_marks(self.width, self.height).next().is_some() || !p.controls.is_empty())
                 || affixes.into_iter().flatten().any(|view| !view.rows.is_empty()
-                    || view.power_matches())) && self.visible
+                    || !view.sockets.marks.is_empty() || view.power_matches())) && self.visible
             {
                 &self.brushes.hud_locked
             } else {
@@ -1172,7 +1187,9 @@ impl Direct2DOverlay {
 
     unsafe fn draw_affixes(&self, view: &AffixView, build: &BuildData, variant: &crate::build_data::BuildVariant) {
         let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
-        for r in [view.power_marker(scale), view.implicit_marker(build, variant, scale)].into_iter().flatten() {
+        for r in [view.power_marker(scale), view.implicit_marker(build, variant, scale)]
+            .into_iter().flatten().chain(view.sockets.marks.iter().map(|(r, _)| *r))
+        {
             self.d2d_rt.FillRectangle(&D2D_RECT_F {
                 left: r.x as f32, top: r.y as f32,
                 right: (r.x + r.w) as f32, bottom: (r.y + r.h) as f32,
@@ -1250,7 +1267,9 @@ impl Direct2DOverlay {
         }
         // Preserve related rows together. In particular a partial set or
         // crafting group must not leave a value without its condition.
-        let mut groups = vec![lines, view.effect_details.clone(), comparison, view.trait_lines(build, variant)];
+        let mut groups = vec![lines, view.effect_details.clone(), comparison, view.sockets.group("焦点")];
+        if let Some(other) = equipped { groups.push(other.sockets.group("已装")); }
+        groups.push(view.trait_lines(build, variant));
         groups.extend(missing.into_iter().map(|line| vec![line]));
         let DetailPanel { rect, padding, blocks } = detail_layout(
             &self.dwrite_factory, &self.hud_font, feedback, (self.width, self.height), &groups,

@@ -235,6 +235,9 @@ impl AffixTrace {
             "event":"present", "scan":scan, "slot":view.slot, "rows":view.rows.len(),
             "card":card, "header_x":view.tooltip_header().x, "power":view.item_power(),
             "row_centers":view.rows.iter().map(|r| r.y as f32 + r.h as f32 / 2.0).collect::<Vec<_>>(),
+            "socket_marks":view.sockets.marks.iter().map(|(r, kind)| {
+                (format!("{kind:?}"), r.x, r.y, r.w, r.h)
+            }).collect::<Vec<_>>(),
             "ms":since_hover(presented), "draw_ms":millis(presented - draw_start),
             "visible_ms":observed, "readable_ms":readable, "working_set_mib":rss,
             "frames":self.frames.iter().map(|f| [since_hover(f.at), f.grab_ms]).collect::<Vec<_>>(),

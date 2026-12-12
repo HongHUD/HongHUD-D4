@@ -550,6 +550,7 @@ fn run_overlay(
     paragon_guide.enable_background(build.clone(), overlay.variant_idx)?;
     let mut affix_scanner = affix::AffixScanner::new(data_dir, affix_trace.is_some());
     affix_scanner.set_build(&build, build.core_affixes.clone());
+    affix_scanner.select_sockets(&build, overlay.variant_idx);
     let mut traced_scans = 0;
     let mut affix_help_until = None;
 
@@ -591,7 +592,7 @@ fn run_overlay(
                 affix_scanner.set_build(&build, core);
                 overlay.affix_style = affix_style;
                 overlay.affix_details = false;
-                affix_scanner.clear();
+                affix_scanner.select_sockets(&build, variant);
                 affix_help_until = None;
                 need_redraw = true;
             }
@@ -623,7 +624,10 @@ fn run_overlay(
         if selection_error.is_some() {
             overlay.visible = false;
         }
-        reset_context |= prior_variant != overlay.variant_idx;
+        if prior_variant != overlay.variant_idx {
+            reset_context = true;
+            affix_scanner.select_sockets(&build, overlay.variant_idx);
+        }
         paragon_guide.set_context(&build, overlay.variant_idx);
         let variant = &build.variants[overlay.variant_idx];
         let has_affix_targets = !variant.gear_affixes.is_empty();
@@ -1058,6 +1062,12 @@ fn run_overlay(
                 affix_trace.as_mut(), draw_start,
             ) {
                 trace.present(affix_views, draw_start, last_hud_tick, working_set_mb());
+                if let (Some(panel), [Some(_), None]) = (overlay.detail_panel, affix_views) {
+                    trace.write(serde_json::json!({
+                        "event": "single_detail", "panel": [panel.x, panel.y, panel.w, panel.h],
+                        "overlap": feedback.overlaps(panel),
+                    }));
+                }
                 if let (Some(panel), [Some(focus), Some(equipped)]) = (overlay.detail_panel, affix_views) {
                     // Opt-in diagnostic only. Never log the raw tooltip or item name.
                     let mut comparison = Vec::new();

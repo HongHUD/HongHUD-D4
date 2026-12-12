@@ -1,0 +1,641 @@
+//! Socket rows on a single equipment tooltip. The card shows an icon and
+//! an effect, not the gem's name or grade. Never count this as an affix.
+use super::{letters, matches_slot, translated, weapon_type, BuildData, Line, RectI, ScanJob};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Icon {
+    Ruby,
+    Skull,
+}
+
+// Only compare literals. The game uses × where the catalog uses x. Never
+// strip ranges, change previews, percentages, decimal points or signs.
+fn compact(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if matches!(c, '×' | 'X') { 'x' } else { c })
+        .collect()
+}
+
+#[derive(Debug)]
+pub(crate) struct GemTarget {
+    slot: String,
+    requested: Vec<(u32, String)>,
+    catalog: HashMap<String, Option<(u32, Icon)>>,
+}
+
+impl BuildData {
+    // Resolve once when the selection changes, never in the frame loop.
+    pub(crate) fn gem_target(&self, variant: usize, target: usize) -> Option<GemTarget> {
+        let sockets = self.gear_sockets(variant, target)?;
+        if sockets.gems.is_empty() || sockets.unresolved != 0 {
+            return None;
+        }
+        let requested = sockets
+            .gems
+            .iter()
+            .map(|g| (g.gem.id, format!("{} {}", g.gem.name, compact(g.line))))
+            .collect();
+        let mut catalog = HashMap::new();
+        for gem in self.gem_catalog() {
+            let Some(line) = gem.line(sockets.host) else {
+                continue;
+            };
+            let icon = if gem.key.starts_with("Item_Gem_Ruby_") {
+                Icon::Ruby
+            } else if gem.key.starts_with("Item_Gem_Skull_") {
+                Icon::Skull
+            } else {
+                continue;
+            };
+            // Two rows with the same description cannot prove a grade.
+            catalog
+                .entry(compact(line))
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some((gem.id, icon)));
+        }
+        Some(GemTarget {
+            slot: self.variants[variant].gear_affixes[target].slot.clone(),
+            requested,
+            catalog,
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Observed {
+    pub start: Option<i32>,
+    kind: String,
+    entries: Vec<(usize, Icon, String)>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct GemEvidence {
+    // Indices in this card's OCR lines. Only exact effects earn a marker.
+    pub rows: Vec<usize>,
+    pub observed: Vec<usize>,
+    pub details: Vec<String>,
+}
+
+fn describe(lines: &mut Vec<String>, prefix: &str, labels: &[&str]) {
+    if let [a, b] = labels {
+        if a == b {
+            lines.push(format!("{prefix} · {a} ×2"));
+            return;
+        }
+    }
+    lines.extend(labels.iter().map(|label| format!("{prefix} · {label}")));
+}
+
+impl Observed {
+    pub(super) fn compare(&self, target: &GemTarget) -> GemEvidence {
+        let mut result = GemEvidence::default();
+        let same_slot = if let Some((wanted, _)) = weapon_type(&target.slot) {
+            weapon_type(&self.kind).is_some_and(|(actual, _)| actual == wanted)
+        } else {
+            matches_slot(&self.kind, &target.slot)
+        };
+        let mut matched = Vec::new();
+        let mut different = Vec::new();
+        let mut extra = Vec::new();
+        let mut used = [false; 2];
+        if same_slot {
+            for (row, shape, text) in &self.entries {
+                let Some(Some((id, icon))) = target.catalog.get(text) else {
+                    continue;
+                };
+                if shape != icon {
+                    continue;
+                }
+                result.observed.push(*row);
+                // Duplicate gems need two independent rows. Array order does
+                // not identify a physical socket in this tooltip.
+                if let Some((i, _)) = target
+                    .requested
+                    .iter()
+                    .enumerate()
+                    .find(|(i, (wanted, _))| !used[*i] && id == wanted)
+                {
+                    matched.push(text.as_str());
+                    result.rows.push(*row);
+                    used[i] = true;
+                } else if target.requested.iter().any(|(wanted, _)| id == wanted) {
+                    extra.push(text.as_str());
+                } else {
+                    different.push(text.as_str());
+                }
+            }
+        }
+        let wanted: Vec<_> = target
+            .requested
+            .iter()
+            .map(|(_, label)| label.as_str())
+            .collect();
+        describe(&mut result.details, "攻略宝石", &wanted);
+        describe(&mut result.details, "宝石效果相符", &matched);
+        describe(&mut result.details, "宝石效果不同", &different);
+        describe(&mut result.details, "额外同效宝石", &extra);
+        if result.observed.len() < wanted.len() {
+            result.details.push(
+                if result.observed.is_empty() {
+                    "卡内宝石待确认"
+                } else {
+                    "其余宝石待确认"
+                }
+                .into(),
+            );
+        }
+        result
+    }
+}
+
+// Search the gutter relative to the *current* OCR row, not screen coordinates.
+// The four metal tips distinguish the socket rim from a regular bullet, star,
+// blue tempering glyph or stray red text. Only the two measured native icons
+// have a positive test for their interior. Other interiors stay unverified.
+fn socket(job: &ScanJob, left: i32, line: RectI) -> Option<(i32, i32, Option<Icon>)> {
+    let crop = job.crop;
+    let mid = line.y + line.h / 2;
+    for y in mid + 4..=mid + 12 {
+        for x in left + 8..=left + 20 {
+            if x - 15 < crop.x
+                || x + 15 > crop.x + crop.w
+                || y - 16 < crop.y
+                || y + 16 > crop.y + crop.h
+                || !(10..=26).contains(&(line.x - x))
+            {
+                continue;
+            }
+            let rgb = |dx: i32, dy: i32| {
+                let k = ((y + dy - crop.y) * crop.w + x + dx - crop.x) as usize * 4;
+                let p = &job.pixels[k..];
+                (p[2], p[1], p[0])
+            };
+            // Large gems cover the inner arcs. Both silver ends and both
+            // copper edges with a dark outline must survive on the same ring.
+            let silver = [(-3, -16), (2, -16), (-3, 15), (2, 15)]
+                .into_iter()
+                .all(|(dx, dy)| {
+                    let (r, g, b) = rgb(dx, dy);
+                    b >= if dy < 0 { 110 } else { 80 } && r.abs_diff(g) <= 12 && g.abs_diff(b) <= 12
+                });
+            if !silver
+                || ![-15, 14].into_iter().all(|dx| {
+                    let (r, g, b) = rgb(dx, 2);
+                    r >= 115
+                        && g >= 80
+                        && b >= 58
+                        && r.saturating_sub(g) >= 24
+                        && g.saturating_sub(b) >= 12
+                        && rgb(dx, 3).0 < 18
+                })
+            {
+                continue;
+            }
+            let red = [-6, -3, 0, 3, 6]
+                .into_iter()
+                .filter(|&dx| {
+                    let (r, g, b) = rgb(dx, 0);
+                    r > 90 && r.saturating_sub(g.max(b)) > 45
+                })
+                .count();
+            let bone = [-6, -3, 0, 3, 6]
+                .into_iter()
+                .filter(|&dx| {
+                    let (r, g, b) = rgb(dx, -7);
+                    b >= 90 && r.abs_diff(g) < 40 && g.abs_diff(b) < 40
+                })
+                .count()
+                >= 4;
+            let eyes = [-6, -3, 3, 6].into_iter().all(|dx| rgb(dx, 0).0 < 48);
+            let icon = if red >= 4 {
+                Some(Icon::Ruby)
+            } else if bone && eyes && rgb(0, 0).1 >= 110 {
+                Some(Icon::Skull)
+            } else {
+                None
+            };
+            return Some((x, y, icon));
+        }
+    }
+    None
+}
+
+// Don't revive a stale OCR label under a pointer, a lost line or a red
+// change preview. Probe the actual text, excluding the icon in the gutter.
+fn visible(job: &ScanJob, r: RectI) -> bool {
+    let r = translated(r, (-job.crop.x, -job.crop.y));
+    let w = job.crop.w as usize;
+    if r.x < 0
+        || r.y < 0
+        || r.x + r.w > job.crop.w
+        || r.y + r.h > job.crop.h
+        || [false, true]
+            .into_iter()
+            .any(|gain| crate::native_ocr::change_ink(&job.pixels, w, r, gain))
+    {
+        return false;
+    }
+    (0..6).all(|i| {
+        let mut ink = 0;
+        for x in (r.x + i * r.w / 6..r.x + (i + 1) * r.w / 6).step_by(2) {
+            for y in (r.y + 2..r.y + r.h - 2).step_by(2) {
+                let k = (y as usize * w + x as usize) * 4;
+                let p = &job.pixels[k..];
+                if p[0] >= 116 && p[1] >= 136 && p[2] >= 148 && p[2].abs_diff(p[0]) <= 65 {
+                    ink += 1;
+                    if ink >= 4 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    })
+}
+
+pub(super) fn inspect(job: &ScanJob, lines: &[Line], header: RectI, end: Option<i32>) -> Observed {
+    let mut found = Observed::default();
+    if job.height != 1440
+        || job.crop.w <= 0
+        || job.crop.h <= 0
+        || job.pixels.len() != job.crop.w as usize * job.crop.h as usize * 4
+    {
+        return found;
+    }
+    let mut previous = None;
+    for (index, line) in lines.iter().enumerate() {
+        let r = line.rect;
+        if r.y < header.y + header.h
+            || r.y + r.h > end.unwrap_or(job.crop.y + job.crop.h)
+            || !(18..=46).contains(&(r.x - header.x))
+            || !(19..=40).contains(&r.h)
+            || r.w < 60
+            || line.number_x.is_none()
+        {
+            continue;
+        }
+        let Some((x, y, icon)) = socket(job, header.x, r) else {
+            continue;
+        };
+        // Stop ordinary affix/aspect matching even if the grade is unreadable.
+        // Require the footer and one text box per distinct icon to compare.
+        found.start.get_or_insert(r.y);
+        if previous.is_some_and(|(px, py): (i32, i32)| {
+            (x - px).abs() > 2 || !(37..=45).contains(&(y - py))
+        }) {
+            found.entries.clear();
+            break;
+        }
+        previous = Some((x, y));
+        let Some(icon) = icon.filter(|_| end.is_some()) else {
+            continue;
+        };
+        if !visible(job, r) {
+            continue;
+        }
+        if found.entries.len() == 2 {
+            found.entries.clear();
+            break;
+        }
+        found.entries.push((index, icon, compact(&line.text)));
+    }
+    if !found.entries.is_empty() {
+        if let Some(kind) = lines
+            .iter()
+            .find(|l| l.rect.y == header.y && (l.rect.x - header.x).abs() <= 48)
+        {
+            found.kind = letters(
+                kind.text
+                    .split(['(', '（', '[', '［', '【'])
+                    .next()
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::affix::{tests::empty_job, tooltip_end, CardLocator, OcrWorker};
+    use std::path::{Path, PathBuf};
+
+    fn image(file: &str) -> Vec<u8> {
+        let mut img = image::open(Path::new("tests/fixtures/equipment").join(file))
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(img.dimensions(), (2560, 1440));
+        for px in img.pixels_mut() {
+            px.0.swap(0, 2);
+        }
+        img.into_raw()
+    }
+
+    fn line(text: &str, x: i32, y: i32, w: i32, h: i32) -> Line {
+        Line {
+            text: text.into(),
+            rect: RectI { x, y, w, h },
+            number_x: text.chars().any(|c| c.is_ascii_digit()).then_some(x),
+        }
+    }
+
+    #[test]
+    fn two_physical_rubies_are_not_one_row_twice() {
+        let mut job = empty_job(1440);
+        job.pixels = image("pants-rubies.png");
+        job.crop = RectI {
+            x: 0,
+            y: 0,
+            w: 2560,
+            h: 1440,
+        };
+        // Frozen PP-OCRv6 boxes. +30 maps to Item_Gem_Ruby_04 in armor.
+        // A deliberate matching target exercises both positions and a miss.
+        let target = GemTarget {
+            slot: "裤子".into(),
+            requested: vec![(315736, "红宝石 +30点力量".into()); 2],
+            catalog: HashMap::from([("+30点力量".into(), Some((315736, Icon::Ruby)))]),
+        };
+        let header = RectI {
+            x: 1084,
+            y: 474,
+            w: 163,
+            h: 63,
+        };
+        let mut lines = vec![
+            line("传奇裤子", 1086, 474, 107, 29),
+            line("+3怒气回复+[2-3]", 1118, 641, 231, 31),
+            line("已刻印:主要资源高于50时,造成", 1119, 714, 398, 29),
+            line("+30点力量", 1116, 837, 129, 32),
+            line("+30点力量", 1117, 876, 128, 35),
+            line("需要等级:63", 1408, 933, 134, 30),
+        ];
+        let end = tooltip_end(&lines, header, 1440);
+        let seen = inspect(&job, &lines, header, end);
+        assert_eq!(seen.start, Some(837));
+        assert_eq!(seen.compare(&target).rows, [3, 4]);
+        assert!(inspect(&job, &lines, header, None)
+            .compare(&target)
+            .observed
+            .is_empty());
+        assert!(inspect(&job, &lines, header, Some(815)).start.is_none());
+        lines[0].text = "传奇胸甲".into();
+        assert!(inspect(&job, &lines, header, end)
+            .compare(&target)
+            .rows
+            .is_empty());
+        lines[0].text = "传奇裤子".into();
+        lines[3].text = "+30点力量[20-30]".into();
+        assert_eq!(
+            inspect(&job, &lines, header, end).compare(&target).observed,
+            [4]
+        );
+        lines[3].text = "+30点力量".into();
+        lines.insert(4, line("+30点力量", 1116, 837, 129, 32));
+        assert!(inspect(&job, &lines, header, end)
+            .compare(&target)
+            .rows
+            .is_empty());
+        lines.remove(4);
+        // One text line and then the second icon are obscured.
+        for y in 837..869 {
+            job.pixels[(y * 2560 + 1116) * 4..(y * 2560 + 1245) * 4].fill(0);
+        }
+        let partial = inspect(&job, &lines, header, end).compare(&target);
+        assert_eq!(partial.rows, [4]);
+        assert!(partial.details.iter().any(|d| d == "其余宝石待确认"));
+        for y in 895..909 {
+            job.pixels[(y * 2560 + 1093) * 4..(y * 2560 + 1107) * 4].fill(0);
+        }
+        assert!(inspect(&job, &lines, header, end)
+            .compare(&target)
+            .observed
+            .is_empty());
+    }
+
+    #[test]
+    fn skull_multiplier_excludes_the_adjacent_rolls_and_wrong_icon() {
+        let mut job = empty_job(1440);
+        job.pixels = image("set-damage.png");
+        job.crop = RectI {
+            x: 0,
+            y: 0,
+            w: 2560,
+            h: 1440,
+        };
+        let header = RectI {
+            x: 719,
+            y: 179,
+            w: 163,
+            h: 63,
+        };
+        let lines = [
+            line("稀有双手锤(钝击)", 719, 179, 198, 29),
+            line("×18%全伤害增倍[12-20]%", 751, 453, 323, 29),
+            line("x28%暴击伤害增倍[26-50]%", 751, 489, 349, 29),
+            line("×18%物理伤害增倍", 750, 524, 229, 31),
+            line("a", 720, 533, 24, 24),
+            line("×18%物理伤害增倍", 745, 564, 231, 31),
+            line("需要等级:70", 1039, 619, 134, 31),
+        ];
+        let end = tooltip_end(&lines, header, 1440);
+        let seen = inspect(&job, &lines, header, end);
+        assert_eq!(seen.start, Some(524));
+        let mut target = GemTarget {
+            slot: "双手锤".into(),
+            requested: vec![(632887, "头骨宝石 x18%物理伤害增倍".into()); 2],
+            catalog: HashMap::from([("x18%物理伤害增倍".into(), Some((632887, Icon::Skull)))]),
+        };
+        assert_eq!(seen.compare(&target).rows, [3, 5]);
+        target.requested.truncate(1);
+        let extra = seen.compare(&target);
+        assert_eq!(extra.rows, [3]);
+        assert_eq!(extra.observed, [3, 5]);
+        assert!(extra.details[2].contains("额外同效宝石"));
+        target.catalog.insert("x18%物理伤害增倍".into(), None);
+        assert!(seen.compare(&target).observed.is_empty());
+        target
+            .catalog
+            .insert("x18%物理伤害增倍".into(), Some((632887, Icon::Ruby)));
+        assert!(seen.compare(&target).observed.is_empty());
+        job.height = 1152;
+        assert!(inspect(&job, &lines, header, end).start.is_none());
+    }
+
+    #[test]
+    fn a_large_ruby_can_cover_the_inner_rim_without_hiding_the_outer_tips() {
+        let mut job = empty_job(1440);
+        job.pixels = image("eternal-pants.png");
+        job.crop = RectI {
+            x: 0,
+            y: 0,
+            w: 2560,
+            h: 1440,
+        };
+        let lines = [
+            line("先祖暗金裤子", 1444, 179, 158, 27),
+            line("+141点力量+[100 -121]", 1471, 380, 288, 28),
+            line("+2,524护甲值[1,250-2,000]", 1476, 558, 326, 29),
+            line("+120点力量", 1477, 717, 140, 32),
+            line("+90点力量", 1474, 756, 132, 35),
+            line("需要等级:70", 1766, 914, 133, 28),
+        ];
+        let header = RectI {
+            x: 1445,
+            y: 179,
+            w: 163,
+            h: 62,
+        };
+        let end = tooltip_end(&lines, header, 1440);
+        let seen = inspect(&job, &lines, header, end);
+        assert_eq!(seen.start, Some(717));
+        let plan = GemTarget {
+            slot: "裤子".into(),
+            requested: vec![(315740, "赫拉迪姆红宝石 +120点力量".into()); 2],
+            catalog: HashMap::from([
+                ("+120点力量".into(), Some((315740, Icon::Ruby))),
+                ("+90点力量".into(), Some((315739, Icon::Ruby))),
+            ]),
+        };
+        let evidence = seen.compare(&plan);
+        assert_eq!(evidence.rows, [3]);
+        assert_eq!(evidence.observed, [3, 4]);
+        // A covered socket cannot be replaced by an overlapping ordinary
+        // strength row or the other gem on the card.
+        for y in 724..757 {
+            job.pixels[(y * 2560 + 1441) * 4..(y * 2560 + 1475) * 4].fill(0);
+        }
+        let covered = inspect(&job, &lines, header, end).compare(&plan);
+        assert!(covered.rows.is_empty());
+        assert_eq!(covered.observed, [4]);
+    }
+
+    #[test]
+    #[ignore = "requires ORT, 25BM-5 D4_IMPORT_EXPORT and the 1440p WGC fixtures"]
+    fn real_cards_compare_each_effect_without_counting_rolls_or_losses() {
+        use crate::affix::{finish_scan, match_tooltip};
+        let mut ocr = OcrWorker::start(Path::new("../data/assets/ocr")).unwrap();
+        let path = PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let sel: crate::desktop_session::Selection =
+            serde_json::from_slice(&std::fs::read(path.join("25BM-5.json")).unwrap()).unwrap();
+        let b = sel.build.with_item_power();
+        assert_eq!(sel.variant, 4);
+        let variant = &b.variants[sel.variant];
+        for (file, cursor, slot, want, current) in [
+            ("pants-rubies.png", 2180, "3", "+120点力量", "+30点力量"),
+            (
+                "set-damage.png",
+                1870,
+                "5",
+                "x28%物理伤害增倍",
+                "x18%物理伤害增倍",
+            ),
+            ("eternal-pants.png", 1992, "3", "+120点力量", "+90点力量"),
+            (
+                "eternal-hammer.png",
+                1992,
+                "5",
+                "x28%物理伤害增倍",
+                "x20%物理伤害增倍",
+            ),
+        ] {
+            let img = image(file);
+            let cards = CardLocator::default()
+                .find::<false>(&img, (2560, 1440), cursor)
+                .unwrap();
+            let single = file.starts_with("eternal-");
+            assert_eq!(cards.equipped.is_none(), single);
+            for (card, crop) in std::iter::once(cards.hovered)
+                .chain(cards.equipped)
+                .enumerate()
+            {
+                let mut job = empty_job(1440);
+                job.card = card;
+                job.crop = crop;
+                job.targets = variant.gear_affixes.clone();
+                job.core = vec!["物理伤害增倍".into(), "点力量".into()];
+                for y in crop.y..crop.y + crop.h {
+                    let start = (y * 2560 + crop.x) as usize * 4;
+                    job.pixels
+                        .extend_from_slice(&img[start..start + crop.w as usize * 4]);
+                }
+                let response = ocr
+                    .read_crop(crop, 1440, &job.pixels, true)
+                    .unwrap()
+                    .unwrap();
+                let lines: Vec<_> = response
+                    .lines
+                    .iter()
+                    .map(|r| line(&r.text, r.x + crop.x, r.y + crop.y, r.w, r.h))
+                    .collect();
+                let view = match_tooltip(&lines, &job.targets, 1440).unwrap().unwrap();
+                let target = b.gem_target(sel.variant, view.target_index).unwrap();
+                assert_eq!(variant.gear_source(view.target_index).unwrap().0, slot);
+                let seen = inspect(
+                    &job,
+                    &lines,
+                    view.header,
+                    tooltip_end(&lines, view.header, 1440),
+                );
+                let evidence = seen.compare(&target);
+                println!("{file} side={card} {evidence:?}");
+                assert!(evidence.details[0].contains(&format!("{want} ×2")));
+                let result = finish_scan(&job, Some(response)).unwrap().unwrap();
+                let resolved = &result.views[0];
+                if single {
+                    assert_eq!(evidence.observed.len(), 2);
+                    assert_eq!(evidence.details[2], format!("宝石效果不同 · {current}"));
+                    let rolls: Vec<_> = resolved
+                        .stats
+                        .iter()
+                        .map(|(row, name, _)| (name.as_str(), resolved.rows[*row].y))
+                        .collect();
+                    if slot == "3" {
+                        assert_eq!(evidence.rows, [evidence.observed[0]]);
+                        assert_eq!(lines[evidence.rows[0]].text, "+120点力量");
+                        assert_eq!(evidence.details[1], "宝石效果相符 · +120点力量");
+                        assert_eq!(
+                            rolls,
+                            [
+                                ("点力量", 377),
+                                ("怒气回复", 412),
+                                ("点全元素抗性", 449),
+                                ("护甲值", 555)
+                            ]
+                        );
+                    } else {
+                        assert!(evidence.rows.is_empty());
+                        assert_eq!(evidence.details[1], "宝石效果不同 · x24%物理伤害增倍");
+                        let physical: Vec<_> = rolls
+                            .iter()
+                            .filter_map(|(name, y)| (*name == "物理伤害增倍").then_some(*y))
+                            .collect();
+                        assert_eq!(physical, [731]);
+                    }
+                } else if card == 0 {
+                    assert!(seen.start.is_none());
+                    assert!(evidence.observed.is_empty());
+                    assert!(resolved.stats.iter().any(|(_, name, _)| name == "点力量"));
+                    assert!(lines.iter().any(|l| l.text == "插槽(2)"));
+                } else {
+                    assert_eq!(evidence.observed.len(), 2);
+                    assert!(evidence.rows.is_empty());
+                    assert_eq!(evidence.details[1], format!("宝石效果不同 · {current} ×2"));
+                    let stats: Vec<_> = resolved
+                        .stats
+                        .iter()
+                        .map(|(_, name, _)| name.as_str())
+                        .collect();
+                    if slot == "5" {
+                        assert_eq!(stats, ["武器伤害", "点力量", "暴击伤害增倍"]);
+                    } else {
+                        assert_eq!(stats, ["怒气回复"]);
+                    }
+                }
+            }
+        }
+    }
+}
