@@ -64,3 +64,17 @@ cargo test --locked --offline --release --manifest-path overlay_native/Cargo.tom
 [头盔双卡](../overlay_native/tests/fixtures/equipment/helm-combo.png)和[已装单卡](../overlay_native/tests/fixtures/equipment/helm-equipped.png)均为脱敏 WGC 原像素。旧版把刻印之后直到页脚的所有行都画成了威能，分别多标了下面六行符文。现在以组合名和括号内的供品数字分界，仍跟踪整卡内容变化。[正式扫描器回放](../overlay_native/src/equipment_browse.rs)读取 25BM 第 5 套真实会话，双卡左侧 789 对 900，仅标题、力量及三行威能，右侧 850 对 900，仅力量及全抗，单卡也只有五行。双卡齐 381.106 ms，单卡 128.140 ms。符文 09 另验。尚未重跑修复后的整排实机。
 
 同一识别线程连续跑两轮 25Cq 头盔和裤子。每轮 12 次悬停，其中两次在首帧后 36–40 ms、派发即离开，旧回包均丢弃。其余 10 次共 26/26 行，回看、左右移动 600 像素、模拟同格重排后无串物，末尾空白 4 帧无卡。首侧 290.306、309.815 ms，热 9 侧 P50 为 145.527、149.649 ms，P95 即最大 239.055、231.962 ms。共 1/20 超过 300 ms。未移动游戏物品或实际排序。悬浮层 release 154 通过、21 忽略，另跑上述两组回放，Node 16 通过。
+
+## 按原始槽关联效果
+
+[桌面读取](../desktop_native/src/read_build.js)仅为配装用到的键取威能、暗金、赫拉迪姆、套装及旧版效果目录。共享超时，拒绝重复键。若 IPC 将达到 4 MB，先舍弃可选效果目录并提示。保留攻略原始栏位和条件。旧缓存不补造键。[悬浮层数据](../overlay_native/src/build_data.rs)在读入时为每个目标保留对应槽，避免同名装备互借效果。[效果解析](../overlay_native/src/gear_effects.rs)只用连续、完整的同卡文字认定当前值，保留嬗变和原效果两条，计数条件不等于激活。
+
+沿用 [03 采集样本](highlight-import.md)设置 `D4_IMPORT_REPLAY`、`HONGHUD_PLANNER_FIXTURES` 和 `NODE_PATH`，将 `D4_IMPORT_EXPORT` 指向新的空目录。12 月 12 日实测目录为 `%TEMP%/honghud-08-catalog-20261212/exports-verified`。早于这次改动的缓存不包含效果目录。
+
+```powershell
+cargo test --locked --offline --manifest-path desktop_native/Cargo.toml public_plans_round_trip -- --ignored --nocapture
+cargo test --locked --offline --manifest-path desktop_native/Cargo.toml gear_effects -- --include-ignored --nocapture
+node --test desktop_native/tests/*.test.cjs
+```
+
+55 套 530 个槽逐一回查，不重用同槽。传奇 330、暗金 160、嬗变 30、附加神符效果 88、套装计数 91，类别可重叠。25BM 传输 249,127 字节，最大一份 303,618 字节。两份已知的部分导入仍有提示。默认桌面 13 通过、4 忽略，另跑导出、效果 3 项、Node 39 项含离线 Chromium 通过。并行测试曾因 Windows 同一时刻创建同名临时目录失败，测试目录加进程内序号后 14 线程重跑 10 轮通过。25Cq 第 4 套数据测试使用原图 OCR 四行转写，25BM 第 5 套的 +11% 仅用合成文字验证，未据此确认角色实际加成。

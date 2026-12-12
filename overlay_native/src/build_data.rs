@@ -3,6 +3,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
+#[path = "gear_effects.rs"]
+pub(crate) mod gear_effects;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct BuildData {
     pub bd: String,
@@ -28,6 +31,8 @@ pub struct BuildData {
     pub warplan_catalog: Vec<WarplanBranch>,
     #[serde(rename = "affixVocabulary", default)]
     pub affix_vocabulary: Vec<String>,
+    #[serde(default, rename = "gearEffects", deserialize_with = "gear_effects::read_catalog")]
+    gear_effects: gear_effects::Catalog,
     pub variants: Vec<BuildVariant>,
 }
 
@@ -86,6 +91,9 @@ pub struct BuildVariant {
     pub paragon_topology_complete: bool,
     #[serde(rename = "gearAffixes", default)]
     pub gear_affixes: Vec<GearAffixes>,
+    // Index of each resolved target into the original variant's gear map.
+    #[serde(skip)]
+    gear_slots: Vec<Option<&'static str>>,
 }
 
 // The catalog describes all nodes for registration, including unselected
@@ -198,6 +206,12 @@ fn read_warplan_catalog<'de, D: serde::Deserializer<'de>>(
 }
 
 impl BuildVariant {
+    pub(crate) fn gear_source(&self, target_index: usize) -> Option<(&'static str, &serde_json::Value)> {
+        let slot = self.gear_slots.get(target_index).copied().flatten()?;
+        let item = self.source.as_ref()?.fields.get("gear")?.get(slot)?;
+        Some((slot, item))
+    }
+
     // No iteration order is an author sequence.
     // An incomplete branch must never look like a smaller, completed plan.
     pub fn warplan_targets(&self, branch: &WarplanBranch) -> Option<HashMap<u32, u32>> {
@@ -312,7 +326,8 @@ impl BuildData {
             // Equal weapon names consume successive targets, even when an
             // earlier slot has no power. Never infer one from a neighbour.
             let targets = &mut variant.gear_affixes;
-            let mut used = vec![false; targets.len()];
+            let slots = &mut variant.gear_slots;
+            *slots = vec![None; targets.len()];
             for key in ["0", "1", "2", "3", "4", "5", "6", "8", "9", "10", "12", "13"] {
                 let Some(item) = gear.get(key) else { continue };
                 let Some(name) = item["name"].as_str().filter(|s| !s.is_empty()) else { continue };
@@ -324,13 +339,14 @@ impl BuildData {
                 let Some(slot) = slot else { continue };
                 let power = item["itemPower"].as_u64()
                     .and_then(|value| u32::try_from(value).ok()).filter(|&value| value != 0);
-                if let Some((taken, target)) = used.iter_mut().zip(targets.iter_mut())
-                    .find(|(taken, target)| !**taken && target.slot == slot && target.name == name)
+                if let Some((origin, target)) = slots.iter_mut().zip(targets.iter_mut())
+                    .find(|(origin, target)| origin.is_none() && target.slot == slot && target.name == name)
                 {
-                    *taken = true;
+                    *origin = Some(key);
                     target.item_power = power;
                 } else if power.is_some() && item["mods"].as_array().is_some_and(Vec::is_empty) {
                     // The original affix projection omitted empty unique armor.
+                    slots.push(Some(key));
                     targets.push(GearAffixes {
                         slot: slot.into(), name: name.into(), labels: vec![],
                         unresolved: 0, item_power: power,

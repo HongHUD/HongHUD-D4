@@ -3,9 +3,16 @@
         new URL(location.href).searchParams.get("bd") !== expected) return;
     const encoder = new TextEncoder();
     const post = value => {
-        const json = JSON.stringify(value);
-        // The native IPC handler rejects messages >= 4 MB.
-        window.ipc.postMessage(encoder.encode(json).length < 4_000_000 ? json :
+        let json = JSON.stringify(value), bytes = encoder.encode(json).length;
+        // The native IPC handler rejects messages >= 4 MB. An optional
+        // directory must not displace the author's original choices.
+        if (bytes >= 4_000_000 && value.build?.gearEffects) {
+            delete value.build.gearEffects;
+            value.build.source.issues.push("装备效果目录超过导入大小限制");
+            json = JSON.stringify(value);
+            bytes = encoder.encode(json).length;
+        }
+        window.ipc.postMessage(bytes < 4_000_000 ? json :
             JSON.stringify({error:"配装超过导入大小限制，请选择较小的配装"}));
     };
     const issues = new Set();
@@ -145,6 +152,8 @@
     }
     try {
         const {store, build, rawVariants, catalogs, needsSkills, needsBoards, needsAffix, needsWarplan} = await waitForPlanner();
+        // One deadline also covers the optional legacy effect lookup.
+        let signal;
         async function directory(kind) {
             const key = "zhCN_" + kind;
             const cached = cachedDirectory(store, catalogs, kind);
@@ -155,17 +164,86 @@
                 catalogs[kind] = url.href;
             }
             if (!catalogs[kind]) return null;
+            signal ??= AbortSignal.timeout(12000);
             const response = await fetch(catalogs[kind], {
-                credentials:"omit", redirect:"error", signal:AbortSignal.timeout(12000)
+                credentials:"omit", redirect:"error", signal
             });
             return response.ok ? response.json() : null;
+        }
+        async function equipmentEffects() {
+            const aspects = new Set(), uniques = new Set(), untyped = new Set(), extra = new Set();
+            // Numeric slot placeholders carry no effect identity. Never
+            // manufacture a key from a translated title or the equipped class.
+            const add = (keys, k) => {
+                if (typeof k === "string" && k && !/^\d+$/.test(k)) keys.add(k);
+            };
+            for (const v of rawVariants) for (const g of Object.values(v.gear ?? {})) {
+                if (g?.type === "legendary") add(aspects, g.key);
+                if (g?.type === "uniqueItem") add(uniques, g.key);
+                if (g?.type == null) add(untyped, g?.key);
+                add(aspects, g?.transfiguredAspect);
+                add(extra, g?.horadric?.key);
+            }
+            // Optional catalogs use only cached rows or URLs actually supplied
+            // by this planner. No derived skill-tree URLs on older pages.
+            const available = kind => catalogs[kind] || cachedDirectory(store, catalogs, kind);
+            const request = (keys, kind) => keys.size && available(kind) ? directory(kind) : null;
+            // Older variants may provide just the key. Keep exact matches
+            // in their original namespaces without guessing a type.
+            const aspectKeys = new Set([...aspects, ...untyped]);
+            const uniqueKeys = new Set([...uniques, ...untyped]);
+            const [a, u, t] = await Promise.allSettled([
+                request(aspectKeys, "aspect"), request(uniqueKeys, "uniqueItem"), request(extra, "talisman")
+            ]);
+            const fields = ["key","id","name","source","char","type","quality","group","classes",
+                "level","levels","requiredLevel","levelRequirement","ranks","ranges","values",
+                "condition","conditions","attributes","slots","affixesDesc","desc","descTpl"];
+            const select = (row, names) => Object.fromEntries([...fields, ...names]
+                .filter(k => Object.hasOwn(row, k)).map(k => [k, row[k]]));
+            const pick = (keys, rows, names) => {
+                const found = new Map();
+                for (const row of Array.isArray(rows) ? rows : []) {
+                    if (!keys.has(row?.key)) continue;
+                    // A duplicate identity cannot be resolved by array order.
+                    found.set(row.key, found.has(row.key) || !uint(row.id) ? null : select(row, names));
+                }
+                return Object.fromEntries([...found].filter(([,row]) => row));
+            };
+            const aspect = pick(aspectKeys, a.value, ["aspectType","aspectTypeName","relatedSkillId"]);
+            const uniqueItem = pick(uniqueKeys, u.value, ["oldKey","isMythic","isRuneword","runewordRecipe",
+                "equipType","equipTypeName","armor","damage","damageDetails","implict","implicits",
+                "explicits","classAffixes","affixChoices"]);
+            const horadric = pick(extra, t.value?.horadric?.affixes,
+                ["kind","itemLabels","qualityMask","setKey"]);
+            const missing = new Set([...extra].filter(key => !Object.hasOwn(horadric, key)));
+            const legacy = request(missing, "horadricPower");
+            const horadricPower = pick(missing, await legacy?.catch(() => null),
+                ["itemType","socketable","extra"]);
+            const sets = new Set();
+            for (const row of Object.values(horadric)) {
+                add(sets, row.setKey);
+                add(sets, row.condition?.setKey);
+            }
+            const itemSets = Object.fromEntries([...sets].flatMap(key => {
+                const row = t.value?.itemSets?.[key];
+                return uint(row?.id) && Array.isArray(row.bonuses) ? [[key, select(row, ["bonuses"])]] : [];
+            }));
+            const size = map => Object.keys(map).length;
+            const unresolved = (keys, map) => [...keys].some(key => !Object.hasOwn(map, key));
+            if ((unresolved(aspects, aspect) && available("aspect")) ||
+                (unresolved(uniques, uniqueItem) && available("uniqueItem")) ||
+                (size(horadricPower) < missing.size && (available("talisman") || available("horadricPower"))) ||
+                size(itemSets) < sets.size) issues.add("装备效果目录缺失或键未解析");
+            const effects = {aspect, uniqueItem, horadric, itemSets, horadricPower};
+            return Object.values(effects).some(size) ? effects : undefined;
         }
         const results = await Promise.allSettled([
             directory("skilltree"), directory("skills"),
             needsAffix ? directory("affix") : null, needsBoards ? directory("paragon") : null,
-            needsWarplan ? directory("warplan") : null
+            needsWarplan ? directory("warplan") : null,
+            equipmentEffects().catch(() => { issues.add("装备效果目录不可用"); })
         ]);
-        const [trees, skills, affix, paragon, warplan] = results.map(r => r.value);
+        const [trees, skills, affix, paragon, warplan, gearEffects] = results.map(r => r.value);
         const branches = new Map();
         for (const raw of Array.isArray(warplan) ? warplan : []) {
             const branch = branches.has(raw?.key) ? null : warplanBranch(raw);
@@ -346,7 +424,7 @@
             catalogs, issues:[...issues]
         };
         post({build:{bd:expected,title:String(build.title || expected),class:build.char,source,variants,affixVocabulary,
-          warplanCatalog:warplanCatalog.length ? warplanCatalog : undefined,
+          gearEffects, warplanCatalog:warplanCatalog.length ? warplanCatalog : undefined,
           paragonBoards:definitions,paragonCatalogComplete,hubs:hubs.map((h,i)=>({...xy(h.pos),icon:icons[i],
           distinctive:Object.entries(catalog.icons).every(([k,v])=>k===build.char || v[i]!==icons[i]),unique_icon:Object.values(catalog.icons).flat().filter(id=>id===icons[i]).length===1}))}});
     } catch(error) {post({error:String(error.message || error)});}

@@ -125,6 +125,95 @@ test("v1 preserves author choices, duplicates, grouping and unknowns without pro
     assert.doesNotMatch(JSON.stringify(build), /private/);
 });
 
+test("gear effects keep exact source keys, value ranges and choice groups once across variants", async () => {
+    const gear = {
+        0:{type:"legendary", key:"main", name:"同名", transfiguredAspect:"second",
+            horadric:{key:"seal", rolls:[1]}, mods:[]},
+        1:{type:"uniqueItem", key:"unique", name:"同名", mods:[]},
+        2:{type:"legendary", key:"2", name:"泛用", mods:[]},
+    };
+    const store = planner({gear});
+    store.data.d4_build_test.data.variants.push({gear});
+    const main = {id:1, key:"main", name:"同名", affixesDesc:"{c_random}[100 - 150]%{/c}，代价 100%"};
+    const second = {...main, id:2, key:"second", affixesDesc:"另一效果"};
+    const unique = {id:3, key:"unique", name:"同名", affixesDesc:["第一行","第二行"],
+        affixChoices:[{family:100, options:[{key:"A"},{key:"B"}]}], implicits:["life"]};
+    const seal = {id:4, key:"seal", kind:"seal", setKey:"set", descTpl:"+{h0} 怒气上限",
+        condition:{id:829,param:5,value:2,setKey:"set"}, slots:[{attribute:0,multiplier:100,suffix:"%"}],
+        attributes:[{id:164,ranges:[[800,0.054,0.11,0.108,0.22]]}]};
+    const set = {id:5, name:"套装", bonuses:[{required:2, affix:"X", affixesDesc:["条件","效果"]}]};
+    store.data.zhCN_aspect = [main, second, {...main,key:"2"}, {...main,key:"unused"}];
+    store.data.zhCN_uniqueItem = [{...unique,flavor:"unrelated"}];
+    store.data.zhCN_talisman = {horadric:{affixes:[seal]}, itemSets:{set, unused:set}};
+    store.dataUrls.zhCN_horadricPower = catalogURL("horadricPower");
+    const requests = [];
+    const {build} = await importBuild(store, "test", undefined, async url => requests.push(url));
+    assert.deepEqual(requests, []);
+    assert.deepEqual(build.gearEffects, {aspect:{main,second}, uniqueItem:{unique},
+        horadric:{seal}, itemSets:{set}, horadricPower:{}});
+    for (const v of build.variants) assert.deepEqual(v.source.gear, gear);
+    assert.deepEqual(build.source.issues, []);
+});
+
+test("optional lookups never invent URLs, share a deadline and request legacy powers only on a miss", async () => {
+    const gear = {0:{type:"legendary", key:"main", name:"同名", horadric:{key:"old"}}};
+    const store = planner({gear});
+    const requests = [];
+    const legacy = {id:8, key:"old", name:"旧键", ranks:5, desc:["原始条件"], type:"Arcana"};
+    const fetch = async (url, options) => {
+        requests.push([url, options]);
+        if (url === catalogURL("aspect")) throw Error("offline");
+        return {ok:true, json:async () => url === catalogURL("talisman")
+            ? {horadric:{affixes:[]}} : [legacy]};
+    };
+    const old = await importBuild(store, "test", undefined, fetch);
+    assert.equal(old.build.gearEffects, undefined);
+    assert.deepEqual(old.build.source.issues, []);
+    assert.deepEqual(requests, []);
+    for (const kind of ["aspect","uniqueItem","talisman","horadricPower"]) {
+        store.dataUrls["zhCN_"+kind] = catalogURL(kind);
+    }
+    const {build} = await importBuild(store, "test", undefined, fetch);
+    assert.deepEqual(requests.map(([url]) => url), ["aspect","talisman","horadricPower"].map(catalogURL));
+    for (const [,options] of requests) {
+        assert.equal(options.signal, requests[0][1].signal);
+        assert.equal(options.credentials, "omit");
+        assert.equal(options.redirect, "error");
+    }
+    assert.deepEqual(build.gearEffects.horadricPower, {old:legacy});
+    assert.deepEqual(build.gearEffects.aspect, {});
+    assert.deepEqual(build.variants[0].source.gear, gear);
+    assert.match(build.source.issues.join(" "), /装备效果目录/);
+});
+
+test("a legacy item with only a key can use its own cached record without a derived URL", async () => {
+    const gear = {0:{key:"U", name:"同名"}};
+    const store = planner({gear});
+    const item = {key:"U", id:3, name:"同名", affixesDesc:["原文"]};
+    store.data.zhCN_uniqueItem = [item];
+    const requests = [];
+    const {build} = await importBuild(store, "test", undefined, async url => requests.push(url));
+    assert.deepEqual(requests, []);
+    assert.deepEqual(build.source.issues, []);
+    assert.deepEqual(build.gearEffects.uniqueItem, {U:item});
+    assert.deepEqual(build.gearEffects.aspect, {});
+    assert.deepEqual(build.variants[0].source.gear, gear);
+});
+
+test("ambiguous or oversized optional effects leave the original choices intact", async () => {
+    const store = planner({gear:{0:{type:"legendary", key:"A", name:"甲"}}});
+    const aspect = {key:"A", id:10, name:"甲", affixesDesc:"同名"};
+    store.data.zhCN_aspect = [aspect, {...aspect,id:11}];
+    const duplicate = await importBuild(store, "test");
+    assert.equal(duplicate.build.gearEffects, undefined);
+    assert.match(duplicate.build.source.issues.join(" "), /装备效果目录/);
+    store.data.zhCN_aspect = [{...aspect,affixesDesc:"码".repeat(1_340_000)}];
+    const {build} = await importBuild(store, "test");
+    assert.equal(build.gearEffects, undefined);
+    assert.equal(build.variants[0].source.gear[0].key, "A");
+    assert.match(build.source.issues.join(" "), /装备效果目录超过/);
+});
+
 test("one war plan catalog serves all variants, with branch-local IDs and no inferred order", async () => {
     const picks = {Warplans_Helltide:{550:1}, Warplans_BossLair:{550:1}};
     const store = planner({warplan:{}});
@@ -322,10 +411,44 @@ test("missing source revision uses the same content digest as the inventory", as
 // projection and source module without distributing the planner payloads.
 if (process.env.HONGHUD_PLANNER_FIXTURES) {
     const {builds} = require("../../scripts/highlight-inventory.cjs");
+    const catalogs = require(require("node:path").resolve(process.env.HONGHUD_PLANNER_FIXTURES, "dirs.json"));
+    const talisman = catalogs.zhCN_talisman;
     for (const id of builds) test("offline 01 capture " + id, async () => {
         const {sample, result} = await replay(process.env.HONGHUD_PLANNER_FIXTURES, id);
         assert.ok(Buffer.byteLength(JSON.stringify(result)) < 4_000_000);
-        const {source, variants, warplanCatalog, ...build} = result.build;
+        const {source, variants, warplanCatalog, gearEffects, ...build} = result.build;
+        const items = sample.variants.flatMap(v => Object.values(v.gear));
+        const keys = new Set(items.flatMap(g => [g.key, g.transfiguredAspect, g.horadric?.key]));
+        const sets = new Set(talisman.horadric.affixes.filter(row => keys.has(row.key)).map(row => row.setKey));
+        for (const [kind, rows] of Object.entries({
+            aspect:catalogs.zhCN_aspect, uniqueItem:catalogs.zhCN_uniqueItem,
+            horadric:talisman.horadric.affixes, horadricPower:catalogs.zhCN_horadricPower,
+        })) {
+            const wanted = rows.filter(r => keys.has(r.key));
+            assert.deepEqual(Object.keys(gearEffects[kind]).sort(), wanted.map(r => r.key).sort());
+            for (const row of wanted) {
+                const actual = gearEffects[kind][row.key];
+                for (const [field, value] of Object.entries(actual)) assert.deepEqual(value, row[field]);
+                assert.deepEqual(actual.affixesDesc, row.affixesDesc);
+                if (kind === "horadric") assert.deepEqual(actual, row);
+            }
+        }
+        assert.deepEqual(Object.keys(gearEffects.itemSets).sort(), [...sets].sort());
+        for (const key of sets) assert.deepEqual(gearEffects.itemSets[key].bonuses, talisman.itemSets[key].bonuses);
+        if (id === "25BM") {
+            const helm = variants[4].source.gear[0];
+            const aspect = gearEffects.aspect[helm.key];
+            const seal = gearEffects.horadric[helm.horadric.key];
+            assert.equal(aspect.id, 1746093);
+            assert.match(aspect.affixesDesc, /\[100 - 150\]%.*闪避.*100%/);
+            assert.equal(seal.id, 2568349);
+            assert.deepEqual(helm.horadric.rolls, [1]);
+            assert.deepEqual(seal.attributes[0].ranges.at(-1), [800, 0.054, 0.11, 0.108, 0.22]);
+            assert.deepEqual(seal.condition, {id:829,param:2292501,value:2,setKey:"Talisman_Barb_01"});
+            const set = gearEffects.itemSets[seal.setKey];
+            assert.equal(set.id, seal.condition.param);
+            assert.deepEqual(set.bonuses.map(b => b.required), [2,3,5]);
+        }
         const hasPlan = sample.variants.some(v => Object.keys(v.warplan).length);
         if (hasPlan) {
             assert.equal(warplanCatalog.length, 9);

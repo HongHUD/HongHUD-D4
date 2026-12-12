@@ -4,12 +4,16 @@ struct TestHome(PathBuf);
 
 impl TestHome {
     fn new() -> Self {
+        // Windows can return the same clock tick to parallel test threads.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let path =
-            std::env::temp_dir().join(format!("honghud-selection-{}-{nonce}", std::process::id()));
+            std::env::temp_dir().join(format!("honghud-selection-{}-{nonce}-{sequence}", std::process::id()));
         fs::create_dir(&path).unwrap();
         fs::create_dir(path.join("session")).unwrap();
         Self(path)
@@ -277,6 +281,9 @@ fn public_plans_round_trip_through_desktop_selection() {
     let home = TestHome::new();
     let mut engine = home.engine();
     let mut total = 0;
+    // Count references per selected item, not deduplicated catalog records.
+    let (mut aspects, mut uniques, mut generic, mut transformed) = (0, 0, 0, 0);
+    let (mut seals, mut increments) = (0, 0);
     for id in [
         "25BM", "25Cq", "25GM", "25xz", "25At", "25Ks", "25xA", "26c7", "26b0", "25I3",
     ] {
@@ -309,6 +316,41 @@ fn public_plans_round_trip_through_desktop_selection() {
             let session = home.selection();
             assert_eq!(session["build"]["variants"][i]["source"]["number"], n);
             assert_eq!(session["build"], build);
+            let effects = &session["build"]["gearEffects"];
+            let gear = &session["build"]["variants"][i]["source"]["gear"];
+            for item in gear.as_object().unwrap().values() {
+                if let Some(key) = item["key"].as_str() {
+                    let kind = if item["type"] == "legendary" {
+                        aspects += 1;
+                        "aspect"
+                    } else {
+                        uniques += 1;
+                        "uniqueItem"
+                    };
+                    assert_eq!(effects[kind][key]["key"], key);
+                } else {
+                    assert!(item["key"].is_u64());
+                    generic += 1;
+                }
+                if let Some(key) = item["transfiguredAspect"].as_str().filter(|s| !s.is_empty()) {
+                    assert_eq!(effects["aspect"][key]["key"], key);
+                    transformed += 1;
+                }
+                if let Some(key) = item["horadric"]["key"].as_str() {
+                    let row = &effects["horadric"][key];
+                    let set = &effects["itemSets"][row["setKey"].as_str().unwrap()];
+                    assert_eq!(row["key"], key);
+                    assert!(set["bonuses"].is_array());
+                    match row["kind"].as_str() {
+                        Some("seal") => {
+                            assert_eq!(set["id"], row["condition"]["param"]);
+                            seals += 1;
+                        }
+                        Some("setCount") => increments += 1,
+                        _ => panic!("unknown effect {key}"),
+                    }
+                }
+            }
             assert_eq!(session["variant"], i);
             assert_eq!(build_cache::startup(&home.0), Some((build.clone(), i)));
             if let Some(output) = &export {
@@ -327,4 +369,6 @@ fn public_plans_round_trip_through_desktop_selection() {
         );
     }
     assert_eq!(total, 55);
+    assert_eq!((aspects, uniques, generic, transformed), (330, 160, 40, 30));
+    assert_eq!((seals, increments), (88, 91));
 }
