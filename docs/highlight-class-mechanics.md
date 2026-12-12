@@ -131,3 +131,13 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bi
 16:33，永恒角色临时 release，25BM 第 5 套悬停旋风斩，状态 `arsenal_target`，金色短线位于第 3 个图标双手钝击下方，摘要分列当前自动与攻略双手钝击。原位换第 4 套，线移动到第 1 个自动图标，变为绿色，摘要两侧均为自动。第 3 套无明确分配，标记撤掉。16:33:21 出现[职业颜色漂移](highlight-input-realms.md#资源球动画与职业误判)，16:33:28 状态恢复为野蛮人 `waiting_assignment`。本轮未操作循环选择，不据此认定其他当前选项可读。
 
 合并后运行 `arsenal:: assignment_replay:: skill_progress::assignment:: feedback:: scene:: desktop_session::tests::protocol_serializes_the_shared_state_ids`，浮层 33 项通过，独立副本桌面注册 1 项通过。13 次离屏切换逐像素检查 28×3 短线、左右及上下留白、原底栏标记清除、错职业、未学习和无目标。
+
+### 术士灵魂碎片
+
+2026-12-12，永恒术士，简中 2560×1440，居中键鼠。主碎片从左到右是军团、先锋、战术大师和仪祭者。四张悬停标题逐一核对，图形、颜色及位置共同识别。白圈是鼠标焦点，当前主碎片由唯一一条通往下方插槽的完整红色连线确认。只能看到连线终点时不能推算残片名称。攻略残片依照来源同组原始键显示，选组不一致时提示换组后再核对残片。
+
+17 时 06 分，前台 release 从技能树切入。25xA 第 5 套在红色仪祭者上方显示金线，摘要为仪祭者碎片和深渊残片，当前为先锋。悬停粉色军团，当前值不变。切第 1 套，金线移动到紫色战术大师，攻略残片改为亵渎。悬停炼狱残片挡住目标，金线和摘要同时消失，状态为 `waiting_soul_shards`。移回军团恢复 `soul_shard_target`。切 25BM 第 3 套得到 `class_mismatch`，切回 25xA 第 5 套恢复，再回树页为 `locked`。全程未变更游戏选择。当前选项只实测先锋，换组后下排各残片、锁定与已选目标仍待实机。未把上排已选当作整套已满足。
+
+旧版在[首页](../overlay_native/tests/fixtures/class/warlock-shards.png)和[军团悬停](../overlay_native/tests/fixtures/class/warlock-pink.png)命中背包判据，因页签和下方红色背景恰好同时出现。现在先看职业页签和内标题，只有页签时不启动装备识别。两处背包判据仍保留在脱敏样本中。原图和仓内图各 6 张，分别回放第 1、5 套，各 10 次命中、2 次遮挡撤销。另验错职业、断线条、标题缺失、错组、重复选项和同组模拟选择。
+
+`cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- expertise:: scene:: feedback:: protocol_serializes_the_shared --include-ignored --test-threads=1` 共 25 项通过。需用含当前职业目录的桌面导出设置 `D4_IMPORT_EXPORT`，原图目录设为 `D4_SHARD_FRAMES` 和 `D4_EXPERTISE_WGC`。去掉 `--include-ignored` 可仅跑仓内样本。桌面默认 37 项通过、6 项忽略。

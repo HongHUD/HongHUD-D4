@@ -1158,10 +1158,10 @@ impl Direct2DOverlay {
                         &self.brushes.gold_ring, 3.0, None,
                     );
                 }
-            } else if let Some(view) = expertise.filter(|_| self.visible) {
-                // The title and the numeric progress stay unobstructed.
-                let (x, y, width) = view.line();
-                let brush = if view.matched() { &self.brushes.green_ring } else { &self.brushes.gold_ring };
+            } else if let Some(((x, y, width), matched)) = expertise.map(|v| (v.line(), v.matched()))
+                .or_else(|| feedback.shards.map(|v| (v.line(), v.matched()))).filter(|_| self.visible)
+            {
+                let brush = if matched { &self.brushes.green_ring } else { &self.brushes.gold_ring };
                 self.d2d_rt.FillRectangle(&D2D_RECT_F {
                     left: x as f32, top: y as f32, right: (x + width) as f32, bottom: (y + 3) as f32,
                 }, brush);
@@ -1286,6 +1286,8 @@ impl Direct2DOverlay {
 
             let status = if let Some(class) = game_class.filter(|class| class.id() != build.class_name) {
                 format!("游戏角色是{}，当前配装适用于{}", class_label(class.id()), build.class_label())
+            } else if let Some(view) = feedback.shards {
+                format!("{}  |  {} · {}", view.summary(build, self.variant_idx), build.bd, variant.name)
             } else if let Some(view) = expertise {
                 format!("{}  |  {} · {}", view.summary(), build.bd, variant.name)
             } else if let Some(view) = warplan {

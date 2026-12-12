@@ -16,6 +16,8 @@ macro_rules! overlay_states {
             TalismanTargets => "talisman_targets", "active", "护身符 · 已显示攻略目标，已装待核";
             WaitingMercenary => "waiting_mercenary", "idle", "雇佣兵 · 未确认可见状态或攻略目标";
             MercenaryTargets => "mercenary_targets", "active", "雇佣兵 · 已对照可见状态和攻略目标";
+            WaitingSoulShards => "waiting_soul_shards", "idle", "灵魂碎片 · 请检查方案和碎片遮挡";
+            SoulShardTarget => "soul_shard_target", "active", "灵魂碎片 · 已标出攻略主碎片";
             WaitingExpertise => "waiting_expertise", "idle", "武器专精 · 未确认攻略行，请检查方案和遮挡";
             ExpertiseTarget => "expertise_target", "active", "武器专精 · 已标出攻略目标";
             WaitingWarplan => "waiting_warplan", "idle", "战争计划 · 正在定位分支或节点";

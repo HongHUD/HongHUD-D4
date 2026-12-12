@@ -5,6 +5,9 @@ use crate::build_data::{class_mechanics::definition, BuildData};
 use crate::character_class::CharacterClass;
 use crate::paragon::Frame;
 
+#[path = "soul_shards.rs"]
+pub(crate) mod soul_shards;
+
 type Point = (usize, usize);
 type Mask = [u64; 4];
 struct Row {
@@ -221,14 +224,17 @@ pub(crate) fn read(
     Some(View { target, selected: selected(f), level })
 }
 
-// A confirmed character always takes precedence. The weapon expertise title
-// is unique to Barbarian, so direct entry into this panel can also provide a
-// local class signal. It must never persist after leaving this scene.
+// A confirmed character always takes precedence. A unique class-specific
+// title can supply a local signal that expires on leaving the panel.
 pub(crate) fn confirmed(
     tracked: Option<CharacterClass>,
     scene: crate::scene::Scene,
 ) -> Option<CharacterClass> {
-    tracked.or_else(|| (scene == crate::scene::Scene::Expertise).then_some(CharacterClass::Barbarian))
+    tracked.or(match scene {
+        crate::scene::Scene::Expertise => Some(CharacterClass::Barbarian),
+        crate::scene::Scene::SoulShards => Some(CharacterClass::Warlock),
+        _ => None,
+    })
 }
 
 #[cfg(test)]

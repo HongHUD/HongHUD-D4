@@ -6,6 +6,7 @@ use crate::paragon::{CharacterTab, Field, Frame, ParagonGuide};
 pub(crate) enum Scene {
     Equipment,
     Expertise,
+    SoulShards,
     Mercenary,
     Talisman,
     Assignment,
@@ -87,6 +88,18 @@ const RULES: &[&[Rule]] = &[
         any: &[],
         exclude: &[],
         detect: |frame| crate::expertise::page(frame).then_some(Scene::Expertise),
+    }, Rule {
+        // The active tab and the red background on the shards page can
+        // also satisfy the weaker bag-category probe.
+        // A visible shard tab alone suppresses OCR but cannot mark anything.
+        any: &[],
+        exclude: &[],
+        detect: |frame| {
+            use crate::expertise::soul_shards;
+            soul_shards::tab(frame).then(|| {
+                if soul_shards::page(frame) { Scene::SoulShards } else { Scene::Unknown }
+            })
+        },
     }, Rule {
         // A tooltip can cover the wheel but leave the tab selected.
         // Never dispatch ordinary equipment OCR from the talisman bag.

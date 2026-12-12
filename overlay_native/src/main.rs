@@ -28,6 +28,7 @@ mod diagnostics_log;
 mod diagnostics_settings;
 mod telemetry;
 mod expertise;
+use expertise::soul_shards;
 mod mercenary_panel;
 mod talisman;
 mod warplan;
@@ -68,6 +69,7 @@ enum WorkMode {
     Paragon,
     Warplan,
     Expertise,
+    SoulShards,
     Mercenary,
     Talisman,
     Assignment,
@@ -80,7 +82,7 @@ impl WorkMode {
             Self::Temper | Self::Assignment => CaptureScene::Warplan,
             Self::Equipment | Self::Talisman => CaptureScene::Equipment,
             Self::SkillCandidate | Self::Paragon => CaptureScene::Tree,
-            Self::Warplan | Self::Expertise | Self::Mercenary => CaptureScene::Warplan,
+            Self::Warplan | Self::Expertise | Self::SoulShards | Self::Mercenary => CaptureScene::Warplan,
         }
     }
 }
@@ -548,6 +550,8 @@ fn run_overlay(
     let mut has_guidance = build.has_guidance(&build.variants[initial_variant]);
     let mut recipes = temper::Plan::new(&build, &build.variants[initial_variant]);
     let mut temper = None;
+    let mut shard_plan = soul_shards::Plan::new(&build, initial_variant);
+    let mut shards = None;
     let mut mercenary_plan = mercenary_panel::Plan::new(&build, initial_variant);
     let mut mercenary = None;
     overlay.talisman_plan = talisman::Plan::new(&build, initial_variant).map(Arc::new);
@@ -648,10 +652,11 @@ fn run_overlay(
         if reset_context {
             has_guidance = build.has_guidance(variant);
             recipes = temper::Plan::new(&build, variant);
+            shard_plan = soul_shards::Plan::new(&build, overlay.variant_idx);
             mercenary_plan = mercenary_panel::Plan::new(&build, overlay.variant_idx);
             overlay.talisman_plan = talisman::Plan::new(&build, overlay.variant_idx).map(Arc::new);
         }
-        if !has_guidance && mercenary_plan.is_none() && overlay.talisman_plan.is_none()
+        if !has_guidance && shard_plan.is_none() && mercenary_plan.is_none() && overlay.talisman_plan.is_none()
             && !skill_progress::assignment::available(variant)
         {
             overlay.visible = false;
@@ -675,6 +680,7 @@ fn run_overlay(
             frame_ready = false;
             paragon_view = None;
             expertise_view = None;
+            shards = None;
             mercenary = None;
             talisman = None;
             (assignment, arsenal) = (None, None);
@@ -829,6 +835,7 @@ fn run_overlay(
                 Scene::Equipment => WorkMode::Equipment,
                 Scene::Warplan => WorkMode::Warplan,
                 Scene::Expertise => WorkMode::Expertise,
+                Scene::SoulShards => WorkMode::SoulShards,
                 Scene::Mercenary => WorkMode::Mercenary,
                 Scene::Talisman => WorkMode::Talisman,
                 Scene::Assignment => WorkMode::Assignment,
@@ -907,6 +914,15 @@ fn run_overlay(
                 talisman = wheel;
                 need_redraw = true;
                 if talisman.is_some() { capture_pace.activity(now, mode.capture_scene()); }
+            }
+            let shard_view = if mode == WorkMode::SoulShards {
+                let _probe = telemetry::span("soul_shards_probe");
+                shard_plan.and_then(|plan| plan.read(&frame, game_class))
+            } else { None };
+            if shards != shard_view {
+                shards = shard_view;
+                need_redraw = true;
+                capture_pace.activity(now, mode.capture_scene());
             }
             let roster = if mode == WorkMode::Mercenary {
                 let _probe = telemetry::span("mercenary_probe");
@@ -1023,7 +1039,7 @@ fn run_overlay(
             }
         } else {
             feedback::Feedback {
-                temper, mercenary, talisman, assignment, arsenal, cards,
+                temper, mercenary, talisman, assignment, arsenal, shards, cards,
                 issue: wheel_plan.and_then(|_| affix_scanner.issue()),
                 ..Default::default()
             }
@@ -1194,6 +1210,8 @@ fn run_overlay(
                 WorkMode::Paragon => OverlayState::WaitingParagon,
                 WorkMode::Expertise if expertise_view.is_some() => OverlayState::ExpertiseTarget,
                 WorkMode::Expertise => OverlayState::WaitingExpertise,
+                WorkMode::SoulShards if shards.is_some() => OverlayState::SoulShardTarget,
+                WorkMode::SoulShards => OverlayState::WaitingSoulShards,
                 WorkMode::Mercenary if mercenary.is_some() => OverlayState::MercenaryTargets,
                 WorkMode::Mercenary => OverlayState::WaitingMercenary,
                 WorkMode::Talisman if talisman.is_some() => OverlayState::TalismanTargets,
