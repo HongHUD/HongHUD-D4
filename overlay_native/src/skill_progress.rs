@@ -1,6 +1,8 @@
 //! Read only a confirmed skill tree and its visible action bar. A build rank,
 //! a rank on a game badge and the contents of an action slot are independent.
-use crate::build_data::{class_mechanics::definition, BuildData, SkillNode};
+use crate::build_data::{
+    class_mechanics::definition, BuildData, SkillGoal, SkillNode, SkillPlan as Plan, SkillReward,
+};
 use crate::icon_rim::{IconRim, RimFrame, RimShape};
 use crate::matcher::ViewKind;
 use serde_json::Value;
@@ -16,27 +18,19 @@ fn text(v: &Value) -> Option<&str> {
         .filter(|s| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
 }
 
-struct Goal<'a> {
-    name: &'a str,
-    icon: u32,
+impl BuildData {
+    // Build or replace all variant targets before publishing this snapshot.
+    // Changing the selected variant only changes which plan we borrow.
+    pub(crate) fn with_skill_plans(mut self) -> Self {
+        for i in 0..self.variants.len() {
+            self.variants[i].skill_plan = Plan::read(&self, i).map(Box::new);
+        }
+        self
+    }
 }
 
-struct Reward<'a> {
-    name: &'a str,
-    icon: u32,
-    branch: bool,
-    points: u32,
-}
-
-pub(crate) struct Plan<'a> {
-    class: &'a str,
-    requested: usize,
-    slots: [Option<Goal<'a>>; 6],
-    rewards: HashMap<u32, Option<Reward<'a>>>,
-}
-
-impl<'a> Plan<'a> {
-    pub(crate) fn read(build: &'a BuildData, index: usize) -> Option<Self> {
+impl Plan {
+    pub(crate) fn read(build: &BuildData, index: usize) -> Option<Self> {
         let variant = build.variants.get(index)?;
         let source = variant.source.as_ref()?;
         let catalog = &build.class_catalog;
@@ -85,8 +79,8 @@ impl<'a> Plan<'a> {
                     return None;
                 }
             }
-            Some(Goal {
-                name: text(&row["name"])?,
+            Some(SkillGoal {
+                name: text(&row["name"])?.to_owned(),
                 icon,
             })
         });
@@ -99,7 +93,7 @@ impl<'a> Plan<'a> {
                 let (Some(id), Some(icon)) = (number(&row["id"]), number(&row["icon"])) else {
                     continue;
                 };
-                let mut add = |item: &'a Value, key: String, branch: bool| {
+                let mut add = |item: &Value, key: String, branch: bool| {
                     let (Some(node), Some(name), Some(rank)) = (
                         number(&item["node"]),
                         text(&item["name"]),
@@ -110,8 +104,8 @@ impl<'a> Plan<'a> {
                     if rank == 0 {
                         return;
                     }
-                    let reward = Reward {
-                        name,
+                    let reward = SkillReward {
+                        name: name.to_owned(),
                         icon,
                         branch,
                         points: rank,
@@ -130,14 +124,14 @@ impl<'a> Plan<'a> {
             }
         }
         Some(Self {
-            class,
+            class: class.to_owned(),
             requested,
             slots,
             rewards,
         })
     }
 
-    fn reward(&self, node: &SkillNode) -> Option<&Reward<'a>> {
+    fn reward(&self, node: &SkillNode) -> Option<&SkillReward> {
         self.rewards.get(&node.id)?.as_ref().filter(|r| {
             r.points == node.points
                 && node.points <= node.max_ranks
@@ -174,7 +168,7 @@ impl Bar {
         }
     }
 
-    fn summary(&self, plan: &Plan<'_>) -> Option<String> {
+    fn summary(&self, plan: &Plan) -> Option<String> {
         let mut detail = Vec::new();
         let count = plan.requested;
         let mut correct = 0;
@@ -183,7 +177,7 @@ impl Bar {
             let Some(target) = target else {
                 continue;
             };
-            if !supported(plan.class, target.icon) {
+            if !supported(&plan.class, target.icon) {
                 unknown += 1;
                 continue;
             }
@@ -264,6 +258,37 @@ fn supported(class: &str, icon: u32) -> bool {
     templates(class).is_some_and(|items| items.iter().filter(|t| t.icon == icon).count() == 1)
 }
 
+fn score_templates(
+    choices: &[Template],
+    pixels: &[f32; 256],
+    mean: f32,
+    mut record: impl FnMut(&Template, f32),
+) {
+    // Four independent dot products in the original accumulation order.
+    let mut blocks = choices.chunks_exact(4);
+    for block in &mut blocks {
+        let mut sums = [0.0; 4];
+        for (i, pixel) in pixels.iter().enumerate() {
+            let centered = pixel - mean;
+            for j in 0..4 {
+                sums[j] += block[j].pixels[i] * centered;
+            }
+        }
+        for (item, sum) in block.iter().zip(sums) {
+            record(item, sum);
+        }
+    }
+    for t in blocks.remainder() {
+        let dot: f32 = t
+            .pixels
+            .iter()
+            .zip(pixels)
+            .map(|(t, p)| t * (p - mean))
+            .sum();
+        record(t, dot);
+    }
+}
+
 fn icon_at(frame: &RimFrame<'_>, choices: &[Template], x: f32, y: f32, size: f32) -> Option<u32> {
     let (mut best, mut runner_up, mut icon) = (0.0_f32, 0.0_f32, None);
     let step = size / 52.;
@@ -293,13 +318,7 @@ fn icon_at(frame: &RimFrame<'_>, choices: &[Template], x: f32, y: f32, size: f32
             if norm < 16. * 8. {
                 continue;
             }
-            for t in choices {
-                let dot: f32 = t
-                    .pixels
-                    .iter()
-                    .zip(&pixels)
-                    .map(|(t, p)| t * (p - mean))
-                    .sum();
+            let record = |t: &Template, dot: f32| {
                 let score = dot / norm;
                 if score > best {
                     if icon != Some(t.icon) {
@@ -310,7 +329,8 @@ fn icon_at(frame: &RimFrame<'_>, choices: &[Template], x: f32, y: f32, size: f32
                 } else if icon != Some(t.icon) {
                     runner_up = runner_up.max(score);
                 }
-            }
+            };
+            score_templates(choices, &pixels, mean, record);
         }
     }
     icon.filter(|_| best >= 0.72 && best - runner_up >= 0.10)
@@ -524,7 +544,7 @@ fn lit_branch(frame: &RimFrame<'_>, rim: IconRim) -> bool {
 }
 
 pub(crate) struct SkillFeedback<'a> {
-    plan: Plan<'a>,
+    plan: &'a Plan,
     bar: Bar,
     focus: Option<String>,
 }
@@ -540,9 +560,9 @@ impl<'a> SkillFeedback<'a> {
         if class != Some(build.class_name.as_str()) {
             return None;
         }
-        let plan = Plan::read(build, index)?;
+        let plan = build.variants.get(index)?.skill_plan.as_deref()?;
         let bar = if plan.slots.iter().any(Option::is_some) {
-            observe_bar(frame, plan.class, view)
+            observe_bar(frame, &plan.class, view)
         } else {
             Bar::default()
         };
@@ -554,7 +574,7 @@ impl<'a> SkillFeedback<'a> {
     }
 
     pub(crate) fn summary(&self) -> Option<String> {
-        self.focus.clone().or_else(|| self.bar.summary(&self.plan))
+        self.focus.clone().or_else(|| self.bar.summary(self.plan))
     }
 
     pub(crate) fn inspect(
@@ -590,7 +610,7 @@ impl<'a> SkillFeedback<'a> {
         }
         let rank = (node.max_ranks == 15).then(|| badge(frame, rim)).flatten();
         if hover {
-            let binding = if supported(self.plan.class, source.icon) {
+            let binding = if supported(&self.plan.class, source.icon) {
                 self.bar.binding(source.icon)
             } else {
                 Binding::Unknown
@@ -653,6 +673,66 @@ mod tests {
     }
 
     #[test]
+    fn feedback_borrows_the_prepared_snapshot_and_only_rereads_live_state() {
+        let mut b = serde_json::from_value::<BuildData>(synthetic())
+            .unwrap()
+            .with_skill_plans();
+        let f = RimFrame {
+            pixels: &[],
+            width: 0,
+            height: 0,
+        };
+        let read = |b: &BuildData| {
+            let feedback =
+                SkillFeedback::read(b, 0, Some("Barbarian"), &f, ViewKind::Fullscreen).unwrap();
+            assert!(std::ptr::eq(
+                feedback.plan,
+                b.variants[0].skill_plan.as_deref().unwrap()
+            ));
+            assert_eq!(feedback.summary(), None);
+        };
+        read(&b);
+        read(&b);
+        assert!(SkillFeedback::read(&b, 1, Some("Barbarian"), &f, ViewKind::Fullscreen).is_none());
+        assert!(SkillFeedback::read(&b, 0, None, &f, ViewKind::Fullscreen).is_none());
+        b.variants[0].source = None;
+        let b = b.with_skill_plans();
+        assert!(SkillFeedback::read(&b, 0, Some("Barbarian"), &f, ViewKind::Fullscreen).is_none());
+    }
+
+    #[test]
+    fn score_order_and_floats_are_identical_for_all_catalog_sizes() {
+        let pixels = std::array::from_fn(|i| (i * 173 % 241) as f32);
+        let mean = pixels.iter().sum::<f32>() / 256.;
+        for class in [
+            "Barbarian",
+            "Druid",
+            "Necromancer",
+            "Sorcerer",
+            "Rogue",
+            "Paladin",
+            "Warlock",
+            "Spiritborn",
+        ] {
+            let rows = templates(class).unwrap();
+            let mut seen = 0;
+            score_templates(rows, &pixels, mean, |item, dot| {
+                let row = &rows[seen];
+                let expected: f32 = row
+                    .pixels
+                    .iter()
+                    .zip(&pixels)
+                    .map(|(t, p)| t * (p - mean))
+                    .sum();
+                assert_eq!(item.icon, row.icon);
+                assert_eq!(dot.to_bits(), expected.to_bits());
+                seen += 1;
+            });
+            assert_eq!(seen, rows.len());
+        }
+    }
+
+    #[test]
     fn only_a_complete_bar_proves_absence() {
         let mut bar = Bar([Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)]);
         assert_eq!(bar.binding(4), Binding::Equipped(4));
@@ -674,9 +754,11 @@ mod tests {
                 continue;
             }
             let value: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-            let b: BuildData = serde_json::from_value(value["build"].clone()).unwrap();
+            let b = serde_json::from_value::<BuildData>(value["build"].clone())
+                .unwrap()
+                .with_skill_plans();
             let idx = value["selected"].as_u64().unwrap() as usize;
-            let plan = Plan::read(&b, idx).unwrap();
+            let plan = b.variants[idx].skill_plan.as_deref().unwrap();
             count[0] += 1;
             for node in &b.variants[idx].nodes {
                 let reward = plan
@@ -686,7 +768,7 @@ mod tests {
             }
             for goal in plan.slots.iter().flatten() {
                 count[3] += 1;
-                if templates(plan.class)
+                if templates(&plan.class)
                     .unwrap()
                     .iter()
                     .any(|t| t.icon == goal.icon)
@@ -723,7 +805,9 @@ mod tests {
         let path =
             std::path::PathBuf::from(std::env::var("D4_SKILL_EXPORT").unwrap()).join("25BM-5.json");
         let data: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let b: BuildData = serde_json::from_value(data["build"].clone()).unwrap();
+        let b = serde_json::from_value::<BuildData>(data["build"].clone())
+            .unwrap()
+            .with_skill_plans();
         for name in [
             "tree-side",
             "tree-rally",
@@ -801,7 +885,9 @@ mod tests {
         let path =
             std::path::PathBuf::from(std::env::var("D4_SKILL_EXPORT").unwrap()).join("25BM-5.json");
         let data: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let b: BuildData = serde_json::from_value(data["build"].clone()).unwrap();
+        let b = serde_json::from_value::<BuildData>(data["build"].clone())
+            .unwrap()
+            .with_skill_plans();
         let img = read_image("tree-side");
         let f = frame(&img);
         let mut progress =
@@ -880,7 +966,9 @@ mod tests {
             &std::fs::read(folder("D4_SKILL_EXPORT").join("25BM-5.json")).unwrap(),
         )
         .unwrap();
-        let b: BuildData = serde_json::from_value(data["build"].clone()).unwrap();
+        let b = serde_json::from_value::<BuildData>(data["build"].clone())
+            .unwrap()
+            .with_skill_plans();
         let mut matcher = SkillTreeMatcher::for_build(
             std::path::Path::new("../data/assets"),
             &folder("D4_SKILL_HUBS"),
@@ -923,6 +1011,91 @@ mod tests {
                 println!("{name} {id} at {:.1},{:.1}: {label}", rim.x, rim.y);
                 assert!(label.contains(rank));
             }
+        }
+    }
+
+    // Keep the same real inputs and validation on both versions. Measure the
+    // CPU work separately from image decoding, tree locking and drawing.
+    #[test]
+    #[ignore = "release timing with D4_SKILL_EXPORT and D4_SKILL_FRAMES"]
+    fn feedback_cost() {
+        use std::{hint::black_box, time::Instant};
+        let mut files = std::fs::read_dir(std::env::var("D4_SKILL_EXPORT").unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect::<Vec<_>>();
+        files.sort();
+        let mut builds = Vec::new();
+        let mut selected = None;
+        let mut cold = Vec::new();
+        let mut variants = 0;
+        for file in files {
+            let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let b: BuildData = serde_json::from_value(v["build"].take()).unwrap();
+            let i = v["selected"].as_u64().unwrap() as usize;
+            if file.ends_with("25BM-5.json") {
+                selected = Some(builds.len());
+            }
+            variants += b.variants.len();
+            let start = Instant::now();
+            let b = black_box(b).with_class_hints().with_skill_plans();
+            cold.push(start.elapsed().as_secs_f64() * 1e6);
+            builds.push((b, i));
+        }
+        assert_eq!(builds.len(), 55);
+        println!("sessions={} allVariants={variants}", builds.len());
+        let (b, i) = &builds[selected.unwrap()];
+        let a = read_image("tree-side");
+        let f = frame(&a);
+        let c = read_image("tree-full");
+        let g = frame(&c);
+        let sample = |b: &BuildData, i: usize, f: &RimFrame<'_>, v: ViewKind| {
+            let r = SkillFeedback::read(
+                black_box(b),
+                black_box(i),
+                Some(black_box(b.class_name.as_str())),
+                black_box(f),
+                black_box(v),
+            )
+            .unwrap();
+            black_box(&r);
+            r.summary()
+        };
+        assert_eq!(
+            sample(b, *i, &f, ViewKind::Panel).unwrap(),
+            "技能栏 4/6 同位 · 战吼 3→2 · 挑战怒吼 2→3"
+        );
+        assert_eq!(sample(b, *i, &g, ViewKind::Fullscreen), None);
+        let mut full = Vec::new();
+        let mut panel = Vec::new();
+        let mut all = Vec::new();
+        for _ in 0..64 {
+            let now = Instant::now();
+            for _ in 0..12 {
+                black_box(sample(b, *i, &f, ViewKind::Panel));
+            }
+            panel.push(now.elapsed().as_secs_f64() * 1e6 / 12.);
+            let now = Instant::now();
+            for _ in 0..48 {
+                black_box(sample(b, *i, &g, ViewKind::Fullscreen));
+            }
+            full.push(now.elapsed().as_secs_f64() * 1e6 / 48.);
+            let now = Instant::now();
+            for (build, item) in &builds {
+                black_box(sample(build, *item, &g, ViewKind::Fullscreen));
+            }
+            all.push(now.elapsed().as_secs_f64() * 1e6 / builds.len() as f64);
+        }
+        for (label, mut data) in [
+            ("prepare", cold),
+            ("panel", panel),
+            ("full", full),
+            ("all", all),
+        ] {
+            data.sort_by(|a, b| a.total_cmp(b));
+            let rank = |percent| data[(data.len() * percent + 99usize) / 100 - 1];
+            println!("{label} us p50={:.3} p95={:.3}", rank(50), rank(95));
         }
     }
 }

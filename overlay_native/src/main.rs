@@ -500,7 +500,7 @@ fn run_overlay(
             (BuildData::load(&data_dir.join("build_25BM.json"))?, String::from("builtin"),
              0, 0, true, affix::AffixStyle::default())
         };
-    let mut build = Arc::new(build.with_item_power().with_class_hints());
+    let mut build = Arc::new(build.with_item_power().with_class_hints().with_skill_plans());
     let mut matcher = load_skill_matcher(&assets, &hub_dir, &build);
     let mut skill_search = skill_search::SkillSearch::new()?;
     let mut capturer = ScreenCapturer::new(force_gdi);
@@ -582,7 +582,7 @@ fn run_overlay(
                 || selected.source.as_ref().map(|s| &s.revision) != build.source.as_ref().map(|s| &s.revision) {
                 reset_context = true;
                 matcher = load_skill_matcher(&assets, &hub_dir, &selected);
-                build = Arc::new(selected.with_item_power().with_class_hints());
+                build = Arc::new(selected.with_item_power().with_class_hints().with_skill_plans());
                 selection_key = build_key.clone();
                 overlay.set_variants(build.variants.iter().map(|v| v.name.clone()).collect());
             }

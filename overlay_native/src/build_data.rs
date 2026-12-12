@@ -112,6 +112,32 @@ pub struct BuildVariant {
     gear_slots: Vec<Option<&'static str>>,
     #[serde(skip)]
     class_hint: Option<String>,
+    #[serde(skip)]
+    pub(crate) skill_plan: Option<Box<SkillPlan>>,
+}
+
+// Resolved author targets only. Observed skills, ranks and hover state
+// always come from the current frame and never enter a desktop snapshot.
+#[derive(Debug, Clone)]
+pub(crate) struct SkillGoal {
+    pub name: String,
+    pub icon: u32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SkillReward {
+    pub name: String,
+    pub icon: u32,
+    pub branch: bool,
+    pub points: u32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SkillPlan {
+    pub class: String,
+    pub requested: usize,
+    pub slots: [Option<SkillGoal>; 6],
+    pub rewards: HashMap<u32, Option<SkillReward>>,
 }
 
 // The catalog describes all nodes for registration, including unselected
