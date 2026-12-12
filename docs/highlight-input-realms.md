@@ -77,3 +77,11 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- c
 ./scripts/check-equipment-controller.ps1
 cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- comparison_summary_clears compact_comparison_status loose_f8 compact_f8 feedback:: --include-ignored --test-threads=1
 ```
+
+## 资源球动画与职业误判
+
+2026-12-12 16:33:21，永恒野蛮人悬停技能分配页旋风斩，切 25BM 第 3 套时一度报圣骑士。左卡不变、武器布局不可见。重新在同一位置用 WGC 约每 102 ms 采一帧，第一轮 283 帧未复现。第二轮只对前台游戏 PID 的 684 张新帧计票，前台中断的时段不填补。中心始终为 1024，颜色原始误判 12 帧，经过两次确认仍有 11 帧错误，首次误判在这轮的 42,212 ms。
+
+[第一帧](../overlay_native/tests/fixtures/realms/barbarian-flare-0.png)两半金色 96、248，橙红色 253、89。127 ms 后的[第二帧](../overlay_native/tests/fixtures/realms/barbarian-flare-1.png)分别为 96、254 与 253、84，旧版在这两帧上确实报圣骑士。现在仅在两色各占至少 29%、较少的一色达到另一色的八成、两半又分别偏向不同色时暂停投票。不由颜色混合直接判成野蛮人。稳定的另一种资源球仍能切职业，已确认的装备布局仍优先。
+
+`node scripts/check-amber-gold.cjs` 按[原始计数](../overlay_native/tests/realms-amber-gold.json)重算，列为毫秒、左右金、左右橙红、旧单帧与旧确认，B 为野蛮人，P 为圣骑士。调整后 97 帧不参与投票，误报 0 帧，首次确认仍在 587 ms。两张真实图加稳定色合成序列、选角、断线与换场景共 20 项通过。上述为回放，尚缺圣骑士实机反例。

@@ -497,11 +497,23 @@ fn classify_resource(left: ResourceColors, right: ResourceColors) -> Option<Char
     if left.magenta * 6 >= left.total && right.magenta * 10 < right.total {
         return Some(Warlock);
     }
+    // A sweep of gold across a full Fury orb can outvote amber for
+    // multiple frames. Neither class gets a vote while both colors have
+    // broad support but opposite halves disagree on the dominant hue.
+    let gold = left.gold + right.gold;
+    let amber = left.amber + right.amber;
+    if gold.min(amber) * 100 >= total * 29
+        && gold.min(amber) * 5 >= gold.max(amber) * 4
+        && ((left.gold > left.amber && right.gold < right.amber)
+            || (right.gold > right.amber && left.gold < left.amber))
+    {
+        return None;
+    }
     // Color is counted across the orb rather than at its animated highlight.
     // An unfilled orb has no valid color vote.
     [
-        (Paladin, left.gold + right.gold, 29),
-        (Barbarian, left.amber + right.amber, 4),
+        (Paladin, gold, 29),
+        (Barbarian, amber, 4),
         (Rogue, 2 * left.purple.min(right.purple), 32),
         (Sorcerer, 2 * left.blue.min(right.blue), 31),
         (Necromancer, left.teal + right.teal, 40),
@@ -716,6 +728,36 @@ mod tests {
             assert!(!frame.character_selection());
             tracker.update(frame, now + Duration::from_millis(ms), false);
             assert_eq!(tracker.confirmed(), expected);
+        }
+    }
+
+    #[test]
+    fn split_amber_and_gold_cannot_turn_a_barbarian_into_a_paladin() {
+        let mut flare = ["barbarian-flare-0.png", "barbarian-flare-1.png"].map(|file| {
+            image::open(std::path::Path::new("tests/fixtures/realms").join(file)).unwrap().into_rgba8()
+        });
+        for img in &mut flare {
+            for px in img.pixels_mut() { px.0.swap(0, 2); }
+        }
+        let [a, b] = flare.each_ref().map(|i| ClassFrame::new(i.as_raw(), 2560, 1440).unwrap());
+        assert_eq!(a.hud_center(), Some(1024.));
+        assert_eq!(b.hud_center(), Some(1024.));
+        assert!(a.resource_rim(1024.) && b.resource_rim(1024.));
+        let rage = hud_with_orb([150, 62, 9]);
+        let faith = hud_with_orb([174, 132, 79]);
+        let rage = ClassFrame::new(&rage, 2048, 1152).unwrap();
+        let faith = ClassFrame::new(&faith, 2048, 1152).unwrap();
+        let mut tracker = ClassTracker::default();
+        let now = Instant::now();
+        for (ms, frame, expected) in [
+            (0, a, None), (127, b, None),
+            (300, rage, None), (420, rage, Some(Barbarian)),
+            (540, a, Some(Barbarian)), (667, b, Some(Barbarian)),
+            (810, faith, Some(Barbarian)), (930, faith, Some(Paladin)),
+            (1050, a, Some(Paladin)), (1177, b, Some(Paladin)),
+        ] {
+            tracker.update(frame, now + Duration::from_millis(ms), false);
+            assert_eq!(tracker.confirmed(), expected, "at {ms}");
         }
     }
 
