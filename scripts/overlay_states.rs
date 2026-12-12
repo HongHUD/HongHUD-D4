@@ -4,6 +4,11 @@ macro_rules! overlay_states {
             WaitingGame => "waiting_game", "neutral", "等待游戏切到前台";
             Idle => "idle", "idle", "待机 · 等待打开游戏面板";
             WaitingEquipment => "waiting_equipment", "idle", "装备页 · 等待悬停装备";
+            ReadingEquipment => "reading_equipment", "neutral", "装备页 · 读取中";
+            EquipmentUnknown => "equipment_unknown", "neutral", "装备页 · 无法判断，请确认卡片完整";
+            NoAffixMatch => "no_affix_match", "idle", "装备页 · 已读无命中";
+            NoAffixTarget => "no_affix_target", "idle", "装备页 · 无对应攻略词条";
+            OtherMarks => "other_marks", "neutral", "装备页 · 另有标记，请查看卡片";
             Affixes => "affixes", "active", "装备页 · 已识别目标词条";
             WaitingTree => "waiting_tree", "idle", "技能树 · 正在定位";
             TreeUnavailable => "tree_unavailable", "error", "技能定位模板缺失，请刷新配装或检查安装文件";

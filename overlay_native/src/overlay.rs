@@ -1,4 +1,5 @@
-use crate::affix::{AffixIssue, AffixStyle, AffixView};
+use crate::affix::{AffixStyle, AffixView};
+use crate::feedback::{single_line, Feedback};
 use crate::build_data::{class_label, BuildData, SkillNode};
 use crate::character_class::CharacterClass;
 use crate::capture::WindowTarget;
@@ -53,6 +54,10 @@ use windows::Win32::UI::Input::{
     RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD,
 };
 use windows::Win32::UI::WindowsAndMessaging::WM_INPUT;
+
+#[cfg(test)]
+#[path = "feedback_replay.rs"]
+mod feedback_replay;
 
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
@@ -124,6 +129,7 @@ pub struct Direct2DOverlay {
     pub num_variants: usize,
     pub affix_style: AffixStyle,
     pub affix_details: bool,
+    pub detail_panel: Option<crate::matcher::RectI>,
     listening_for_alt: bool,
     alt_down: bool,
     alt_tap: bool,
@@ -271,8 +277,40 @@ impl Direct2DOverlay {
         width: i32,
         height: i32,
         variant_names: Vec<String>,
-
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let layer = Self::layer(width, height, variant_names)?;
+        let hwnd = layer.hwnd;
+        unsafe {
+            let hinst = GetModuleHandleW(None)?;
+            let _ = RegisterHotKey(hwnd, HK_AFFIX_DETAILS, MOD_NOREPEAT, VK_F8.0 as u32);
+            let _ = RegisterHotKey(hwnd, HK_TOGGLE, MOD_NOREPEAT, VK_F9.0 as u32);
+            let _ = RegisterHotKey(hwnd, HK_QUIT, HOT_KEY_MODIFIERS(0), VK_F10.0 as u32);
+            let vks = [VK_1, VK_2, VK_3, VK_4, VK_5];
+            for (i, vk) in vks.iter().enumerate() {
+                let _ = RegisterHotKey(hwnd, HK_VAR_BASE + i as i32, MOD_ALT, vk.0 as u32);
+            }
+
+            // Add Windows System Tray Icon
+            let mut nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: TRAY_ID,
+                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+                uCallbackMessage: WM_TRAYICON,
+                hIcon: LoadIconW(hinst, PCWSTR(1usize as *const u16))?,
+                ..Default::default()
+            };
+            let tip: Vec<u16> = "洪哥暗黑4助手 (右键菜单 · F9隐藏 · F10退出)"
+                .encode_utf16()
+                .collect();
+            let n = tip.len().min(nid.szTip.len() - 1);
+            nid.szTip[..n].copy_from_slice(&tip[..n]);
+            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        }
+        Ok(layer)
+    }
+
+    fn layer(width: i32, height: i32, variant_names: Vec<String>) -> Result<Self, Box<dyn std::error::Error>> {
         let num_variants = variant_names.len();
         unsafe {
             let hinst = GetModuleHandleW(None)?;
@@ -308,13 +346,6 @@ impl Direct2DOverlay {
                 None,
             )?;
 
-            let _ = RegisterHotKey(hwnd, HK_AFFIX_DETAILS, MOD_NOREPEAT, VK_F8.0 as u32);
-            let _ = RegisterHotKey(hwnd, HK_TOGGLE, HOT_KEY_MODIFIERS(0), VK_F9.0 as u32);
-            let _ = RegisterHotKey(hwnd, HK_QUIT, HOT_KEY_MODIFIERS(0), VK_F10.0 as u32);
-            let vks = [VK_1, VK_2, VK_3, VK_4, VK_5];
-            for (i, vk) in vks.iter().enumerate() {
-                let _ = RegisterHotKey(hwnd, HK_VAR_BASE + i as i32, MOD_ALT, vk.0 as u32);
-            }
 
             let screen_dc = GetDC(HWND::default());
             let mem_dc = CreateCompatibleDC(screen_dc);
@@ -360,22 +391,6 @@ impl Direct2DOverlay {
             let _ = hud_font.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             let _ = hud_font.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
-            // Add Windows System Tray Icon
-            let mut nid = NOTIFYICONDATAW {
-                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                hWnd: hwnd,
-                uID: TRAY_ID,
-                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
-                uCallbackMessage: WM_TRAYICON,
-                hIcon: LoadIconW(hinst, PCWSTR(1usize as *const u16))?,
-                ..Default::default()
-            };
-            let tip: Vec<u16> = "洪哥暗黑4助手 (右键菜单 · F9隐藏 · F10退出)"
-                .encode_utf16()
-                .collect();
-            let n = tip.len().min(nid.szTip.len() - 1);
-            nid.szTip[..n].copy_from_slice(&tip[..n]);
-            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
 
             Ok(Self {
                 hwnd,
@@ -403,6 +418,7 @@ impl Direct2DOverlay {
                 rim_records: Vec::new(),
                 affix_style: AffixStyle::default(),
                 affix_details: false,
+                detail_panel: None,
                 listening_for_alt: false,
                 alt_down: false,
                 alt_tap: false,
@@ -629,7 +645,7 @@ impl Direct2DOverlay {
 
     pub fn render(
         &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
-        paragon: Option<&ParagonView>, affixes: [Option<&AffixView>; 2], affix_issue: Option<AffixIssue>,
+        paragon: Option<&ParagonView>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
     ) -> bool {
         if self
@@ -640,19 +656,19 @@ impl Direct2DOverlay {
         }
         self.select_board_target(self.visible && paragon.and_then(|v| v.marks.first())
             .is_some_and(|m| m.pitch >= target.height as f32 * 0.054), target);
-        if self.draw(build, m, target, frame, paragon, affixes, affix_issue, game_class) {
+        if self.draw(build, m, target, frame, paragon, affixes, feedback, game_class) {
             return true;
         }
         if self.board_target_active && self.board_unavailable {
             self.select_board_target(true, target);
-            return self.draw(build, m, target, frame, paragon, affixes, affix_issue, game_class);
+            return self.draw(build, m, target, frame, paragon, affixes, feedback, game_class);
         }
         false
     }
 
     fn draw(
         &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
-        paragon: Option<&ParagonView>, affixes: [Option<&AffixView>; 2], affix_issue: Option<AffixIssue>,
+        paragon: Option<&ParagonView>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
     ) -> bool {
         self.rim_records.clear();
@@ -685,6 +701,8 @@ impl Direct2DOverlay {
             let variant = &build.variants[self.variant_idx];
 
             let affix_view = affixes[0].or(affixes[1]);
+            self.detail_panel = None;
+            let mut compact = false;
             if let Some(view) = paragon.filter(|_| self.visible) {
                 let c = view.clip;
                 self.d2d_rt.PushAxisAlignedClip(
@@ -728,7 +746,8 @@ impl Direct2DOverlay {
                     self.draw_affixes(view);
                 }
                 if let Some(view) = affixes[0].filter(|_| self.affix_details) {
-                    self.draw_affix_details(view);
+                    self.detail_panel = self.draw_affix_details(view, feedback);
+                    compact = self.detail_panel.is_none();
                 }
             } else if paragon.is_none() && self.visible && m.locked && variant.unmatched == 0 {
                 let mut pushed_clip = false;
@@ -812,9 +831,7 @@ impl Direct2DOverlay {
             }
 
 
-            let status = if !self.visible {
-                format!("洪哥暗黑4助手 · {} | 已隐藏 (F9显示 · F10退出)", variant.name)
-            } else if let Some(class) = game_class.filter(|class| class.id() != build.class_name) {
+            let status = if let Some(class) = game_class.filter(|class| class.id() != build.class_name) {
                 format!("游戏角色是{}，当前配装适用于{}", class_label(class.id()), build.class_label())
             } else if let Some(view) = paragon {
                 let count = view.visible_marks(self.width, self.height).count();
@@ -830,12 +847,14 @@ impl Direct2DOverlay {
                 } else {
                     format!("{} · {} | {} · {} 个标记", build.bd, variant.name, view.boards.join(" / "), count)
                 }
-            } else if let Some(issue) = affix_issue.filter(|_| !m.locked || affix_view.is_some()) {
-                issue.message().into()
-            } else if let Some(view) = affix_view {
-                let rows: usize = affixes.iter().flatten().map(|card| card.rows.len()).sum();
-                let switch = if view.choices.len() > 1 { " · Alt 切换同部位" } else { "" };
-                format!("{} · {} | {} · 高亮 {} 行{switch} · F8 对照", build.bd, variant.name, view.slot, rows)
+            } else if !feedback.empty() {
+                let switch = affix_view.filter(|v| v.choices.len() > 1)
+                    .map(|v| format!("{} · Alt 切换  |  ", single_line(&v.slot, 135)))
+                    .unwrap_or_default();
+                let details = if compact { " · 空间不足" }
+                    else if self.affix_details { " · F8 收起" }
+                    else if affixes[0].is_some() { " · F8 对照" } else { "" };
+                format!("{switch}{}{}  |  {} · {}", feedback.summary(), details, build.bd, variant.name)
             } else if m.locked {
                 format!("{} · {} | 技能树已定位 · 显示攻略目标点数 · F9 显隐", build.bd, variant.name)
             } else if let Some(class) = game_class {
@@ -848,6 +867,7 @@ impl Direct2DOverlay {
                 format!("洪哥暗黑4助手 · {} | 等待识别游戏职业 · F9隐藏", variant.name)
             };
 
+            let status = single_line(&status, self.width - 68);
             let wide: Vec<u16> = status.encode_utf16().collect();
             // CJK glyphs are much wider than the old 9.2px guess, which wrapped the
             // status line mid-word. Measure the real advance with DirectWrite.
@@ -865,7 +885,7 @@ impl Direct2DOverlay {
                     }
                 })
                 .unwrap_or_else(|| status.chars().count() as f32 * 13.0);
-            let pill_w = (text_w + 40.0).clamp(320.0, 1400.0);
+            let pill_w = (text_w + 40.0).clamp(160.0, (self.width - 28).max(160) as f32);
             let pill_rect = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 14.0,
@@ -992,16 +1012,18 @@ impl Direct2DOverlay {
                 &D2D_RECT_F { left, top: top + 2.0, right: left + 3.0 * scale, bottom: bottom - 2.0 },
                 brush,
             );
+            if core {
+                self.d2d_rt.FillRectangle(
+                    &D2D_RECT_F { left: left - 5.0 * scale, top: top + 2.0, right: left - 2.0 * scale, bottom: bottom - 2.0 },
+                    brush,
+                );
+            }
         }
     }
 
-    unsafe fn draw_affix_details(&self, view: &AffixView) {
+    unsafe fn draw_affix_details(&self, view: &AffixView, feedback: Feedback) -> Option<crate::matcher::RectI> {
         let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
-        let card = view.card;
-        let left = card.x as f32;
-        let top = card.y as f32;
-        let right = left + card.w as f32;
-        let mut lines = Vec::new();
+        let mut lines = vec!["焦点对照   双线核心 · 单线推荐".to_owned()];
         if let Some(check) = &view.weapon_type {
             if check.matched() {
                 lines.push(format!("类型命中  {}", check.expected));
@@ -1010,7 +1032,7 @@ impl Direct2DOverlay {
                 lines.push(format!("当前类型  {}", check.actual));
             }
         }
-        if view.total > 0 || view.weapon_type.is_none() {
+        if view.total > 0 {
             let matched = view.total - view.missing.len() - view.unresolved;
             let count = format!("目标词条 {matched}/{}", view.total);
             lines.push(if view.weapon_type.is_some() {
@@ -1019,9 +1041,9 @@ impl Direct2DOverlay {
                 format!("{}   {count}", view.slot)
             });
             if view.missing_is_known() {
-                lines.extend(view.missing.iter().map(|name| format!("缺少  {name}")));
+                lines.extend(view.missing.iter().map(|name| format!("未读到  {name}")));
                 if view.missing.is_empty() && view.unresolved == 0 {
-                    lines.push("目标词条已齐".into());
+                    lines.push("目标词条名已齐 · 数值待核对".into());
                 }
             } else {
                 lines.push("其余词条待确认".into());
@@ -1029,9 +1051,17 @@ impl Direct2DOverlay {
             if view.unresolved > 0 {
                 lines.push(format!("{} 条目标词条名称待确认", view.unresolved));
             }
+        } else if view.weapon_type.is_none() {
+            lines.push("未提供可对照的目标词条".into());
         }
         let line_height = (25.0 * scale).max(22.0);
         let padding = (12.0 * scale).max(9.0);
+        let width = (256.0 * scale).max(250.0).round() as i32;
+        let height = (2.0 * padding + lines.len() as f32 * line_height).ceil() as i32;
+        let rect = feedback.details((self.width, self.height), (width, height))?;
+        let left = rect.x as f32;
+        let top = rect.y as f32;
+        let right = left + width as f32;
         let background = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F { left, top, right, bottom: top + 2.0 * padding + lines.len() as f32 * line_height },
             radiusX: 5.0,
@@ -1042,13 +1072,14 @@ impl Direct2DOverlay {
         for (index, line) in lines.iter().enumerate() {
             let row_top = top + padding + line_height * index as f32;
             let bounds = D2D_RECT_F { left: left + padding, top: row_top, right: right - padding, bottom: row_top + line_height };
-            let text: Vec<u16> = line.encode_utf16().collect();
+            let text: Vec<u16> = single_line(line, width - (padding * 2.0) as i32).encode_utf16().collect();
             self.d2d_rt.DrawText(
                 &text, &self.hud_font, &bounds,
                 if index == 0 { &self.brushes.hud_locked } else { &self.brushes.hud_idle },
                 D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL,
             );
         }
+        Some(rect)
     }
 
     unsafe fn draw_paragon_mark(&self, mark: &Mark, (x, y): (f32, f32)) {

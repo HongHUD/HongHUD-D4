@@ -9,6 +9,7 @@ mod build_data;
 mod capture;
 mod character_class;
 mod desktop_session;
+mod feedback;
 mod icon_rim;
 mod matcher;
 mod motion;
@@ -511,7 +512,7 @@ fn run_overlay(
     let mut current = MatchResult::idle(0.0);
     let mut presented: Option<(WindowTarget, MatchResult)> = None;
     let mut presentation = Presentation::default();
-    let mut presented_affix_issue = None;
+    let mut presented_feedback = feedback::Feedback::default();
     let mut active_target: Option<WindowTarget> = None;
     let mut need_redraw = false;
     let mut last_hud_tick = Instant::now();
@@ -585,7 +586,10 @@ fn run_overlay(
         let prior_variant = overlay.variant_idx;
         let cards = affix_scanner.views();
         let primary = cards[0].or(cards[1]);
-        let event = overlay.poll_events(primary.is_some(), primary.is_some_and(|v| v.choices.len() > 1));
+        let event = match overlay.poll_events(cards[0].is_some(), primary.is_some_and(|v| v.choices.len() > 1)) {
+            OverlayEvent::AffixHelp if mode != WorkMode::Equipment => OverlayEvent::None,
+            event => event,
+        };
         match event {
             OverlayEvent::Quit => break,
             OverlayEvent::Changed | OverlayEvent::AffixHelp => need_redraw = true,
@@ -619,7 +623,7 @@ fn run_overlay(
             if let Some(matcher) = &mut matcher { matcher.reset(); }
             current = MatchResult::idle(0.0);
             presented = None;
-            presented_affix_issue = None;
+            presented_feedback = feedback::Feedback::default();
             skill_search.reset();
             capture_pace.wake();
             was_dragging = false;
@@ -846,11 +850,11 @@ fn run_overlay(
             }
         }
         let affix_views = affix_scanner.views();
-        let affix_view = affix_views[0].or(affix_views[1]);
+        let cards = if scanning_affixes { affix_scanner.card_status() } else { Default::default() };
         if affix_views[0].is_none() {
             overlay.affix_details = false;
         }
-        if !scanning_affixes || affix_view.is_some() {
+        if !scanning_affixes || cards != [affix::CardStatus::Absent; 2] {
             affix_help_until = None;
         } else if matches!(event, OverlayEvent::AffixHelp) {
             affix_help_until = Some(Instant::now() + Duration::from_secs(4));
@@ -859,7 +863,16 @@ fn run_overlay(
             affix_help_until
                 .filter(|&until| Instant::now() < until)
                 .map(|_| affix::AffixIssue::NoTooltip)
-        }).filter(|_| has_affix_targets);
+        }).filter(|_| scanning_affixes);
+        let feedback = if scanning_affixes {
+            feedback::Feedback {
+                cards,
+                bounds: affix_scanner.card_bounds(),
+                issue: affix_issue,
+            }
+        } else {
+            feedback::Feedback::default()
+        };
         let mut solved_frame = None;
         if let Some(matcher) = matcher.as_mut().filter(|_| usable && mode == WorkMode::SkillCandidate) {
             if new_frame {
@@ -932,13 +945,21 @@ fn run_overlay(
             paragon_redraw |= paragon_guide.refresh_display(view, latest, down);
         }
         let draw_start = affix_trace.as_ref().map(|_| Instant::now());
-        let dirty = need_redraw || changed || hud_due || paragon_redraw || affix_changed
-            || presented_affix_issue != affix_issue;
+        let show = feedback.visible_in(scene_tracker.actionable(), overlay.visible && usable, wrong_class);
+        let dirty = show && (need_redraw || changed || hud_due || paragon_redraw || affix_changed
+            || presented_feedback.cards != feedback.cards || presented_feedback.issue != feedback.issue
+            || (overlay.affix_details && overlay.detail_panel.is_some_and(|p| feedback.overlaps(p))));
+        if !show {
+            overlay.set_window_active(false);
+            presentation = Presentation::default();
+            presented = None;
+            need_redraw = false;
+        }
         if dirty && presentation.ready(Instant::now()) {
             let _render = telemetry::span("render");
             let submitted = overlay.render(
                 &build, &current, target, overlay_frame, paragon_view.as_ref(),
-                affix_views, affix_issue, game_class,
+                affix_views, feedback, game_class,
             );
             presentation.record(submitted, Instant::now());
             if !submitted {
@@ -948,7 +969,7 @@ fn run_overlay(
         }
         if dirty && presentation.retry_at.is_none() {
             presented = Some((target, current));
-            presented_affix_issue = affix_issue;
+            presented_feedback = feedback;
             need_redraw = false;
             last_hud_tick = Instant::now();
             if let (Some(trace), Some(draw_start)) = (
@@ -969,7 +990,7 @@ fn run_overlay(
         }
         let state = if presentation.retry_at.is_some() {
             OverlayState::RenderError
-        } else if wrong_class {
+        } else if wrong_class && show {
             OverlayState::ClassMismatch
         } else if let Some(view) = &paragon_view {
             if view.needs_class_confirmation {
@@ -979,8 +1000,8 @@ fn run_overlay(
             } else {
                 OverlayState::ParagonLocked
             }
-        } else if affix_view.is_some() {
-            OverlayState::Affixes
+        } else if scanning_affixes {
+            feedback.state()
         } else if current.locked {
             OverlayState::Locked
         } else if matches!(status, CaptureStatus::Error) {

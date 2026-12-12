@@ -1,0 +1,274 @@
+//! Display decisions are derived from the two current readings. No timers or
+//! notification queues: repeated samples produce the same immutable state.
+use crate::affix::{AffixIssue, CardStatus};
+use crate::desktop_session::OverlayState;
+use crate::matcher::RectI;
+use crate::scene::Scene;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) struct Feedback {
+    pub cards: [CardStatus; 2],
+    pub bounds: [Option<RectI>; 2],
+    pub issue: Option<AffixIssue>,
+}
+
+impl Feedback {
+    pub fn visible_in(self, scene: Scene, enabled: bool, wrong_class: bool) -> bool {
+        enabled
+            && match scene {
+                Scene::Equipment => wrong_class || !self.empty(),
+                Scene::SkillTree(_) | Scene::Paragon(_) => true,
+                Scene::Idle | Scene::Unknown | Scene::CharacterSelection => false,
+            }
+    }
+
+    pub fn empty(self) -> bool {
+        self.cards == [CardStatus::Absent; 2] && self.issue.is_none()
+    }
+
+    pub fn state(self) -> OverlayState {
+        use CardStatus::*;
+        // The focus card is primary. An equipped match cannot turn a zero
+        // result on the focus card into a successful match in the desktop.
+        let current = if self.cards[0] == Absent {
+            self.cards[1]
+        } else {
+            self.cards[0]
+        };
+        match current {
+            Absent if self.issue.is_some() => OverlayState::EquipmentUnknown,
+            Absent => OverlayState::WaitingEquipment,
+            Reading => OverlayState::ReadingEquipment,
+            NoMatch => OverlayState::NoAffixMatch,
+            NoTarget => OverlayState::NoAffixTarget,
+            Unknown
+            | Matched {
+                uncertain: true, ..
+            } => OverlayState::EquipmentUnknown,
+            Matched { .. } => OverlayState::Affixes,
+            MarkedOnly => OverlayState::OtherMarks,
+        }
+    }
+
+    pub fn summary(self) -> String {
+        use CardStatus::*;
+        if self.cards == [Absent; 2] {
+            return self
+                .issue
+                .map_or_else(String::new, |issue| issue.message().into());
+        }
+        let mut parts = Vec::with_capacity(2);
+        for (role, card) in ["焦点", "已装"].into_iter().zip(self.cards) {
+            let detail = match card {
+                Absent => continue,
+                Reading => "读取中".into(),
+                Unknown => "无法判断".into(),
+                NoTarget => "无攻略词条".into(),
+                NoMatch => "已读无命中".into(),
+                MarkedOnly => "另有标记".into(),
+                Matched {
+                    hits,
+                    total,
+                    uncertain,
+                } => {
+                    let status = if uncertain {
+                        "待确认"
+                    } else if hits == total {
+                        "词条名已齐"
+                    } else {
+                        "部分命中"
+                    };
+                    format!("{status} {hits}/{total}")
+                }
+            };
+            parts.push(format!("{role} {detail}"));
+        }
+        parts.join("  ·  ")
+    }
+
+    // Rail edges can wander a few pixels between captures even though the
+    // verified text has not moved. Keep a safe layout until a card enters it.
+    pub fn overlaps(self, panel: RectI) -> bool {
+        self.bounds.into_iter().flatten().any(|r| {
+            panel.x < r.x + r.w
+                && panel.x + panel.w > r.x
+                && panel.y < r.y + r.h
+                && panel.y + panel.h > r.y
+        })
+    }
+
+    // Avoid both observed card rails, even while the second OCR is pending.
+    // Keep the upper status strip and the bottom action bar clear.
+    pub fn details(self, screen: (i32, i32), size: (i32, i32)) -> Option<RectI> {
+        let (width, height) = screen;
+        let (w, h) = size;
+        let focus = self.bounds[0]?;
+        let (mut left, mut right, mut top, mut bottom) =
+            (focus.x, focus.x + focus.w, focus.y, focus.y + focus.h);
+        if let Some(other) = self.bounds[1] {
+            left = left.min(other.x);
+            right = right.max(other.x + other.w);
+            top = top.min(other.y);
+            bottom = bottom.max(other.y + other.h);
+        }
+        let gap = 12;
+        let last_y = height * 7 / 8 - h;
+        if width < w + 2 * gap || last_y < 52 {
+            return None;
+        }
+        let y = focus.y.clamp(52, last_y);
+        let x = focus.x.clamp(gap, width - w - gap);
+        [
+            (left - w - gap, y),
+            (right + gap, y),
+            (x, top - h - gap),
+            (x, bottom + gap),
+        ]
+        .into_iter()
+        .find(|&(x, y)| x >= gap && x + w <= width - gap && y >= 52 && y <= last_y)
+        .map(|(x, y)| RectI { x, y, w, h })
+    }
+}
+
+// Bound text before DirectWrite lays it out. Planner labels may contain long
+// descriptions or explicit line breaks, but each feedback row is one line.
+pub(crate) fn single_line(text: &str, width: i32) -> String {
+    let mut line = String::new();
+    let mut room = width - 15;
+    for c in text.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        room -= if c.is_ascii() { 10 } else { 14 };
+        if room < 0 {
+            line.push('…');
+            break;
+        }
+        line.push(c);
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use CardStatus::*;
+
+    #[test]
+    fn the_smith_never_infers_an_action_from_a_zero_match() {
+        let mut f = Feedback {
+            cards: [NoMatch, Reading],
+            ..Default::default()
+        };
+        assert_eq!(f.summary(), "焦点 已读无命中  ·  已装 读取中");
+        f.cards[1] = Matched {
+            hits: 2,
+            total: 5,
+            uncertain: false,
+        };
+        assert_eq!(f.summary(), "焦点 已读无命中  ·  已装 部分命中 2/5");
+        assert_eq!(f.state(), OverlayState::NoAffixMatch);
+        for (card, text) in [
+            (Reading, "读取中"),
+            (Unknown, "无法判断"),
+            (NoTarget, "无攻略词条"),
+            (MarkedOnly, "另有标记"),
+            (
+                Matched {
+                    hits: 2,
+                    total: 2,
+                    uncertain: true,
+                },
+                "待确认",
+            ),
+            (
+                Matched {
+                    hits: 2,
+                    total: 2,
+                    uncertain: false,
+                },
+                "词条名已齐",
+            ),
+        ] {
+            f.cards = [card, Absent];
+            let message = f.summary();
+            assert!(message.contains(text));
+            assert!(!message.contains("分解") && !message.contains("已装"));
+        }
+        f.cards = [Absent; 2];
+        assert!(f.empty() && f.summary().is_empty());
+    }
+
+    #[test]
+    fn hidden_or_combat_frames_never_show_a_retained_message() {
+        let reading = Feedback {
+            cards: [Reading, Absent],
+            ..Default::default()
+        };
+        assert!(!Feedback::default().visible_in(Scene::Equipment, true, false));
+        assert!(Feedback::default().visible_in(Scene::Equipment, true, true));
+        assert!(!Feedback::default().visible_in(Scene::Equipment, false, true));
+        assert!(reading.visible_in(Scene::Equipment, true, false));
+        assert!(!reading.visible_in(Scene::Equipment, false, false));
+        for scene in [Scene::Idle, Scene::Unknown, Scene::CharacterSelection] {
+            assert!(!reading.visible_in(scene, true, false));
+            assert!(!reading.visible_in(scene, true, true));
+        }
+    }
+
+    #[test]
+    fn stationary_text_keeps_its_panel_until_a_card_reaches_it() {
+        let mut f = Feedback::default();
+        f.bounds[0] = Some(RectI {
+            x: 580,
+            y: 130,
+            w: 230,
+            h: 330,
+        });
+        let panel = f.details((1024, 576), (256, 210)).unwrap();
+        f.bounds[0] = Some(RectI {
+            x: 570,
+            y: 105,
+            w: 242,
+            h: 360,
+        });
+        assert!(!f.overlaps(panel));
+        f.bounds[1] = Some(RectI {
+            x: 338,
+            y: 90,
+            w: 226,
+            h: 335,
+        });
+        assert!(f.overlaps(panel));
+        assert!(!f.overlaps(f.details((1024, 576), (256, 210)).unwrap()));
+    }
+
+    #[test]
+    fn detail_panel_avoids_either_card_or_collapses() {
+        let rail = |x| {
+            Some(RectI {
+                x,
+                y: 42,
+                w: 212,
+                h: 480,
+            })
+        };
+        for (focus, comparison) in [(65, 280), (432, 217), (570, 356)] {
+            let f = Feedback {
+                bounds: [rail(focus), rail(comparison)],
+                ..Default::default()
+            };
+            let p = f.details((1024, 576), (256, 210)).unwrap();
+            assert!(p.x > 0 && p.x + p.w < 1024 && p.y >= 52 && p.y + p.h < 576);
+            for card in f.bounds.into_iter().flatten() {
+                assert!(p.x + p.w < card.x || p.x > card.x + card.w);
+            }
+            assert!(f.details((1024, 576), (256, 900)).is_none());
+        }
+        let f = Feedback {
+            bounds: [rail(60), rail(285)],
+            ..Default::default()
+        };
+        assert!(f.details((640, 480), (256, 210)).is_none());
+        assert_eq!(single_line("攻略\n标题", 200), "攻略 标题");
+        assert!(single_line(&"很长的词条".repeat(40), 170).ends_with('…'));
+    }
+}

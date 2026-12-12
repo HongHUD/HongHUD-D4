@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 const LOCATE_WHILE_TRACKING: Duration = Duration::from_millis(100);
 const VERIFY_TEXT: Duration = Duration::from_millis(32);
 const MAX_OPENING_WAIT: Duration = Duration::from_millis(85);
+const MAX_ATTEMPTS: u8 = 2;
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,6 +21,19 @@ pub enum AffixStyle {
     Edge,
     #[default]
     Wash,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CardStatus {
+    #[default]
+    Absent,
+    Reading,
+    Unknown,
+    NoTarget,
+    NoMatch,
+    // A personal core, weapon type or aspect is highlighted independently.
+    MarkedOnly,
+    Matched { hits: usize, total: usize, uncertain: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +76,7 @@ pub struct AffixView {
     title_rect: RectI,
     legendary: bool,
     complete: bool,
+    has_affix_body: bool,
     header: RectI,
 }
 
@@ -79,7 +94,22 @@ impl WeaponTypeCheck {
 
 impl AffixView {
     pub fn missing_is_known(&self) -> bool {
-        self.complete
+        self.total > 0 && self.unresolved == 0 && self.complete && self.has_affix_body
+    }
+
+    fn status(&self) -> CardStatus {
+        let hits = self.total - self.unresolved - self.missing.len();
+        if hits > 0 {
+            CardStatus::Matched { hits, total: self.total, uncertain: !self.missing_is_known() }
+        } else if !self.rows.is_empty() {
+            CardStatus::MarkedOnly
+        } else if self.total == 0 {
+            CardStatus::NoTarget
+        } else if self.missing_is_known() {
+            CardStatus::NoMatch
+        } else {
+            CardStatus::Unknown
+        }
     }
 
     pub fn tooltip_header(&self) -> RectI {
@@ -154,7 +184,7 @@ pub struct AffixScanner {
     request: SyncSender<ScanJob>,
     response: Receiver<ScanReply>,
     unavailable: Arc<OnceLock<AffixIssue>>,
-    in_flight: bool,
+    in_flight: Option<(usize, u64)>,
     crop_buffer: Vec<u8>,
     vocabulary: Arc<AffixVocabulary>,
     locator: CardLocator,
@@ -264,7 +294,7 @@ impl AffixScanner {
             core: Vec::new(),
             response,
             unavailable,
-            in_flight: false,
+            in_flight: None,
             crop_buffer: Vec::new(),
             vocabulary: Arc::default(),
             locator: CardLocator::default(),
@@ -297,6 +327,40 @@ impl AffixScanner {
         let equipped = &self.cards[1];
         let same_slot = hovered.and_then(|h| equipped.views.iter().find(|v| v.target_index == h.target_index));
         [hovered, same_slot.or_else(|| equipped.active())]
+    }
+
+    /// Focused card and equipped comparison, using the same Alt selection as the marks.
+    pub fn card_status(&self) -> [CardStatus; 2] {
+        let views = self.views();
+        std::array::from_fn(|i| {
+            let track = &self.cards[i];
+            if track.missed_frames != 0 {
+                CardStatus::Absent
+            } else if let Some(view) = views[i] {
+                view.status()
+            } else if let Some(opening) = &track.opening {
+                // The final reply can be rejected on stamp mismatch without an issue.
+                if opening.attempts < MAX_ATTEMPTS || self.in_flight == Some((i, track.generation)) {
+                    CardStatus::Reading
+                } else {
+                    CardStatus::Unknown
+                }
+            } else if track.cached.is_none() {
+                CardStatus::Absent
+            } else if track.issue == Some(AffixIssue::NoTarget) {
+                CardStatus::NoTarget
+            } else {
+                CardStatus::Unknown
+            }
+        })
+    }
+
+    pub fn card_bounds(&self) -> [Option<RectI>; 2] {
+        self.cards.each_ref().map(|track| {
+            if track.missed_frames != 0 { return None; }
+            track.cached.as_ref().map(|card| card.bounds)
+                .or_else(|| track.opening.as_ref().map(|card| card.bounds))
+        })
     }
 
     pub fn cycle_comparison(&mut self) -> bool {
@@ -373,10 +437,10 @@ impl AffixScanner {
                 timing.stable = Some(opening.stable);
             }
         }
-        if self.in_flight {
+        if self.in_flight.is_some() {
             match self.response.try_recv() {
                 Ok(ScanReply { card, generation, outcome, pixels, timing }) => {
-                    self.in_flight = false;
+                    self.in_flight = None;
                     self.crop_buffer = pixels;
                     let track = &mut self.cards[card];
                     let current = generation == track.generation;
@@ -392,13 +456,13 @@ impl AffixScanner {
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
-                    self.in_flight = false;
+                    self.in_flight = None;
                     let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
                     return self.clear() || changed;
                 }
             }
         }
-        if !new_frame || self.in_flight {
+        if !new_frame || self.in_flight.is_some() {
             return changed;
         }
         let Some((card_index, generation, card)) = self.cards.iter_mut().enumerate()
@@ -438,7 +502,7 @@ impl AffixScanner {
             }),
         }) {
             Ok(()) => {
-                self.in_flight = true;
+                self.in_flight = Some((card_index, generation));
                 self.scans_started += 1;
                 card.attempts += 1;
                 card.submitted = Some(card.sample.clone());
@@ -465,7 +529,7 @@ impl AffixScanner {
     ) -> bool {
         let locate_due = now >= self.next_locate;
         let tracking = self.cards.iter().any(|track| track.cached.is_some());
-        if tracking && !locate_due && now < self.next_verify && !self.in_flight {
+        if tracking && !locate_due && now < self.next_verify && self.in_flight.is_none() {
             return false;
         }
         let verified = self.cards.each_ref().map(|track| track.cached.as_ref().is_some_and(|card| {
@@ -639,7 +703,7 @@ impl CardTrack {
                 return false;
             };
             if matches!(issue, Some(AffixIssue::ReadFailed | AffixIssue::Incomplete))
-                && opening.attempts < 2
+                && opening.attempts < MAX_ATTEMPTS
             {
                 return false;
             }
@@ -653,7 +717,7 @@ impl CardTrack {
             self.opening = None;
             self.selected = 0;
             self.views = result.views;
-        } else if opening.attempts < 2 {
+        } else if opening.attempts < MAX_ATTEMPTS {
             return false;
         }
         let changed = !self.views.is_empty() || self.issue != issue;
@@ -741,7 +805,7 @@ impl OpeningCard {
     }
 
     fn can_scan(&self, now: Instant) -> bool {
-        self.attempts < 2 && now >= self.retry_at
+        self.attempts < MAX_ATTEMPTS && now >= self.retry_at
             && (self.stable || now - self.first_seen >= MAX_OPENING_WAIT)
     }
 }
@@ -1329,6 +1393,7 @@ fn match_tooltip(
         title_rect: title.rect,
         legendary: kind_text.contains("传奇"),
         complete: false,
+        has_affix_body: false,
         card: RectI {
             x: (left - scaled(710.0)).max(scaled(12.0)),
             y: title.rect.y,
@@ -1476,6 +1541,9 @@ fn match_core_rows(
         let Some(name) = vocabulary.resolve(&label(raw)) else {
             continue;
         };
+        // A header and footer alone do not prove we read the affix area.
+        // Count known numeric non-target affixes too, after excluding base stats and losses.
+        view.has_affix_body |= line.number_x.is_some();
         // Ordinary and tempered targets can share a name but occupy separate rows.
         let index = target_labels.iter().zip(&found)
             .position(|(target, present)| !present && target == name);
@@ -1621,7 +1689,7 @@ mod tests {
             height: 1152, pixels: vec![32; 350 * 210 * 4], timing: None,
             core: Vec::new(),
             vocabulary: Arc::default(),
-            targets: vec![target("戒指一", "左戒", &["力量"]), target("戒指二", "右戒", &["生命上限"])],
+            targets: vec![target("戒指一", "左戒", &["力量"]), target("戒指二", "右戒", &["生命上限", "护甲值"])],
         };
         let lines = [("测试戒指", 10), ("先祖传奇戒指", 42), ("900 物品强度", 70),
             ("+20力量", 100), ("+30生命上限", 125), ("需要等级", 155)]
@@ -1632,6 +1700,9 @@ mod tests {
         scanner.cards[1].views.reverse();
         scanner.cards[0].views = result.views;
         for expected in [0, 1, 0] {
+            assert_eq!(scanner.card_status(), [
+                CardStatus::Matched { hits: 1, total: expected + 1, uncertain: false }; 2
+            ]);
             for view in scanner.views().into_iter().flatten() {
                 assert_eq!(view.target_index, expected);
                 assert_eq!(view.rows[0].y, [98, 123][expected]);
@@ -1641,6 +1712,159 @@ mod tests {
         scanner.clear();
         assert!(!scanner.cycle_comparison());
         assert_eq!(scanner.scans_started(), 0);
+    }
+
+    fn chest_scan(crop: RectI, gear: GearAffixes, core: &[&str], body: &[&str]) -> ScanResult {
+        let job = ScanJob {
+            crop, pixels: vec![32; (crop.w * crop.h * 4) as usize],
+            core: core.iter().map(|s| s.to_string()).collect(),
+            targets: vec![gear],
+            vocabulary: Arc::new(AffixVocabulary::new(["力量", "护甲值", "生命上限"].into_iter())),
+            ..empty_job(1440)
+        };
+        let lines = ["测试胸甲", "先祖传奇胸甲", "900 物品强度"].into_iter()
+            .chain(body.iter().copied()).enumerate().map(|(i, text)| OcrLine {
+                text: text.into(), x: 32, y: 20 + i as i32 * 32, w: 180, h: 24,
+            }).collect();
+        finish_scan(&job, Some(OcrResponse { lines, timing: None })).unwrap().unwrap()
+    }
+
+    #[test]
+    fn one_row_shared_by_core_and_build_gets_one_core_mark_per_occurrence() {
+        let scan = |body: &[&str]| {
+            let crop = RectI { x: 0, y: 0, w: 470, h: 320 };
+            let gear = target("胸甲", "任意", &["护甲值", "护甲值（回火）", "生命上限"]);
+            chest_scan(crop, gear, &["护甲值", "护甲值（回火）"], body).views.remove(0)
+        };
+        let one = scan(&["+1531 护甲值", "+1813 生命上限", "需要等级 60"]);
+        assert_eq!(one.rows.len(), 2);
+        assert_eq!(one.stats, [(0, "护甲值".into(), true), (1, "生命上限".into(), false)]);
+        assert_eq!(one.status(), CardStatus::Matched { hits: 2, total: 3, uncertain: false });
+        assert!(one.missing_is_known());
+        assert_eq!(one.missing, ["护甲值（回火）"]);
+
+        let two = scan(&["+1531 护甲值", "+1813 生命上限", "+2500 护甲值", "需要等级 60"]);
+        assert_eq!(two.rows.len(), 3);
+        assert_eq!(two.rows[..2], one.rows);
+        assert!(two.rows[2].y > two.rows[1].y);
+        assert_eq!(two.stats, [
+            (0, "护甲值".into(), true), (1, "生命上限".into(), false), (2, "护甲值".into(), true),
+        ]);
+        assert_eq!(two.status(), CardStatus::Matched { hits: 3, total: 3, uncertain: false });
+        assert!(two.missing_is_known() && two.missing.is_empty());
+    }
+
+    #[test]
+    fn zero_hits_need_numeric_affix_evidence_footer_and_resolved_targets() {
+        let crop = RectI { x: 0, y: 0, w: 470, h: 320 };
+        let gear = target("胸甲", "任意", &["生命上限"]);
+        let scan = |gear, core: &[&str], body: &[&str]| {
+            chest_scan(crop, gear, core, body).views.remove(0)
+        };
+        for body in [
+            &["需要等级 60"][..],
+            &["2,805 护甲值", "装备时损失属性", "+123 生命上限"],
+            &["已刻印：你的护甲值提高", "耐久度"],
+            &["+12 未知属性", "需要等级 60"],
+            &["+ 力量", "需要等级 60"],
+            &["+15 力量"],
+        ] {
+            let view = scan(gear.clone(), &[], body);
+            assert!(view.rows.is_empty() && view.stats.is_empty(), "{body:?}");
+            assert_eq!(view.status(), CardStatus::Unknown, "{body:?}");
+            assert!(!view.missing_is_known());
+        }
+        let body = ["+15 力量", "需要等级 60"];
+        let no_match = scan(gear.clone(), &[], &body);
+        assert!(no_match.rows.is_empty() && no_match.stats.is_empty());
+        assert_eq!(no_match.missing, ["生命上限"]);
+        assert!(no_match.missing_is_known());
+        assert_eq!(no_match.status(), CardStatus::NoMatch);
+        let core = scan(gear.clone(), &["力量"], &body);
+        assert_eq!(core.status(), CardStatus::MarkedOnly);
+        assert_eq!(core.missing, ["生命上限"]);
+        let empty = scan(target("胸甲", "任意", &[]), &[], &body);
+        assert_eq!(empty.status(), CardStatus::NoTarget);
+        assert!(!empty.missing_is_known());
+        let cut = scan(gear.clone(), &[], &["+100 生命上限"]);
+        assert_eq!(cut.status(), CardStatus::Matched { hits: 1, total: 1, uncertain: true });
+        let partial = GearAffixes { unresolved: 1, ..gear };
+        let unresolved = scan(partial.clone(), &[], &body);
+        assert!(unresolved.rows.is_empty() && !unresolved.missing_is_known());
+        assert_eq!(unresolved.status(), CardStatus::Unknown);
+        let hit = scan(partial, &[], &["+100 生命上限", "需要等级 60"]);
+        assert_eq!(hit.status(), CardStatus::Matched { hits: 1, total: 2, uncertain: true });
+        assert!(!hit.missing_is_known());
+    }
+
+    #[test]
+    fn comparison_reports_each_card_as_its_scan_finishes_and_withdraws_it_on_loss() {
+        // Run 1, step 1 in equipment-live-runs.jsonl. Reuse crop bounds and reply
+        // order with synthetic OCR lines, including the focused card's zero hits.
+        let focus = RectI { x: 1425, y: 300, w: 543, h: 1117 };
+        let worn = RectI { x: 877, y: 210, w: 551, h: 855 };
+        let size = (2048, 1440);
+        let frame = vec![32; size.0 * size.1 * 4];
+        let gear = target("胸甲", "任意", &["生命上限", "护甲值"]);
+        let mut scanner = AffixScanner::new(Path::new("."), false);
+        let now = Instant::now();
+        assert_eq!(scanner.card_status(), [CardStatus::Absent; 2]);
+        for (track, bounds) in scanner.cards.iter_mut().zip([focus, worn]) {
+            track.observe(&frame, size, Some(bounds), false, now);
+        }
+        assert_eq!(scanner.card_status(), [CardStatus::Reading; 2]);
+        assert_eq!(scanner.card_bounds(), [Some(focus), Some(worn)]);
+        let first = chest_scan(focus, gear.clone(), &[], &["+15 力量", "需要等级 60"]);
+        assert!(scanner.cards[0].apply_scan(Ok(Some(first)), &frame, size, now));
+        assert_eq!(scanner.card_status(), [CardStatus::NoMatch, CardStatus::Reading]);
+        let next = chest_scan(worn, gear, &[], &["+100 生命上限", "+215 护甲值", "耐久度"]);
+        assert!(scanner.cards[1].apply_scan(Ok(Some(next)), &frame, size, now));
+        let matched = CardStatus::Matched { hits: 2, total: 2, uncertain: false };
+        assert_eq!(scanner.card_status(), [CardStatus::NoMatch, matched]);
+        assert_eq!(scanner.card_bounds(), [Some(focus), Some(worn)]);
+        scanner.cards[0].observe(&frame, size, None, false, now);
+        assert_eq!(scanner.card_status(), [CardStatus::Absent, matched]);
+        assert_eq!(scanner.card_bounds(), [None, Some(worn)]);
+        scanner.cards[0].observe(&frame, size, Some(focus), false, now);
+        let wrong = chest_scan(focus, target("头盔", "任意", &["力量"]), &[], &[]);
+        assert!(scanner.cards[0].apply_scan(Ok(Some(wrong)), &frame, size, now));
+        assert_eq!(scanner.card_status(), [CardStatus::NoTarget, matched]);
+        assert_eq!(scanner.issue(), Some(AffixIssue::NoTarget));
+        scanner.clear();
+        assert_eq!(scanner.card_status(), [CardStatus::Absent; 2]);
+        assert_eq!(scanner.card_bounds(), [None; 2]);
+    }
+
+    #[test]
+    fn exhausted_retries_stop_reading_even_after_a_stamp_rejection() {
+        let size = (600, 360);
+        let frame = vec![32; size.0 * size.1 * 4];
+        let bounds = RectI { x: 0, y: 0, w: 470, h: 320 };
+        let now = Instant::now();
+        let mut scanner = AffixScanner::new(Path::new("."), false);
+        for track in &mut scanner.cards {
+            track.observe(&frame, size, Some(bounds), false, now);
+            track.opening.as_mut().unwrap().attempts = 1;
+            assert!(!track.apply_scan(Err(AffixIssue::ReadFailed), &frame, size, now));
+        }
+        assert_eq!(scanner.card_status(), [CardStatus::Reading; 2]);
+        for track in &mut scanner.cards {
+            track.opening.as_mut().unwrap().attempts = MAX_ATTEMPTS;
+        }
+        assert!(scanner.cards[0].apply_scan(Err(AffixIssue::ReadFailed), &frame, size, now));
+        scanner.in_flight = Some((1, scanner.cards[1].generation));
+        assert_eq!(scanner.card_status(), [CardStatus::Unknown, CardStatus::Reading]);
+        let rejected = ScanResult {
+            stamp: TextStamp { source: bounds, regions: Vec::new() },
+            views: Vec::new(), issue: Some(AffixIssue::NoTarget),
+        };
+        scanner.in_flight = None;
+        assert!(!scanner.cards[1].apply_scan(Ok(Some(rejected)), &frame, size, now));
+        assert!(scanner.cards[1].issue.is_none());
+        assert_eq!(scanner.card_status(), [CardStatus::Unknown; 2]);
+        scanner.cards[1].observe(&frame, size, None, false, now);
+        assert_eq!(scanner.card_status(), [CardStatus::Unknown, CardStatus::Absent]);
+        assert_eq!(scanner.card_bounds(), [Some(bounds), None]);
     }
 
     #[test]
@@ -1698,6 +1922,7 @@ mod tests {
         let view = match_rows(view, &targets[0], &lines, 1152);
         assert_eq!(view.title, "食尸鬼军团");
         assert_eq!(view.slot, "双手钉锤");
+        assert_eq!(view.status(), CardStatus::MarkedOnly);
         assert!(view.weapon_type.unwrap().matched());
         assert_eq!(view.total, 0);
         assert_eq!(view.rows, [mark_row(100, lines[2].rect, 1152)]);
@@ -1784,7 +2009,7 @@ mod tests {
             slot: "手套".into(), title: title.into(), rows: vec![row],
             stats: Vec::new(), weapon_type: None, missing: Vec::new(), unresolved: 0,
             total: 1, card: bounds, target_index: 0, choices: vec![0], kind_rect: row,
-            title_rect: row, legendary: true, complete: true, header: row,
+            title_rect: row, legendary: true, complete: true, has_affix_body: true, header: row,
         };
         Ok(Some(ScanResult {
             stamp: TextStamp { source: bounds, regions: vec![(row, stamp)] },
@@ -1872,7 +2097,7 @@ mod tests {
                 card: index, generation: generations[index], pixels: Vec::new(), timing: None,
                 outcome: rail_replay_result(&frame, size, bounds, row, &format!("卡片 {index}")),
             }).unwrap();
-            scanner.in_flight = true;
+            scanner.in_flight = Some((index, generations[index]));
             assert_eq!(scanner.update(&frame, size, &targets, true, 1990, false, None), index == 1);
         }
         assert!(scanner.views()[0].is_none());
@@ -1911,7 +2136,7 @@ mod tests {
             assert_eq!(track.opening.as_ref().unwrap().attempts, 0);
             for outcome in [Err(AffixIssue::ReadFailed), rail_replay_result(&old, size, bounds, row, "旧物品")] {
                 tx.send(ScanReply { card: side, generation, outcome, pixels: vec![], timing: None }).unwrap();
-                scanner.in_flight = true;
+                scanner.in_flight = Some((side, generation));
                 assert!(!scanner.update(&new, size, &targets, true, 500, false, None));
                 assert!(scanner.cards[side].issue.is_none());
                 assert!(scanner.views()[side].is_none());
@@ -2063,11 +2288,13 @@ mod tests {
         };
         let view = scan(&lines);
         assert_eq!(view.total, 5);
+        assert_eq!(view.status(), CardStatus::Matched { hits: 5, total: 5, uncertain: false });
         assert!(view.missing.is_empty());
         assert_eq!(view.rows.iter().map(|r| r.y).collect::<Vec<_>>(), [0, 98, 123, 148, 173, 198]);
         lines.remove(8);
         let partial = scan(&lines);
         assert_eq!(partial.rows.len(), 5);
+        assert_eq!(partial.status(), CardStatus::Matched { hits: 4, total: 5, uncertain: false });
         assert_eq!(partial.missing, ["护甲值（回火）"]);
     }
 
@@ -2141,6 +2368,7 @@ mod tests {
                 ("下方的其他文字", 47, 197),
             ].map(|(text, x, y)| OcrLine { text: text.into(), x, y, w: 160, h: 21 }).into();
             let result = finish_scan(&job, Some(OcrResponse { lines, timing: None })).unwrap().unwrap();
+            assert_eq!(result.views[0].status(), CardStatus::MarkedOnly);
             let rows = &result.views[0].rows;
             assert_eq!(rows.len(), 2, "{footer}");
             assert_eq!(rows[1].y + rows[1].h, 169, "{footer}");

@@ -1,9 +1,10 @@
-// 04: verify the one fixed inventory route. With a local trace directory,
+// 04 (default) and 05 (--feedback) inventory routes. With a local trace directory,
 // emit only game coordinates, row centers, state names and relative durations.
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
-const input = process.argv[2];
+const feedback = process.argv[2] === '--feedback';
+const input = process.argv[feedback ? 3 : 2];
 const read = file => readFileSync(join(input, file), 'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line));
 function reduce() {
     const states = read('perf.jsonl').filter(r=>r.event==='overlay_state_changed').map(r=>r.message);
@@ -20,18 +21,24 @@ function reduce() {
             groups.at(-1).cards.push({scan:e.scan,side:e.card,x:scan.crop[0],y:e.row_centers,ms:+e.ms.toFixed(3)});
         }
     }
-    return {states,groups};
+    if (!feedback) return {states,groups};
+    const [from,to] = JSON.parse(readFileSync(join(input,'hold.json')));
+    const hold = read('perf.jsonl').filter(e=>e.kind==='perf' && e.unix_ms - e.window_ms >= from && e.unix_ms <= to)
+        .map(e=>[e.window_ms, e.stages.capture_new?.count ?? 0, e.stages.render?.count ?? 0, e.dropped]);
+    return {states,groups,hold};
 }
-const data = input ? reduce() : JSON.parse(readFileSync(join(__dirname,'../overlay_native/tests/scene-live.json')));
+const file = feedback ? 'feedback-live.json' : 'scene-live.json';
+const data = input ? reduce() : JSON.parse(readFileSync(join(__dirname,'../overlay_native/tests',file)));
 const primary = [[523,588],[483,519]];
-const expected = [[],primary,[[624],[]],primary,primary,[[],[679,714]],[]];
+const zero = [[],[679,714]];
+const expected = feedback ? [primary,primary,zero] : [[],primary,[[624],[]],primary,primary,zero,[]];
 assert.equal(data.groups.length,expected.length);
 let scans=0, rows=0;
 for (const [i,g] of data.groups.entries()) {
     assert.equal(g.cards.length,expected[i].length);
-    if (i>=5) assert(g.hidden);
+    if (i >= (feedback ? 2 : 5)) assert(g.hidden);
     if (!g.cards.length) continue;
-    assert.deepEqual(g.point,i===5 ? [2018,1012] : [1945,1015]);
+    assert.deepEqual(g.point,expected[i]===zero ? [2018,1012] : [1945,1015]);
     assert(g.cards[0].x>g.cards[1].x);
     for (const [side,c] of g.cards.entries()) {
         assert.equal(c.side,side);
@@ -45,9 +52,16 @@ for (const [i,g] of data.groups.entries()) {
     }
 }
 // A state change may be delayed in the log. Check order, not display latency.
-const sequence = ['affixes','class_mismatch','affixes','idle','affixes','waiting_equipment'];
+const sequence = feedback ? ['affixes','idle','affixes','no_affix_match','idle']
+    : ['affixes','class_mismatch','affixes','idle','affixes','waiting_equipment'];
 for (const state of data.states) if (state===sequence[0]) sequence.shift();
 assert.deepEqual(sequence,[]);
-assert.equal(data.states.at(-1),'waiting_equipment');
+assert.equal(data.states.at(-1), feedback ? 'idle' : 'waiting_equipment');
+if (feedback) {
+    assert.equal(data.states.filter(s=>s==='affixes').length,2);
+    assert(!data.states.includes('class_mismatch'));
+    assert(data.hold.length>=2);
+    assert(data.hold.every(([ms,captures,renders,dropped]) => ms>=4900 && captures>=60 && renders===0 && dropped===0));
+}
 console.error({scans,rows});
 if (input) console.log(JSON.stringify(data,null,2));
