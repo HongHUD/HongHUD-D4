@@ -10,6 +10,7 @@ pub(crate) enum Scene {
     Paragon(Field),
     Idle,
     CharacterSelection,
+    Temper,
     #[default]
     Unknown,
 }
@@ -48,6 +49,12 @@ impl Rule {
 // are ambiguous. Each tier can supersede weaker probes known to overlap its UI.
 const RULES: &[&[Rule]] = &[
     &[Rule {
+        // This modal covers the blacksmith and can coexist with a visible
+        // inventory column. Do not dispatch equipment OCR from the list.
+        any: &[],
+        exclude: &[],
+        detect: |frame| crate::temper::page(frame).then_some(Scene::Temper),
+    }, Rule {
         any: &[|class| class.character_selection()],
         exclude: &[],
         detect: |_| Some(Scene::CharacterSelection),

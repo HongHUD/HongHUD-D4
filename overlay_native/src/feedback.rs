@@ -10,20 +10,22 @@ pub(crate) struct Feedback {
     pub cards: [CardStatus; 2],
     pub bounds: [Option<RectI>; 2],
     pub issue: Option<AffixIssue>,
+    pub temper: Option<crate::temper::View>,
 }
 
 impl Feedback {
     pub fn visible_in(self, scene: Scene, enabled: bool, wrong_class: bool) -> bool {
         enabled
             && match scene {
-                Scene::Equipment => wrong_class || !self.empty(),
+                Scene::Temper => wrong_class || self.temper.is_some(),
+                Scene::Equipment => wrong_class || (self.temper.is_none() && !self.empty()),
                 Scene::SkillTree(_) | Scene::Paragon(_) | Scene::Warplan => true,
                 Scene::Idle | Scene::Unknown | Scene::CharacterSelection => false,
             }
     }
 
     pub fn empty(self) -> bool {
-        self.cards == [CardStatus::Absent; 2] && self.issue.is_none()
+        self.cards == [CardStatus::Absent; 2] && self.issue.is_none() && self.temper.is_none()
     }
 
     pub fn state(self) -> OverlayState {
@@ -57,6 +59,7 @@ impl Feedback {
 
     pub fn summary_with_power(self, power: [Option<(u32, u32)>; 2]) -> String {
         use CardStatus::*;
+        if let Some(view) = self.temper { return view.summary(); }
         if self.cards == [Absent; 2] {
             return self
                 .issue

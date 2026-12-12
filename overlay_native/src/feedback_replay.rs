@@ -77,6 +77,7 @@ fn offscreen_smith_feedback() {
         cards: scanner.card_status(),
         bounds: scanner.card_bounds(),
         issue: scanner.issue(),
+        temper: None,
     };
     println!("changed={states:?} summary={}", feedback.summary());
     let views = scanner.views();

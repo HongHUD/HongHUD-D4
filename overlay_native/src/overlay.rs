@@ -843,7 +843,13 @@ impl Direct2DOverlay {
             let affix_view = affixes[0].or(affixes[1]);
             self.detail_panel = None;
             let mut hidden_details = 0;
-            if let Some(view) = paragon.filter(|_| self.visible) {
+            if let Some(view) = feedback.temper.filter(|_| self.visible) {
+                for (x, y, width) in view.lines() {
+                    self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                        left: x as f32, top: y as f32, right: (x + width) as f32, bottom: (y + 3) as f32,
+                    }, &self.brushes.gold_ring);
+                }
+            } else if let Some(view) = paragon.filter(|_| self.visible) {
                 let c = view.clip;
                 self.d2d_rt.PushAxisAlignedClip(
                     &D2D_RECT_F {

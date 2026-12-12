@@ -10,6 +10,7 @@ mod capture;
 mod character_class;
 mod desktop_session;
 mod feedback;
+mod temper;
 mod icon_rim;
 mod matcher;
 mod motion;
@@ -56,6 +57,7 @@ use windows::Win32::UI::HiDpi::{
 enum WorkMode {
     #[default]
     Idle,
+    Temper,
     Equipment,
     SkillCandidate,
     Paragon,
@@ -66,6 +68,7 @@ impl WorkMode {
     fn capture_scene(self) -> CaptureScene {
         match self {
             Self::Idle => CaptureScene::Idle,
+            Self::Temper => CaptureScene::Warplan,
             Self::Equipment => CaptureScene::Equipment,
             Self::SkillCandidate | Self::Paragon => CaptureScene::Tree,
             Self::Warplan => CaptureScene::Warplan,
@@ -533,6 +536,8 @@ fn run_overlay(
     let mut warplan_departure = None;
     let mut warplan_trace = warplan_trace::Trace::open();
     let mut has_guidance = build.has_guidance(&build.variants[initial_variant]);
+    let mut recipes = temper::Plan::new(&build, &build.variants[initial_variant]);
+    let mut temper = None;
     let mut class_tracker = ClassTracker::default();
     let mut scene_tracker = SceneTracker::default();
     let mut mode = WorkMode::Idle;
@@ -619,6 +624,7 @@ fn run_overlay(
         let has_affix_targets = !variant.gear_affixes.is_empty();
         if reset_context {
             has_guidance = build.has_guidance(variant);
+            recipes = temper::Plan::new(&build, variant);
         }
         if !has_guidance {
             overlay.visible = false;
@@ -786,6 +792,7 @@ fn run_overlay(
                 need_redraw = true;
             }
             let next_mode = match scene {
+                Scene::Temper => WorkMode::Temper,
                 Scene::Equipment => WorkMode::Equipment,
                 Scene::Warplan => WorkMode::Warplan,
                 Scene::SkillTree(_) => WorkMode::SkillCandidate,
@@ -832,6 +839,12 @@ fn run_overlay(
                         capture_pace.activity(now, CaptureScene::Warplan);
                     }
                 }
+            }
+            let rows = if mode == WorkMode::Temper { recipes.read(&frame) } else { None };
+            if rows != temper {
+                temper = rows;
+                need_redraw = true;
+                if temper.is_some() { capture_pace.activity(now, mode.capture_scene()); }
             }
             if mode == WorkMode::Paragon {
                 paragon_guide.set_composited(overlay.composited_board());
@@ -912,9 +925,10 @@ fn run_overlay(
                 cards,
                 bounds: affix_scanner.card_bounds(),
                 issue: affix_issue,
+                temper: None,
             }
         } else {
-            feedback::Feedback::default()
+            feedback::Feedback { temper, ..Default::default() }
         };
         let mut solved_frame = None;
         if let Some(matcher) = matcher.as_mut().filter(|_| usable && mode == WorkMode::SkillCandidate) {
@@ -1067,6 +1081,8 @@ fn run_overlay(
         } else {
             match mode {
                 WorkMode::Idle => OverlayState::Idle,
+                WorkMode::Temper if temper.is_some() => OverlayState::TemperCandidates,
+                WorkMode::Temper => OverlayState::WaitingTemper,
                 WorkMode::Equipment => OverlayState::WaitingEquipment,
                 WorkMode::SkillCandidate if matcher.is_none() => OverlayState::TreeUnavailable,
                 WorkMode::SkillCandidate => OverlayState::WaitingTree,

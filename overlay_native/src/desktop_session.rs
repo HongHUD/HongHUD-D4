@@ -64,7 +64,7 @@ impl Snapshot {
         let previous = previous.filter(|old| old.current.revision == current.revision
             && old.current.variant == current.variant && old.current.bd == current.bd);
         let recognized = current.visible && current.error.is_none()
-            && matches!(current.state, OverlayState::Affixes | OverlayState::Locked
+            && matches!(current.state, OverlayState::TemperCandidates | OverlayState::Affixes | OverlayState::Locked
                 | OverlayState::ParagonLocked | OverlayState::WarplanTargets);
         let last_match = if recognized { Some(current.state) } else { previous.and_then(|s| s.last_match) };
         let last_problem = if current.state == OverlayState::WaitingGame || !current.visible {
@@ -249,7 +249,7 @@ mod tests {
             let json = serde_json::to_value(snapshot).unwrap();
             assert_eq!(json["state"], id);
             assert_eq!(json["last_match"].as_str(), match state {
-                OverlayState::Affixes | OverlayState::Locked | OverlayState::ParagonLocked
+                OverlayState::TemperCandidates | OverlayState::Affixes | OverlayState::Locked | OverlayState::ParagonLocked
                 | OverlayState::WarplanTargets => Some(id),
                 _ => None,
             });
