@@ -1025,6 +1025,15 @@ fn run_overlay(
                 affix_trace.as_mut(), draw_start,
             ) {
                 trace.present(affix_views, draw_start, last_hud_tick, working_set_mb());
+                if let (Some(panel), [Some(focus), Some(equipped)]) = (overlay.detail_panel, affix_views) {
+                    // Opt-in diagnostic only. Never log the raw tooltip or item name.
+                    let mut comparison = Vec::new();
+                    focus.append_comparison(equipped, &mut comparison);
+                    trace.write(serde_json::json!({
+                        "event": "comparison", "panel": [panel.x, panel.y, panel.w, panel.h],
+                        "overlap": feedback.overlaps(panel), "changes": comparison,
+                    }));
+                }
             }
             if let (Some(dumper), Some(pixels)) = (rim_dumper.as_mut(), overlay_frame) {
                 dumper.maybe_dump(

@@ -10,6 +10,9 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "affix_comparison.rs"]
+mod comparison;
+
 const LOCATE_WHILE_TRACKING: Duration = Duration::from_millis(100);
 const VERIFY_TEXT: Duration = Duration::from_millis(32);
 const MAX_OPENING_WAIT: Duration = Duration::from_millis(85);
@@ -65,6 +68,7 @@ pub struct AffixView {
     pub title: String,
     pub rows: Vec<RectI>,
     pub stats: Vec<(usize, String, bool)>, // Row index, normalized name, core selection.
+    rolls: Vec<comparison::Roll>,
     pub weapon_type: Option<WeaponTypeCheck>,
     power_line: Option<(u32, RectI)>,
     power_target: Option<u32>,
@@ -1466,6 +1470,7 @@ fn match_tooltip(
         title: title.text.replace(' ', ""),
         rows,
         stats: Vec::new(),
+        rolls: Vec::new(),
         weapon_type,
         power_line: read_item_power(&power.text).map(|value| (value, power.rect)),
         power_target: target.item_power,
@@ -1638,6 +1643,7 @@ fn match_core_rows(
         if let Some(index) = index {
             found[index] = true;
         }
+        view.observe_roll(raw, name, (index.is_some() || is_core) && line.number_x.is_some());
         if index.is_some() || is_core {
             view.stats.push((view.rows.len(), name.to_owned(), is_core));
             view.rows.push(mark_row(left, line.rect, height));
@@ -1665,12 +1671,12 @@ mod tests {
         }
     }
 
-    fn match_rows(view: AffixView, target: &GearAffixes, lines: &[Line], height: usize) -> AffixView {
+    pub(super) fn match_rows(view: AffixView, target: &GearAffixes, lines: &[Line], height: usize) -> AffixView {
         let vocabulary = AffixVocabulary::new(target.labels.iter().map(String::as_str));
         match_core_rows(view, target, &vocabulary, lines, &empty_job(height))
     }
 
-    fn target(slot: &str, name: &str, labels: &[&str]) -> GearAffixes {
+    pub(super) fn target(slot: &str, name: &str, labels: &[&str]) -> GearAffixes {
         GearAffixes {
             slot: slot.into(),
             item_power: None,
@@ -2217,6 +2223,7 @@ mod tests {
         let view = AffixView {
             slot: "手套".into(), title: title.into(), rows: vec![row],
             stats: Vec::new(), weapon_type: None, missing: Vec::new(), unresolved: 0,
+            rolls: Vec::new(),
             power_line: None, power_target: None,
             total: 1, card: bounds, target_index: 0, choices: vec![0], kind_rect: row,
             title_rect: row, legendary: true, complete: true, has_affix_body: true, header: row,

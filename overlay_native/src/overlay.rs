@@ -758,7 +758,7 @@ impl Direct2DOverlay {
                     self.draw_affixes(view);
                 }
                 if let Some(view) = affixes[0].filter(|_| self.affix_details) {
-                    self.detail_panel = self.draw_affix_details(view, feedback);
+                    self.detail_panel = self.draw_affix_details(view, affixes[1], feedback);
                     compact = self.detail_panel.is_none();
                 }
             } else if paragon.is_none() && self.visible && m.locked && variant.unmatched == 0 {
@@ -1043,7 +1043,9 @@ impl Direct2DOverlay {
         }
     }
 
-    unsafe fn draw_affix_details(&self, view: &AffixView, feedback: Feedback) -> Option<crate::matcher::RectI> {
+    unsafe fn draw_affix_details(
+        &self, view: &AffixView, equipped: Option<&AffixView>, feedback: Feedback,
+    ) -> Option<crate::matcher::RectI> {
         let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
         let mut lines = vec!["焦点对照   双线核心 · 单线推荐".to_owned()];
         if let Some((actual, target)) = view.item_power() {
@@ -1078,6 +1080,9 @@ impl Direct2DOverlay {
             }
         } else if view.weapon_type.is_none() {
             lines.push("未提供可对照的目标词条".into());
+        }
+        if let Some(other) = equipped {
+            view.append_comparison(other, &mut lines);
         }
         let line_height = (25.0 * scale).max(22.0);
         let padding = (12.0 * scale).max(9.0);
