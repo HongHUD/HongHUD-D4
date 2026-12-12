@@ -301,15 +301,16 @@ impl AffixScanner {
                 // Skip either queued card on a page change or a different
                 // item. This is only a work-saving hint: the consumer still
                 // validates both the generation and the actual pixels.
-                let cancelled = job.generation != current[job.card].load(Ordering::Relaxed);
-                let result = if cancelled {
+                let cancelled = || job.generation != current[job.card].load(Ordering::Relaxed);
+                let result = if cancelled() {
                     Ok(Ok(None))
                 } else {
                     let _ocr = crate::telemetry::span("equipment_ocr");
-                    worker.read_crop_with_trace(
-                        job.crop, job.height, &job.pixels, runes.is_none(), job.timing.is_some(),
+                    worker.read_cancellable(
+                        job.crop, job.height, &job.pixels, runes.is_none(), job.timing.is_some(), &cancelled,
                     ).map(|mut response| {
                         read_complete = opened.map(|_| Instant::now());
+                        if cancelled() { return Ok(None); }
                         let _match = crate::telemetry::span("ocr_affix_match");
                         if let Some(response) = response.as_mut() {
                             worker_timing = response.timing.take();
@@ -350,7 +351,7 @@ impl AffixScanner {
                             "result":match &outcome {
                                 Ok(Some(result)) if !result.views.is_empty() => "view",
                                 Ok(Some(_)) => "header_only",
-                                Ok(None) if cancelled => "cancelled",
+                                Ok(None) if cancelled() => "cancelled",
                                 Ok(None) => "no_tooltip",
                                 Err(_) => "error",
                             },

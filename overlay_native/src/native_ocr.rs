@@ -111,7 +111,21 @@ impl OcrWorker {
         equipment: bool,
         trace: bool,
     ) -> Result<Option<OcrResponse>> {
-        self.infer_crop(crop, screen_height, pixels, equipment, trace).inspect_err(|error| {
+        self.read_cancellable(crop, screen_height, pixels, equipment, trace, &|| false)
+    }
+
+    // The generation test stays true once a request is superseded.
+    // Never cancel an ORT call in progress or tear down a warm session.
+    pub(crate) fn read_cancellable(
+        &mut self,
+        crop: RectI,
+        screen_height: usize,
+        pixels: &[u8],
+        equipment: bool,
+        trace: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<OcrResponse>> {
+        self.infer_crop(crop, screen_height, pixels, equipment, trace, cancelled).inspect_err(|error| {
             let source = if equipment { "Equipment" } else { "Paragon" };
             telemetry::event(Level::Error, "ocr_inference_failed", format_args!("{source} OCR: {error}"));
         })
@@ -124,6 +138,7 @@ impl OcrWorker {
         pixels: &[u8],
         equipment: bool,
         trace: bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<OcrResponse>> {
         let (w, h) = (usize::try_from(crop.w)?, usize::try_from(crop.h)?);
         if w == 0 || h == 0 || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(pixels.len())
@@ -145,16 +160,19 @@ impl OcrWorker {
         let started = trace.then(std::time::Instant::now);
         self.detect(pixels, w, region, dw, dh, equipment)?;
         let detected = started.map(|_| std::time::Instant::now());
-        let mut lines = self.recognize_detected(pixels, w, h, screen_height, equipment)?;
+        let mut lines = self.recognize_detected(pixels, w, h, screen_height, equipment, cancelled)?;
+        // An obsolete partial read must not trigger a full-card fallback.
+        if cancelled() { return Ok(None); }
         let fallback = reduced && !has_footer(&lines, screen_height);
         if fallback {
             telemetry::count("ocr_detector_full_fallback");
             self.detect(pixels, w, whole, full_w, full_h, equipment)?;
-            lines = self.recognize_detected(pixels, w, h, screen_height, equipment)?;
+            lines = self.recognize_detected(pixels, w, h, screen_height, equipment, cancelled)?;
         }
-        if equipment {
-            self.retry_loss_signs(pixels, w, &mut lines)?;
+        if equipment && !cancelled() {
+            self.retry_loss_signs(pixels, w, &mut lines, cancelled)?;
         }
+        if cancelled() { return Ok(None); }
         let timing = started.zip(detected).map(|(started, detected)| serde_json::json!({
             "detector_crop": [region.x, region.y, region.w, region.h],
             "detector_input": [dw, dh],
@@ -194,11 +212,12 @@ impl OcrWorker {
 
     fn recognize_detected(
         &mut self, pixels: &[u8], w: usize, h: usize, screen_height: usize, equipment: bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<OcrLine>> {
         let _rec = crate::telemetry::span(if equipment { "ocr_rec" } else { "paragon_ocr_rec" });
         let mut boxes = std::mem::take(&mut self.boxes);
         let mut lower = std::mem::take(&mut self.lower_boxes);
-        let lines = self.recognize(pixels, w, h, screen_height, equipment, &mut boxes, &mut lower);
+        let lines = self.recognize(pixels, w, h, screen_height, equipment, &mut boxes, &mut lower, cancelled);
         self.boxes = boxes;
         self.lower_boxes = lower;
         lines
@@ -213,6 +232,7 @@ impl OcrWorker {
         equipment: bool,
         boxes: &mut Vec<RectI>,
         lower: &mut Vec<RectI>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<OcrLine>> {
         if equipment {
             boxes.retain(|r| {
@@ -239,7 +259,7 @@ impl OcrWorker {
                 });
             }
         }
-        self.read_rows(pixels, w, boxes, &mut lines, equipment, false)?;
+        self.read_rows(pixels, w, boxes, &mut lines, equipment, false, cancelled)?;
         if !lower.is_empty() {
             if has_footer(&lines, screen_height) {
                 // A loss heading ends ordinary affixes. Its signed rows
@@ -255,7 +275,7 @@ impl OcrWorker {
                 for _ in lower.len()..count { crate::telemetry::count("ocr_skip_after_footer"); }
             }
             if !lower.is_empty() {
-                self.read_rows(pixels, w, lower, &mut lines, equipment, false)?;
+                self.read_rows(pixels, w, lower, &mut lines, equipment, false, cancelled)?;
             }
         }
         lines.sort_by_key(|line| (line.y, line.x));
@@ -264,7 +284,9 @@ impl OcrWorker {
 
     // A small red '+' can turn into a digit. Preserve the normal read,
     // including its batch padding, and retry only unsigned integer losses.
-    fn retry_loss_signs(&mut self, pixels: &[u8], w: usize, lines: &mut [OcrLine]) -> Result<()> {
+    fn retry_loss_signs(
+        &mut self, pixels: &[u8], w: usize, lines: &mut [OcrLine], cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
         let Some(title) = lines.iter().position(|r| r.text.contains("装备时损失属性")) else {
             return Ok(());
         };
@@ -281,7 +303,7 @@ impl OcrWorker {
         }
         if retry.is_empty() { return Ok(()); }
         let mut second = Vec::new();
-        self.read_rows(pixels, w, &mut retry, &mut second, true, true)?;
+        self.read_rows(pixels, w, &mut retry, &mut second, true, true, cancelled)?;
         for candidate in second {
             if let Some(line) = lines[title + 1..].iter_mut().find(|r| {
                 (r.x, r.y, r.w, r.h) == (candidate.x, candidate.y, candidate.w, candidate.h)
@@ -302,10 +324,14 @@ impl OcrWorker {
         lines: &mut Vec<OcrLine>,
         equipment: bool,
         enhance: bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
         boxes.sort_by(|a, b| (a.w * b.h).cmp(&(b.w * a.h)));
         let argmax = if std::is_x86_feature_detected!("avx2") { argmax_avx2 } else { argmax_sse2 };
         for group in boxes.chunks(6) {
+            // Includes the first batch after detection, any lower rows
+            // and a possible red-sign retry. infer_crop drops partial lines.
+            if cancelled() { break; }
             let width = |r: &RectI| ((48 * r.w + r.h - 1) / r.h).clamp(1, 3200) as usize;
             // Retain the model's padding context for short lines. Grouping
             // similar widths bounds the extra padding for longer lines.

@@ -184,3 +184,116 @@ fn focus_first_and_no_stale_marks_on_replacement() {
         thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+#[ignore = "25BM-5 in D4_IMPORT_EXPORT, packaged Windows ORT"]
+fn replace_a_running_read_with_a_complete_pair() {
+    let root = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+    let source: crate::desktop_session::Selection =
+        serde_json::from_slice(&std::fs::read(root.join("25BM-5.json")).unwrap()).unwrap();
+    let build = source.build.with_item_power();
+    let targets = &build.variants[source.variant].gear_affixes;
+    let mut scanner = AffixScanner::new(Path::new("../data"), true);
+    scanner.set_build(&build, build.core_affixes.clone());
+    let old = img("eternal-helm.png");
+    let pair = img("chest-leg.png");
+    let pair2 = img("helm-combo.png");
+    // First pair warms the worker. Alternate uninterrupted and interrupted
+    // reads with the same final two cards, never injecting OCR outcomes.
+    for (step, delay) in [0, 20, 0, 55, 20, 0, 55, 20, 55].into_iter().enumerate() {
+        scanner.clear();
+        let before = scanner.scans_started();
+        let mut stale = None;
+        let first = Instant::now();
+        if delay > 0 {
+            while scanner.scans_started() == before {
+                scanner.update(&old, SIZE, targets, true, 1992, true, Some(first));
+                if scanner.scans_started() == before {
+                    thread::sleep(Duration::from_millis(30));
+                }
+                assert!(first.elapsed() < Duration::from_secs(2));
+            }
+            assert!(scanner.views() == [None, None]);
+            thread::sleep(Duration::from_millis(delay));
+        }
+        let start = Instant::now();
+        let mut next = start;
+        let mut focus = None;
+        let mut done = [None, None];
+        let (image, x, rows, slot) = if step % 2 == 0 {
+            (&pair, 1945, [2, 2], "胸甲")
+        } else {
+            (&pair2, 1850, [2, 1], "头盔")
+        };
+        loop {
+            let now = Instant::now();
+            let fresh = now >= next;
+            if fresh { next = now + Duration::from_millis(30); }
+            scanner.update(image, SIZE, targets, true, x, fresh, Some(start));
+            if let Some(trace) = scanner.take_scan_trace() {
+                if trace["current_generation"] == false {
+                    assert_eq!(trace["changed"], false);
+                    assert!(stale.is_none());
+                    stale = Some(trace);
+                } else {
+                    let index = trace["card"].as_u64().unwrap() as usize;
+                    assert_eq!(trace["result"], "view");
+                    assert!(done[index].replace(trace).is_none());
+                }
+            }
+            for (side, item) in scanner.views().iter().enumerate() {
+                if let Some(view) = item {
+                    assert_eq!(view.slot, slot);
+                    assert_eq!(view.stats.len(), rows[side]);
+                    if side == 0 { focus.get_or_insert(start.elapsed()); }
+                }
+            }
+            if scanner.views().iter().all(Option::is_some) {
+                let both = start.elapsed();
+                assert_eq!(delay > 0, stale.is_some());
+                assert_eq!(scanner.scans_started() - before, 2 + u64::from(delay > 0));
+                assert!(done.iter().all(Option::is_some));
+                let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+                let record = serde_json::json!({
+                    "step": step, "interrupt": delay, "slot": slot, "rows": rows,
+                    "focus_ms": ms(focus.unwrap()), "pair_ms": ms(both),
+                    "stale": stale.as_ref().map(|s| &s["result"]),
+                    "stale_ms": stale.as_ref().map(|s| &s["ocr_ms"]),
+                    "ocr_ms": done.each_ref().map(|s| s.as_ref().unwrap()["ocr_ms"].clone()),
+                });
+                println!("PAIR {record}");
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(3), "{:?}", scanner.card_status());
+            thread::sleep(Duration::from_millis(2));
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
+#[test]
+#[ignore = "08 WGC and packaged Windows ORT"]
+fn cancelled_after_one_batch_drops_partial_lines_and_keeps_the_worker() {
+    let input = img("eternal-helm.png");
+    let crop = CardLocator::default().find::<false>(&input, SIZE, 1992).unwrap().hovered;
+    let mut pixels = Vec::new();
+    for y in crop.y..crop.y + crop.h {
+        let i = (y as usize * SIZE.0 + crop.x as usize) * 4;
+        pixels.extend_from_slice(&input[i..i + crop.w as usize * 4]);
+    }
+    let mut worker = OcrWorker::start(Path::new("../data/assets/ocr")).unwrap();
+    let read = |worker: &mut OcrWorker| {
+        let response = worker.read_crop(crop, SIZE.1, &pixels, true).unwrap().unwrap();
+        assert!(response.lines.len() > 6);
+        serde_json::to_vec(&response.lines).unwrap()
+    };
+    let original = read(&mut worker);
+    let checks = std::cell::Cell::new(0);
+    let stop = || {
+        checks.set(checks.get() + 1);
+        checks.get() > 1
+    };
+    let cancelled = worker.read_cancellable(crop, SIZE.1, &pixels, true, true, &stop).unwrap();
+    assert!(checks.get() > 1 && cancelled.is_none());
+    assert_eq!(original, read(&mut worker));
+}
