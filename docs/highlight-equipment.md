@@ -14,3 +14,19 @@
 [逐侧结果](../overlay_native/tests/equipment-08-stash-runs.jsonl)可用 [node scripts/check-equipment-stash.cjs](../scripts/check-equipment-stash.cjs) 复算，另传两轮 JSONL 路径可校验整合版。按 [02 顺序](highlight-baseline.md)重跑时将每行 BASELINE 后的 JSON 加入数字 run 1 或 2，依次保存为 JSONL。隔离版悬浮层 release 常规测试 132 通过、11 忽略，另跑 25Cq 双图通过。静态回放测至识别结果正确，未计实机手柄焦点、抓屏和绘制提交。
 
 [整合版逐侧结果](../overlay_native/tests/equipment-08-stash-integrated.jsonl)可运行 `node scripts/check-equipment-stash.cjs overlay_native/tests/equipment-08-stash-integrated.jsonl` 复查。两轮均为 27/27 行，正例 9/9 侧、错槽 3/3 侧，无误亮、闪烁或超时。仓库悬停侧 120.118、122.272 ms，已装侧 254.737、272.152 ms。冷 P50 247.184、263.548 ms，热 P50 156.333、150.640 ms，P95 均为当轮最大值，只有首轮一侧超过 300 ms。release 常规测试 148 通过、17 忽略，另跑 25Cq 双图、铁匠与战争计划离屏反馈通过。
+
+## 物品强度
+
+[悬浮层](../overlay_native/src/build_data.rs)在启动、切换会话时，按来源版本、槽、名称和同名出现顺序关联原始 `itemPower`。55 套逐一比对名称和数值，原始 530 件与投影一致，666、850、900、901 各 2、40、487、1 件。包括没有可读词条的 29 件，补回原来未投影的 16 件。旧缓存未提供版本或强度时不猜。25BM 第 5 套头盔明确为 900，独立于五个词条。完整强度标签和单个正整数须在同一行，等值时在数字左侧画单线。F8 和摘要分别给出实值及目标。未知、不同、损坏或疑似护甲数字均不画。
+
+按 [03 导出](highlight-import.md)设定 `D4_IMPORT_EXPORT`，在 [02 环境](highlight-baseline.md)运行 `cargo test --locked --offline --release --manifest-path overlay_native/Cargo.toml item_power_on_real -- --ignored --nocapture` 和同命令的 `exported_plans` 过滤器。用[库中原图](../overlay_native/tests/fixtures)和预先标注的行坐标复核两轮。表内为每侧从回放开始到识别结果就绪的 ms，双卡同次输入。
+
+| 方案与图 | 读数与攻略 | 第一轮 | 第二轮 |
+| --- | --- | --- | --- |
+| 25Cq 第 4 套头盔、裤子 | 850、850 对 900 | 212.588、90.305 | 221.817、97.631 |
+| 25BM 第 5 套铁匠 | 409、714 对 900 | 68.321、120.573 | 68.504、120.999 |
+| 25BM 第 6 套手柄背包 | 850、900 对 900 | 102.077、197.342 | 102.120、202.079 |
+| 同套手柄仓库 | 900、900 对 900 | 79.516、166.529 | 78.688、176.517 |
+| 同一头盔换 25xA 第 1 套、25Cq 第 1 套 | 850 对 850、666 | 121.453、114.630 | 118.541、119.785 |
+
+两轮各 10/10 侧，四次等值命中、六次不亮，无超时。各轮首侧冷启动，余九侧热 P50 为 114.630、118.541 ms，P95 和最大值 197.342、202.079 ms，均无超过 300 ms。release 默认 150 通过、18 忽略，额外运行导出会话、铁匠离屏和上述两轮，桌面 11 通过、3 忽略。这里未实测 25BM 第 5 套同款头盔或品质。

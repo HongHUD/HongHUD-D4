@@ -235,6 +235,9 @@ pub struct GearAffixes {
     pub name: String,
     pub labels: Vec<String>,
     pub unresolved: usize,
+    // Derived only from the selected variant's original gear (v1).
+    #[serde(skip)]
+    pub item_power: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -292,6 +295,52 @@ pub(crate) fn class_label(class: &str) -> &str {
 }
 
 impl BuildData {
+    // Resolve once per import, including old v1 caches with no power
+    // projection. Keep the raw slot keys, values and mods unchanged.
+    pub(crate) fn with_item_power(mut self) -> Self {
+        if self.source.as_ref().map(|source| source.version) != Some(1) {
+            return self;
+        }
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../../desktop_native/src/catalog.json"))
+                .expect("equipment slot catalog");
+        for variant in &mut self.variants {
+            let Some(gear) = variant.source.as_ref()
+                .and_then(|source| source.fields.get("gear"))
+                .and_then(|gear| gear.as_object()) else { continue };
+            // Same numeric order and known weapon slots as read_build.js.
+            // Equal weapon names consume successive targets, even when an
+            // earlier slot has no power. Never infer one from a neighbour.
+            let targets = &mut variant.gear_affixes;
+            let mut used = vec![false; targets.len()];
+            for key in ["0", "1", "2", "3", "4", "5", "6", "8", "9", "10", "12", "13"] {
+                let Some(item) = gear.get(key) else { continue };
+                let Some(name) = item["name"].as_str().filter(|s| !s.is_empty()) else { continue };
+                let slot = if matches!(key, "5" | "6" | "12" | "13") {
+                    item["itemType"].as_str().and_then(|ty| catalog["types"][ty].as_str())
+                } else {
+                    catalog["slots"][key].as_str()
+                };
+                let Some(slot) = slot else { continue };
+                let power = item["itemPower"].as_u64()
+                    .and_then(|value| u32::try_from(value).ok()).filter(|&value| value != 0);
+                if let Some((taken, target)) = used.iter_mut().zip(targets.iter_mut())
+                    .find(|(taken, target)| !**taken && target.slot == slot && target.name == name)
+                {
+                    *taken = true;
+                    target.item_power = power;
+                } else if power.is_some() && item["mods"].as_array().is_some_and(Vec::is_empty) {
+                    // The original affix projection omitted empty unique armor.
+                    targets.push(GearAffixes {
+                        slot: slot.into(), name: name.into(), labels: vec![],
+                        unresolved: 0, item_power: power,
+                    });
+                }
+            }
+        }
+        self
+    }
+
     pub fn warplan_branch(&self, key: &str) -> Option<&WarplanBranch> {
         self.warplan_catalog.iter().find(|b| b.key == key)
     }

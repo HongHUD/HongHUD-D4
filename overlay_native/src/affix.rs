@@ -66,6 +66,8 @@ pub struct AffixView {
     pub rows: Vec<RectI>,
     pub stats: Vec<(usize, String, bool)>, // Row index, normalized name, core selection.
     pub weapon_type: Option<WeaponTypeCheck>,
+    power_line: Option<(u32, RectI)>,
+    power_target: Option<u32>,
     pub missing: Vec<String>,
     pub unresolved: usize,
     pub total: usize,
@@ -93,6 +95,27 @@ impl WeaponTypeCheck {
 }
 
 impl AffixView {
+    // Compare this card with this target. Never count power as an affix.
+    pub fn item_power(&self) -> Option<(u32, u32)> {
+        Some((self.power_line?.0, self.power_target?))
+    }
+
+    pub fn power_matches(&self) -> bool {
+        self.item_power().is_some_and(|(actual, target)| actual == target)
+    }
+
+    pub fn power_marker(&self, scale: f32) -> Option<RectI> {
+        let (_, line) = self.power_line?;
+        let gap = (4.0 * scale).ceil() as i32;
+        let w = (3.0 * scale).round() as i32;
+        let x = line.x - gap - w;
+        // A single recommendation stripe denotes exact agreement. Never
+        // paint over digits, including in wash mode, or imply a minimum.
+        (self.power_matches() && x >= 0 && line.h > 4).then_some(RectI {
+            x, y: line.y + 2, w, h: line.h - 4,
+        })
+    }
+
     pub fn missing_is_known(&self) -> bool {
         self.total > 0 && self.unresolved == 0 && self.complete && self.has_affix_body
     }
@@ -101,7 +124,7 @@ impl AffixView {
         let hits = self.total - self.unresolved - self.missing.len();
         if hits > 0 {
             CardStatus::Matched { hits, total: self.total, uncertain: !self.missing_is_known() }
-        } else if !self.rows.is_empty() {
+        } else if !self.rows.is_empty() || (self.total == 0 && self.power_matches()) {
             CardStatus::MarkedOnly
         } else if self.total == 0 {
             CardStatus::NoTarget
@@ -119,6 +142,9 @@ impl AffixView {
     fn translate(&mut self, offset: (i32, i32)) {
         self.card = translated(self.card, offset);
         self.header = translated(self.header, offset);
+        if let Some((_, line)) = &mut self.power_line {
+            *line = translated(*line, offset);
+        }
         for row in &mut self.rows {
             *row = translated(*row, offset);
         }
@@ -920,6 +946,7 @@ fn finish_scan(job: &ScanJob, response: Option<OcrResponse>) -> ScanOutcome {
                 let target = &job.targets[index];
                 let mut view = first.clone();
                 view.target_index = index;
+                view.power_target = target.item_power;
                 view.total = target.labels.len() + target.unresolved;
                 view.unresolved = target.unresolved;
                 if first.choices.len() > 1 {
@@ -1354,6 +1381,16 @@ fn target_choices(kind: &str, title: &str, targets: &[GearAffixes]) -> Result<Ve
     Ok(indices)
 }
 
+fn read_item_power(text: &str) -> Option<u32> {
+    // Header location tolerates incomplete OCR. Numeric comparison requires
+    // a single unambiguous value and the complete label on that same line.
+    let digits = text.trim().strip_suffix("物品强度")?.trim_end();
+    if !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|&value| value > 0)
+}
+
 fn match_tooltip(
     lines: &[Line],
     targets: &[GearAffixes],
@@ -1430,6 +1467,8 @@ fn match_tooltip(
         rows,
         stats: Vec::new(),
         weapon_type,
+        power_line: read_item_power(&power.text).map(|value| (value, power.rect)),
+        power_target: target.item_power,
         missing: Vec::new(),
         total: target.labels.len() + target.unresolved,
         unresolved: target.unresolved,
@@ -1634,6 +1673,7 @@ mod tests {
     fn target(slot: &str, name: &str, labels: &[&str]) -> GearAffixes {
         GearAffixes {
             slot: slot.into(),
+            item_power: None,
             name: name.into(),
             labels: labels.iter().map(|label| (*label).into()).collect(),
             unresolved: 0,
@@ -1824,7 +1864,10 @@ mod tests {
             height: 1152, pixels: vec![32; 350 * 210 * 4], timing: None,
             core: Vec::new(),
             vocabulary: Arc::default(),
-            targets: vec![target("戒指一", "左戒", &["力量"]), target("戒指二", "右戒", &["生命上限", "护甲值"])],
+            targets: vec![
+                GearAffixes { item_power: Some(850), ..target("戒指一", "左戒", &["力量"]) },
+                GearAffixes { item_power: Some(900), ..target("戒指二", "右戒", &["生命上限", "护甲值"]) },
+            ],
         };
         let lines = [("测试戒指", 10), ("先祖传奇戒指", 42), ("900 物品强度", 70),
             ("+20力量", 100), ("+30生命上限", 125), ("需要等级", 155)]
@@ -1841,6 +1884,8 @@ mod tests {
             for view in scanner.views().into_iter().flatten() {
                 assert_eq!(view.target_index, expected);
                 assert_eq!(view.rows[0].y, [98, 123][expected]);
+                assert_eq!(view.item_power(), Some((900, [850, 900][expected])));
+                assert_eq!(view.power_matches(), expected == 1);
             }
             assert!(scanner.cycle_comparison());
         }
@@ -1862,6 +1907,35 @@ mod tests {
                 text: text.into(), x: 32, y: 20 + i as i32 * 32, w: 180, h: 24,
             }).collect();
         finish_scan(&job, Some(OcrResponse { lines, timing: None })).unwrap().unwrap()
+    }
+
+    #[test]
+    fn item_power_needs_its_own_label_and_is_never_an_affix_or_threshold() {
+        assert_eq!(read_item_power(" 850 物品强度 "), Some(850));
+        for invalid in ["900 物品度", "900 护甲值", "物品强度", "900/850 物品强度",
+            "9 00 物品强度", "900物品强度+25", "+900物品强度", "0物品强度"] {
+            assert_eq!(read_item_power(invalid), None, "{invalid}");
+        }
+        let scan = |power| {
+            let crop = RectI { x: 0, y: 0, w: 470, h: 320 };
+            let gear = GearAffixes { item_power: power, ..target("胸甲", "任意", &[]) };
+            chest_scan(crop, gear, &[], &["1,000 护甲值", "需要等级 60"]).views.remove(0)
+        };
+        let legacy = scan(None);
+        assert_eq!(legacy.item_power(), None);
+        assert_eq!(legacy.power_marker(1.25), None);
+        for power in [850, 901] {
+            let v = scan(Some(power));
+            assert_eq!(v.item_power(), Some((900, power)));
+            assert_eq!(v.power_marker(1.25), None);
+        }
+        let mut view = scan(Some(900));
+        assert_eq!(view.status(), CardStatus::MarkedOnly);
+        assert!(view.rows.is_empty() && view.stats.is_empty() && view.total == 0);
+        let stripe = view.power_marker(1.25).unwrap();
+        assert!(stripe.x + stripe.w < 32 && stripe.y >= 84 && stripe.y + stripe.h <= 108);
+        view.translate((47, 51));
+        assert_eq!(view.power_marker(1.25), Some(translated(stripe, (47, 51))));
     }
 
     #[test]
@@ -2143,6 +2217,7 @@ mod tests {
         let view = AffixView {
             slot: "手套".into(), title: title.into(), rows: vec![row],
             stats: Vec::new(), weapon_type: None, missing: Vec::new(), unresolved: 0,
+            power_line: None, power_target: None,
             total: 1, card: bounds, target_index: 0, choices: vec![0], kind_rect: row,
             title_rect: row, legendary: true, complete: true, has_affix_body: true, header: row,
         };
@@ -2535,6 +2610,7 @@ mod tests {
         let target = GearAffixes {
             slot: "胸甲".into(),
             name: "任意".into(),
+            item_power: None,
             labels: ["点意力", "愤怒回复", "生命上限", "护甲值"]
                 .map(String::from)
                 .into(),

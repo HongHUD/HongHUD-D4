@@ -50,7 +50,12 @@ impl Feedback {
         }
     }
 
+    #[cfg(test)]
     pub fn summary(self) -> String {
+        self.summary_with_power([None; 2])
+    }
+
+    pub fn summary_with_power(self, power: [Option<(u32, u32)>; 2]) -> String {
         use CardStatus::*;
         if self.cards == [Absent; 2] {
             return self
@@ -58,7 +63,7 @@ impl Feedback {
                 .map_or_else(String::new, |issue| issue.message().into());
         }
         let mut parts = Vec::with_capacity(2);
-        for (role, card) in ["焦点", "已装"].into_iter().zip(self.cards) {
+        for ((role, card), reading) in ["焦点", "已装"].into_iter().zip(self.cards).zip(power) {
             let detail = match card {
                 Absent => continue,
                 Reading => "读取中".into(),
@@ -81,7 +86,10 @@ impl Feedback {
                     format!("{status} {hits}/{total}")
                 }
             };
-            parts.push(format!("{role} {detail}"));
+            parts.push(match reading {
+                Some((actual, target)) => format!("{role} {detail}  强度 {actual} 目标 {target}"),
+                None => format!("{role} {detail}"),
+            });
         }
         parts.join("  ·  ")
     }
@@ -165,6 +173,8 @@ mod tests {
             uncertain: false,
         };
         assert_eq!(f.summary(), "焦点 已读无命中  ·  已装 部分命中 2/5");
+        assert_eq!(f.summary_with_power([Some((409, 900)), Some((714, 900))]),
+            "焦点 已读无命中  强度 409 目标 900  ·  已装 部分命中 2/5  强度 714 目标 900");
         assert_eq!(f.state(), OverlayState::NoAffixMatch);
         for (card, text) in [
             (Reading, "读取中"),

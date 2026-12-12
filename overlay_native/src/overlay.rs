@@ -868,7 +868,8 @@ impl Direct2DOverlay {
                 let details = if compact { " · 空间不足" }
                     else if self.affix_details { " · F8 收起" }
                     else if affixes[0].is_some() { " · F8 对照" } else { "" };
-                format!("{switch}{}{}  |  {} · {}", feedback.summary(), details, build.bd, variant.name)
+                let summary = feedback.summary_with_power(affixes.map(|view| view.and_then(AffixView::item_power)));
+                format!("{switch}{summary}{details}  |  {} · {}", build.bd, variant.name)
             } else if m.locked {
                 format!("{} · {} | 技能树已定位 · 显示攻略目标点数 · F9 显隐", build.bd, variant.name)
             } else if let Some(class) = game_class {
@@ -915,7 +916,8 @@ impl Direct2DOverlay {
             self.d2d_rt
                 .DrawRoundedRectangle(&pill_rect, &self.brushes.hud_border, 1.2, None);
             let fg = if (m.locked || paragon.is_some_and(|p| p.visible_marks(self.width, self.height).next().is_some() || !p.controls.is_empty())
-                || affixes.into_iter().flatten().any(|view| !view.rows.is_empty())) && self.visible
+                || affixes.into_iter().flatten().any(|view| !view.rows.is_empty()
+                    || view.power_matches())) && self.visible
             {
                 &self.brushes.hud_locked
             } else {
@@ -1008,6 +1010,12 @@ impl Direct2DOverlay {
 
     unsafe fn draw_affixes(&self, view: &AffixView) {
         let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
+        if let Some(r) = view.power_marker(scale) {
+            self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                left: r.x as f32, top: r.y as f32,
+                right: (r.x + r.w) as f32, bottom: (r.y + r.h) as f32,
+            }, &self.brushes.cyan_ring);
+        }
         for (index,row) in view.rows.iter().enumerate() {
             let core = view.stats.iter().any(|(i,_,core)| *i == index && *core);
             let brush = if core { &self.brushes.gold_ring } else { &self.brushes.cyan_ring };
@@ -1038,6 +1046,9 @@ impl Direct2DOverlay {
     unsafe fn draw_affix_details(&self, view: &AffixView, feedback: Feedback) -> Option<crate::matcher::RectI> {
         let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
         let mut lines = vec!["焦点对照   双线核心 · 单线推荐".to_owned()];
+        if let Some((actual, target)) = view.item_power() {
+            lines.push(format!("物品强度 {actual}   目标 {target}"));
+        }
         if let Some(check) = &view.weapon_type {
             if check.matched() {
                 lines.push(format!("类型命中  {}", check.expected));

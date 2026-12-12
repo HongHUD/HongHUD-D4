@@ -125,17 +125,48 @@ mod tests {
     }
 
     #[test]
+    fn item_power_uses_explicit_gear_values_only() {
+        let mut data = serde_json::json!({
+            "bd":"test","title":"partial",
+            "source":{"version":1,"revision":"1","catalogs":{},"issues":[]},
+            "variants":[{"name":"a","totalPoints":0,"nodes":[],
+                "gearAffixes":[
+                    {"slot":"剑","name":"同名","labels":[],"unresolved":0},
+                    {"slot":"剑","name":"同名","labels":[],"unresolved":0},
+                    {"slot":"头盔","name":"头","labels":[],"unresolved":0,"itemPower":900}],
+                "source":{"number":1,"gear":{
+                    "0":{"name":"头","itemPower":"900","mods":[]},
+                    "1":{"name":"衣","itemPower":850,"mods":[]},
+                    "5":{"name":"同名","itemType":"Sword","mods":[]},
+                    "12":{"name":"同名","itemType":"Sword","itemPower":901,"mods":[]},
+                    "99":{"name":"同名","itemType":"Sword","itemPower":900,"mods":[]}},
+                    "charms":[{"itemPower":900}]}
+            }]
+        });
+        let project = |raw| {
+            let build = serde_json::from_value::<BuildData>(raw).unwrap().with_item_power();
+            build.variants[0].gear_affixes.iter().map(|g| g.item_power).collect::<Vec<_>>()
+        };
+        assert_eq!(project(data.clone()), [None, Some(901), None, Some(850)]);
+        data["source"] = serde_json::Value::Null;
+        data["variants"][0]["source"] = serde_json::Value::Null;
+        assert_eq!(project(data), [None; 3]);
+    }
+
+    #[test]
     #[ignore = "requires the desktop round trip in D4_IMPORT_EXPORT"]
     fn exported_plans_reach_the_overlay_with_their_original_keys() {
         let root = std::env::var_os("D4_IMPORT_EXPORT").unwrap();
         let mut ids = std::collections::HashSet::new();
         let mut partial = 0;
+        let mut powers = std::collections::BTreeMap::new();
+        let mut empty = 0;
         for entry in fs::read_dir(root).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_none_or(|ext| ext != "json") { continue; }
             let selection: Selection = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-            let build = selection.build;
-            build.validate_selection(selection.variant).unwrap();
+            selection.build.validate_selection(selection.variant).unwrap();
+            let build = selection.build.with_item_power();
             let meta = build.source.unwrap();
             assert_eq!(meta.season, Some(16));
             assert!(meta.catalogs["skilltree"].contains("/74415/"));
@@ -144,6 +175,19 @@ mod tests {
             let plan = &build.variants[selection.variant];
             let original = plan.source.as_ref().unwrap();
             let fields = &original.fields;
+            let gear = fields["gear"].as_object().unwrap();
+            let mut raw: Vec<_> = gear.values().map(|item| {
+                (item["name"].as_str().unwrap(), item["itemPower"].as_u64().unwrap())
+            }).collect();
+            let mut projected: Vec<_> = plan.gear_affixes.iter().map(|target| {
+                let power = target.item_power.unwrap();
+                *powers.entry(power).or_insert(0) += 1;
+                empty += usize::from(target.labels.is_empty() && target.unresolved == 0);
+                (target.name.as_str(), u64::from(power))
+            }).collect();
+            raw.sort_unstable();
+            projected.sort_unstable();
+            assert_eq!(raw, projected, "{} variant {}", build.bd, original.number);
             match (build.bd.as_str(), original.number) {
                 ("25BM", 5) => {
                     assert_eq!(fields["gear"]["0"]["mods"][4]["value"], 2000);
@@ -160,7 +204,9 @@ mod tests {
             }
             assert!(ids.insert((build.bd, original.number)));
         }
-        assert_eq!((ids.len(), partial), (55, 7));
+        assert_eq!((ids.len(), partial, empty), (55, 7, 29));
+        assert_eq!(powers.into_iter().collect::<Vec<_>>(),
+            [(666, 2), (850, 40), (900, 487), (901, 1)]);
     }
 
     fn status(state: OverlayState) -> DesktopStatus {
