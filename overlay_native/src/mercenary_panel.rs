@@ -1,7 +1,8 @@
-//! zhCN mercenary home, native 2560×1440. Goals belong to the selected
+//! zhCN mercenary panels, native 2560×1440. Goals belong to the selected
 //! snapshot. Active members must be read again on every fresh frame.
 use crate::build_data::{mercenary::Member, BuildData};
 use crate::paragon::Frame;
+mod tree;
 
 const RAHEIR: (&str, &str) = ("Mercenary_ShieldBearer", "拉赫尔");
 const ALDKIN: (&str, &str) = ("Mercenary_CursedChild", "奥德金");
@@ -32,8 +33,9 @@ impl Plan {
             .selected
             .iter()
             .filter(|p| !p.node.no_interact)
-            .map(|p| p.node.id)
-            .collect();
+            .map(|p| tree::supported(p.node).then_some(p.node.id))
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default();
         Some(Self {
             primary,
             selected,
@@ -42,8 +44,11 @@ impl Plan {
     }
 
     pub(crate) fn read(&self, f: &Frame<'_>) -> Option<View> {
-        if !page(f) {
+        if !tab(f) {
             return None;
+        }
+        if !home(f) {
+            return if tree::page(f) { tree::read(self, f).map(View::Tree) } else { None };
         }
         let rows = std::array::from_fn(|i| {
             let target = self.targets[i]?;
@@ -63,6 +68,7 @@ pub(crate) struct Reading {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum View {
     Home([Option<Reading>; 2]),
+    Tree(tree::Reading),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +89,10 @@ pub(crate) enum Mark {
 
 impl View {
     pub(crate) fn marks(self) -> [Option<Mark>; 6] {
-        let Self::Home(rows) = self;
+        let rows = match self {
+            Self::Home(rows) => rows,
+            Self::Tree(tree) => return tree.marks(),
+        };
         let mut marks = [None; 6];
         for (i, row) in rows.into_iter().enumerate() {
             let Some(row) = row else { continue };
@@ -101,7 +110,10 @@ impl View {
     }
 
     pub(crate) fn summary(self) -> String {
-        let Self::Home(rows) = self;
+        let rows = match self {
+            Self::Home(rows) => rows,
+            Self::Tree(tree) => return tree.summary(),
+        };
         let mut parts = Vec::new();
         for (role, row) in ["主佣兵", "援兵"].into_iter().zip(rows) {
             let Some(Reading { target, active }) = row else {
@@ -202,7 +214,7 @@ fn home(f: &Frame<'_>) -> bool {
 }
 
 pub(crate) fn page(f: &Frame<'_>) -> bool {
-    tab(f) && home(f)
+    tab(f) && (home(f) || tree::page(f))
 }
 
 // These are the two observed (role, portrait, name) combinations only.

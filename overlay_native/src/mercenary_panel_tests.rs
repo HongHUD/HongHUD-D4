@@ -97,7 +97,11 @@ fn real_home_keeps_both_roles_separate_when_switching_plans() {
     );
     assert_eq!(other.marks()[1], view.marks()[1]);
     assert_eq!(
-        Plan::new(&build("25At"), 5).unwrap().read(&f).unwrap().marks()[1],
+        Plan::new(&build("25At"), 5)
+            .unwrap()
+            .read(&f)
+            .unwrap()
+            .marks()[1],
         None
     );
     assert!(Plan::new(&build("25xz"), 5).is_none());
@@ -185,6 +189,8 @@ fn live_snapshots_and_separate_tabs() {
     let img = screenshot();
     let f = frame(&img);
     let mut count = [0; 5];
+    let tree = image("tests/fixtures/mercenary/eternal-raheir.png");
+    let mut routes = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(dir("D4_IMPORT_EXPORT")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|ext| ext != "json") {
@@ -196,6 +202,24 @@ fn live_snapshots_and_separate_tabs() {
         let Some(plan) = Plan::new(&sel.build, sel.variant) else {
             continue;
         };
+        let tree_view = plan.read(&frame(&tree));
+        if plan.primary == RAHEIR.0 {
+            let view = tree_view.unwrap();
+            let marks = view.marks();
+            assert_eq!(marks.iter().flatten().count(), 4);
+            let confirmed = marks
+                .into_iter()
+                .flatten()
+                .filter(|mark| matches!(mark, Mark::Ring { matched: true, .. }))
+                .count();
+            assert_eq!(
+                confirmed,
+                if plan.selected == [2, 5, 9, 15] { 4 } else { 0 }
+            );
+            *routes.entry(plan.selected.clone()).or_insert(0) += 1;
+        } else {
+            assert_eq!(tree_view, None);
+        }
         let marks = plan.read(&f).unwrap().marks();
         for i in 0..2 {
             if let Some(Mark::Line { matched, .. }) = marks[i] {
@@ -206,6 +230,14 @@ fn live_snapshots_and_separate_tabs() {
     }
     println!("snapshots, primary, matching primary, support, matching support {count:?}");
     assert_eq!(count, [55, 52, 19, 46, 14]);
+    assert_eq!(
+        routes,
+        std::collections::BTreeMap::from([
+            (vec![1, 3, 7, 11], 7),
+            (vec![1, 4, 8, 14], 1),
+            (vec![2, 5, 9, 15], 11)
+        ])
+    );
     let all: Vec<_> = [
         (
             "D4_MERCENARY_FRAMES",
@@ -237,6 +269,9 @@ fn live_snapshots_and_separate_tabs() {
         let other = image(dir(key).join(format!("{name}.png")));
         let frame = frame(&other);
         assert!(!(tab(&frame) && home(&frame)), "{name}");
+        if !name.starts_with("eternal-raheir") {
+            assert!(!page(&frame), "{name}");
+        }
         if name.starts_with("eternal-raheir") || name == "eternal-aldkin" {
             assert!(tab(&frame), "{name}");
         }
@@ -249,6 +284,71 @@ fn live_snapshots_and_separate_tabs() {
         for _ in 0..5000 {
             black_box(plan.read(black_box(&frame)));
         }
-        println!("{label} read avg {:.4} us", t.elapsed().as_secs_f64() * 200.);
+        println!(
+            "{label} read avg {:.4} us",
+            t.elapsed().as_secs_f64() * 200.
+        );
+    }
+}
+
+#[test]
+fn raheir_ignores_the_free_trait_and_only_counts_the_current_frames_red_rims() {
+    let img = image("tests/fixtures/mercenary/eternal-raheir.png");
+    let f = frame(&img);
+    assert_eq!(
+        scene::classify(&f, ClassFrame::new(f.pixels, f.width, f.height).unwrap()),
+        Scene::Mercenary
+    );
+    let b = build("25BM");
+    let plan = Plan::new(&b, 4).unwrap();
+    let view = plan.read(&f).unwrap();
+    println!("{view:?} {:?}", view.marks());
+    assert_eq!(view.summary(), "拉赫尔 · 攻略技能确认已选 4/4");
+    let centers: Vec<_> = view
+        .marks()
+        .into_iter()
+        .flatten()
+        .map(|mark| match mark {
+            Mark::Ring {
+                x,
+                y,
+                matched: true,
+                ..
+            } => (x, y),
+            _ => panic!("unconfirmed target"),
+        })
+        .collect();
+    assert_eq!(
+        centers,
+        [(2251, 595), (2173, 705), (2173, 924), (2173, 1117)]
+    );
+    for other in [
+        Plan::new(&b, 1).unwrap(),
+        Plan::new(&build("26c7"), 0).unwrap(),
+    ] {
+        let view = other.read(&f).unwrap();
+        assert_eq!(
+            view.summary(),
+            "拉赫尔 · 攻略技能确认已选 0/4 · 金圈为攻略目标"
+        );
+        assert_eq!(view.marks().into_iter().flatten().count(), 4);
+    }
+    assert!(Plan::new(&build("25Cq"), 3).unwrap().read(&f).is_none());
+    let mut covered = img.clone();
+    erase(&mut covered, 2140, 675, 66, 64);
+    let partial = plan.read(&frame(&covered)).unwrap();
+    assert_eq!(
+        partial.summary(),
+        "拉赫尔 · 攻略技能确认已选 3/4 · 1 处待核"
+    );
+    assert_eq!(partial.marks().into_iter().flatten().count(), 3);
+    let choice = image("tests/fixtures/mercenary/eternal-raheir-choice.png");
+    assert_eq!(plan.read(&frame(&choice)), Some(view));
+    assert!(Plan::new(&b, 1).unwrap().read(&frame(&choice)).is_none());
+    for (x, y) in [(2040, 158), (2010, 249), (1820, 326)] {
+        let mut other = img.clone();
+        erase(&mut other, x, y, 80, 29);
+        assert!(!page(&frame(&other)));
+        assert!(plan.read(&frame(&other)).is_none());
     }
 }

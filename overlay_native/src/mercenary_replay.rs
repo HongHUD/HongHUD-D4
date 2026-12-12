@@ -82,6 +82,57 @@ fn offscreen_home() {
             assert_eq!(color(x, y), 0);
         }
     }
+    // The same overlay is retained while switching between the roster and
+    // the two forks of the tree. Probe ring edges, not the center of icons.
+    let mut tree = image::open("tests/fixtures/mercenary/eternal-raheir.png")
+        .unwrap()
+        .into_rgba8();
+    for p in tree.pixels_mut() {
+        p.0.swap(0, 2);
+    }
+    let frame = Frame {
+        pixels: tree.as_raw(),
+        width: 2560,
+        height: 1440,
+    };
+    for (index, right) in [(variant, true), (1, false)] {
+        layer.variant_idx = index;
+        let mercenary = Plan::new(&build, index).unwrap().read(&frame);
+        assert!(mercenary.is_some());
+        let feedback = Feedback {
+            mercenary,
+            ..Default::default()
+        };
+        assert!(layer.render(
+            &build,
+            &MatchResult::idle(0.),
+            target,
+            Some(frame.pixels),
+            None,
+            None,
+            None,
+            [None, None],
+            feedback,
+            None,
+        ));
+        let color = |x, y| unsafe { GetPixel(layer.mem_dc, x, y) }.0;
+        for (x, y) in [
+            (2030, 415),
+            (2030, 907),
+            (2251, 595),
+            (1939, 595),
+            (2096, 465),
+        ] {
+            assert_eq!(color(x, y), 0);
+        }
+        if right {
+            assert!((0..3).any(|d| (color(2302 + d, 595) >> 16) & 255 > 180));
+            assert_eq!(color(1991, 595), 0);
+        } else {
+            assert!((0..3).any(|d| color(1990 + d, 595) & 255 > 180));
+            assert_eq!(color(2303, 595), 0);
+        }
+    }
     layer.set_window_active(false);
     assert!(!layer.window_shown);
 }
