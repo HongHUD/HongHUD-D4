@@ -1521,6 +1521,18 @@ fn tooltip_end(lines: &[Line], header: RectI, height: usize) -> Option<i32> {
     })
 }
 
+// A rune word starts with a named offering ratio. Its activation text can
+// touch the aspect's final line. Keep it in the card's text stamp, but never
+// consume those rows as an aspect or a regular stat.
+fn rune_heading(text: &str) -> bool {
+    let Some((name, rest)) = text.split_once(['(', '（']) else { return false };
+    let Some((ratio, _)) = rest.split_once([')', '）']) else { return false };
+    let Some((cost, gain)) = ratio.split_once(['/', '／']) else { return false };
+    let number = |s: &str| s.trim().parse::<u32>().is_ok_and(|v| v > 0);
+    name.chars().filter(|c| c.is_alphabetic()).take(3).count() == 3
+        && number(cost) && number(gain)
+}
+
 fn has_aspect_star(line: RectI, left: i32, job: &ScanJob) -> bool {
     let scale = |n: f32| (n * job.height as f32 / 1152.0).round() as i32;
     let crop = job.crop;
@@ -1562,8 +1574,13 @@ fn match_core_rows(
     let scaled = |n: f32| (n * height as f32 / 1152.0).round() as i32;
     let left = view.header.x;
     let start = view.header.y + view.header.h;
-    let mut stop = end.unwrap_or(start + scaled(360.0));
-    if let Some(footer) = end.filter(|_| aspect_matches || view.legendary) {
+    let sockets = lines.iter().find(|line| {
+        line.rect.y >= start && line.rect.y < end.unwrap_or(i32::MAX)
+            && (line.rect.x - left).abs() <= scaled(58.0) && rune_heading(&line.text)
+    });
+    let content_end = sockets.map(|line| line.rect.y).or(end);
+    let mut stop = content_end.unwrap_or(start + scaled(360.0));
+    if let Some(footer) = content_end.filter(|_| aspect_matches || view.legendary) {
         let details = lines.iter().filter(|line| {
             let inset = line.rect.x - left;
             line.rect.y >= start && line.rect.y < footer
@@ -2558,6 +2575,16 @@ mod tests {
             && row.y + row.h <= 482));
         assert_eq!(equipped.stats.len(), 1);
         assert_eq!(equipped.rows[equipped.stats[0].0].y, 284);
+    }
+
+    #[test]
+    fn offering_counts_are_not_percentages_or_equipment_durability() {
+        for line in ["策尔加尔(300/25)-倦怠 精准", "策尔 加尔 （300 ／ 25）"] {
+            assert!(rune_heading(line));
+        }
+        for text in ["耐久度:70/100", "3/3", "护甲值(100%)", "稀有胸甲（0/2）", "连击伤害(2/3秒)"] {
+            assert!(!rune_heading(text));
+        }
     }
 
     #[test]

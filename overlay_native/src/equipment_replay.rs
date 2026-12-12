@@ -3,6 +3,8 @@ use build_data::GearAffixes;
 
 #[path = "equipment_baseline.rs"]
 mod baseline;
+#[path = "equipment_browse.rs"]
+mod browse;
 
 const CASES: [(&str, &str, &str); 2] = [
     ("25cq-pants.png", "汹涌风暴骨织裙甲", "裤子"),

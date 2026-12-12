@@ -44,3 +44,23 @@ F8 焦点对照将焦点卡的词条值减去已装卡的同名值，按“增�
 用 `node scripts/check-equipment-stash.cjs` 分别传入[隔离记录](../overlay_native/tests/equipment-08-comparison-runs.jsonl)和[整合记录](../overlay_native/tests/equipment-08-comparison-integrated.jsonl)。d7f44df 加差值后各 27/27 行，冷 P50 为 169.924、169.104 ms，P95 为 182.822、186.470 ms，热 P50 为 97.702、98.768 ms，P95 为 193.538、193.847 ms。各组 P95 即最大值，无超过 300 ms。release 常规 153 通过、19 忽略，另跑铁匠差值、十侧强度、25Cq 双图、铁匠和战争计划离屏通过。
 
 实机掉线重连后使用 25BM 第 5 套。首排第 4 格传奇胸甲，焦点和已装分别命中 2/5，强度均为 850 对 900。两边怒气回复均 3，F8 展开核对「持平 怒气回复」。面板位于 (489,146)，320 × 280 像素，未与任一卡交叠。移到相邻稀有胸甲时面板自动收起，焦点已读无命中、已装保留 2/5。点击前无需移走鼠标。两次悬停四侧提交依次 617.308、706.964、366.531、470.909 ms，全部超过 300 ms。首次模型启动占 145.723 ms。记录见本机临时目录 `honghud-08-browse-final-20261212/affix.jsonl` 的 scan 1–4 和 comparison。此处仅验同名差值。传奇卡还明确标有新增 1,197 生命和装备时损失 277 全元素抗性，稀有卡损失 3 怒气回复和 277 全抗，需另验单侧变化。
+
+## 连续浏览和威能越界
+
+2026-12-12，实机 25BM 第 5 套，2560 × 1440，鼠标。先看背包首排第 4–11 格，移到空格，接着看 1–5 格，回看第 4、5 格的两件胸甲，最后看已装手套、头盔并关闭。两侧位置来自实机画面，容差横向 50 像素、行中心 8 像素。第 2 格 F8 正确显示武器伤害 298 对 213 增加 85、力量 292 对 294 减少 2，面板在 (343,52)，320 × 343，与双卡无交叠。同样写有「赛斯切隆怒火」的这张卡实际增加伤害，不证明头盔的怒气上限目标。
+
+[逐侧标注](../overlay_native/tests/equipment-08-browse.json)只计本步骤应画的类型、名称、词条及威能，强度单独校验。对照[初次事件](../overlay_native/tests/equipment-08-browse-initial.jsonl)时，以下第一条命令**应当报错**，保留两侧多标共 12 行的失败。第二条检查误差、28 侧数值、两次 F8 以及错误代次和超时等反例。事件仅保留数值、目标类别、差值和候选边框变化，来自 6bed87c 的测试构建。全量原始日志位于上文临时目录。
+
+```powershell
+node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-08-browse-initial.jsonl overlay_native/tests/equipment-08-browse.json
+node --test scripts/check-equipment-browse.test.cjs
+cargo test --locked --offline --release --manifest-path overlay_native/Cargo.toml equipment_replay::browse -- --ignored --nocapture --test-threads=1
+```
+
+首轮 28 侧中 5 侧读完无命中，23 侧应亮，21 侧完全正确，49 行无漏，另有 12 行越界。无超时、错误代次提交或提交后闪动。首双卡冷 2 侧 P50/P95 为 617.308/706.964 ms。热 26 侧含无命中 P50/P95 为 435.394/572.472 ms，最大 601.201 ms。仅看正确应亮的热 19 侧为 489.380/601.201 ms，28 次提交均超过 300 ms。与 02 路径不同，期间有编译，不能据此判游戏帧率。
+
+手套在 (1992,412)，第 27 次扫描 370.185 ms 提交，474、510 两行，提交后上边移动 11 像素又恢复，无复扫或撤销。未在这次悬停中重现大幅在途跳动。另有 8 次悬停在候选期间边框变化至少 64 像素，未重置。大幅手套跳动另验 `glove_rail_replay_keeps_the_scan_in_flight`。
+
+[头盔双卡](../overlay_native/tests/fixtures/equipment/helm-combo.png)和[已装单卡](../overlay_native/tests/fixtures/equipment/helm-equipped.png)均为脱敏 WGC 原像素。旧版把刻印之后直到页脚的所有行都画成了威能，分别多标了下面六行符文。现在以组合名和括号内的供品数字分界，仍跟踪整卡内容变化。[正式扫描器回放](../overlay_native/src/equipment_browse.rs)读取 25BM 第 5 套真实会话，双卡左侧 789 对 900，仅标题、力量及三行威能，右侧 850 对 900，仅力量及全抗，单卡也只有五行。双卡齐 381.106 ms，单卡 128.140 ms。符文 09 另验。尚未重跑修复后的整排实机。
+
+同一识别线程连续跑两轮 25Cq 头盔和裤子。每轮 12 次悬停，其中两次在首帧后 36–40 ms、派发即离开，旧回包均丢弃。其余 10 次共 26/26 行，回看、左右移动 600 像素、模拟同格重排后无串物，末尾空白 4 帧无卡。首侧 290.306、309.815 ms，热 9 侧 P50 为 145.527、149.649 ms，P95 即最大 239.055、231.962 ms。共 1/20 超过 300 ms。未移动游戏物品或实际排序。悬浮层 release 154 通过、21 忽略，另跑上述两组回放，Node 16 通过。
