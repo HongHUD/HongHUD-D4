@@ -643,7 +643,11 @@ fn run_overlay(
         if mode == WorkMode::Equipment {
             if button_changed || equipment_pointer.is_none_or(|(px, py)| x.abs_diff(px).max(y.abs_diff(py)) > 5) {
                 equipment_pointer = Some((x, y));
-                capture_pace.activity(now, CaptureScene::Equipment);
+                if has_affix_targets {
+                    capture_pace.equipment_hover(now);
+                } else {
+                    capture_pace.activity(now, CaptureScene::Equipment);
+                }
             }
         } else if moved_during_drag {
             capture_pace.activity(now, mode.capture_scene());
@@ -789,8 +793,14 @@ fn run_overlay(
         } else {
             false
         };
-        if scanning_affixes && new_frame && (affix_changed || affix_scanner.capture_activity(now)) {
-            capture_pace.activity(now, CaptureScene::Equipment);
+        if scanning_affixes && new_frame {
+            if let Some(ocr_ready) = capture_pace.equipment_hover_started()
+                .and_then(|hover| affix_scanner.hovered_card_ocr_ready(hover))
+            {
+                capture_pace.observe_equipment_hover(now, ocr_ready);
+            } else if affix_changed || affix_scanner.capture_activity(now) {
+                capture_pace.equipment_scan_activity(now);
+            }
         }
         if let Some(trace) = affix_trace.as_mut() {
             trace.capture(

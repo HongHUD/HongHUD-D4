@@ -315,6 +315,14 @@ impl AffixScanner {
         self.scans_started
     }
 
+    /// A newly located hovered card and whether it can already be submitted.
+    pub fn hovered_card_ocr_ready(&self, hover: Instant) -> Option<bool> {
+        let hovered = &self.cards[0];
+        hovered.opening.as_ref()
+            .filter(|opening| hovered.missed_frames == 0 && opening.first_seen >= hover)
+            .map(|opening| opening.attempts != 0 || opening.can_scan(Instant::now()))
+    }
+
     pub fn capture_activity(&self, now: Instant) -> bool {
         self.cards.iter().any(|track| {
             track.missed_frames == 1 || track.opening.as_ref().is_some_and(|card| {

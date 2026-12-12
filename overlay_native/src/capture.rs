@@ -48,8 +48,18 @@ pub enum CaptureScene {
 pub struct CapturePace {
     next: Option<Instant>,
     active_until: Option<Instant>,
+    equipment_hover: Option<EquipmentHover>,
     still_samples: usize,
 }
+
+enum EquipmentHover {
+    Waiting(Instant),
+    Confirming { started: Instant, reads_left: u8 },
+    Finished,
+}
+
+const EQUIPMENT_ACTIVE_INTERVAL: Duration = Duration::from_millis(30);
+const EQUIPMENT_CONFIRMATION_WINDOW: Duration = Duration::from_millis(100);
 
 impl CapturePace {
     pub fn ready(&self, now: Instant) -> bool {
@@ -71,12 +81,52 @@ impl CapturePace {
             CaptureScene::Equipment => 150,
             CaptureScene::Tree => 100,
         };
+        self.start_burst(now, Duration::from_millis(ms));
+    }
+
+    pub fn equipment_hover(&mut self, now: Instant) {
+        self.equipment_hover = Some(EquipmentHover::Waiting(now));
+        // Keep sampling through the tooltip's hover delay and fade-in.
+        self.start_burst(now, Duration::from_millis(320));
+    }
+
+    pub fn equipment_hover_started(&self) -> Option<Instant> {
+        match self.equipment_hover {
+            Some(EquipmentHover::Waiting(started) | EquipmentHover::Confirming { started, .. }) => {
+                Some(started)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn observe_equipment_hover(&mut self, now: Instant, ocr_ready: bool) {
+        if ocr_ready {
+            self.finish_equipment_hover();
+        } else if let Some(EquipmentHover::Waiting(started)) = self.equipment_hover {
+            self.equipment_hover = Some(EquipmentHover::Confirming { started, reads_left: 3 });
+            self.active_until = Some(now + EQUIPMENT_CONFIRMATION_WINDOW);
+        }
+    }
+
+    fn finish_equipment_hover(&mut self) {
+        self.equipment_hover = Some(EquipmentHover::Finished);
+        self.active_until = None;
+    }
+
+    pub fn equipment_scan_activity(&mut self, now: Instant) {
+        // A hover owns its burst. Later scanner activity cannot rearm it.
+        if self.equipment_hover.is_none() {
+            self.activity(now, CaptureScene::Equipment);
+        }
+    }
+
+    fn start_burst(&mut self, now: Instant, duration: Duration) {
         // A new burst can interrupt a long wait. Repeated input during that
         // burst extends it without skipping the minimum readback interval.
         if !self.active(now) {
             self.next = None;
         }
-        self.active_until = Some(now + Duration::from_millis(ms));
+        self.active_until = Some(now + duration);
         self.still_samples = 0;
     }
 
@@ -85,22 +135,31 @@ impl CapturePace {
     }
 
     pub fn sampled(&mut self, now: Instant, status: CaptureStatus, scene: CaptureScene) {
+        if let (CaptureScene::Equipment, Some(EquipmentHover::Confirming { reads_left, .. })) =
+            (scene, &mut self.equipment_hover)
+        {
+            if *reads_left > 0 && self.active_until.is_some_and(|end| now + EQUIPMENT_ACTIVE_INTERVAL <= end) {
+                *reads_left -= 1;
+            } else {
+                self.finish_equipment_hover();
+            }
+        }
         // WGC can keep delivering frames for an otherwise static UI, so
         // only scene or input activity keeps an active scene in its burst.
-        let ms = match (status, scene, self.active(now)) {
-            (CaptureStatus::Error, _, _) => 30,
-            (_, CaptureScene::Idle, _) => 96,
-            (_, CaptureScene::Equipment, true) => 30,
-            (_, CaptureScene::Equipment, false) => 70,
-            (_, CaptureScene::Tree, true) => 16,
+        let interval = match (status, scene, self.active(now)) {
+            (CaptureStatus::Error, _, _) => Duration::from_millis(30),
+            (_, CaptureScene::Idle, _) => Duration::from_millis(96),
+            (_, CaptureScene::Equipment, true) => EQUIPMENT_ACTIVE_INTERVAL,
+            (_, CaptureScene::Equipment, false) => Duration::from_millis(70),
+            (_, CaptureScene::Tree, true) => Duration::from_millis(16),
             (_, CaptureScene::Tree, false) => {
                 let delays = [24, 32, 48, 64];
                 let delay = delays[self.still_samples];
                 self.still_samples = (self.still_samples + 1).min(delays.len() - 1);
-                delay
+                Duration::from_millis(delay)
             }
         };
-        self.next = Some(now + Duration::from_millis(ms));
+        self.next = Some(now + interval);
     }
 }
 
@@ -491,6 +550,82 @@ mod tests {
         pace.sampled(at(179), CaptureStatus::NewFrame, scene);
         assert!(!pace.ready(at(248)));
         assert!(pace.ready(at(249)));
+    }
+
+    #[test]
+    fn equipment_hover_samples_through_fade_in_and_expires_over_blank_space() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let scene = CaptureScene::Equipment;
+        let mut pace = CapturePace::default();
+        pace.equipment_hover(start);
+        pace.sampled(start, CaptureStatus::NewFrame, scene);
+        pace.equipment_hover(at(10));
+        assert!(!pace.ready(at(29)));
+        assert!(pace.ready(at(30)));
+        pace.sampled(at(270), CaptureStatus::NewFrame, scene);
+        assert!(pace.ready(at(300)));
+        pace.sampled(at(330), CaptureStatus::NewFrame, scene);
+        assert!(!pace.ready(at(399)));
+        assert!(pace.ready(at(400)));
+    }
+
+    #[test]
+    fn confirming_hover_returns_to_equipment_idle_as_soon_as_ocr_is_ready() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let scene = CaptureScene::Equipment;
+        let mut pace = CapturePace::default();
+        pace.equipment_hover(start);
+        assert_eq!(pace.equipment_hover_started(), Some(start));
+        pace.observe_equipment_hover(at(210), false);
+        pace.sampled(at(210), CaptureStatus::NewFrame, scene);
+        assert!(!pace.ready(at(239)));
+        assert!(pace.ready(at(240)));
+        pace.observe_equipment_hover(at(240), true);
+        pace.sampled(at(240), CaptureStatus::NewFrame, scene);
+        pace.equipment_scan_activity(at(250));
+        assert_eq!(pace.equipment_hover_started(), None);
+        assert!(!pace.ready(at(309)));
+        assert!(pace.ready(at(310)));
+        pace.equipment_hover(at(260));
+        assert!(pace.ready(at(260)));
+        assert_eq!(pace.equipment_hover_started(), Some(at(260)));
+        pace.wake();
+        assert_eq!(pace.equipment_hover_started(), None);
+    }
+
+    #[test]
+    fn equipment_confirmation_is_bounded_and_a_new_hover_replaces_it() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let scene = CaptureScene::Equipment;
+        let mut pace = CapturePace::default();
+        pace.equipment_hover(start);
+        for ms in [200, 230, 260] {
+            pace.observe_equipment_hover(at(ms), false);
+            pace.sampled(at(ms), CaptureStatus::NewFrame, scene);
+            assert!(pace.ready(at(ms + 30)));
+        }
+        pace.sampled(at(290), CaptureStatus::Unchanged, scene);
+        assert_eq!(pace.equipment_hover_started(), None);
+        assert!(!pace.ready(at(359)));
+        assert!(pace.ready(at(360)));
+
+        pace.equipment_hover(at(320));
+        pace.observe_equipment_hover(at(520), false);
+        pace.sampled(at(520), CaptureStatus::NewFrame, scene);
+        pace.sampled(at(591), CaptureStatus::NewFrame, scene);
+        assert!(!pace.ready(at(621)));
+        assert!(pace.ready(at(661)));
+        pace.equipment_hover(at(610));
+        pace.observe_equipment_hover(at(820), false);
+        pace.sampled(at(820), CaptureStatus::NewFrame, scene);
+        pace.equipment_hover(at(825));
+        assert_eq!(pace.equipment_hover_started(), Some(at(825)));
+        assert!(pace.ready(at(850)));
+        pace.sampled(at(950), CaptureStatus::NewFrame, scene);
+        assert!(pace.ready(at(980)));
     }
 
     #[test]
