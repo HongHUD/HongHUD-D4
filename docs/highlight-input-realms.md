@@ -174,3 +174,18 @@ cargo test --release --locked --offline --manifest-path overlay_native/Cargo.tom
 
 - [空栏技能树](../overlay_native/tests/fixtures/class/tab-paladin-tree.png)、[誓约页](../overlay_native/tests/fixtures/class/tab-paladin-oath-full.png)、[背包](../overlay_native/tests/fixtures/class/tab-paladin-bag.png)及[城镇双球](../overlay_native/tests/fixtures/class/tab-paladin-orbs.png)分别从零状态回放。另验野蛮人、术士各两页。只保留页签、关闭钮或底栏的必要区域。遮掉图案中段或关闭钮不投票，换号即清。沿用上节调试版命令，不含计时的 27 项通过。
 - 17:31–17:32 release 实机，游戏重新获得前台时已在圣骑士背包，状态从 `waiting_game`、职业空，恢复为 `Paladin / waiting_equipment`。隔离会话 26c7 第 1 套→25BM 第 3 套→26c7 第 1 套，依次等待悬停、职业不符、等待悬停。切出游戏职业清空。此项不证明圣骑士单技能实机识别，六格全空也不能证明技能未学。
+
+## 右侧职业徽记与窗口切换
+
+2026-12-13，第二阶段，简中键鼠、赛季独狼野蛮人，系统 120 DPI。原来只有 2560×1351 和 2560×1440 能读取职业徽记。现在从客户区右缘按高度映射 13×14 个采样点，以笔画和背景的绿色通道均值差识别野蛮人、术士、圣骑士，差值至少 49，领先至少 20。低于 900 像素高不投徽记票。关闭按钮的上下弧各允许两行取样，每条弧最多一票。
+
+- 实机 WGC 背包页，初测 2560×1351 三帧命中。最终版本用 Alt+Enter 在 2542×1333 → 2560×1440 无边框 → 2542×1333 往返，每次独立冷启动，三次各连续三帧徽记和最终职业均为 Barbarian。只验证识别，未测浮层绘制和跨屏 DPI 变化。
+- 早期两次返回普通窗口各 20 秒没有读数。“活动”提示遮住关闭按钮，移到空格恢复。[被遮挡](../overlay_native/tests/fixtures/class/restored-covered.png)与[移开后](../overlay_native/tests/fixtures/class/restored-tab.png)只保留徽记和关闭按钮区域。回放 restored_window_requires_an_unobstructed_panel 验证遮挡冷启动未知、移开两次确认、再次遮挡保留职业。
+- right_anchored_tabs_survive_client_resize 用五张实图的右上角缩放成 1600×900、1920×1080、1920×1200、3440×1440、3840×2160，25 个正例和 25 个遮挡反例通过。初版只用内弧导致技能树面板回归，兼容外弧后悬浮层 release 286 通过、87 忽略。缩放回放不等于这些分辨率的游戏实测。
+
+在游戏前台打开角色页，按当前角色设置期望值，单独复测。
+
+```powershell
+$env:HONGHUD_EXPECT_CLASS='Barbarian'
+cargo test --offline --locked --release --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- live_client_emblem --ignored --nocapture
+```
