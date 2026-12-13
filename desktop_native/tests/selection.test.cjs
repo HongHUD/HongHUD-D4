@@ -243,6 +243,7 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
   }, JSON.parse(fs.readFileSync(path.join(dir,'25BM-5.json'))));
   assert.equal(await page.locator('.slot .equipment-mark').count(),12);
   assert.equal(await page.locator('.piece .core-affix').count(),60);
+  assert.ok(await page.locator('.gear-grid').evaluate(grid=>grid.scrollHeight<=grid.clientHeight));
   await page.locator('.emblem img').evaluate(el=>el.decode());
   await page.locator('.piece .slot').first().click();
   await page.locator('.gear-detail .equipment-mark').evaluate(el=>el.decode());

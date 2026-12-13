@@ -455,3 +455,11 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
   #reader[aria-labelledby=tab-warplan] #slots {grid-template-columns:1fr;grid-template-rows:none}
   #reader[aria-labelledby=tab-warplan] .slot {height:205px}
 }
+
+@media(min-width:760px) and (max-height:925px){
+  #reader[aria-labelledby=tab-gear] .gear-grid {grid-auto-rows:minmax(88px,auto);gap:6px}
+  #reader[aria-labelledby=tab-gear] .slot {grid-template-columns:28px auto 1fr;min-height:28px;padding-bottom:2px}
+  .piece {padding:4px 8px}
+  .piece .equipment-mark {width:28px;height:28px}
+  .piece .core-affix {line-height:17px;padding:0}
+}

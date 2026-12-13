@@ -898,6 +898,7 @@ function boardAtlas(boards) {
   return true;
 }
 
+
 function browse(page) {
   category = page;
   const entries = items(page);
