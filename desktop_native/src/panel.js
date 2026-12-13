@@ -18,7 +18,8 @@ const tabs = [...document.querySelectorAll('[role=tab]')];
 const pages = {
   gear: {key:'gearAffixes', title:'目标装备', unit:'件', empty:'此方案没有列出目标装备。'},
   skills: {key:'nodes', title:'技能节点', unit:'个节点', empty:'此方案没有可显示的技能节点。'},
-  boards: {key:'paragon', title:'巅峰盘顺序', unit:'块', empty:'此方案没有可显示的巅峰盘。'}
+  boards: {key:'paragon', title:'巅峰盘顺序', unit:'块', empty:'此方案没有可显示的巅峰盘。'},
+  warplan: {title:'战争计划分支',unit:'个分支',empty:'这份攻略未提供战争计划加点。'}
 };
 const detail = document.createElement('section');
 detail.className = 'gear-detail';
@@ -46,6 +47,7 @@ function updateGuidance() {
       (item.kind === 'skill' ? '核对金框标注的攻略点数。' : '核对对应分支的高亮轮廓。');
   }
   if (!next && category === 'boards') next = '切回游戏，打开巅峰盘并移到「' + boardName(item.id) + '」，核对节点、雕文和接门。';
+  if (!next && category === 'warplan') next = '游戏左侧活动路线会变化。按右侧分支核对攻略，手柄移动后请露出多个节点。';
   if ($('byline').textContent !== next) $('byline').textContent = next;
 }
 function connecting() {
@@ -153,10 +155,104 @@ function planName(name,index) {
   return name === '方案 ' + (index + 1) ? name : '第 ' + (index + 1) + ' 套 · ' + name;
 }
 function emptyText(page) {
-  if (!build.source || build.source.issues.length) return '本次未读到可展示的' + pages[page].title + '，请核对攻略或刷新配装。';
+  if (page==='warplan' && (Object.keys(variant().source?.warplan || {}).length || build.warplanCatalog?.length) && !warBranches.length)
+    return '战争计划目录未能读取，请刷新配装。';
+  if (!build.source || build.source.issues?.length) return '本次未读到可展示的' + pages[page].title + '，请核对攻略或刷新配装。';
   return pages[page].empty;
 }
-function items(page) { return variant()[pages[page].key] || []; }
+// Match the nine game tabs by key even if the imported catalog is shuffled.
+const warOrder = ['General','Whispers','NightmareDungeons','Helltide','Undercity',
+  'BossLair','InfernalHordes','Pit','Seasonal_General'].map(k=>'Warplans_'+k);
+let warBranches = [];
+function warPlan(item, i = variantIndex) { return item.plans[i]; }
+function warTotal(plan) { return Object.values(plan).reduce((a,b)=>a+b,0); }
+function warMap(branch, plan, host) {
+  const svg = (tag, attrs) => {
+    const el = document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,String(value));
+    return el;
+  };
+  const nodes = [...branch.nodes].sort((a,b)=>a.y-b.y || a.x-b.x);
+  const positions = new Map(nodes.map(n=>[n.id,{x:n.x*.1,y:n.y*.1875}]));
+  const axis = key => {
+    const values = [...positions.values()].map(p=>p[key]);
+    return [Math.min(...values)-42,Math.max(...values)+42];
+  };
+  const [l,r] = axis('x'), [t,b] = axis('y');
+  const chart = svg('svg',{viewBox:[l,t,r-l,b-t].join(' '),role:'group','aria-label':branch.name+'攻略加点图'});
+  const grid = node('div','','plan-grid'), list = node('div','','plan-list');
+  const info = node('p','金色数字为攻略目标点数，菱形为选择节点。','plan-caption');
+  info.setAttribute('aria-live','polite');
+  const parts = new Map();
+  function highlight(n) {
+    for (const [id,els] of parts) for (const el of els) el.classList.toggle('pointed',id===n.id);
+    info.textContent = n.name+' · '+(plan[n.id] ? '攻略 '+plan[n.id]+' 点' : '攻略未选')+
+      ' · 上限 '+n.ranks+' 点'+(n.type==='choice' ? ' · 选择节点' : '');
+  }
+  for (const [a,b] of branch.edges) {
+    const u=positions.get(a), v=positions.get(b);
+    chart.append(svg('line',{x1:u.x,y1:u.y,x2:v.x,y2:v.y}));
+  }
+  for (const n of nodes) {
+    const {x,y} = positions.get(n.id);
+    const rank = plan[n.id];
+    const group = svg('g',{transform:'translate('+x+' '+y+')',class:rank?'planned':n.type});
+    chart.append(group);
+    if (n.type==='joint') { group.append(svg('circle',{r:8})); continue; }
+    const diamond = n.type==='choice' || n.type==='root';
+    group.append(diamond ? svg('path',{d:'M0 -36 L36 0 L0 36 L-36 0 Z'}) : svg('circle',{r:28}));
+    const text = svg('text',{y:1,'text-anchor':'middle','dominant-baseline':'central'});
+    text.textContent = n.type==='root' ? '起' : rank || '';
+    group.append(text);
+    if (n.type==='root') continue;
+    const title = svg('title',{});
+    title.textContent = n.name+(rank ? ' · '+rank+' 点' : ' · 攻略未选');
+    group.append(title);
+    group.onpointerenter = group.onclick = ()=>highlight(n);
+    parts.set(n.id,[group]);
+    if (!rank) continue;
+    const button = node('button','','plan-node');
+    button.append(node('span',n.name),node('strong',rank+' 点'));
+    button.onpointerenter = button.onfocus = button.onclick = ()=>highlight(n);
+    parts.get(n.id).push(button);
+    list.append(button);
+  }
+  grid.append(chart,list);
+  host.append(grid,info);
+}
+function warDetail(item) {
+  const active = warPlan(item);
+  if (!active) detail.append(node('p',active===false ?
+    '此分支数据未通过校验，请刷新配装。' : '当前方案未提供此分支加点，游戏内不显示目标。','plan-notice'));
+  const alternatives = item.plans.flatMap((plan,i)=>plan && i!==variantIndex ? [i] : []);
+  const body = node('div','');
+  function preview(i) {
+    body.replaceChildren();
+    const plan = warPlan(item,i);
+    if (!plan) return;
+    const summary = Object.keys(plan).length+' 个节点 · '+warTotal(plan)+' 点';
+    body.append(node('h4',(i===variantIndex?'当前方案':'仅预览第 '+(i+1)+' 套，不改变游戏高亮')+'　'+summary));
+    warMap(item,plan,body);
+  }
+  if (alternatives.length) {
+    const select = document.createElement('select');
+    select.id = 'plan-preview';
+    select.setAttribute('aria-label','预览分支加点方案');
+    select.append(new Option(active ? '当前方案 · 第 '+(variantIndex+1)+' 套' : '选择其他方案查看加点',variantIndex));
+    for (const i of alternatives) select.append(new Option(planName(build.variants[i].name,i),i));
+    select.onchange = ()=>{
+      preview(Number(select.value));
+      if (wide.matches) detail.scrollIntoView({block:'nearest'});
+    };
+    const label = node('label','分支预览','plan-switch');
+    label.append(select);
+    detail.append(label);
+  }
+  detail.append(body);
+  preview(variantIndex);
+}
+
+function items(page) { return page==='warplan' ? warBranches : variant()[pages[page].key] || []; }
 function boardName(id) { return build.paragonBoards?.[id]?.name || id; }
 function skillName(item) {
   if (item.kind !== 'minor' && item.kind !== 'major') return item.name;
@@ -170,6 +266,10 @@ function skillName(item) {
 function rowText(item, index) {
   if (category === 'gear') return [item.slot, item.name];
   if (category === 'skills') return [item.points + ' 点', skillName(item)];
+  if (category === 'warplan') {
+    const plan = warPlan(item);
+    return [plan ? warTotal(plan)+' 点' : plan===false ? '待核对' : '未提供',item.name];
+  }
   return ['盘 ' + (index + 1), boardName(item.id)];
 }
 
@@ -245,7 +345,9 @@ function renderDetail() {
   }
   if (!item) return;
   const [label,name] = rowText(item,index);
-  detail.replaceChildren(node('span',category === 'gear' ? label : pages[category].title,'detail-label'),node('h3',name));
+  detail.replaceChildren();
+  if (category!=='warplan') detail.append(node('span',category === 'gear' ? label : pages[category].title,'detail-label'));
+  detail.append(node('h3',name));
   if (category === 'gear') {
     if (item.labels?.length) {
       detail.append(node('h4','目标词条'),node('p','勾选后，整套配装中的同名词条将以金色高亮。'));
@@ -266,8 +368,10 @@ function renderDetail() {
   } else if (category === 'skills') {
     addFacts('攻略投入',[item.points + ' 点']);
     if (item.maxRanks != null) detail.append(node('p','节点等级上限：' + item.maxRanks));
-  } else boardDetail(item,index);
+  } else if (category==='warplan') warDetail(item);
+  else boardDetail(item,index);
   (wide.matches ? $('detail-host') : rows[index]).append(detail);
+  if (category==='warplan' && wide.matches) detail.scrollIntoView({block:'nearest'});
 }
 function browse(page) {
   category = page;
@@ -282,7 +386,7 @@ function browse(page) {
   const hint = page === 'skills' && classHints[variantIndex];
   $('class-hint').hidden = !hint;
   $('class-hint').textContent = hint ? '攻略目标 · ' + hint : '';
-  $('context-hint').textContent = {gear:gearHint(),skills:'金框 · 技能　青色或绿色轮廓 · 分支',boards:'金色 · 节点　紫色 · 雕文　青色 · 接门'}[page];
+  $('context-hint').textContent = {gear:gearHint(),skills:'金框 · 技能　青色或绿色轮廓 · 分支',boards:'金色 · 节点　紫色 · 雕文　青色 · 接门',warplan:'与游戏右侧页签顺序一致 · 图中为最终目标点数'}[page];
   $('empty').hidden = entries.length > 0;
   $('empty').textContent = emptyText(page);
   if (page === 'skills' && variant().unmatched) $('context-hint').textContent += ' · ' + variant().unmatched + ' 个节点未匹配';
@@ -290,6 +394,7 @@ function browse(page) {
     const row = document.createElement('div'), button = document.createElement('button');
     const [label,name] = rowText(item,index);
     button.className = 'slot';
+    if (page==='warplan' && warPlan(item)) button.className += ' has-plan';
     button.append(node('span',label,'slot-place'),node('span',name,'slot-name'),document.createElement('i'));
     button.onclick = () => {
       choices[page] = index === choices[page] && !wide.matches ? -1 : index;
@@ -313,22 +418,29 @@ function browse(page) {
 function selected(i) {
   if (!build.variants[i]) return;
   variantIndex = i;
-  choices = {gear:0,skills:0,boards:0};
+  choices = {gear:0,skills:0,boards:0,warplan:category==='warplan' ? choices.warplan ?? 0 : 0};
   $('variants').value = String(i);
   for (const tab of tabs) {
     const page = tab.dataset.page;
-    tab.querySelector('small').textContent = items(page).length + ' ' + pages[page].unit;
+    tab.querySelector('small').textContent = page==='warplan' && warBranches.length ?
+      warBranches.filter(b=>warPlan(b)).length+' / '+warBranches.length : items(page).length+' '+pages[page].unit;
   }
   browse(category);
 }
-function show(b,i,key,cached,backup,hints=[]) {
+function show(b,i,key,cached,backup,hints=[],plans={}) {
   classHints = hints;
   const moveFocus = $('importer').contains(document.activeElement) || $('offer').contains(document.activeElement);
   $('offer').hidden = true;
   offerTicket = null;
   build = b;
   buildKey = key;
-  category = Object.keys(pages).find(page => b.variants[i][pages[page].key]?.length) || 'gear';
+  warBranches = warOrder.flatMap(key=>{
+    const branch = b.warplanCatalog?.find?.(entry=>entry?.key===key);
+    return branch && Array.isArray(plans[key]) ? [{...branch,plans:plans[key]}] : [];
+  });
+  choices = {};
+  category = Object.keys(pages).find(page => page==='warplan' ?
+    warBranches.some(branch=>warPlan(branch,i)) : b.variants[i][pages[page].key]?.length) || 'gear';
   $('active').hidden = $('library').hidden = $('history').hidden = $('highlight').hidden = false;
   $('welcome').hidden = true;
   $('entry').value = b.bd;
@@ -355,7 +467,7 @@ function show(b,i,key,cached,backup,hints=[]) {
 tabs.forEach((tab,index)=>{
   tab.onclick = ()=>browse(tab.dataset.page);
   tab.onkeydown = event => {
-    let next = {ArrowLeft:(index+2)%3,ArrowRight:(index+1)%3,Home:0,End:2}[event.key];
+    let next = {ArrowLeft:(index+tabs.length-1)%tabs.length,ArrowRight:(index+1)%tabs.length,Home:0,End:tabs.length-1}[event.key];
     if (next == null) return;
     event.preventDefault();
     tabs[next].focus();

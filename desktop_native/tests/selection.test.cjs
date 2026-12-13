@@ -121,7 +121,7 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
   page.on('pageerror', e => errors.push(e.message));
   const read = (name, encoding='utf8') => fs.readFileSync(path.resolve(__dirname, '../src',name), encoding);
   const css = read('panel.css').replace('__CITADEL__', read('citadel.jpg','base64'));
-  const js = read('panel.js').replace('/* OVERLAY_STATES */','const overlayStates={};window.ipc={postMessage(){}};');
+  const js = read('panel.js').replace('/* OVERLAY_STATES */','const overlayStates={};window.sent=[];window.ipc={postMessage(m){sent.push(m)}};');
   await page.setContent(read('panel.html')
     .replace('__BRAND_ICON__',read('../../brand/variants-3d-open/app-black.svg','base64'))
     .replace('__WORDMARK__',read('../../brand/variants-3d-open/wordmark.svg','base64'))
@@ -143,20 +143,61 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
     await page.click('#settings-btn');
     assert.equal(await details.isChecked(), true);
     await page.click('#settings button');
+    let branches = 0, targets = 0, points = 0;
     for (const file of files) {
       const session = JSON.parse(fs.readFileSync(path.join(dir,file),'utf8'));
       const screen = await page.evaluate(({build,variant}) => {
-        show(build,variant,123,true,build.source.issues.length ? '25BM' : null);
+        // The Rust round-trip test checks these fixture maps against panel_guides.
+        const guides = Object.fromEntries((build.warplanCatalog || []).map(b=>
+          [b.key,build.variants.map(v=>v.source.warplan?.[b.key] ?? null)]));
+        show(build,variant,123,true,build.source.issues.length ? '25BM' : null,[],guides);
+        window.sent.length = 0;
         const main = document.querySelector('main');
         let overflow = 0;
         for (const tab of document.querySelectorAll('[role=tab]')) {
           tab.click();
           overflow = Math.max(overflow,main.scrollWidth-main.clientWidth,document.body.scrollWidth-innerWidth);
         }
-        return {overflow,index:Number($('variants').value),partial:!$('import-issues').hidden};
+        let branches=0, targets=0, points=0;
+        for (const [index,item] of items('warplan').entries()) {
+          if (choices.warplan !== index) $('slots').children[index].firstElementChild.click();
+          const plan = build.variants[variant].source.warplan?.[item.key];
+          const list = [...detail.querySelectorAll('.plan-node')];
+          const marks = [...detail.querySelectorAll('g.planned')];
+          if (list.length !== Object.keys(plan || {}).length || marks.length !== list.length)
+            throw Error('Unexpected targets '+item.key);
+          if (plan) branches++;
+          for (const [i,button] of list.entries()) {
+            const name = button.firstElementChild.textContent;
+            const rank = Number.parseInt(button.lastElementChild.textContent,10);
+            if (!item.nodes.some(n=>n.name===name && plan[n.id]===rank) ||
+                marks[i].querySelector('text').textContent !== String(rank)) throw Error(name);
+            targets++;
+            points+=rank;
+          }
+          if (build.bd==='25BM' && variant===4 && index===0) {
+            if (!detail.textContent.includes('未提供') || list.length) throw Error('missing branch');
+            const preview = $('plan-preview');
+            preview.value = '1';
+            preview.dispatchEvent(new Event('change'));
+            detail.querySelector('.plan-node').focus();
+            if (!detail.textContent.includes('仅预览第 2 套') || !detail.textContent.includes('4 个节点 · 10 点') ||
+                !detail.querySelector('g.pointed') || !detail.querySelector('.plan-caption').textContent.includes('上限'))
+              throw Error('preview');
+          }
+          overflow = Math.max(overflow,main.scrollWidth-main.clientWidth,document.body.scrollWidth-innerWidth);
+        }
+        if (window.sent.length) throw Error('browsing changed active selection');
+        return {branches,targets,points,overflow,index:Number($('variants').value),partial:!$('import-issues').hidden};
       },session);
-      assert.deepEqual(screen,{overflow:0,index:session.variant,partial:session.build.source.issues.length>0},file + ' @ ' + width);
+      branches+=screen.branches;
+      targets+=screen.targets;
+      points+=screen.points;
+      assert.equal(screen.overflow,0,file+' @ '+width);
+      assert.equal(screen.index,session.variant);
+      assert.equal(screen.partial,session.build.source.issues.length>0);
     }
+    assert.deepEqual([branches,targets,points],[295,2107,3829]);
   }
   assert.deepEqual(errors,[]);
 });

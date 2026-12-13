@@ -63,6 +63,24 @@ fn sample() -> Value {
 }
 
 #[test]
+fn panel_warplan_guides_distinguish_missing_invalid_and_ambiguous_targets() {
+    let mut build = sample();
+    let branch = json!({
+        "key":"A","name":"战术","maxPoints":3,"rulesVersion":2,"icon":1,"rootIcon":2,
+        "nodes":[{"id":1,"type":"root","x":0,"y":0},
+                 {"id":2,"name":"奖励","type":"passive","x":1,"y":1,"ranks":3}],
+        "edges":[[1,2]]
+    });
+    build["warplanCatalog"] = json!([branch]);
+    build["variants"][0]["source"]["warplan"] = json!({"A":{"2":3}});
+    assert_eq!(build_cache::panel_guides(&build).1, json!({"A":[{"2":3},null]}));
+    build["variants"][0]["source"]["warplan"]["A"]["2"] = json!(4);
+    assert_eq!(build_cache::panel_guides(&build).1, json!({"A":[false,null]}));
+    build["warplanCatalog"] = json!([branch,branch]);
+    assert_eq!(build_cache::panel_guides(&build).1, json!({}));
+}
+
+#[test]
 #[ignore = "live public planner, WebView2 and a local D4_IMPORT_PACKAGE with bin and data"]
 fn live_webview_selection_and_overlay_acknowledgement() -> Result<()> {
     use tao::platform::{run_return::EventLoopExtRunReturn, windows::EventLoopBuilderExtWindows};
@@ -352,11 +370,11 @@ fn class_mechanics_conflict_does_not_displace_complete_cache() {
     let valid = import(&v);
     build_cache::remember(&home.0, &valid, 0).unwrap();
     assert!(build_cache::complete(&valid));
-    assert_eq!(build_cache::class_hints(&valid), [Some("长柄武器专精".to_owned()), None]);
+    assert_eq!(build_cache::panel_guides(&valid).0, [Some("长柄武器专精".to_owned()), None]);
     v["variants"][0]["source"]["expertise"] = json!([key, key]);
     let bad = import(&v);
     assert!(!build_cache::complete(&bad));
-    assert_eq!(build_cache::class_hints(&bad), [None, None]);
+    assert_eq!(build_cache::panel_guides(&bad).0, [None, None]);
     build_cache::remember(&home.0, &bad, 0).unwrap();
     assert_eq!(build_cache::backup(&home.0), Some((valid, 0)));
     assert_eq!(build_cache::startup(&home.0), Some((bad, 0)));
@@ -395,7 +413,12 @@ fn public_plans_round_trip_through_desktop_selection() {
         assert!(ipc.len() < 4_000_000);
         let build = build_cache::imported(&home.0, id, &ipc).unwrap();
         let count = build["variants"].as_array().unwrap().len();
-        let hints = build_cache::class_hints(&build);
+        let (hints, guides) = build_cache::panel_guides(&build);
+        for (key, plans) in guides.as_object().unwrap() {
+            for (index, plan) in plans.as_array().unwrap().iter().enumerate() {
+                assert_eq!(plan, &build["variants"][index]["source"]["warplan"][key], "{id} {key}");
+            }
+        }
         assert_eq!(hints.len(), count);
         for n in 1..=count {
             assert_eq!(hints[n - 1].is_none(), id == "25xz" && n == 6);

@@ -90,10 +90,29 @@ fn apply_preferences(home: &Path, build: &mut Value) {
 }
 
 // Derived for this panel only. Do not store or trust cached display text.
-pub fn class_hints(build: &Value) -> Vec<Option<String>> {
-    if build.get("classCatalog").is_none() { return Vec::new(); }
-    let Ok(parsed) = BuildData::deserialize(build) else { return Vec::new() };
-    (0..parsed.variants.len()).map(|i| parsed.class_plan(i).and_then(|p| p.summary())).collect()
+pub fn panel_guides(build: &Value) -> (Vec<Option<String>>, Value) {
+    let Ok(parsed) = BuildData::deserialize(build) else { return (Vec::new(), json!({})) };
+    let hints = (0..parsed.variants.len())
+        .map(|i| parsed.class_plan(i).and_then(|p| p.summary()))
+        .collect();
+    // Use the overlay's validated catalog and branch-local targets. A missing
+    // author entry and a rejected allocation must not share an empty state.
+    let mut guides = json!({});
+    for branch in &parsed.warplan_catalog {
+        let plans: Vec<_> = parsed.variants.iter().map(|v| {
+            if let Some(targets) = v.warplan_targets(branch) {
+                json!(targets)
+            } else if v.source.as_ref().and_then(|s| s.fields.get("warplan"))
+                .is_some_and(|w| !w.is_null() && (!w.is_object() || w.get(&branch.key).is_some()))
+            {
+                json!(false)
+            } else {
+                Value::Null
+            }
+        }).collect();
+        guides[&branch.key] = Value::Array(plans);
+    }
+    (hints, guides)
 }
 
 pub enum Request {
