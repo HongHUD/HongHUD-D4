@@ -44,16 +44,37 @@ const seals = {
   Paladin:'M12 2L21 6L19 15L12 22L5 15L3 6Z M12 6V18 M7 10H17',
   Warlock:'M3 3L7 13L12 21L17 13L21 3L14 9L12 4L10 9Z M9 12L12 15L15 12'
 };
-function seal(key) {
+// Shared 24-unit linework for the equipment index and detail crest.
+const equipmentMarks = {
+  头盔:'M3 11Q3 4 10 3L12 1L14 3Q21 4 21 11L19 18L14 21V13L19 10L12 12L5 10L10 13V21L5 18Z M10 3L12 9L14 3 M6 13L7 17 M18 13L17 17',
+  胸甲:'M3 5L8 2Q12 8 16 2L21 5L18 10V19L12 22L6 19V10Z M6 10L12 13L18 10 M6 15L12 18L18 15 M12 13V18',
+  手套:'M6 19L3 12Q2 9 5 10L7 12V5Q8 2 10 5V8V3Q12 1 13 3V8V4Q15 2 16 5V9V6Q19 4 19 8L18 15L16 19V22H7Z M7 18H16 M10 12L13 10L16 12L13 15Z',
+  裤子:'M6 3H18L20 20L15 21L12 10L9 21L4 20Z M6 7H18 M5 16L10 17 M14 17L19 16',
+  靴子:'M8 3H20L18 10L19 20H14L13 18L11 20H3Q2 17 7 15L10 12Z M9 7H19 M9 13L13 16 M3 18H10',
+  护符:'M2 3L9 12 M22 3L15 12 M12 9L18 15L12 22L6 15Z M12 13L14 15L12 18L10 15Z',
+  戒指:'M7 8L5 5L8 2H16L19 5L17 8 M5 5H19 M9 5L12 10L15 5 M12 8A7 7 0 1 1 11.99 8 M12 11A4 4 0 1 1 11.99 11',
+  锤:'M3 6L7 2L18 13L14 17Z M3 6L2 9L4 11L8 7 M13 13L9 16L11 19L14 17 M14 9L20 3L22 5L16 11 M9 12L3 19L5 21L11 15',
+  剑:'M8 13L16 4L22 2L20 8L11 16 M5 11L13 19 M3 19L8 14L10 16L5 21Z M10 14L18 6',
+  法器:'M12 2L15 8L21 12L15 16L12 22L9 16L3 12L9 8Z M12 8L15 12L12 16L9 12Z'
+};
+function equipmentMark(label) {
+  const key = Object.keys(equipmentMarks).find(k=>label.includes(k)) || '法器';
+  return lineMark(equipmentMarks[key],'equipment-mark');
+}
+function lineMark(d,cls) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
   const path = document.createElementNS(svg.namespaceURI,'path');
   svg.setAttribute('viewBox','0 0 24 24');
   svg.setAttribute('aria-hidden','true');
-  path.setAttribute('d',seals[key] || seals.Sorcerer);
+  path.setAttribute('d',d);
   svg.append(path);
-  const badge = node('span','','seal');
-  badge.dataset.hero = key;
+  const badge = node('span','',cls);
   badge.append(svg);
+  return badge;
+}
+function seal(key) {
+  const badge = lineMark(seals[key] || seals.Sorcerer,'seal');
+  badge.dataset.hero = key;
   return badge;
 }
 function drawer(open) {
@@ -66,6 +87,10 @@ function guideCommand(card, action) {
   const cmd = {guide:card.id, action, build_key:buildKey ?? 0};
   if (action==='star') cmd.on = !card.starred;
   send(cmd);
+}
+function splitTitle(title) {
+  const prefix = title.match(/^【([^】]{1,24})】\s*(?=\S)/);
+  return {heading:prefix ? title.slice(prefix[0].length) : title, credit:prefix?.[1]};
 }
 function drawShelf() {
   const klass = $('guide-class').value;
@@ -97,7 +122,10 @@ function drawShelf() {
       open.title = title+' · '+c.id+' · '+planName(c.name||'',c.variant);
       if (active) open.setAttribute('aria-current','true');
       const info = node('span','','guide-info');
-      info.append(node('b',title),node('small',label+' · '+c.id+' · 第 '+(c.variant+1)+' 套'+(c.complete?'':' · 部分')));
+      const {heading,credit} = splitTitle(title);
+      const meta = [label, c.id, '第 '+(c.variant+1)+' 套', !c.complete && '部分', credit];
+      open.setAttribute('aria-label',open.title);
+      info.append(node('b',heading),node('small',meta.filter(Boolean).join(' · ')));
       open.append(seal(c.class),info);
       open.onclick = ()=>{
         if (!active) guideCommand(c,'open');
@@ -469,6 +497,7 @@ function renderDetail() {
   if (!item) return;
   const [label,name] = rowText(item,index);
   detail.replaceChildren();
+  if (category==='gear') detail.append(equipmentMark(label));
   if (category!=='warplan') detail.append(node('span',category === 'gear' ? label : pages[category].title,'detail-label'));
   detail.append(node('h3',name));
   if (category === 'gear') {
@@ -518,6 +547,7 @@ function browse(page) {
     const [label,name] = rowText(item,index);
     button.className = 'slot';
     if (page==='warplan' && warPlan(item)) button.className += ' has-plan';
+    if (page==='gear') button.append(equipmentMark(label));
     button.append(node('span',label,'slot-place'),node('span',name,'slot-name'),document.createElement('i'));
     button.onclick = () => {
       choices[page] = index === choices[page] && !wide.matches ? -1 : index;
@@ -586,7 +616,11 @@ function show(b,i,key,cached,backup,hints=[],plans={}) {
   $('issue-list').replaceChildren(...issues.map(issue => node('li',issue)));
   $('restore').hidden = !backup;
   $('restore').textContent = backup ? '恢复完整缓存 · ' + backup : '';
-  $('headline').textContent = b.title || b.bd;
+  const title = b.title || b.bd;
+  const {heading,credit} = splitTitle(title);
+  $('headline').textContent = heading;
+  if (credit) $('source').textContent += '  /  ' + credit;
+  $('refresh').title = $('snapshot-info').textContent;
   guidanceStatus = '配装已载入，正在连接识别引擎…';
   $('variants').replaceChildren(...b.variants.map((v,index)=>new Option(planName(v.name,index),index)));
   feedback('导入后自动保存到本机，可随时切回其他攻略。',false);

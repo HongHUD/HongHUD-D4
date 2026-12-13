@@ -18,7 +18,7 @@ function panel() {
   const context = {
     overlayStates: {},
     Option: function(text, value) { return {text,value}; },
-    document: {getElementById:id => elements[id], createElement:make, querySelectorAll:() => []},
+    document: {getElementById:id => elements[id], createElement:make, createElementNS:make, querySelectorAll:() => []},
     window: {matchMedia:() => ({matches:true,addEventListener(){}}),
       ipc:{postMessage:message => messages.push(JSON.parse(message))}}
   };
@@ -209,6 +209,10 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
     ]);
     window.sent.length=0;
   }, JSON.parse(fs.readFileSync(path.join(dir,'25BM-5.json'))));
+  assert.equal(await page.locator('.slot .equipment-mark').count(),12);
+  assert.equal(await page.locator('.gear-detail .equipment-mark svg').count(),1);
+  assert.match(await page.locator('#source').textContent(),/文台L/);
+  assert.doesNotMatch(await page.locator('#headline').textContent(),/【文台L】/);
   const rows = page.locator('.guide-open');
   assert.match(await rows.first().textContent(),/aB/);
   await page.selectOption('#guide-class','Rogue');
