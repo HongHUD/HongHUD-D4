@@ -33,7 +33,7 @@ function node(tag, text, cls) {
 }
 // The shelf carries summaries only. Opening a guide goes back through
 // native snapshot validation and the same overlay handoff as a new import.
-let cards = [], onlyStars = false, managing = false;
+let cards = [], onlyStars = false, managing = false, openingId = null;
 const seals = {
   Barbarian:'M3 4L8 8L12 5L16 8L21 4L19 12L16 11L15 18L12 22L9 18L8 11L5 12Z M9 12L12 14L15 12 M12 14V18',
   Rogue:'M3 14L6 7L12 2L18 7L21 14L12 22Z M5 14L12 10L19 14 M8 14L12 17L16 14',
@@ -92,6 +92,14 @@ function splitTitle(title) {
   const prefix = title.match(/^【([^】]{1,24})】\s*(?=\S)/);
   return {heading:prefix ? title.slice(prefix[0].length) : title, credit:prefix?.[1]};
 }
+// The host revalidates a stored guide before showing it. Mark the row until
+// the shelf comes back so the click is not silent.
+function opening(card) {
+  openingId = card.id;
+  drawer(false);
+  setGuidance('正在打开「' + (card.title || card.id) + '」…');
+  drawShelf();
+}
 function drawShelf() {
   const klass = $('guide-class').value;
   const query = $('guide-search').value.trim().toLowerCase();
@@ -111,7 +119,8 @@ function drawShelf() {
   for (const starred of [true,false]) {
     const group = shown.filter(c=>Boolean(c.starred)===starred);
     if (!group.length) continue;
-    rows.push(node('h3',(starred?'我的收藏':'最近使用')+'  ·  '+group.length));
+    // Group headings only earn their space once the list is long enough to scan.
+    if (shown.length > 3) rows.push(node('h3',(starred?'我的收藏':'最近使用')+'  ·  '+group.length));
     for (const c of group) {
       const active = c.id === build?.bd;
       const row = node('div','','shelf-row');
@@ -119,6 +128,7 @@ function drawShelf() {
       const title = c.title || c.id;
       const label = classes[c.class] || c.class || '未知职业';
       row.dataset.active = String(active);
+      row.dataset.pending = String(c.id === openingId);
       open.title = title+' · '+c.id+' · '+planName(c.name||'',c.variant);
       if (active) open.setAttribute('aria-current','true');
       const info = node('span','','guide-info');
@@ -128,7 +138,7 @@ function drawShelf() {
       info.append(node('b',heading),node('small',meta.filter(Boolean).join(' · ')));
       open.append(seal(c.class),info);
       open.onclick = ()=>{
-        if (!active) guideCommand(c,'open');
+        if (!active) { opening(c); guideCommand(c,'open'); }
         else { drawer(false); $('reading').scrollTop = 0; }
       };
       const remove = managing && !active;
@@ -147,6 +157,7 @@ function drawShelf() {
     }
   }
   list.replaceChildren(...rows);
+  if (openingId) rows.find(r => r.dataset.pending === 'true')?.firstElementChild.focus();
   const current = cards.find(c=>c.id===build?.bd);
   const star = $('star-current');
   star.hidden = !current;
@@ -157,6 +168,7 @@ function drawShelf() {
   }
 }
 function setShelf(entries,error) {
+  if (openingId) { openingId = null; if (build) updateGuidance(); else setGuidance(''); }
   cards = entries;
   if (!cards.some(c=>c.id!==build?.bd)) managing = false;
   const select = $('guide-class'), previous = select.value;
@@ -184,6 +196,13 @@ function setEngine(tone, label) {
   $('state').dataset.tone = tone;
   if ($('engine').textContent !== label) $('engine').textContent = label;
 }
+// The status bar carries the next step next to the engine state. A sentence
+// that only repeats the state label adds nothing, so it stays hidden.
+function setGuidance(text) {
+  const next = text && text !== $('engine').textContent ? text : '';
+  $('byline').textContent = next;
+  $('byline').hidden = !next;
+}
 function updateGuidance() {
   if (!build) return;
   const item = items(category)[choices[category]];
@@ -197,16 +216,17 @@ function updateGuidance() {
   }
   if (!next && category === 'boards') next = '切回游戏，打开巅峰盘并移到「' + boardName(item.id) + '」，核对节点、雕文和接门。';
   if (!next && category === 'warplan') next = '游戏左侧活动路线会变化。按右侧分支核对攻略，手柄移动后请露出多个节点。';
-  if ($('byline').textContent !== next) $('byline').textContent = next;
+  setGuidance(next);
 }
 function connecting() {
   guidanceStatus = '配装已载入，正在连接识别引擎…';
-  updateGuidance();
   $('recover').hidden = true;
   $('visibility').textContent = '高亮状态待确认';
   $('highlight').dataset.on = 'false';
   $('last-match').textContent = '等待首次游戏内识别';
+  $('history').hidden = true;
   setEngine('neutral','正在连接识别引擎…');
+  updateGuidance();
 }
 function runtime(s) {
   if (!build) return;
@@ -229,16 +249,18 @@ function runtime(s) {
   }
   guidanceStatus = !s.visible ? '高亮已隐藏，按 F9 恢复。' : tone === 'error' ? label : '';
   if (s.state === stateId.WaitingParagonClass) guidanceStatus = label;
-  updateGuidance();
+  // The footer only adds the previous match when it says something new.
+  $('history').hidden = !states[s.last_match] || states[s.last_match][1] === label;
   setEngine(tone,label);
+  updateGuidance();
 }
 function stopped(reason) {
-  guidanceStatus = '识别引擎已停止。点击下方「重新启动」恢复游戏内高亮。';
-  updateGuidance();
+  guidanceStatus = '识别引擎已停止。点击「重新启动」恢复游戏内高亮。';
   $('visibility').textContent = '高亮不可用';
   $('highlight').dataset.on = 'false';
   setEngine('error',reason);
   $('recover').hidden = !build;
+  updateGuidance();
 }
 function editor(open, focus = false) {
   $('importer').hidden = !open;
@@ -269,7 +291,7 @@ function dismissOffer() {
     $('source').textContent = '暗黑核配装';
     $('headline').textContent = '导入你的配装';
     setEngine('neutral','等待导入配装');
-    $('byline').textContent = '输入公开攻略的编号或分享链接，即可在游戏中查看目标高亮。';
+    $('byline').hidden = true;
   }
   feedback('输入暗黑核编号或公开分享链接。',false);
   editor(true,true);
@@ -416,7 +438,7 @@ function skillName(item) {
 }
 function rowText(item, index) {
   if (category === 'gear') return [item.slot, item.name];
-  if (category === 'skills') return [item.points + ' 点', skillName(item)];
+  if (category === 'skills') return [item.points + (item.maxRanks ? ' / ' + item.maxRanks : ' 点'), skillName(item)];
   if (category === 'warplan') {
     const plan = warPlan(item);
     return [plan ? warTotal(plan)+' 点' : plan===false ? '待核对' : '未提供',item.name];
@@ -522,6 +544,8 @@ function renderDetail() {
     if (item.maxRanks != null) detail.append(node('p','节点等级上限：' + item.maxRanks));
   } else if (category==='warplan') warDetail(item);
   else boardDetail(item,index);
+  // The detail pane scrolls on its own, so a new item starts at its top.
+  if (wide.matches) $('detail-host').scrollTop = 0;
   (wide.matches ? $('detail-host') : rows[index]).append(detail);
   if (category==='warplan' && wide.matches) detail.scrollIntoView({block:'nearest'});
 }
@@ -606,7 +630,7 @@ function show(b,i,key,cached,backup,hints=[],plans={}) {
   $('welcome').hidden = true;
   $('entry').value = b.bd;
   const source = b.source;
-  $('source').textContent = [classes[b.class] || b.class,b.bd,source?.season != null ? 'S' + source.season : '',source?.channel].filter(Boolean).join('  /  ');
+  $('source').textContent = [classes[b.class] || b.class,b.bd,source?.season != null ? 'S' + source.season : '',source?.channel].filter(Boolean).join(' · ');
   $('snapshot').hidden = false;
   $('snapshot-info').textContent = source ? (cached ? '本机缓存' : '暗黑核') + ' · 修订 ' + source.revision : '旧版缓存 · 来源修订未知';
   const issues = source?.issues || [];

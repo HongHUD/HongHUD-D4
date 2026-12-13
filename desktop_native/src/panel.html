@@ -9,17 +9,17 @@
 </head>
 <body>
 <header class="brandbar">
-  <button id="shelf-toggle" class="quiet" aria-controls="shelf" aria-expanded="false">☰　攻略库</button>
+  <button id="shelf-toggle" class="quiet" aria-controls="shelf" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>攻略库</button>
   <div class="brand"><img class="app-icon" src="data:image/svg+xml;base64,__BRAND_ICON__" alt=""><div><img class="wordmark" src="data:image/svg+xml;base64,__WORDMARK__" alt="HongHUD"><small>洪哥暗黑4助手</small></div></div>
-  <div class="brand-side"><span id="highlight" hidden><kbd>F9</kbd> <span id="visibility">高亮状态待确认</span></span><span class="version">__APP_VERSION__</span><button class="quiet" id="update-btn">检查更新</button><button class="quiet" id="settings-btn" aria-haspopup="dialog">设置</button></div>
+  <div class="brand-side"><span id="highlight" hidden><kbd>F9</kbd> <span id="visibility">高亮状态待确认</span></span><span class="version">__APP_VERSION__</span><button class="quiet" id="update-btn">检查更新</button><button class="quiet" id="settings-btn" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>设置</button></div>
 </header>
 <div id="update-message" role="status" hidden></div>
 <div class="workspace">
 <aside id="shelf" aria-label="本机攻略库">
-  <div class="shelf-heading"><h2>我的攻略</h2><span id="shelf-count">0</span><button id="shelf-close" aria-label="关闭攻略库">×</button></div>
-  <button id="replace" class="primary" aria-expanded="false" aria-controls="importer">＋　导入攻略</button>
+  <div class="shelf-heading"><h2>我的攻略</h2><span id="shelf-count">0</span><button id="only-stars" aria-pressed="false" aria-label="只看收藏" title="只看收藏">☆</button><button id="shelf-close" aria-label="关闭攻略库">×</button></div>
+  <button id="replace" class="primary" aria-expanded="false" aria-controls="importer"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>导入攻略</button>
   <div class="finder"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M15 15l6 6"/></svg><input type="search" id="guide-search" placeholder="搜索攻略、编号或方案" aria-label="搜索攻略"></div>
-  <div class="filters"><select id="guide-class" aria-label="筛选职业"><option value="">全部职业</option></select><button id="only-stars" aria-pressed="false">☆ 收藏</button></div>
+  <div class="filters"><select id="guide-class" aria-label="筛选职业"><option value="">全部职业</option></select></div>
   <p id="shelf-error" role="alert" hidden></p>
   <div id="guide-list"></div>
   <div id="shelf-empty"><p id="empty-shelf-text">导入后自动保存到本机</p><button class="quiet" id="clear-filters" hidden>清除筛选</button></div>
@@ -28,14 +28,14 @@
 <button id="scrim" aria-label="收起攻略库" hidden></button>
 <main id="reading">
   <section class="hero" aria-labelledby="headline">
-    <div class="hero-copy"><div class="eyebrow"><span id="source">暗黑核配装</span><button id="star-current" hidden aria-pressed="false">☆ 收藏</button></div><h1 id="headline">建立你的攻略库</h1><p id="byline">保存不同职业的攻略，切换时自动回到上次使用的方案。</p></div>
+    <div class="hero-copy"><div class="eyebrow"><span id="source">暗黑核配装</span><button id="star-current" hidden aria-pressed="false">☆ 收藏</button></div><h1 id="headline">建立你的攻略库</h1></div>
     <div id="active" class="variant-bar" hidden>
       <div class="variant-select"><label for="variants">当前方案</label><select id="variants"></select></div>
+      <button id="refresh" class="quiet">刷新攻略</button>
+      <button id="restore" class="quiet" hidden></button>
     </div>
   <section id="snapshot" hidden aria-label="配装来源">
     <span id="snapshot-info" role="status"></span>
-    <button id="refresh" class="quiet">刷新攻略</button>
-    <button id="restore" class="quiet" hidden></button>
     <details id="import-issues" hidden>
       <summary id="issue-count"></summary>
       <ul id="issue-list"></ul>
@@ -80,8 +80,10 @@
   <form method="dialog"><button class="secondary">取消</button><button class="primary" id="confirm-forget">移除</button></form>
 </dialog>
 <footer aria-label="识别状态">
-  <div class="state" id="state" data-tone="neutral"><span class="caption">当前</span><span class="lamp" aria-hidden="true"></span><span id="engine" role="status">等待导入配装</span><button id="recover" class="quiet" hidden>重新启动</button></div>
-  <div id="history" hidden><span class="caption">上次游戏内识别</span><span id="last-match">等待首次游戏内识别</span></div>
+  <div class="state" id="state" data-tone="neutral"><span class="lamp" aria-hidden="true"></span><span id="engine" role="status">等待导入配装</span></div>
+  <p id="byline" hidden></p>
+  <div id="history" hidden><span class="caption">上次识别</span><span id="last-match">等待首次游戏内识别</span></div>
+  <button id="recover" class="quiet" hidden>重新启动</button>
 </footer>
 <dialog id="settings" class="surface" aria-labelledby="settings-title">
   <form method="dialog">
