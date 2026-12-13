@@ -70,7 +70,7 @@ function equipmentMark(item) {
   return image;
 }
 function readable(text) {
-  return String(text||'').replace(/\{\/?(?:c(?:_\w+)?|u|b|i)\}/g,'').trim();
+  return String(text||'').replace(/\{icon:bullet[^}]*\}/g,'• ').replace(/\{\/?(?:c(?:_\w+)?|u|b|i)\}/g,'').trim();
 }
 function gearFacts(item) {
   const src = sourceItem(item);
@@ -377,12 +377,8 @@ const warOrder = ['General','Whispers','NightmareDungeons','Helltide','Undercity
 let warBranches = [];
 function warPlan(item, i = variantIndex) { return item.plans[i]; }
 function warTotal(plan) { return Object.values(plan).reduce((a,b)=>a+b,0); }
-function warMap(branch, plan, host) {
-  const svg = (tag, attrs) => {
-    const el = document.createElementNS('http://www.w3.org/2000/svg',tag);
-    for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,String(value));
-    return el;
-  };
+function warMap(branch, plan, host, mini=false) {
+  const svg=vector;
   const nodes = [...branch.nodes].sort((a,b)=>a.y-b.y || a.x-b.x);
   const positions = new Map(nodes.map(n=>[n.id,{x:n.x*.1,y:n.y*.1875}]));
   const axis = key => {
@@ -390,19 +386,27 @@ function warMap(branch, plan, host) {
     return [Math.min(...values)-42,Math.max(...values)+42];
   };
   const [l,r] = axis('x'), [t,b] = axis('y');
-  const chart = svg('svg',{viewBox:[l,t,r-l,b-t].join(' '),role:'group','aria-label':branch.name+'攻略加点图'});
+  const chart = svg('svg',{viewBox:[l,t,r-l,b-t].join(' '),class:'war-chart',role:'group','aria-label':branch.name+'攻略加点图'});
   const grid = node('div','','plan-grid'), list = node('div','','plan-list');
   const info = node('p','金色数字为攻略目标点数，菱形为选择节点。','plan-caption');
   info.setAttribute('aria-live','polite');
   const parts = new Map();
   function highlight(n) {
     for (const [id,els] of parts) for (const el of els) el.classList.toggle('pointed',id===n.id);
+    const meta=artMeta.war?.[branch.key+'/'+n.id];
     info.textContent = n.name+' · '+(plan[n.id] ? '攻略 '+plan[n.id]+' 点' : '攻略未选')+
-      ' · 上限 '+n.ranks+' 点'+(n.type==='choice' ? ' · 选择节点' : '');
+      ' · 上限 '+n.ranks+' 点'+(n.type==='choice' ? ' · 选择节点' : '')+
+      (meta?.name===n.name && meta.icon===n.icon?'\n'+readable(meta.desc):'');
+  }
+  const lit=new Set(nodes.filter(n=>plan[n.id]||n.type==='root').map(n=>n.id));
+  const joints=new Set(nodes.filter(n=>n.type==='joint').map(n=>n.id));
+  for(const [a,b] of branch.edges){
+    if(lit.has(a)&&joints.has(b))lit.add(b);
+    if(lit.has(b)&&joints.has(a))lit.add(a);
   }
   for (const [a,b] of branch.edges) {
     const u=positions.get(a), v=positions.get(b);
-    chart.append(svg('line',{x1:u.x,y1:u.y,x2:v.x,y2:v.y}));
+    chart.append(svg('line',{x1:u.x,y1:u.y,x2:v.x,y2:v.y,class:lit.has(a)&&lit.has(b)?'lit':''}));
   }
   for (const n of nodes) {
     const {x,y} = positions.get(n.id);
@@ -412,10 +416,16 @@ function warMap(branch, plan, host) {
     if (n.type==='joint') { group.append(svg('circle',{r:8})); continue; }
     const diamond = n.type==='choice' || n.type==='root';
     group.append(diamond ? svg('path',{d:'M0 -36 L36 0 L0 36 L-36 0 Z'}) : svg('circle',{r:28}));
-    const text = svg('text',{y:1,'text-anchor':'middle','dominant-baseline':'central'});
-    text.textContent = n.type==='root' ? '起' : rank || '';
-    group.append(text);
-    if (n.type==='root') continue;
+    const root=n.type==='root',choice=n.type==='choice',icon=root?branch.rootIcon:n.icon;
+    if(icon){
+      const size=root?140:choice?106:120;
+      group.append(tile('frames',450,1750,root?140:rank?size*2:0,root?0:choice?1452:1332,size,diamond?78:67));
+      group.append(sprite('war-'+icon,diamond?36:42));
+    }
+    if(rank){
+      group.append(svg('rect',{x:3,y:6,width:37,height:36,rx:6}),vtext(21,23,rank));
+    }else if(root&&!icon)group.append(vtext(0,0,'起'));
+    if (mini||root) continue;
     const title = svg('title',{});
     title.textContent = n.name+(rank ? ' · '+rank+' 点' : ' · 攻略未选');
     group.append(title);
@@ -423,11 +433,14 @@ function warMap(branch, plan, host) {
     parts.set(n.id,[group]);
     if (!rank) continue;
     const button = node('button','','plan-node');
-    button.append(node('span',n.name),node('strong',rank+' 点'));
+    const label=node('span',n.name);
+    if(icon)label.prepend(art('war-'+icon,'ability'));
+    button.append(label,node('strong',rank+' 点'));
     button.onpointerenter = button.onfocus = button.onclick = ()=>highlight(n);
     parts.get(n.id).push(button);
     list.append(button);
   }
+  if(mini){host.append(chart);return;}
   grid.append(chart,list);
   host.append(grid,info);
 }
@@ -443,6 +456,14 @@ function warDetail(item) {
     if (!plan) return;
     const summary = Object.keys(plan).length+' 个节点 · '+warTotal(plan)+' 点';
     body.append(node('h4',(i===variantIndex?'当前方案':'仅预览第 '+(i+1)+' 套，不改变游戏高亮')+'　'+summary));
+    body.append(action('放大路线',()=>{
+      const dialog=node('dialog','','war-zoom');
+      dialog.append(action('关闭',()=>dialog.close()),node('h3',item.name+' · 第 '+(i+1)+' 套'));
+      warMap(item,plan,dialog);
+      dialog.onclose=()=>dialog.remove();
+      document.body.append(dialog);
+      dialog.showModal();
+    }));
     warMap(item,plan,body);
   }
   if (alternatives.length) {
@@ -773,7 +794,7 @@ function skillTree(entries) {
       const top=hub?(hubs.indexOf(n)===5?988:764):active?1212:major?240:300;
       g.append(shape,tile('frames',450,1750,hub?224:item?side*2:0,top,side,size*1.1));
       if(icon){
-        const image=sprite((hub?'hub-':'skill-')+icon,size*(hub?.61:major?.76:.80));
+        const image=sprite((hub?'hub-':'skill-')+icon,size*(hub ? .61 : major ? .76 : .80));
         if(major)image.style.clipPath='polygon(50% 0,100% 50%,50% 100%,0 50%)';
         g.append(image);
       }
@@ -876,6 +897,7 @@ function boardAtlas(boards) {
   mountAtlas(map,rail);
   return true;
 }
+
 function browse(page) {
   category = page;
   const entries = items(page);
@@ -912,13 +934,20 @@ function browse(page) {
     button.className = 'slot';
     if (page==='warplan' && warPlan(item)) button.className += ' has-plan';
     if (page==='gear') gearCard(row,button,item);
+    else if(page==='warplan'){
+      const heading=node('span','','war-heading');
+      heading.append(art('war-'+item.icon,'branch-icon'),node('span',name,'slot-name'),node('span',label,'slot-place'));
+      button.append(heading);
+      warMap(item,warPlan(item)||{},button,true);
+    }
     else button.append(node('span',label,'slot-place'),node('span',name,'slot-name'),document.createElement('i'));
     button.onclick = () => {
       choices[page] = index === choices[page] && (page==='gear'||!wide.matches) ? -1 : index;
       renderDetail();
     };
     button.onkeydown = event => {
-      const step = {ArrowUp:-1,ArrowDown:1}[event.key];
+      const step = page==='warplan' && wide.matches ?
+        {ArrowUp:-3,ArrowDown:3,ArrowLeft:-1,ArrowRight:1}[event.key] : {ArrowUp:-1,ArrowDown:1}[event.key];
       if (!step) return;
       event.preventDefault();
       choices[page] = (index + step + entries.length) % entries.length;
@@ -942,7 +971,7 @@ function selected(i) {
     card.name = variant().name;
     drawShelf();
   }
-  choices = {gear:-1,skills:0,boards:0,warplan:category==='warplan' ? choices.warplan ?? 0 : 0};
+  choices = {gear:-1,skills:0,boards:0,warplan:category==='warplan' ? choices.warplan ?? 0 : Math.max(0,warBranches.findIndex(b=>warPlan(b)))};
   $('variants').value = String(i);
   for (const tab of tabs) {
     const page = tab.dataset.page;

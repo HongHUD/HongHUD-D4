@@ -195,22 +195,14 @@ form[data-result=error] input {border-color:var(--danger)}
 .core-affix input,.check-option input {width:15px;height:15px;margin:0;accent-color:var(--accent)}
 
 /* 战争计划 */
-#reader[aria-labelledby=tab-warplan] .gear-grid {grid-template-columns:minmax(200px,1fr) minmax(0,2.2fr)}
+#reader[aria-labelledby=tab-warplan] .gear-grid {grid-template-columns:minmax(0,1fr) clamp(238px,24cqw,330px)}
 #reader[aria-labelledby=tab-warplan] #slots {max-height:none}
 #reader[aria-labelledby=tab-warplan] .gear-detail {padding:var(--s4)}
 .plan-notice {margin:var(--s1) 0 var(--s2);color:var(--muted);font-size:var(--fs-sm)}
 .plan-switch {gap:var(--s3);color:var(--muted);font-size:var(--fs-sm)}
 .plan-switch select {flex:1;max-width:340px}
 .plan-grid {display:grid;grid-template-columns:1.35fr 1fr;align-items:start;gap:var(--s3);margin-top:var(--s3)}
-.plan-grid svg {width:100%;max-height:300px;border:1px solid var(--line);border-radius:var(--r);background:var(--well)}
-.plan-grid line {stroke:var(--line-hi);stroke-width:5}
-.plan-grid g {fill:var(--raised);stroke:#4d5159;stroke-width:4;cursor:pointer}
-.plan-grid .root {fill:#12302f;stroke:var(--info);cursor:default}
-.plan-grid .joint {fill:#4d5159;stroke:none;cursor:default}
-.plan-grid text {fill:var(--text);stroke:none;font:600 30px var(--sans)}
-.plan-grid .planned {fill:var(--accent);stroke:var(--accent-hi)}
-.plan-grid .planned text {fill:var(--accent-ink)}
-.plan-grid .pointed {stroke:var(--text);stroke-width:7}
+.plan-grid>.war-chart {width:100%;max-height:300px;border:1px solid var(--line);border-radius:var(--r);background:var(--well)}
 .plan-list {display:grid;gap:var(--s1)}
 .plan-node {display:flex;align-items:center;justify-content:space-between;gap:var(--s2);min-height:32px;padding:var(--s1) var(--s3);border:1px solid var(--line);background:var(--raised);color:var(--text);font-size:var(--fs-base);text-align:left}
 .plan-node:hover:enabled {border-color:var(--line-hover);background:var(--raised-hi)}
@@ -258,12 +250,12 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
   #detail-host {min-height:0;overflow:auto}
 }
 @media (min-width:881px) {
-  #reader[aria-labelledby=tab-warplan] .gear-detail {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;column-gap:var(--s4)}
+  #reader[aria-labelledby=tab-warplan] .gear-detail {display:block}
   #reader[aria-labelledby=tab-warplan] h3 {margin:0}
   .plan-switch {grid-column:2;grid-row:1;margin:0}
   .plan-notice,#reader[aria-labelledby=tab-warplan] .gear-detail>div {grid-column:1/-1}
   .plan-notice {margin:var(--s2) 0 0}
-  .plan-grid svg {max-height:290px}
+  .plan-grid>.war-chart {max-height:290px}
 }
 @media (max-width:1099px) {
   .hero {grid-template-columns:minmax(0,1fr)}
@@ -280,7 +272,7 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 }
 @container (max-width:880px) {
   .plan-grid {grid-template-columns:1fr}
-  .plan-grid svg {height:260px}
+  .plan-grid>.war-chart {height:260px}
   .plan-list {grid-template-columns:repeat(2,minmax(0,1fr))}
   #reader[aria-labelledby=tab-warplan] .gear-detail {display:flow-root}
   .plan-switch {margin:var(--s2) 0}
@@ -427,3 +419,39 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 .board-jump span {color:#d9bc87;grid-column:2/4}
 .board-jump:hover,.board-jump[aria-pressed=true] {background:#80521b36;border-color:var(--brass)}
 .rune {width:25px;height:25px;object-fit:contain;transform:scale(1.6)}
+
+#reader[aria-labelledby=tab-warplan] #slots {gap:9px;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(3,minmax(140px,1fr))}
+#tab-warplan[aria-selected=true] {color:var(--accent-hi)}
+#reader[aria-labelledby=tab-warplan] .slot {height:100%;grid-template: auto minmax(0,1fr)/minmax(0,1fr);gap:2px;background:radial-gradient(ellipse at bottom,#4b351d44,transparent),#121213;border:1px solid #56432d;padding:6px 9px;border-radius:5px}
+#reader[aria-labelledby=tab-warplan] .slot:is(:hover,[aria-expanded=true]) {border-color:#ebbd67;box-shadow:inset 0 0 18px #c988232e}
+#reader[aria-labelledby=tab-warplan] .slot:not(.has-plan) {filter:grayscale(1);opacity:.65}
+.war-heading {display:flex;align-items:center;gap:7px;border-bottom:1px solid #b18d5433;padding-bottom:3px}
+.war-heading .slot-name {min-width:0;font:600 clamp(13px,1.4cqw,18px) var(--display);color:var(--ivory)}
+.war-heading .slot-place {margin-left:auto}
+.branch-icon {width:30px;height:30px;object-fit:contain}
+.war-chart {width:100%;height:100%;min-height:0;overflow:visible}
+.war-chart line {stroke:#645c51;stroke-width:6}
+.war-chart .lit {stroke:#f8c574;stroke-width:9}
+.war-chart g {fill:#191717;stroke:#726453;stroke-width:4}
+.war-chart g:not(.planned,.root) image {opacity:.58;filter:grayscale(.85)}
+.war-chart .root,.war-chart .planned {fill:#653119;stroke:#f4b450;stroke-width:6}
+.war-chart rect {fill:#1e1007;stroke:#db9b41;stroke-width:2}
+.war-chart text {fill:#fff2c3;stroke:none;font:bold 32px var(--sans)}
+.plan-grid g {cursor:pointer}
+.war-chart .planned>image,.war-chart .root>image {filter:brightness(1.5)}
+.war-chart .pointed {stroke:white;stroke-width:9}
+.plan-node span {display:flex;align-items:center;gap:8px}
+.plan-node .ability {width:26px;height:26px}
+.plan-caption {white-space:pre-line;line-height:1.7}
+#reader .plan-switch {margin-top:8px;flex-wrap:wrap}
+#reader .plan-switch select {min-width:0;max-width:100%}
+#reader .plan-grid {grid-template-columns:minmax(0,1fr)}
+#reader .plan-grid>.war-chart {height:180px}
+.war-zoom {margin:auto;padding:22px;border:1px solid var(--brass);width:min(92vw,1100px);background:#151312;max-height:95vh;overflow:auto}
+.war-zoom>button {float:right}
+.war-zoom .war-chart {height:60vh;max-height:none}
+@media(max-width:759px){
+  #reader[aria-labelledby=tab-warplan] .gear-grid {display:block}
+  #reader[aria-labelledby=tab-warplan] #slots {grid-template-columns:1fr;grid-template-rows:none}
+  #reader[aria-labelledby=tab-warplan] .slot {height:205px}
+}

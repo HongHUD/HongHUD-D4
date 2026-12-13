@@ -191,6 +191,9 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
         for (const [index,item] of items('warplan').entries()) {
           if (choices.warplan !== index) $('slots').children[index].firstElementChild.click();
           const plan = build.variants[variant].source.warplan?.[item.key];
+          const mini=$('slots').children[index].querySelector('.war-chart');
+          if(!mini||mini.querySelectorAll('.planned').length!==Object.keys(plan||{}).length)
+            throw Error('mini '+item.key);
           const list = [...detail.querySelectorAll('.plan-node')];
           const marks = [...detail.querySelectorAll('g.planned')];
           if (list.length !== Object.keys(plan || {}).length || marks.length !== list.length)

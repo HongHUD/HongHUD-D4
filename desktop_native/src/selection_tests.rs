@@ -575,7 +575,20 @@ fn offline_panel_webview() -> Result<()> {
                     const rows = document.querySelectorAll('.piece');
                     rows[0].querySelector('button').click();
                     await document.querySelector('.gear-detail img').decode();
-                    send({pieces:rows.length,affixes:document.querySelectorAll('.piece input').length});
+                    const proof={pieces:rows.length,affixes:document.querySelectorAll('.piece input').length};
+                    document.getElementById('tab-skills').click();
+                    await document.querySelector('.art-heading img').decode();
+                    if(!document.querySelector('.talent.chosen image')) throw Error('skill');
+                    document.getElementById('tab-boards').click();
+                    await document.querySelector('.board-jump img').decode();
+                    if(document.querySelectorAll('.gate-link').length!==4) throw Error('gates');
+                    document.getElementById('tab-warplan').click();
+                    if(document.querySelectorAll('#slots .war-chart').length!==9) throw Error('branches');
+                    await document.querySelector('.branch-icon').decode();
+                    document.querySelector('.gear-detail .map-action').click();
+                    await document.querySelector('.war-zoom .plan-node img').decode();
+                    document.querySelector('.war-zoom').close();
+                    send(proof);
                   } catch(e) {send({error:String(e)})}
                 })()"#);
             } else {

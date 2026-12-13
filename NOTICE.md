@@ -24,7 +24,7 @@ Copyright © 2026 HongHUD (洪哥). All rights reserved.
 - **PaddlePaddle PP-OCRv6 tiny 模型与字典**：位于 `data/assets/ocr/`，遵循 Apache-2.0 协议（见 `data/assets/ocr/LICENSE-APACHE`）。
 - **ONNX Runtime**：发布包内附带其许可证与第三方声明（见 `licenses/`）。
 - **Microsoft WebView2 / Visual C++ 运行库**：版权归 Microsoft Corporation 所有。
-- **游戏界面图标与公开配装数据**：来源于暗黑核（d2core）公开页面与游戏相关资源，其版权归各自权利人所有。
+- **游戏界面图标与公开配装数据**：来源于暗黑核（d2core）公开页面与暴雪暗黑破坏神 IV 官网职业页（图片来源见 data/panel-index.json），其版权归各自权利人所有。
 
 ---
 
