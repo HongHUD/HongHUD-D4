@@ -367,7 +367,7 @@ fn run() -> Result<()> {
                         }
                     }
                     if let Some(input)=startup.take(){let _=proxy.send_event(Action::Panel(json!({"import":input}).to_string()));}
-                }else if cmd.get(diagnostics_settings::ENABLED_KEY).is_some() || cmd.get(diagnostics_settings::MAX_MB_KEY).is_some(){
+                }else if cmd.get(diagnostics_settings::DETAILS_KEY).is_some() || cmd.get(diagnostics_settings::ENABLED_KEY).is_some() || cmd.get(diagnostics_settings::MAX_MB_KEY).is_some(){
                     let error = diagnostics.update(&cmd);
                     ui(&panel,&format!("diagnosticsSettings({})",diagnostics.panel_state(error)));
                 }else if cmd["restore"]==true && pending.is_none() && offered.is_none() {

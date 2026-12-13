@@ -66,6 +66,8 @@
 <dialog id="settings" class="surface" aria-labelledby="settings-title">
   <form method="dialog">
     <div class="section-heading"><h2 id="settings-title">设置</h2><button class="quiet">关闭</button></div>
+    <label class="check-option"><input id="always-show-details" type="checkbox" aria-describedby="details-help" disabled>一直显示装备词条对照</label>
+    <p id="details-help" class="settings-detail">悬停装备时自动展开，移开后收起。关闭此项可用 F8 手动切换。</p>
     <label class="check-option"><input id="diagnostics-enabled" type="checkbox" aria-describedby="diagnostics-log" disabled>记录诊断日志（含运行日志与性能）</label>
     <label class="settings-select" for="diagnostics-max-mb">日志大小上限
       <select id="diagnostics-max-mb" disabled>

@@ -130,6 +130,19 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
   assert.equal(files.length,55);
   for (const [width,height] of [[1040,660],[380,480],[760,600]]) {
     await page.setViewportSize({width,height});
+    await page.evaluate(() => diagnosticsSettings({enabled:false, maxMb:2, path:'diagnostics.jsonl'}));
+    await page.click('#settings-btn');
+    const details = page.locator('#always-show-details');
+    assert.equal(await details.isChecked(), false);
+    await details.check();
+    assert.equal(await details.isDisabled(), true);
+    await page.evaluate(() => diagnosticsSettings({enabled:false, maxMb:2, path:'diagnostics.jsonl', alwaysShowDetails:true}));
+    assert.equal(await details.isChecked(), true);
+    assert.ok(await page.locator('#settings').evaluate(d => d.scrollWidth <= d.clientWidth));
+    await page.click('#settings button');
+    await page.click('#settings-btn');
+    assert.equal(await details.isChecked(), true);
+    await page.click('#settings button');
     for (const file of files) {
       const session = JSON.parse(fs.readFileSync(path.join(dir,file),'utf8'));
       const screen = await page.evaluate(({build,variant}) => {

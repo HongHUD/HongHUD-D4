@@ -598,6 +598,10 @@ fn run_overlay(
             selection_error = Some("无法读取最新配装，已暂停高亮".to_owned());
             reset_context = true;
         }
+        if overlay.set_always_show_details(desktop.is_some() && telemetry::always_show_details()) {
+            need_redraw = true;
+            affix_help_until = None;
+        }
         let prior_variant = overlay.variant_idx;
         let cards = affix_scanner.views();
         let primary = cards[0].or(cards[1]);
@@ -1002,9 +1006,6 @@ fn run_overlay(
         }
         let affix_views = affix_scanner.views();
         let cards = if scanning_cards { affix_scanner.card_status() } else { Default::default() };
-        if affix_views[0].is_none() {
-            overlay.affix_details = false;
-        }
         if !scanning_affixes || cards != [affix::CardStatus::Absent; 2] {
             affix_help_until = None;
         } else if matches!(event, OverlayEvent::AffixHelp) {
@@ -1106,6 +1107,7 @@ fn run_overlay(
         let display = if guidance { current } else { MatchResult::idle(0.0) };
         let feedback = if guidance { feedback } else { feedback::Feedback::default() };
         let affix_views = if guidance { affix_views } else { [None, None] };
+        need_redraw |= overlay.sync_affix_details(scanning_affixes && affix_views[0].is_some());
         let changed = presented.is_none_or(|(pos, previous, had_guidance)| {
             pos != target || had_guidance != guidance
                 || markers_moved(previous, display, target.width, target.height)

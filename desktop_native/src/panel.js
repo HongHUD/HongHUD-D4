@@ -282,7 +282,7 @@ function browse(page) {
   const hint = page === 'skills' && classHints[variantIndex];
   $('class-hint').hidden = !hint;
   $('class-hint').textContent = hint ? '攻略目标 · ' + hint : '';
-  $('context-hint').textContent = {gear:'Alt 切换同部位目标，F8 展开装备词条对照',skills:'金框 · 技能　青色或绿色轮廓 · 分支',boards:'金色 · 节点　紫色 · 雕文　青色 · 接门'}[page];
+  $('context-hint').textContent = {gear:gearHint(),skills:'金框 · 技能　青色或绿色轮廓 · 分支',boards:'金色 · 节点　紫色 · 雕文　青色 · 接门'}[page];
   $('empty').hidden = entries.length > 0;
   $('empty').textContent = emptyText(page);
   if (page === 'skills' && variant().unmatched) $('context-hint').textContent += ' · ' + variant().unmatched + ' 个节点未匹配';
@@ -409,21 +409,28 @@ $('update-btn').onclick = () => {
   send({update:updateAction});
 };
 $('settings-btn').onclick = () => $('settings').showModal();
+const detailsCheck = $('always-show-details');
+function gearHint() {
+  return detailsCheck.checked ? 'Alt 切换同部位目标，装备词条对照自动展开' : 'Alt 切换同部位目标，F8 展开装备词条对照';
+}
 const diagnosticsCheck = $('diagnostics-enabled');
 const diagnosticsLimit = $('diagnostics-max-mb');
-function diagnosticsSettings({enabled, maxMb, path, error}) {
+function diagnosticsSettings({enabled, maxMb, path, error, alwaysShowDetails = false}) {
+  detailsCheck.checked = alwaysShowDetails;
+  if (category === 'gear') $('context-hint').textContent = gearHint();
   const feedback = $('settings-feedback');
   diagnosticsCheck.checked = enabled;
   diagnosticsLimit.value = String(maxMb);
-  diagnosticsCheck.disabled = diagnosticsLimit.disabled = false;
+  detailsCheck.disabled = diagnosticsCheck.disabled = diagnosticsLimit.disabled = false;
   $('diagnostics-log-path').textContent = path;
   feedback.textContent = error || '';
   feedback.hidden = !error;
 }
-function saveDiagnostics(change) {
-  diagnosticsCheck.disabled = diagnosticsLimit.disabled = true;
+function saveSettings(change) {
+  detailsCheck.disabled = diagnosticsCheck.disabled = diagnosticsLimit.disabled = true;
   send(change);
 }
-diagnosticsCheck.onchange = () => saveDiagnostics({perf_telemetry:diagnosticsCheck.checked});
-diagnosticsLimit.onchange = () => saveDiagnostics({diagnostics_max_mb:Number(diagnosticsLimit.value)});
+detailsCheck.onchange = () => saveSettings({always_show_affix_details:detailsCheck.checked});
+diagnosticsCheck.onchange = () => saveSettings({perf_telemetry:diagnosticsCheck.checked});
+diagnosticsLimit.onchange = () => saveSettings({diagnostics_max_mb:Number(diagnosticsLimit.value)});
 send({ready:true});
