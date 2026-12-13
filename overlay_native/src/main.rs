@@ -51,7 +51,6 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use telemetry::Level;
-use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_SINGLETHREADED};
@@ -186,67 +185,6 @@ fn working_set_mb() -> f64 {
         }
         0.0
     }
-}
-
-fn run_verify(data_dir: &Path, img_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let build = BuildData::load(&data_dir.join("build_25BM.json"))?;
-    let mut matcher = SkillTreeMatcher::new(&data_dir.join("assets"))?;
-    let cases = [
-        ("1.未打开(城镇)", "media_1796233912404_54975d1a.jpg"),
-        ("2.背包侧边栏", "media_1796233890953_336f1091.jpg"),
-        ("3.全屏中等", "media_1796233938940_7e1c7622.jpg"),
-        ("4.全屏最大缩放", "media_1796233998824_1411367d.jpg"),
-    ];
-
-    println!(
-        "=== Rust Native Matcher Verification (bd={}, {} variants) ===",
-        build.bd,
-        build.variants.len()
-    );
-    for (label, fname) in cases {
-        let img = image::open(img_dir.join(fname))?.to_rgba8();
-        let (w1, h1) = (img.width() as usize, img.height() as usize);
-        let mut bgra1 = vec![0u8; w1 * h1 * 4];
-        for (i, p) in img.pixels().enumerate() {
-            bgra1[i * 4] = p[2];
-            bgra1[i * 4 + 1] = p[1];
-            bgra1[i * 4 + 2] = p[0];
-            bgra1[i * 4 + 3] = 255;
-        }
-        matcher.reset();
-        let r1 = matcher.match_bgra(&bgra1, w1, h1);
-        let r1_fast = matcher.match_bgra(&bgra1, w1, h1);
-        println!(
-            "{} (1024px) -> locked={}, view={:?}, mode={:?}, scale={:.4}, score={}, cold={:.2}ms, static={:.2}ms",
-            label, r1.locked, r1.view, r1.mode, r1.scale, r1.score, r1.elapsed_ms, r1_fast.elapsed_ms
-        );
-
-        // Upscale to 2560x1440 to benchmark 2K native screen performance
-        let img2k =
-            image::imageops::resize(&img, 2560, 1440, image::imageops::FilterType::Triangle);
-        let mut bgra2 = vec![0u8; 2560 * 1440 * 4];
-        for (i, p) in img2k.pixels().enumerate() {
-            bgra2[i * 4] = p[2];
-            bgra2[i * 4 + 1] = p[1];
-            bgra2[i * 4 + 2] = p[0];
-            bgra2[i * 4 + 3] = 255;
-        }
-        matcher.reset();
-        let r2 = matcher.match_bgra(&bgra2, 2560, 1440);
-        // Simulate 1-frame drag shift (+6px) to benchmark FastTrack
-        let mut bgra2_shift = vec![0u8; 2560 * 1440 * 4];
-        for y in 0..1440 {
-            let row = y * 2560 * 4;
-            bgra2_shift[row + 24..row + 2560 * 4].copy_from_slice(&bgra2[row..row + 2560 * 4 - 24]);
-        }
-        let r2_track = matcher.match_bgra(&bgra2_shift, 2560, 1440);
-        println!(
-            "{} (2560px) -> locked={}, view={:?}, mode={:?}, scale={:.4}, score={}, cold={:.2}ms, track={:.2}ms ({:?})",
-            label, r2.locked, r2.view, r2.mode, r2.scale, r2.score, r2.elapsed_ms, r2_track.elapsed_ms, r2_track.mode
-        );
-    }
-    println!("Process Working Set RAM: {:.2} MB", working_set_mb());
-    Ok(())
 }
 
 #[cfg(test)]
@@ -500,19 +438,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let args: Vec<String> = std::env::args().collect();
-    let data_dir = find_data_dir();
-
-    if let Some(pos) = args.iter().position(|a| a == "--verify") {
-        unsafe {
-            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
-        }
-        let img_dir = args
-            .get(pos + 1)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        return run_verify(&data_dir, &img_dir);
+    // A retired diagnostic command must never start a live overlay.
+    if args.iter().any(|arg| arg == "--verify") {
+        return Err("--verify 已退役，请在 overlay_native 运行 cargo test --release -- matcher::tests".into());
     }
-
+    let data_dir = find_data_dir();
     let desktop_dir = args
         .iter()
         .position(|arg| arg == "--desktop")
