@@ -19,7 +19,7 @@ Windows 设备枚举显示 Xbox Wireless Controller、Xbox 控制器与 XINPUT �
 - [ ] 07、10–12。切页签、切分支、拖动或缩放、打开与关掉提示，核对导航焦点、专精、技能栏、盘门、点数及手柄按键栏是否被遮挡。
 - [ ] 05、15。手柄切键鼠再切回，全程核对悬浮层显示、F8 / F9 的可用性、角色切换和切出恢复。按 02 单独统计两种布局的慢事件和误亮。
 
-现有[手柄背包](../overlay_native/tests/fixtures/controller-inventory.jpg)、[手柄仓库](../overlay_native/tests/fixtures/controller-stash.jpg)和[幽暗之城回放](highlight-warplan.md)只支持对应画面与已验坐标，旧图的角色领域未核实。实机项继续保留空框。
+现有[手柄背包](../overlay_native/tests/fixtures/controller-inventory.jpg)、[手柄仓库](../overlay_native/tests/fixtures/controller-stash.jpg)和[战争计划手柄回放](highlight-warplan.md#手柄右侧树平移复核)只支持对应画面与已验坐标，旧图的角色领域未核实。实机项继续保留空框。
 
 ### 新页切换回归
 
