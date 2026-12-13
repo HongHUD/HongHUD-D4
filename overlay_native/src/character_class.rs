@@ -910,6 +910,22 @@ mod tests {
     #[test]
     #[ignore = "Foreground game with an open character panel and HONGHUD_EXPECT_CLASS"]
     fn live_client_emblem() {
+        verify_live_class("emblem", |f| f.class_tab());
+    }
+
+    #[test]
+    #[ignore = "Foreground game with a visible skill bar and HONGHUD_EXPECT_CLASS"]
+    fn live_client_bar() {
+        use crate::skill_progress::identity::{Reader, Vote};
+        let mut reader = Reader::default();
+        verify_live_class("bar", |f| match reader.read(f.pixels, f.width, f.height) {
+            Vote::Skill(class) => Some(class),
+            Vote::NoIcon => None,
+            Vote::Conflict => panic!("conflicting action bar"),
+        });
+    }
+
+    fn verify_live_class(source: &str, mut read: impl FnMut(ClassFrame<'_>) -> Option<CharacterClass>) {
         use crate::capture::{get_foreground_diablo, CaptureStatus, ScreenCapturer};
         use windows::Win32::UI::HiDpi::GetDpiForWindow;
         let expected = std::env::var("HONGHUD_EXPECT_CLASS").unwrap();
@@ -923,11 +939,23 @@ mod tests {
         let mut tracker = ClassTracker::default();
         let mut hits = 0;
         let mut last_target = None;
+        let mut require_return = std::env::var_os("HONGHUD_TEST_REFOCUS").is_some();
+        let mut saw_background = false;
         while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(120));
             let foreground = get_foreground_diablo();
             if foreground != last_target {
                 tracker.interrupt_sampling();
+                if require_return && foreground.is_none() && hits >= 3 {
+                    assert_eq!(tracker.confirmed().map(CharacterClass::id), Some(expected.as_str()));
+                    saw_background = true;
+                    capture.detach();
+                    eprintln!("background retained {expected}");
+                }
+                if saw_background && foreground.is_some() {
+                    assert_eq!(tracker.confirmed().map(CharacterClass::id), Some(expected.as_str()));
+                    require_return = false;
+                }
                 hits = 0;
                 last_target = foreground;
             }
@@ -935,22 +963,22 @@ mod tests {
             capture.attach_window(target);
             if !matches!(capture.grab(&mut buf), CaptureStatus::NewFrame) { continue; }
             let f = ClassFrame::new(&buf, target.width, target.height).unwrap();
-            let Some(class) = f.class_tab() else {
+            let Some(class) = read(f) else {
                 hits = 0;
                 continue;
             };
             tracker.update(f, Instant::now(), false);
-            eprintln!("{} {}x{} dpi={} emblem={class:?} confirmed={:?}",
+            if hits < 3 { eprintln!("{} {}x{} dpi={} {source}={class:?} confirmed={:?}",
                 capture.backend(), target.width, target.height,
-                unsafe { GetDpiForWindow(target.hwnd) }, tracker.confirmed());
+                unsafe { GetDpiForWindow(target.hwnd) }, tracker.confirmed()); }
             assert_eq!(class.id(), expected);
             hits += 1;
-            if hits == 3 {
+            if hits == 3 && !require_return {
                 assert_eq!(tracker.confirmed(), Some(class));
                 return;
             }
         }
-        panic!("Only {hits} readable emblem frames");
+        panic!("Only {hits} readable {source} frames");
     }
 
     #[test]

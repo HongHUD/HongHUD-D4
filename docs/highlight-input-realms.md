@@ -189,3 +189,17 @@ cargo test --release --locked --offline --manifest-path overlay_native/Cargo.tom
 $env:HONGHUD_EXPECT_CLASS='Barbarian'
 cargo test --offline --locked --release --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- live_client_emblem --ignored --nocapture
 ```
+
+## 普通窗口技能栏和切窗
+
+2026-12-13，简中键鼠、赛季独狼野蛮人、WGC 2542×1333、120 DPI。关背包回城后原读取器直接返回 NoIcon。保留三组实测高度的边框位置，其他 900–2160 高的横向客户区按底部和水平中点定位，在预计行附近查明暗相间的边框，复用原图标库和置信度判断。尺寸变化时图标缓存失效。只支持居中键鼠栏，不推断手柄或左对齐布局。
+
+- [本机留样](../overlay_native/tests/fixtures/class/restored-bar.png)仅保留技能栏。restored_bar_identifies_without_panel_or_globe 在原宽、居中移到 1920 和 3440 宽时读到野蛮人，分别遮掉上下边框后无投票。两种改宽只计回放。
+- 关闭背包后用下方测试启动，在三次读数后切到战网再切回。debug、release 各一次，每次六帧技能图标均为 Barbarian。跟踪器首帧未知，第二帧起确认。后台保留已确认职业，释放采集，重建后首帧仍为野蛮人。此处验证实际前后台切换及识别器，不覆盖桌面端状态同步、浮层撤销和换角色。release 默认 287 通过、88 忽略。
+
+```powershell
+$env:HONGHUD_EXPECT_CLASS='Barbarian'
+$env:HONGHUD_TEST_REFOCUS='1'
+cargo test --offline --locked --release --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- live_client_bar --ignored --nocapture
+Remove-Item Env:HONGHUD_TEST_REFOCUS
+```
