@@ -166,6 +166,15 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
         let overflow = 0;
         for (const tab of document.querySelectorAll('[role=tab]')) {
           tab.click();
+          if(tab.dataset.page==='boards' && items('boards').length && build.variants[variant].paragonTopologyComplete){
+            const boards=items('boards');
+            if(document.querySelectorAll('.gate-link').length!==boards.length-1 ||
+              document.querySelectorAll('.cell.chosen').length!==boards.reduce((n,b)=>n+b.selected.length,0))
+              throw Error('board route '+build.bd);
+            document.querySelector('.board-jump').click();
+            document.querySelector('.cell.chosen').dispatchEvent(new MouseEvent('click'));
+            if(!document.querySelector('.cell-info strong')) throw Error('board detail');
+          }
           if (tab.dataset.page==='skills' && items('skills').length) {
             const marks = document.querySelectorAll('#atlas .talent.chosen');
             if (marks.length!==items('skills').length) throw Error('skill count '+build.bd+' '+variant+' '+marks.length);
