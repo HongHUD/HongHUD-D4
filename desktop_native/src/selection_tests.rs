@@ -543,3 +543,49 @@ fn public_plans_round_trip_through_desktop_selection() {
     assert_eq!((aspects, uniques, generic, transformed), (330, 160, 40, 30));
     assert_eq!((seals, increments), (88, 91));
 }
+
+#[test]
+#[ignore = "local WebView2 and D4_IMPORT_EXPORT offline fixtures"]
+fn offline_panel_webview() -> Result<()> {
+    use tao::platform::{run_return::EventLoopExtRunReturn, windows::EventLoopBuilderExtWindows};
+    let home = TestHome::new();
+    let dir = PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").ok_or("missing fixtures")?);
+    let session: Value = serde_json::from_slice(&fs::read(dir.join("25BM-5.json"))?)?;
+    let mut events = EventLoopBuilder::<Action>::with_user_event().with_any_thread(true).build();
+    let window = WindowBuilder::new().with_visible(false)
+        .with_inner_size(LogicalSize::new(1240.,790.)).build(&events)?;
+    let mut context = WebContext::new(Some(home.0.join("webview")));
+    let tx = events.create_proxy();
+    let panel = WebViewBuilder::new_with_web_context(&mut context)
+        .with_custom_protocol("hudart".into(), |_, request| panel_art::image(request.uri().path()))
+        .with_html(panel_document())
+        .with_ipc_handler(move |r| { let _ = tx.send_event(Action::Panel(r.body().clone())); })
+        .build(&window)?;
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut result = None;
+    events.run_return(|event, _, flow| {
+        if let Event::UserEvent(Action::Panel(raw)) = event {
+            if raw.contains("\"ready\"") {
+                ui(&panel, panel_art::CATALOGS);
+                show(&panel,&home.engine(),&session["build"],4,true);
+                ui(&panel,r#"(async()=>{
+                  try {
+                    const img = document.querySelector('.emblem img');
+                    await img.decode();
+                    const rows = document.querySelectorAll('.piece');
+                    rows[0].querySelector('button').click();
+                    await document.querySelector('.gear-detail img').decode();
+                    send({pieces:rows.length,affixes:document.querySelectorAll('.piece input').length});
+                  } catch(e) {send({error:String(e)})}
+                })()"#);
+            } else {
+                result = Some(raw);
+            }
+        }
+        *flow = if result.is_some() || Instant::now() >= deadline {
+            ControlFlow::Exit
+        } else { ControlFlow::WaitUntil(deadline) };
+    });
+    assert_eq!(result.as_deref(), Some(r#"{"pieces":12,"affixes":60}"#));
+    Ok(())
+}

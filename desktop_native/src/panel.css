@@ -111,7 +111,7 @@ main>section:not(.hero) {margin-inline:var(--gutter)}
 #star-current {min-height:24px;padding:0 var(--s2);border:1px solid var(--line-hi);color:var(--muted);font-size:var(--fs-sm);white-space:nowrap}
 #star-current:hover:enabled {color:var(--text);border-color:var(--line-hover)}
 h1 {margin:var(--s1) 0;font:600 var(--fs-xl)/1.35 var(--display);color:var(--text);overflow-wrap:anywhere}
-#active {display:flex;align-items:center;grid-column:2;justify-content:flex-end;gap:var(--s2)}
+#active {min-width:0;display:flex;align-items:center;grid-column:2;justify-content:flex-end;gap:var(--s2)}
 .variant-select {gap:var(--s2);min-width:0}
 .variant-select label {margin:0;white-space:nowrap}
 #variants {width:auto;min-width:200px;max-width:min(320px,40vw)}
@@ -266,7 +266,7 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
   .plan-grid svg {max-height:290px}
 }
 @media (max-width:1099px) {
-  .hero {grid-template-columns:1fr}
+  .hero {grid-template-columns:minmax(0,1fr)}
   #active {grid-column:1;justify-content:flex-start}
 }
 @media (max-width:1019px) {
@@ -313,4 +313,55 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
   .tabs svg {display:none}
   .brand-side {width:100%;justify-content:flex-end}
   #highlight {margin-right:auto}
+}
+
+/* 攻略图册 */
+:root {--citadel:url("data:image/jpeg;base64,__CITADEL__");--brass:#9d753f;--ivory:#f2d4a0;--tint:#80d6c9;--edge:#51432f;--display:"STZhongsong","SimSun",serif}
+.seal {object-fit:contain;border:0;background:none}
+.shelf-row .seal {width:32px;height:32px}
+#shelf {background:linear-gradient(180deg,#111114 47%,#1111149c),var(--citadel) right bottom / auto 58% no-repeat}
+.hero {background:linear-gradient(90deg,#101012 28%,#131313eb 64%,#10101291),var(--citadel) right 26% / cover}
+.hero h1,.gear-detail h3 {color:var(--ivory)}
+.tabs button {font:600 16px var(--display)}
+.tabs [aria-selected=true] {background:linear-gradient(transparent,#df9c3015);color:var(--ivory);box-shadow:inset 0 -2px #e4a44e}
+#reader {min-width:0}
+#reader .gear-grid {min-width:0}
+.gear-detail,.piece {border:1px solid var(--edge);border-radius:4px;background:linear-gradient(140deg,#211d19,#131417 68%);box-shadow:inset 0 0 0 3px #1112}
+.piece {min-width:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:5px 9px;align-content:center;position:relative}
+.piece:has([aria-expanded=true]),.piece:hover {border-color:#eeae5c;box-shadow:inset 0 0 18px #d8892829,0 0 6px #efa73033}
+#reader[aria-labelledby=tab-gear] .slot {grid-template-columns:34px auto 1fr;padding:0 0 4px;gap:6px;min-height:34px;grid-column:1/-1;border:0;background:none;box-shadow:none}
+.piece .slot-name {color:var(--ivory);font-weight:600}
+.piece .slot-place {color:#c0b59f}
+.piece .core-affix {gap:5px;padding:1px 0;font-size:12px;line-height:1.55;border:0;overflow-wrap:anywhere}
+.piece .core-affix input {width:12px;height:12px;flex:none}
+.piece .temper,.piece small {grid-column:1/-1}
+.piece small {color:var(--muted)}
+.core-affix.temper {color:var(--tint)}
+.piece .equipment-mark {filter:brightness(1.4) drop-shadow(0 1px 3px #000);transform:scale(1.18);width:34px;height:34px;object-fit:contain}
+.gear-detail>.equipment-mark {float:left;width:56px;height:56px;object-fit:contain;margin:0 12px 12px 0;background:#151310}
+.dismiss-piece {float:right;font-size:24px;width:32px;color:var(--ivory)}
+.socket {display:flex;align-items:center;gap:10px}
+.socket-art {width:32px;height:32px;object-fit:contain}
+.emblem {background:radial-gradient(ellipse,#a8753929,transparent 65%);text-align:center;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted)}
+.emblem h3 {font:600 25px var(--display);letter-spacing:.25em;color:var(--ivory)}
+.emblem .seal {width:min(60%,225px);height:auto;aspect-ratio:1;filter:drop-shadow(0 6px 18px #090807)}
+@media(min-width:760px) {
+  #reader[aria-labelledby=tab-gear] .gear-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(4,minmax(min-content,1fr));overflow:auto;gap:8px;grid-auto-flow:row dense;grid-auto-rows:minmax(100px,auto)}
+  #reader[aria-labelledby=tab-gear] #slots {display:contents}
+  #reader[aria-labelledby=tab-gear] #detail-host {grid-area:1/2/5/4;background:linear-gradient(#13141922,#0c0d1077),var(--class-bg) center/cover;contain:size;border:1px solid var(--edge);min-height:330px}
+  .armor {grid-column:1}
+  .jewel {grid-column:4}
+  .piece.weapon {grid-row:5}
+  .piece.weapon ~ .piece.weapon ~ .piece.weapon ~ .piece.weapon ~ .piece.weapon {grid-row:auto}
+  #reader[aria-labelledby=tab-gear] .gear-detail {min-height:100%;border:none}
+}
+@media(max-width:759px) {
+  #reader[aria-labelledby=tab-gear] #slots {gap:8px}
+  .piece .gear-detail {grid-column:1/-1}
+  .emblem {display:none}
+}
+@container(min-width:1100px) {
+  .piece {padding:8px 13px}
+  .piece .core-affix {font-size:13px}
+  .piece .slot-name {font-size:15px}
 }

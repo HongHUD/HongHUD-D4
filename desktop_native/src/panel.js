@@ -34,47 +34,85 @@ function node(tag, text, cls) {
 // The shelf carries summaries only. Opening a guide goes back through
 // native snapshot validation and the same overlay handoff as a new import.
 let cards = [], onlyStars = false, managing = false, openingId = null;
-const seals = {
-  Barbarian:'M3 4L8 8L12 5L16 8L21 4L19 12L16 11L15 18L12 22L9 18L8 11L5 12Z M9 12L12 14L15 12 M12 14V18',
-  Rogue:'M3 14L6 7L12 2L18 7L21 14L12 22Z M5 14L12 10L19 14 M8 14L12 17L16 14',
-  Druid:'M2 4Q2 11 9 10L12 6L15 10Q22 11 22 4 M6 3L6 8 M18 3L18 8 M5 12L9 14L12 21L15 14L19 12 M12 10V15',
-  Necromancer:'M7 17L4 14L5 7L12 3L19 7L20 14L17 17H15V21H9V17Z M8 11L10 13H8Z M16 11L14 13H16Z M12 17V21',
-  Sorcerer:'M12 2L16 9L22 12L16 15L12 22L8 15L2 12L8 9Z M12 8L14 12L12 16L10 12Z',
-  Spiritborn:'M3 5L9 7L12 3L15 7L21 5L17 15L12 21L7 15Z M7 10L10 12L12 9L14 12L17 10 M10 15H14',
-  Paladin:'M12 2L21 6L19 15L12 22L5 15L3 6Z M12 6V18 M7 10H17',
-  Warlock:'M3 3L7 13L12 21L17 13L21 3L14 9L12 4L10 9Z M9 12L12 15L15 12'
-};
-// Shared 24-unit linework for the equipment index and detail crest.
-const equipmentMarks = {
-  头盔:'M3 11Q3 4 10 3L12 1L14 3Q21 4 21 11L19 18L14 21V13L19 10L12 12L5 10L10 13V21L5 18Z M10 3L12 9L14 3 M6 13L7 17 M18 13L17 17',
-  胸甲:'M3 5L8 2Q12 8 16 2L21 5L18 10V19L12 22L6 19V10Z M6 10L12 13L18 10 M6 15L12 18L18 15 M12 13V18',
-  手套:'M6 19L3 12Q2 9 5 10L7 12V5Q8 2 10 5V8V3Q12 1 13 3V8V4Q15 2 16 5V9V6Q19 4 19 8L18 15L16 19V22H7Z M7 18H16 M10 12L13 10L16 12L13 15Z',
-  裤子:'M6 3H18L20 20L15 21L12 10L9 21L4 20Z M6 7H18 M5 16L10 17 M14 17L19 16',
-  靴子:'M8 3H20L18 10L19 20H14L13 18L11 20H3Q2 17 7 15L10 12Z M9 7H19 M9 13L13 16 M3 18H10',
-  护符:'M2 3L9 12 M22 3L15 12 M12 9L18 15L12 22L6 15Z M12 13L14 15L12 18L10 15Z',
-  戒指:'M7 8L5 5L8 2H16L19 5L17 8 M5 5H19 M9 5L12 10L15 5 M12 8A7 7 0 1 1 11.99 8 M12 11A4 4 0 1 1 11.99 11',
-  锤:'M3 6L7 2L18 13L14 17Z M3 6L2 9L4 11L8 7 M13 13L9 16L11 19L14 17 M14 9L20 3L22 5L16 11 M9 12L3 19L5 21L11 15',
-  剑:'M8 13L16 4L22 2L20 8L11 16 M5 11L13 19 M3 19L8 14L10 16L5 21Z M10 14L18 6',
-  法器:'M12 2L15 8L21 12L15 16L12 22L9 16L3 12L9 8Z M12 8L15 12L12 16L9 12Z'
-};
-function equipmentMark(label) {
-  const key = Object.keys(equipmentMarks).find(k=>label.includes(k)) || '法器';
-  return lineMark(equipmentMarks[key],'equipment-mark');
+// The host loads the local catalogs once, before restoring a saved build.
+let artMeta = {}, trees = {}, skillBook = new Map();
+function loadCatalogs(meta, catalogs, skills) {
+  artMeta = meta;
+  trees = catalogs;
+  skillBook = new Map(skills.map(skill=>[skill.id,skill]));
 }
-function lineMark(d,cls) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
-  const path = document.createElementNS(svg.namespaceURI,'path');
-  svg.setAttribute('viewBox','0 0 24 24');
-  svg.setAttribute('aria-hidden','true');
-  path.setAttribute('d',d);
-  svg.append(path);
-  const badge = node('span','',cls);
-  badge.append(svg);
-  return badge;
+function artUrl(key) {
+  return /^[a-zA-Z0-9-]+$/.test(key) ? 'http://hudart.localhost/'+key : '';
 }
-function seal(key) {
-  const badge = lineMark(seals[key] || seals.Sorcerer,'seal');
-  badge.dataset.hero = key;
+function art(key,cls,alt='') {
+  const img = node('img','',cls);
+  img.alt = alt;
+  img.draggable = false;
+  img.onerror = ()=>{img.hidden = true;};
+  img.src = artUrl(key);
+  return img;
+}
+function seal(key) { return art('class-'+key,'seal'); }
+
+const gearTypes = {头盔:'Helm',胸甲:'ChestArmor',手套:'Gloves',裤子:'Legs',靴子:'Boots',护符:'Amulet',
+  戒指一:'Ring',戒指二:'Ring',剑:'Sword',双手剑:'Sword2H',锤:'Mace',双手锤:'Mace2H',斧:'Axe',双手斧:'Axe2H',
+  法杖:'Staff',魔杖:'Wand',弓:'Bow',弩:'Crossbow2H',匕首:'Dagger',长柄武器:'Polearm',长杖:'Quarterstaff',
+  法器:'Focus',图腾:'DruidOffhand',镰刀:'Scythe',双手镰刀:'Scythe2H',连枷:'Flail',盾牌:'Shield',剑刃戟:'Glaive'};
+function sourceItem(item) {
+  const matches = Object.values(variant().source?.gear||{}).filter(g=>g?.name===item.name);
+  // Ambiguous old imports cannot safely assign a socket or an aspect to a hand.
+  return matches.length===1 ? matches[0] : null;
+}
+function equipmentMark(item) {
+  const source = sourceItem(item), icon = artMeta.unique?.[source?.key];
+  const image = art(icon ? 'uniqueItem-'+icon : 'item-'+gearTypes[item.slot],'equipment-mark');
+  image.title = icon ? item.name : item.slot+' · 部位图标';
+  return image;
+}
+function readable(text) {
+  return String(text||'').replace(/\{\/?(?:c(?:_\w+)?|u|b|i)\}/g,'').trim();
+}
+function gearFacts(item) {
+  const src = sourceItem(item);
+  if (!src) return;
+  const effect = Object.values(build.gearEffects || {}).map(group=>group?.[src.key]).find(e=>e?.name===item.name);
+  const desc = readable(effect?.affixesDesc);
+  if (desc && !desc.includes('{')) detail.append(node('h4','装备效果'),node('p',desc));
+  if (src.sockets?.length) {
+    detail.append(node('h4','镶嵌'));
+    for (const s of src.sockets) {
+      const group = s?.type==='rune' ? 'runes' : 'gems';
+      const info = build.gearSockets?.[group]?.find(g=>g.key===s?.key && g.icon===s.icon);
+      const line = node('div','','socket');
+      if (info) line.append(art(s.type+'-'+info.icon,'socket-art'));
+      line.append(node('span',info?.name || '未确认'));
+      detail.append(line);
+    }
+  }
+}
+function affixBox(name) {
+  const key = name.replace(/（回火）$/, '');
+  const label = node('label','','core-affix'+(key===name?'':' temper'));
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = (build.coreAffixes || []).includes(key);
+  const bd = build.bd, build_key = buildKey;
+  box.onchange = () => send({core_affix:key,checked:box.checked,bd,build_key});
+  label.append(box,document.createTextNode(name));
+  return label;
+}
+function gearCard(row,button,item) {
+  const column = ['头盔','胸甲','手套','裤子'].includes(item.slot) ? 'armor' :
+    ['靴子','护符','戒指一','戒指二'].includes(item.slot) ? 'jewel' : 'weapon';
+  row.className = 'piece '+column;
+  button.append(equipmentMark(item),node('span',item.slot,'slot-place'),node('span',item.name,'slot-name'));
+  row.append(button);
+  for (const name of item.labels||[]) row.append(affixBox(name));
+  if (item.unresolved) row.append(node('small',item.unresolved+' 条待确认'));
+}
+function emblem() {
+  const badge = node('div','','emblem');
+  badge.append(seal(build.class),node('h3',classes[build.class]||build.class),node('p','选择装备查看详情'));
   return badge;
 }
 function drawer(open) {
@@ -168,7 +206,7 @@ function drawShelf() {
   }
 }
 function setShelf(entries,error) {
-  if (openingId) { openingId = null; if (build) updateGuidance(); else setGuidance(''); }
+  if (openingId) { if (error) drawer(true); openingId = null; if (build) updateGuidance(); else setGuidance(''); }
   cards = entries;
   if (!cards.some(c=>c.id!==build?.bd)) managing = false;
   const select = $('guide-class'), previous = select.value;
@@ -481,7 +519,7 @@ function addFacts(title, entries) {
 function coreUpdated(bd, keys) {
   if (build?.bd !== bd) return;
   build.coreAffixes = keys;
-  for (const label of detail.querySelectorAll('.core-affix')) {
+  for (const label of $('reader').querySelectorAll('.core-affix')) {
     label.firstElementChild.checked = keys.includes(label.textContent.replace(/（回火）$/, ''));
   }
 }
@@ -516,28 +554,29 @@ function renderDetail() {
     if (i === index) button.setAttribute('aria-controls',detail.id);
     else button.removeAttribute('aria-controls');
   }
+  if (category==='gear') {
+    const host = $('detail-host');
+    host.replaceChildren();
+    if (!item && rows.length) host.append(emblem());
+  }
   if (!item) return;
   const [label,name] = rowText(item,index);
   detail.replaceChildren();
-  if (category==='gear') detail.append(equipmentMark(label));
+  if (category==='gear') {
+    const close = node('button','×','dismiss-piece');
+    close.setAttribute('aria-label','返回职业徽章');
+    close.onclick = ()=>{choices.gear = -1; renderDetail(); rows[index].firstElementChild.focus();};
+    detail.append(close,equipmentMark(item));
+  }
   if (category!=='warplan') detail.append(node('span',category === 'gear' ? label : pages[category].title,'detail-label'));
   detail.append(node('h3',name));
   if (category === 'gear') {
     if (item.labels?.length) {
       detail.append(node('h4','目标词条'),node('p','勾选后，整套配装中的同名词条将以金色高亮。'));
-      for (const name of item.labels) {
-        const key = name.replace(/（回火）$/, '');
-        const label = node('label','','core-affix');
-        const box = document.createElement('input');
-        box.type = 'checkbox';
-        box.checked = (build.coreAffixes || []).includes(key);
-        const bd = build.bd, build_key = buildKey;
-        box.onchange = () => send({core_affix:key,checked:box.checked,bd,build_key});
-        label.append(box,document.createTextNode(name));
-        detail.append(label);
-      }
+      for (const name of item.labels) detail.append(affixBox(name));
     }
     else if (!item.unresolved) detail.append(node('p',build.source?.issues.length === 0 ? '攻略未列出目标词条。' : '本次未读到目标词条。'));
+    gearFacts(item);
     if (item.unresolved) detail.append(node('p','另有 ' + item.unresolved + ' 条词条尚未解析。'));
   } else if (category === 'skills') {
     addFacts('攻略投入',[item.points + ' 点']);
@@ -571,10 +610,10 @@ function browse(page) {
     const [label,name] = rowText(item,index);
     button.className = 'slot';
     if (page==='warplan' && warPlan(item)) button.className += ' has-plan';
-    if (page==='gear') button.append(equipmentMark(label));
-    button.append(node('span',label,'slot-place'),node('span',name,'slot-name'),document.createElement('i'));
+    if (page==='gear') gearCard(row,button,item);
+    else button.append(node('span',label,'slot-place'),node('span',name,'slot-name'),document.createElement('i'));
     button.onclick = () => {
-      choices[page] = index === choices[page] && !wide.matches ? -1 : index;
+      choices[page] = index === choices[page] && (page==='gear'||!wide.matches) ? -1 : index;
       renderDetail();
     };
     button.onkeydown = event => {
@@ -585,9 +624,10 @@ function browse(page) {
       $('slots').children[choices[page]].firstElementChild.focus();
       renderDetail();
     };
-    row.append(button);
+    if (page!=='gear') row.append(button);
     return row;
   });
+  $('detail-host').replaceChildren();
   $('slots').replaceChildren(...rows);
   $('slots').scrollTop = 0;
   renderDetail();
@@ -601,7 +641,7 @@ function selected(i) {
     card.name = variant().name;
     drawShelf();
   }
-  choices = {gear:0,skills:0,boards:0,warplan:category==='warplan' ? choices.warplan ?? 0 : 0};
+  choices = {gear:-1,skills:0,boards:0,warplan:category==='warplan' ? choices.warplan ?? 0 : 0};
   $('variants').value = String(i);
   for (const tab of tabs) {
     const page = tab.dataset.page;
@@ -618,6 +658,7 @@ function show(b,i,key,cached,backup,hints=[],plans={}) {
   $('offer').hidden = true;
   offerTicket = null;
   build = b;
+  $('reader').style?.setProperty('--class-bg','url("'+artUrl('bg-'+b.class)+'")');
   buildKey = key;
   warBranches = warOrder.flatMap(key=>{
     const branch = b.warplanCatalog?.find?.(entry=>entry?.key===key);
@@ -653,6 +694,9 @@ function show(b,i,key,cached,backup,hints=[],plans={}) {
   connecting();
   if (moveFocus) $('variants').focus();
 }
+$('reader').onkeydown = e=>{
+  if(e.key==='Escape' && category==='gear') detail.querySelector('.dismiss-piece')?.click();
+};
 tabs.forEach((tab,index)=>{
   tab.onclick = ()=>browse(tab.dataset.page);
   tab.onkeydown = event => {
@@ -665,7 +709,7 @@ tabs.forEach((tab,index)=>{
 });
 wide.addEventListener('change',()=>{
   if (!build) return;
-  if (wide.matches && choices[category] < 0) choices[category] = 0;
+  if (category!=='gear' && wide.matches && choices[category] < 0) choices[category] = 0;
   renderDetail();
 });
 $('replace').onclick = () => {

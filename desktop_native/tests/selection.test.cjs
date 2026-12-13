@@ -117,7 +117,15 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
   t.after(() => browser.close());
   const page = await browser.newPage({locale:'zh-CN'});
   await page.context().setOffline(true);
+  const atlas = fs.readFileSync(path.join(__dirname,'../../data/panel.pack'));
+  const index = require('../../data/panel-index.json');
   const errors = [];
+  await page.route('http://hudart.localhost/**',route=>{
+    const id = new URL(route.request().url()).pathname.slice(1);
+    if (!index[id]) { errors.push(id); return route.abort(); }
+    const [start,length] = index[id];
+    return route.fulfill({body:atlas.subarray(start,start+length),contentType:atlas[start]===137?'image/png':'image/webp'});
+  });
   page.on('pageerror', e => errors.push(e.message));
   const read = (name, encoding='utf8') => fs.readFileSync(path.resolve(__dirname, '../src',name), encoding);
   const css = read('panel.css').replace('__CITADEL__', read('citadel.jpg','base64'));
@@ -126,6 +134,8 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
     .replace('__BRAND_ICON__',read('../../brand/variants-3d-open/app-black.svg','base64'))
     .replace('__WORDMARK__',read('../../brand/variants-3d-open/wordmark.svg','base64'))
     .replace('__APP_VERSION__','0.0.5').replace('/* PANEL_CSS */',css).replace('/* PANEL_JS */',js));
+  await page.evaluate(args=>loadCatalogs(...args), ['panel-meta','skilltree_zhCN','skills_zhCN']
+    .map(f=>require('../../data/'+f+'.json')));
   const files = fs.readdirSync(dir).filter(name => /^[a-zA-Z0-9]+-\d+\.json$/.test(name));
   assert.equal(files.length,55);
   for (const [width,height] of [[1040,660],[380,480],[760,600]]) {
@@ -210,7 +220,17 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
     window.sent.length=0;
   }, JSON.parse(fs.readFileSync(path.join(dir,'25BM-5.json'))));
   assert.equal(await page.locator('.slot .equipment-mark').count(),12);
-  assert.equal(await page.locator('.gear-detail .equipment-mark svg').count(),1);
+  assert.equal(await page.locator('.piece .core-affix').count(),60);
+  await page.locator('.emblem img').evaluate(el=>el.decode());
+  await page.locator('.piece .slot').first().click();
+  await page.locator('.gear-detail .equipment-mark').evaluate(el=>el.decode());
+  assert.equal(await page.locator('.gear-detail .socket img').count(),2);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.isVisible('.emblem'),true);
+  await page.locator('.piece input').first().click();
+  const change = await page.evaluate(()=>JSON.parse(window.sent.pop()));
+  assert.equal(change.bd,'25BM');
+  assert.equal(change.core_affix,'点力量');
   assert.match(await page.locator('#source').textContent(),/文台L/);
   assert.doesNotMatch(await page.locator('#headline').textContent(),/【文台L】/);
   const rows = page.locator('.guide-open');

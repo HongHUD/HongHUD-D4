@@ -2,6 +2,7 @@
 
 mod build_cache;
 mod shelf;
+mod panel_art;
 // A snapshot must be readable by the overlay before it can replace the cache.
 #[allow(dead_code)]
 #[path = "../../overlay_native/src/build_data.rs"]
@@ -185,6 +186,25 @@ impl Drop for Engine {
         self.stop();
     }
 }
+fn panel_document() -> String {
+    let styles = include_str!("panel.css").replace("__CITADEL__", &STANDARD.encode(include_bytes!("citadel.jpg")));
+    include_str!("panel.html")
+        .replace("__BRAND_ICON__", &STANDARD.encode(include_bytes!("../../brand/variants-3d-open/app-black.svg")))
+        .replace(
+            "__WORDMARK__",
+            &STANDARD.encode(
+                include_str!("../../brand/variants-3d-open/wordmark.svg")
+                    .replace("#111111", "#f5f6f8")
+                    .replace("#e60012", "#ff2e40"),
+            ),
+        )
+        .replace("__APP_VERSION__", update::VERSION)
+        .replace("/* PANEL_CSS */", &styles)
+        .replace(
+            "/* PANEL_JS */",
+            &include_str!("panel.js").replace("/* OVERLAY_STATES */", &overlay_states::script()),
+        )
+}
 fn ui(panel: &WebView, js: &str) {
     let _ = panel.evaluate_script(js);
 }
@@ -277,26 +297,11 @@ fn run() -> Result<()> {
         .build(&events)?;
     let remote_window = WindowBuilder::new().with_visible(false).build(&events)?;
     let tx = proxy.clone();
-    let styles = include_str!("panel.css").replace("__CITADEL__", &STANDARD.encode(include_bytes!("citadel.jpg")));
-    let panel_html = include_str!("panel.html")
-        .replace("__BRAND_ICON__", &STANDARD.encode(include_bytes!("../../brand/variants-3d-open/app-black.svg")))
-        .replace(
-            "__WORDMARK__",
-            &STANDARD.encode(
-                include_str!("../../brand/variants-3d-open/wordmark.svg")
-                    .replace("#111111", "#f5f6f8")
-                    .replace("#e60012", "#ff2e40"),
-            ),
-        )
-        .replace("__APP_VERSION__", update::VERSION)
-        .replace("/* PANEL_CSS */", &styles)
-        .replace(
-            "/* PANEL_JS */",
-            &include_str!("panel.js").replace("/* OVERLAY_STATES */", &overlay_states::script()),
-        );
+    let panel_html = panel_document();
     let panel = WebViewBuilder::new_with_web_context(&mut context)
         .with_navigation_handler(|url| url == "about:blank" || url.starts_with("data:text/html"))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_custom_protocol("hudart".into(), |_, request| panel_art::image(request.uri().path()))
         .with_html(&panel_html)
         .with_ipc_handler(move |r| {
             if r.body().len() <= 4096 {
@@ -364,6 +369,7 @@ fn run() -> Result<()> {
                     if !ready {return;}
                 }
                 if ready {
+                    ui(&panel, panel_art::CATALOGS);
                     ui(&panel,&format!("diagnosticsSettings({})",diagnostics.panel_state(None)));
                     if engine.root.join("approved").is_file() && update::installation(&engine.root)!=engine.root {
                         let _=fs::write(engine.root.join("ready"),[]);
