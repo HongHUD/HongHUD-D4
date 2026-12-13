@@ -166,6 +166,16 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
         let overflow = 0;
         for (const tab of document.querySelectorAll('[role=tab]')) {
           tab.click();
+          if (tab.dataset.page==='skills' && items('skills').length) {
+            const marks = document.querySelectorAll('#atlas .talent.chosen');
+            if (marks.length!==items('skills').length) throw Error('skill count '+build.bd+' '+variant+' '+marks.length);
+            if (document.querySelectorAll('#atlas polyline').length!==trees[build.class].connections.length)
+              throw Error('missing edges');
+            const map=document.querySelector('.atlas-view svg'), view=map.getAttribute('viewBox');
+            document.querySelector('.map-tools button:nth-child(2)').click();
+            if(map.getAttribute('viewBox')===view) throw Error('map reset');
+            document.querySelector('.skill-jump')?.click();
+          }
           overflow = Math.max(overflow,main.scrollWidth-main.clientWidth,document.body.scrollWidth-innerWidth);
         }
         let branches=0, targets=0, points=0;

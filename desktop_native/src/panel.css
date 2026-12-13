@@ -365,3 +365,47 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
   .piece .core-affix {font-size:13px}
   .piece .slot-name {font-size:15px}
 }
+
+/* 只读地图 */
+#atlas {display:grid;min-width:0;flex:1;min-height:300px;grid-template-columns:minmax(0,1fr) clamp(220px,22cqw,320px);grid-template-rows:minmax(0,1fr) auto;gap:10px}
+.atlas-view,.atlas-side {position:relative;min-width:0;min-height:0;border:1px solid var(--edge);border-radius:5px}
+.atlas-view {overflow:hidden;background:linear-gradient(#0a0b0d3d,#0a0b0d59),var(--class-bg) center 36%/cover}
+.atlas-view>svg {position:absolute;inset:0;width:100%;height:100%;touch-action:none;user-select:none;cursor:grab}
+.atlas-view>svg:active {cursor:grabbing}
+.atlas-view [role=button] {cursor:pointer}
+.map-tools {position:absolute;bottom:10px;right:10px;display:flex;gap:4px}
+.map-action {background:#141311ed;border:1px solid #755931;color:var(--ivory);min-width:32px;padding:5px 8px}
+.map-action:hover {border-color:var(--accent)}
+.atlas-side {grid-column:2;grid-row:1/3;overflow:auto;padding:16px;background:linear-gradient(145deg,#251e17,#141518 50%);overflow-wrap:anywhere}
+.atlas-side h3 {font:600 21px var(--display);color:var(--ivory)}
+.atlas-side h4 {margin:16px 0 8px;font-size:14px;color:var(--accent-hi);border-top:1px solid var(--edge);padding-top:10px}
+.atlas-side p {white-space:pre-line;line-height:1.75}
+.atlas-side small {color:#c0b299}
+.art-heading {display:flex;gap:12px;align-items:center;margin-bottom:10px}
+.ability {width:38px;height:38px;object-fit:contain;background:#100f0f;border:1px solid #634b2d;border-radius:4px}
+.art-heading .ability {width:56px;height:56px;border:1px solid var(--brass)}
+.target-row {display:flex;align-items:center;text-align:left;width:100%;gap:8px;padding:8px 3px;border-bottom:1px solid #ffffff12}
+.target-row strong {margin-left:auto;font-weight:500;color:var(--accent);white-space:nowrap}
+.target-row:hover,.skill-jump:hover,.skill-jump[aria-pressed=true] {background:#caa25618;color:var(--ivory)}
+.target-row .ability {width:31px;height:31px}
+.skill-nav {display:flex;gap:4px;overflow:auto;min-width:0}
+.skill-jump {padding:5px 8px;display:grid;justify-items:center;gap:2px;white-space:nowrap;flex:1;min-width:max-content;font-size:12px}
+.skill-jump small {color:var(--accent)}
+.skill-jump[aria-pressed=true] .ability {border-color:var(--accent);box-shadow:0 0 7px #f3922966}
+.wires {stroke:#5d5953;fill:none;stroke-width:4;stroke-linejoin:round}
+.wires.lit {stroke:#edb458;stroke-width:6}
+.talent {fill:#171717;stroke:#6e6454;stroke-width:3}
+.talent image {opacity:.58;filter:grayscale(.91)}
+.talent.chosen,.talent.hub,.talent:hover,.talent.focused,.talent:focus {stroke:#e6ac52;stroke-width:4}
+.talent.chosen image,.talent.hub image,.talent:hover image,.talent.focused image {opacity:1;filter:none}
+.talent.focused {filter:drop-shadow(0 0 10px #ffab38)}
+.talent .spark {fill:var(--ivory)}
+.rank-bg {fill:#100f0e;stroke:#be9652;stroke-width:1.8}
+.rank,.skill-name {fill:#ffe3a4;stroke:none;font:bold 21px var(--sans)}
+.skill-name {fill:#fff2d3;paint-order:stroke;stroke:#0e0d0c;stroke-width:6}
+@container(max-width:760px){
+  #atlas {display:flex;flex-direction:column;min-height:auto;flex:none}
+  .atlas-view {height:clamp(320px,55vh,560px);flex:none}
+  .skill-nav {order:-1;flex:none}
+  .atlas-side {overflow:visible}
+}

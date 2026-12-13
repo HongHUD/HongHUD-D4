@@ -588,6 +588,220 @@ function renderDetail() {
   (wide.matches ? $('detail-host') : rows[index]).append(detail);
   if (category==='warplan' && wide.matches) detail.scrollIntoView({block:'nearest'});
 }
+// Shared read-only viewport. Coordinates stay in the source map's coordinate system.
+function vector(tag, attrs={}) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,String(value));
+  return el;
+}
+function vtext(x,y,text,cls='') {
+  const t=vector('text',{x,y,class:cls,'text-anchor':'middle','dominant-baseline':'central'});
+  t.textContent=text;
+  return t;
+}
+function sprite(key,size) {
+  return vector('image',{x:-size/2,y:-size/2,width:size,height:size,href:artUrl(key)});
+}
+// Native planner sprite sheets, cropped in SVG without resampling the source files.
+function tile(key,w,h,x,y,side,size) {
+  const frame=vector('svg',{x:-size/2,y:-size/2,width:size,height:size,viewBox:[x,y,side,side].join(' '),overflow:'hidden'});
+  frame.append(vector('image',{width:w,height:h,href:artUrl(key)}));
+  return frame;
+}
+function action(text,handler,cls='map-action') {
+  const b=node('button',text,cls);
+  b.onclick=handler;
+  return b;
+}
+function interactiveMark(group,label,handler) {
+  const title=vector('title');
+  title.textContent=label;
+  group.append(title);
+  group.setAttribute('aria-label',label);
+  group.setAttribute('role','button');
+  group.setAttribute('tabindex',0);
+  group.onclick=handler;
+  group.onkeydown=e=>{
+    if(e.key==='Enter'||e.key===' '){e.preventDefault();handler();}
+  };
+}
+function viewport(bounds,caption) {
+  const [l,t,width,height]=bounds;
+  const frame=node('div','','atlas-view');
+  const svg=vector('svg',{'aria-label':caption,tabindex:0});
+  const plane=vector('g');
+  svg.append(plane);
+  const tools=node('div','','map-tools');
+  frame.append(svg,tools);
+  let x,y,w,h,drag;
+  function set(cx,cy,sw,sh) {
+    w=sw; h=sh;
+    x=Math.max(l,Math.min(l+width,cx));
+    y=Math.max(t,Math.min(t+height,cy));
+    svg.setAttribute('viewBox',[x-w/2,y-h/2,w,h].join(' '));
+  }
+  function reset(){set(l+width/2,t+height/2,width,height);}
+  function focus(cx,cy,span){
+    const ratio=svg.clientWidth/Math.max(1,svg.clientHeight)||1;
+    set(cx,cy,span*Math.max(1,ratio),span*Math.max(1,1/ratio));
+  }
+  function zoom(factor,px=x,py=y){
+    const rect=svg.getBoundingClientRect(),scale=svg.getScreenCTM()?.a;
+    if(!scale||!rect.width)return;
+    const sw=rect.width/scale,sh=rect.height/scale;
+    const k=Math.max(Math.min(width,height)/18/Math.min(sw,sh),
+      Math.min(factor,Math.max(width/sw,height/sh)*1.12));
+    set(px+(x-px)*k,py+(y-py)*k,sw*k,sh*k);
+  }
+  svg.onwheel=e=>{
+    e.preventDefault();
+    const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    zoom(Math.exp(Math.sign(e.deltaY)*.18),p.x,p.y);
+  };
+  svg.onpointerdown=e=>{
+    if(e.button!==0)return;
+    drag={id:e.pointerId,sx:e.clientX,sy:e.clientY,x,y,scale:svg.getScreenCTM().a};
+  };
+  svg.onpointermove=e=>{
+    if(!drag||e.pointerId!==drag.id)return;
+    const dx=e.clientX-drag.sx,dy=e.clientY-drag.sy;
+    if(!svg.hasPointerCapture(e.pointerId)&&Math.hypot(dx,dy)<4)return;
+    svg.setPointerCapture(e.pointerId);
+    set(drag.x-dx/drag.scale,drag.y-dy/drag.scale,w,h);
+  };
+  svg.onpointerup=svg.onpointercancel=()=>{drag=null;};
+  svg.ondblclick=reset;
+  svg.onkeydown=e=>{
+    const delta={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[e.key];
+    if(delta){e.preventDefault();set(x+delta[0]*w/8,y+delta[1]*h/8,w,h);}
+  };
+  tools.append(action('−',()=>zoom(1.3)),action('全图',reset),action('＋',()=>zoom(.75)));
+  reset();
+  return {frame,plane,focus,reset,tools};
+}
+function mountAtlas(map,rail,nav) {
+  const layout=$('atlas');
+  layout.hidden=false;
+  $('slots').parentElement.hidden=true;
+  layout.replaceChildren(map.frame,rail);
+  if(nav)layout.append(nav);
+}
+function pointBounds(points,pad) {
+  const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
+  const x=Math.min(...xs)-pad,y=Math.min(...ys)-pad;
+  return [x,y,Math.max(...xs)-x+pad,Math.max(...ys)-y+pad];
+}
+function skillInfo(n) {
+  const r=n.reward,base=skillBook.get(r?.id);
+  if(!base||base.char!==build.class)return null;
+  return r.mod==null?base:base.mods?.find(m=>m.id===r.mod);
+}
+function skillDescription(info,rank) {
+  const def=info?.rankedDesc||info;
+  const text=Array.isArray(def?.desc)?def.desc.join('\n'):def?.desc;
+  return readable(text).replace(/\{(val\d+)\}/g,(_,key)=>(def?.vals||def)?.[key]?.[rank-1]??'—');
+}
+function skillTree(entries) {
+  const tree=trees[build.class];
+  if(!tree?.nodes?.length || !entries.length)return false;
+  const {nodes,connections}=tree;
+  const xy=p=>[p.x*.1299629623,p.y*.2437424455];
+  const positions=nodes.map(n=>xy(n.pos));
+  const selected=new Map(entries.map((n,i)=>[n.id,i]));
+  const indexes=new Map(nodes.map((n,i)=>[n.id,i]));
+  // A changed source can re-use a node ID. Keep the list if positions or ownership drift.
+  for(const n of entries) {
+    const i=indexes.get(n.id);
+    if(i==null || !skillInfo(nodes[i]) || Math.abs(positions[i][0]+1277.46-n.x)>.2 ||
+       Math.abs(positions[i][1]+2558.42-n.y)>.2)return false;
+  }
+  const map=viewport(pointBounds(positions,110),'技能树 · 拖动平移，滚轮缩放');
+  const rail=node('div','','atlas-side'),nav=node('div','','skill-nav');
+  const marks=new Map(),buttons=new Map();
+  const hubs=nodes.filter(n=>n.root===1).sort((a,b)=>a.requiredLevel-b.requiredLevel);
+  const hot=new Set(nodes.flatMap((n,i)=>selected.has(n.id)||n.root===1?[i]:[]));
+  for(const {node1:a,node2:b} of connections) {
+    if(selected.has(nodes[a].id)&&nodes[b].root===2)hot.add(b);
+    if(selected.has(nodes[b].id)&&nodes[a].root===2)hot.add(a);
+  }
+  const wires=vector('g',{class:'wires'}),lit=vector('g',{class:'wires lit'});
+  map.plane.append(wires,lit);
+  for(const {node1:a,node2:b,corners} of connections){
+    const points=[positions[a],...(corners||[]).map(xy),positions[b]];
+    (hot.has(a)&&hot.has(b)?lit:wires).append(vector('polyline',{points:points.join(' ')}));
+  }
+  function pick(n,center=true) {
+    const item=entries[selected.get(n.id)],info=skillInfo(n);
+    if(!info)return;
+    for(const [id,g] of marks)g.classList.toggle('focused',id===n.id);
+    for(const [id,b] of buttons)b.setAttribute('aria-pressed',String(id===n.reward.id));
+    if(center)map.focus(...positions[indexes.get(n.id)],740);
+    const base=skillBook.get(n.reward.id);
+    const head=node('div','','art-heading');
+    if(info.icon)head.append(art('skill-'+info.icon,'ability'));
+    head.append(node('h3',info.name));
+    rail.replaceChildren(head,node('small',n.reward.mod!=null?base.name+' · 分支':'主动技能'),
+      node('h4',item?'攻略等级　'+item.points+' / '+item.maxRanks:'攻略未选'));
+    const description=skillDescription(info,item?.points||1);
+    if(description)rail.append(node('p',description));
+    const related=entries.map(v=>nodes[indexes.get(v.id)]).filter(m=>m.reward.id===n.reward.id);
+    if(related.length)rail.append(node('h4','本组攻略目标'));
+    for(const m of related){
+      const target=entries[selected.get(m.id)],meta=skillInfo(m);
+      const b=action('',()=>pick(m),'target-row');
+      b.title=skillName(target);
+      if(meta.icon)b.append(art('skill-'+meta.icon,'ability'));
+      b.append(node('span',meta.name),node('strong',target.points+' / '+target.maxRanks));
+      rail.append(b);
+    }
+    rail.scrollTop=0;
+    if(item)choices.skills=selected.get(n.id);
+    updateGuidance();
+  }
+  const front=vector('g');
+  nodes.forEach((n,i)=>{
+    const [x,y]=positions[i],item=entries[selected.get(n.id)],meta=skillInfo(n);
+    const hub=n.root===1,active=n.reward?.mod==null,major=n.reward?.mod>=2686060809;
+    const size=hub?88:active?(item?95:76):major?58:46,r=size/2;
+    const g=vector('g',{transform:'translate('+x+' '+y+')',class:'talent'+(item?' chosen':'')+(hub?' hub':'')});
+    if(!hub&&!meta){
+      g.append(vector('circle',{r:7,class:hot.has(i)?'spark':'junction'}));
+    }else{
+      const icon=hub?build.hubs?.[hubs.indexOf(n)]?.icon:meta.icon;
+      const shape=active||major?vector('rect',{x:-r,y:-r,width:size,height:size,rx:7,transform:major?'rotate(45)':''}):vector('circle',{r});
+      const side=hub?224:active?120:60;
+      const top=hub?(hubs.indexOf(n)===5?988:764):active?1212:major?240:300;
+      g.append(shape,tile('frames',450,1750,hub?224:item?side*2:0,top,side,size*1.1));
+      if(icon){
+        const image=sprite((hub?'hub-':'skill-')+icon,size*(hub?.61:major?.76:.80));
+        if(major)image.style.clipPath='polygon(50% 0,100% 50%,50% 100%,0 50%)';
+        g.append(image);
+      }
+      if(meta)interactiveMark(g,meta.name+' · '+(item?item.points+'/'+item.maxRanks:'攻略未选')+'\n'+
+        skillDescription(meta,item?.points||1),()=>pick(n,false));
+      if(item){
+        const label=item.points+'/'+item.maxRanks;
+        g.append(vector('rect',{x:-31,y:r-5,width:62,height:30,rx:5,class:'rank-bg'}),vtext(0,r+10,label,'rank'));
+        if(active)g.append(vtext(0,r+46,item.name,'skill-name'));
+      }
+      marks.set(n.id,g);
+    }
+    (item?front:map.plane).append(g);
+  });
+  map.plane.append(front);
+  for(const item of entries.filter(n=>n.kind==='skill')){
+    const n=nodes[indexes.get(item.id)],info=skillInfo(n);
+    const b=action('',()=>pick(n),'skill-jump');
+    if(info.icon)b.append(art('skill-'+info.icon,'ability'));
+    b.append(node('span',item.name),node('small',item.points+'/'+item.maxRanks));
+    nav.append(b);buttons.set(n.reward.id,b);
+  }
+  mountAtlas(map,rail,nav);
+  const first=entries.find(n=>n.kind==='skill' && n.points===n.maxRanks)||entries[0];
+  pick(nodes[indexes.get(first.id)]);
+  return true;
+}
+
 function browse(page) {
   category = page;
   const entries = items(page);
@@ -605,6 +819,14 @@ function browse(page) {
   $('empty').hidden = entries.length > 0;
   $('empty').textContent = emptyText(page);
   if (page === 'skills' && variant().unmatched) $('context-hint').textContent += ' · ' + variant().unmatched + ' 个节点未匹配';
+  $('atlas').hidden=true;
+  $('atlas').replaceChildren();
+  if ($('slots').parentElement) $('slots').parentElement.hidden=false;
+  if (page==='skills' && skillTree(entries)) {
+    $('list-title').textContent='技能树';
+    $('context-hint').textContent='攻略目标 · '+entries.length+' 个节点　滚轮缩放，拖动平移'+(variant().unmatched?'　'+variant().unmatched+' 未匹配':'');
+    return;
+  }
   const rows = entries.map((item,index)=>{
     const row = document.createElement('div'), button = document.createElement('button');
     const [label,name] = rowText(item,index);
@@ -708,7 +930,7 @@ tabs.forEach((tab,index)=>{
   };
 });
 wide.addEventListener('change',()=>{
-  if (!build) return;
+  if (!build || !$('atlas').hidden) return;
   if (category!=='gear' && wide.matches && choices[category] < 0) choices[category] = 0;
   renderDetail();
 });
