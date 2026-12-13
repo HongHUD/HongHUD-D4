@@ -46,6 +46,10 @@ impl Drop for TestHome {
         ] {
             let _ = fs::remove_file(self.0.join(name));
         }
+        if let Ok(files) = fs::read_dir(self.0.join("guides")) {
+            for file in files.flatten() { let _ = fs::remove_file(file.path()); }
+            let _ = fs::remove_dir(self.0.join("guides"));
+        }
         let _ = fs::remove_dir(self.0.join("session"));
         let _ = fs::remove_dir(&self.0);
     }
@@ -60,6 +64,37 @@ fn sample() -> Value {
             {"name":"同名","nodes":[],"totalPoints":0,"source":{"number":2,"skill":{"102":1}}}
         ]
     })
+}
+
+#[test]
+fn shelf_keeps_per_guide_selection_favorites_and_complete_snapshots() {
+    let home = TestHome::new();
+    let h = &home.0;
+    let a = sample();
+    let mut b = a.clone();
+    b["bd"] = json!("25bm");
+    b["class"] = json!("Rogue");
+    build_cache::remember(h,&a,1).unwrap();
+    shelf::star(h,"25BM",true).unwrap();
+    build_cache::remember(h,&b,0).unwrap();
+    let cards = shelf::list(h).unwrap();
+    assert_eq!(cards.len(),2);
+    assert!(cards.iter().any(|c| c["id"]=="25BM" && c["starred"]==true && c["variant"]==1));
+    assert!(cards.iter().any(|c| c["class"]=="Rogue" && c["starred"]==false));
+    assert_eq!(shelf::open(h,"25BM"),Some((a.clone(),1)));
+    let mut partial = a.clone();
+    partial["source"]["issues"] = json!(["部分"]);
+    build_cache::remember(h,&partial,0).unwrap();
+    assert_eq!(build_cache::restore(h,&partial),Some((a.clone(),1)));
+    build_cache::remember(h,&a,0).unwrap();
+    assert_eq!(shelf::open(h,"25BM"),Some((a,0)));
+    shelf::star(h,"25BM",false).unwrap();
+    assert_eq!(shelf::list(h).unwrap().len(),2);
+    shelf::forget(h,"25bm").unwrap();
+    assert_eq!(shelf::list(h).unwrap().len(),1);
+    assert!(shelf::open(h,"../last").is_none());
+    assert!(shelf::forget(h,"../last").is_err());
+    assert!(build_cache::startup(h).is_some());
 }
 
 #[test]

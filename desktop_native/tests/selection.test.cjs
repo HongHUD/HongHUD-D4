@@ -199,5 +199,47 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
     }
     assert.deepEqual([branches,targets,points],[295,2107,3829]);
   }
+  await page.setViewportSize({width:1240,height:790});
+  await page.evaluate(({build,variant})=>{
+    show(build,variant,456,true,null);
+    setShelf([
+      {id:build.bd,title:build.title,class:build.class,variant,complete:true},
+      {id:'aB',title:'游侠测试',class:'Rogue',name:'开荒',season:16,variant:1,starred:true},
+      {id:'Ab',title:'游侠测试二',class:'Rogue',variant:0,starred:false}
+    ]);
+    window.sent.length=0;
+  }, JSON.parse(fs.readFileSync(path.join(dir,'25BM-5.json'))));
+  const rows = page.locator('.guide-open');
+  assert.match(await rows.first().textContent(),/aB/);
+  await page.selectOption('#guide-class','Rogue');
+  assert.equal(await rows.count(),2);
+  await page.click('#only-stars');
+  assert.equal(await rows.count(),1);
+  for (const query of ['开荒','s16','游侠测试']) {
+    await page.fill('#guide-search',query);
+    assert.equal(await rows.count(),1);
+  }
+  await page.fill('#guide-search','missing');
+  assert.equal(await rows.count(),0);
+  await page.click('#clear-filters');
+  assert.equal(await rows.count(),3);
+  await page.click('#star-current');
+  await page.click('#manage');
+  await page.locator('.shelf-action').first().click();
+  await page.click('#forget-guide .secondary');
+  await page.locator('.shelf-action').first().click();
+  await page.click('#confirm-forget');
+  await page.setViewportSize({width:380,height:480});
+  await page.click('#shelf-toggle');
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'guide-search');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.isVisible('#shelf'),false);
+  await page.click('#shelf-toggle');
+  await rows.first().click();
+  assert.deepEqual(await page.evaluate(()=>window.sent.map(m=>JSON.parse(m))),[
+    {guide:'25BM',action:'star',build_key:456,on:true},
+    {guide:'aB',action:'forget',build_key:456},
+    {guide:'aB',action:'open',build_key:456}
+  ]);
   assert.deepEqual(errors,[]);
 });

@@ -154,15 +154,20 @@ pub fn remember(home: &Path, build: &Value, variant: usize) -> io::Result<()> {
     if complete(build) {
         atomic_bytes(&home.join(COMPLETE), &data)?;
     }
-    atomic_bytes(&home.join(LAST), &data)
+    atomic_bytes(&home.join(LAST), &data)?;
+    super::shelf::save(home, build, variant, &data)
 }
 
 fn load(home: &Path, name: &str) -> Option<(Value, usize)> {
-    let mut data: Value = serde_json::from_slice(&fs::read(home.join(name)).ok()?).ok()?;
+    decode(home, &fs::read(home.join(name)).ok()?, name == COMPLETE)
+}
+
+pub(super) fn decode(home: &Path, data: &[u8], require_complete: bool) -> Option<(Value, usize)> {
+    let mut data: Value = serde_json::from_slice(data).ok()?;
     let mut build = data.get_mut("build")?.take();
     let count = validate(&build, true).ok()?.variants.len();
     let index = usize::try_from(data["variant"].as_u64()?).ok()?;
-    if index >= count || (name == COMPLETE && !complete(&build)) {
+    if index >= count || (require_complete && !complete(&build)) {
         return None;
     }
     apply_preferences(home, &mut build);
@@ -171,6 +176,13 @@ fn load(home: &Path, name: &str) -> Option<(Value, usize)> {
 
 pub fn backup(home: &Path) -> Option<(Value, usize)> {
     load(home, COMPLETE)
+}
+
+pub fn restore(home: &Path, current: &Value) -> Option<(Value, usize)> {
+    current["bd"].as_str()
+        .and_then(|id| super::shelf::open(home,id))
+        .filter(|(b,_)| complete(b))
+        .or_else(|| backup(home))
 }
 
 pub fn startup(home: &Path) -> Option<(Value, usize)> {

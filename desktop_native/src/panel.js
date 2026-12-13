@@ -31,6 +31,127 @@ function node(tag, text, cls) {
   if (cls) el.className = cls;
   return el;
 }
+// The shelf carries summaries only. Opening a guide goes back through
+// native snapshot validation and the same overlay handoff as a new import.
+let cards = [], onlyStars = false, managing = false;
+const seals = {
+  Barbarian:'M3 4L8 8L12 5L16 8L21 4L19 12L16 11L15 18L12 22L9 18L8 11L5 12Z M9 12L12 14L15 12 M12 14V18',
+  Rogue:'M3 14L6 7L12 2L18 7L21 14L12 22Z M5 14L12 10L19 14 M8 14L12 17L16 14',
+  Druid:'M2 4Q2 11 9 10L12 6L15 10Q22 11 22 4 M6 3L6 8 M18 3L18 8 M5 12L9 14L12 21L15 14L19 12 M12 10V15',
+  Necromancer:'M7 17L4 14L5 7L12 3L19 7L20 14L17 17H15V21H9V17Z M8 11L10 13H8Z M16 11L14 13H16Z M12 17V21',
+  Sorcerer:'M12 2L16 9L22 12L16 15L12 22L8 15L2 12L8 9Z M12 8L14 12L12 16L10 12Z',
+  Spiritborn:'M3 5L9 7L12 3L15 7L21 5L17 15L12 21L7 15Z M7 10L10 12L12 9L14 12L17 10 M10 15H14',
+  Paladin:'M12 2L21 6L19 15L12 22L5 15L3 6Z M12 6V18 M7 10H17',
+  Warlock:'M3 3L7 13L12 21L17 13L21 3L14 9L12 4L10 9Z M9 12L12 15L15 12'
+};
+function seal(key) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  const path = document.createElementNS(svg.namespaceURI,'path');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('aria-hidden','true');
+  path.setAttribute('d',seals[key] || seals.Sorcerer);
+  svg.append(path);
+  const badge = node('span','','seal');
+  badge.dataset.hero = key;
+  badge.append(svg);
+  return badge;
+}
+function drawer(open) {
+  $('shelf').dataset.open = String(open);
+  $('scrim').hidden = !open;
+  $('shelf-toggle').setAttribute('aria-expanded',String(open));
+  if (open) $('guide-search').focus();
+}
+function guideCommand(card, action) {
+  const cmd = {guide:card.id, action, build_key:buildKey ?? 0};
+  if (action==='star') cmd.on = !card.starred;
+  send(cmd);
+}
+function drawShelf() {
+  const klass = $('guide-class').value;
+  const query = $('guide-search').value.trim().toLowerCase();
+  const list = $('guide-list');
+  const shown = cards.filter(c=>(!klass || c.class===klass) && (!onlyStars || c.starred) &&
+    [c.title,c.id,c.name,c.season && 'S'+c.season,classes[c.class],c.class].some(v=>String(v||'').toLowerCase().includes(query)));
+  $('shelf-count').textContent = shown.length;
+  $('shelf-empty').hidden = Boolean(shown.length);
+  $('empty-shelf-text').textContent = !cards.length ? '导入后自动保存到本机' :
+    onlyStars && !cards.some(c=>c.starred) ? '点击星标，收藏常用攻略' : '没有匹配的攻略';
+  $('clear-filters').hidden = !cards.length;
+  $('only-stars').setAttribute('aria-pressed',String(onlyStars));
+  $('manage').setAttribute('aria-pressed',String(managing));
+  $('manage').textContent = managing ? '完成' : '管理';
+  $('manage').disabled = !cards.some(c=>c.id!==build?.bd);
+  const rows = [];
+  for (const starred of [true,false]) {
+    const group = shown.filter(c=>Boolean(c.starred)===starred);
+    if (!group.length) continue;
+    rows.push(node('h3',(starred?'我的收藏':'最近使用')+'  ·  '+group.length));
+    for (const c of group) {
+      const active = c.id === build?.bd;
+      const row = node('div','','shelf-row');
+      const open = node('button','','guide-open');
+      const title = c.title || c.id;
+      const label = classes[c.class] || c.class || '未知职业';
+      row.dataset.active = String(active);
+      open.title = title+' · '+c.id+' · '+planName(c.name||'',c.variant);
+      if (active) open.setAttribute('aria-current','true');
+      const info = node('span','','guide-info');
+      info.append(node('b',title),node('small',label+' · '+c.id+' · 第 '+(c.variant+1)+' 套'+(c.complete?'':' · 部分')));
+      open.append(seal(c.class),info);
+      open.onclick = ()=>{
+        if (!active) guideCommand(c,'open');
+        else { drawer(false); $('reading').scrollTop = 0; }
+      };
+      const remove = managing && !active;
+      const action = node('button',remove?'×':c.starred?'★':'☆','shelf-action');
+      action.title = remove ? '移除本机副本' : c.starred ? '取消收藏' : '收藏攻略';
+      action.setAttribute('aria-label',action.title+' '+title);
+      if (!remove) action.setAttribute('aria-pressed',String(c.starred));
+      action.onclick = ()=>{
+        if (!remove) return guideCommand(c,'star');
+        $('forget-description').textContent = title+' · '+c.id;
+        $('confirm-forget').onclick = ()=>guideCommand(c,'forget');
+        $('forget-guide').showModal();
+      };
+      row.append(open,action);
+      rows.push(row);
+    }
+  }
+  list.replaceChildren(...rows);
+  const current = cards.find(c=>c.id===build?.bd);
+  const star = $('star-current');
+  star.hidden = !current;
+  if (current) {
+    star.textContent = current.starred ? '★ 已收藏' : '☆ 收藏';
+    star.setAttribute('aria-pressed',String(current.starred));
+    star.onclick = ()=>guideCommand(current,'star');
+  }
+}
+function setShelf(entries,error) {
+  cards = entries;
+  if (!cards.some(c=>c.id!==build?.bd)) managing = false;
+  const select = $('guide-class'), previous = select.value;
+  const keys = [...new Set(cards.map(c=>c.class).filter(Boolean))];
+  select.replaceChildren(new Option('全部职业',''),...keys.map(k=>new Option(classes[k] || k,k)));
+  if (keys.includes(previous)) select.value = previous;
+  $('shelf-error').textContent = error || '';
+  $('shelf-error').hidden = !error;
+  drawShelf();
+}
+$('guide-search').oninput = $('guide-class').onchange = drawShelf;
+$('only-stars').onclick = ()=>{onlyStars = !onlyStars; drawShelf();};
+$('manage').onclick = ()=>{managing = !managing; drawShelf();};
+$('clear-filters').onclick = ()=>{
+  onlyStars = false;
+  $('guide-class').value = $('guide-search').value = '';
+  drawShelf();
+};
+$('shelf-toggle').onclick = ()=>drawer(true);
+$('shelf-close').onclick = $('scrim').onclick = ()=>drawer(false);
+$('shelf').onkeydown = e=>{if (e.key==='Escape') {drawer(false);$('shelf-toggle').focus();}};
+$('cancel-import').onclick = ()=>editor(false);
+
 function setEngine(tone, label) {
   $('state').dataset.tone = tone;
   if ($('engine').textContent !== label) $('engine').textContent = label;
@@ -94,14 +215,16 @@ function stopped(reason) {
 function editor(open, focus = false) {
   $('importer').hidden = !open;
   $('replace').setAttribute('aria-expanded', String(open));
-  $('replace').textContent = open ? '收起导入' : '更换配装';
+  $('cancel-import').hidden = !build;
+  if (open) {drawer(false); $('reading').scrollTop = 0;}
   if (focus) (open ? $('entry') : $('replace')).focus();
 }
 function feedback(text, busy, error = false) {
   $('form').setAttribute('aria-busy', String(busy));
   $('form').dataset.result = error ? 'error' : '';
   $('go').disabled = busy;
-  $('go').textContent = busy ? '正在导入…' : '导入配装';
+  $('go').textContent = busy ? '正在导入…' : '读取攻略';
+  $('cancel-import').disabled = busy;
   $('entry').readOnly = busy;
   $('entry').setAttribute('aria-invalid', String(error));
   $('variants').disabled = busy;
@@ -418,6 +541,12 @@ function browse(page) {
 function selected(i) {
   if (!build.variants[i]) return;
   variantIndex = i;
+  const card = cards.find(c=>c.id===build.bd);
+  if (card && (build.source?.issues?.length===0 || !card.complete)) {
+    card.variant = i;
+    card.name = variant().name;
+    drawShelf();
+  }
   choices = {gear:0,skills:0,boards:0,warplan:category==='warplan' ? choices.warplan ?? 0 : 0};
   $('variants').value = String(i);
   for (const tab of tabs) {
@@ -429,6 +558,8 @@ function selected(i) {
 }
 function show(b,i,key,cached,backup,hints=[],plans={}) {
   classHints = hints;
+  $('reading').scrollTop = 0;
+  drawer(false);
   const moveFocus = $('importer').contains(document.activeElement) || $('offer').contains(document.activeElement);
   $('offer').hidden = true;
   offerTicket = null;
@@ -458,7 +589,7 @@ function show(b,i,key,cached,backup,hints=[],plans={}) {
   $('headline').textContent = b.title || b.bd;
   guidanceStatus = '配装已载入，正在连接识别引擎…';
   $('variants').replaceChildren(...b.variants.map((v,index)=>new Option(planName(v.name,index),index)));
-  feedback('输入另一个编号或链接，可以更换当前配装。',false);
+  feedback('导入后自动保存到本机，可随时切回其他攻略。',false);
   selected(i);
   editor(false);
   connecting();
@@ -479,7 +610,10 @@ wide.addEventListener('change',()=>{
   if (wide.matches && choices[category] < 0) choices[category] = 0;
   renderDetail();
 });
-$('replace').onclick = () => editor($('importer').hidden, true);
+$('replace').onclick = () => {
+  if ($('importer').hidden) $('entry').value = '';
+  editor(true,true);
+};
 $('refresh').onclick = () => {
   $('entry').value = build.bd;
   feedback('刷新中，当前配装仍然可用。',true);
