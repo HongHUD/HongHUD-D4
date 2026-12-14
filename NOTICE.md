@@ -2,6 +2,10 @@
 
 Copyright © 2026 HongHUD (洪哥). All rights reserved.
 
+外部贡献的著作权由相应权利人保留。已签署的[贡献者许可协议](CLA.md)单独授予项目原作者商业使用及再许可等权利，不扩大公众许可，也不改变第三方权利。
+
+Contributors retain their copyrights. A signed [CLA](CLA.md) separately grants commercial use and sublicensing rights to the original project author. It does not expand the public license or alter third-party rights.
+
 ---
 
 ## 中文说明
