@@ -2,9 +2,9 @@
 
 Copyright © 2026 HongHUD (洪哥). All rights reserved.
 
-外部贡献的著作权由相应权利人保留。已签署的[贡献者许可协议](CLA.md)单独授予项目原作者商业使用及再许可等权利，不扩大公众许可，也不改变第三方权利。
+按[《贡献权利转让协议》](CONTRIBUTION-AGREEMENT.md)完成转让的原创贡献，其可转让著作财产权归项目原作者。贡献者保留署名权等依法不可转让的权利。公众许可和第三方权利不变。
 
-Contributors retain their copyrights. A signed [CLA](CLA.md) separately grants commercial use and sublicensing rights to the original project author. It does not expand the public license or alter third-party rights.
+For original contributions assigned under the [Contribution Assignment Agreement](CONTRIBUTION-AGREEMENT.md), the original project author holds the transferred economic rights. Contributors retain attribution and other non-transferable rights. The public license and third-party rights remain unchanged.
 
 ---
 
