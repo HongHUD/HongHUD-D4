@@ -1112,12 +1112,13 @@ function saveSettings(change) {
 detailsCheck.onchange = () => saveSettings({always_show_affix_details:detailsCheck.checked});
 diagnosticsCheck.onchange = () => saveSettings({perf_telemetry:diagnosticsCheck.checked});
 diagnosticsLimit.onchange = () => saveSettings({diagnostics_max_mb:Number(diagnosticsLimit.value)});
-const bossLead = $('boss-lead'), bossSound = $('boss-sound');
+const bossLead = $('boss-lead'), bossSound = $('boss-sound'), bossPinned = $('boss-pinned');
 let bossScheduleKey = '';
-function bossSettings(lead, sound, error) {
+function bossSettings(lead, sound, error, pinned = false) {
   bossLead.value = String(lead);
   bossSound.checked = sound;
-  bossLead.disabled = false;
+  bossPinned.checked = pinned;
+  bossLead.disabled = bossPinned.disabled = false;
   bossSound.disabled = !lead;
   $('boss-error').hidden = !error;
 }
@@ -1129,8 +1130,10 @@ function bossTick(now, next, period, target, preview) {
   $('boss-btn').dataset.alert = String(Boolean(preview || target));
   $('boss-clock').textContent = alert || clock;
   $('boss-time').textContent = clock;
+  const lead = Number(bossLead.value);
+  const advance = lead === 60 ? '1 小时' : lead + ' 分钟';
   const status = alert || (target ? '即将刷新，请查看游戏地图' :
-    Number(bossLead.value) ? '提前 ' + bossLead.value + ' 分钟提醒' : '提醒已关闭');
+    lead ? '提前 ' + advance + '提醒' : '提前提醒已关闭');
   if ($('boss-status').textContent !== status) $('boss-status').textContent = status;
   const local = new Date(now*1000);
   const key = [next, local.toDateString(), local.getTimezoneOffset()].join('/');
@@ -1151,9 +1154,9 @@ function bossTick(now, next, period, target, preview) {
   $('boss-list').replaceChildren(...days);
 }
 $('boss-btn').onclick = () => $('boss-dialog').showModal();
-bossLead.onchange = bossSound.onchange = () => {
-  bossLead.disabled = bossSound.disabled = true;
-  send({boss:{lead:Number(bossLead.value),sound:bossSound.checked}});
+bossLead.onchange = bossSound.onchange = bossPinned.onchange = () => {
+  bossLead.disabled = bossSound.disabled = bossPinned.disabled = true;
+  send({boss:{lead:Number(bossLead.value),sound:bossSound.checked,pinned:bossPinned.checked}});
 };
 $('boss-preview').onclick = () => send({boss:'preview'});
 send({ready:true});

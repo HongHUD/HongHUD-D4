@@ -1,4 +1,7 @@
 use crate::affix::AffixStyle;
+#[path = "../../scripts/boss_notice.rs"]
+mod boss_notice;
+use boss_notice::{BossNotice, PERIOD};
 use crate::build_data::BuildData;
 use crate::telemetry::{self, Level};
 use serde::{Deserialize, Serialize};
@@ -7,6 +10,25 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 include!("../../scripts/overlay_states.rs");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BossBadge {
+    Next(i64),
+    Alert(i64),
+    Spawn { elapsed: i64, next: Option<i64> },
+    Preview(i64),
+}
+
+impl BossBadge {
+    pub fn pulses(self) -> bool {
+        match self {
+            Self::Next(_) => false,
+            Self::Preview(_) => true,
+            Self::Spawn { elapsed, .. } => elapsed < 10,
+            Self::Alert(t) => t <= 60 || (t % 60 == 0 || t % 60 > 54),
+        }
+    }
+}
 
 macro_rules! status_enum {
     ($($state:ident => $wire:literal, $tone:literal, $label:literal;)*) => {
@@ -112,17 +134,49 @@ mod tests {
 
     #[test]
     fn boss_notice_expires_and_rejects_stale_or_unreadable_sessions() {
-        let text = DesktopSession::boss_text;
-        let event = b"[3600,false]";
-        assert_eq!(text(event, 1799), None);
-        assert_eq!(text(event, 1800).as_deref(), Some("世界 Boss 预计 30:00 后刷新"));
-        assert_eq!(text(event, 3599).as_deref(), Some("世界 Boss 预计 00:01 后刷新"));
-        assert_eq!(text(event, 3600).as_deref(), Some("世界 Boss · 预计已刷新"));
+        use BossBadge::*;
+        let text = DesktopSession::boss_badge;
+        let event = br#"{"target":3600}"#;
+        assert_eq!(text(event, -1), None);
+        assert_eq!(text(event, 0), Some(Alert(3600)));
+        assert_eq!(text(event, 1800), Some(Alert(1800)));
+        assert_eq!(text(event, 3599), Some(Alert(1)));
+        assert_eq!(text(event, 3600), Some(Spawn { elapsed: 0, next: None }));
         assert_eq!(text(event, 3660), None);
-        assert_eq!(text(b"[10,true]", 0).as_deref(), Some("世界 Boss · 提醒预览"));
-        assert_eq!(text(b"[10,true]", 10), None);
+        let preview = br#"{"preview_until":10}"#;
+        assert_eq!(text(preview, 0), Some(Preview(10)));
+        assert_eq!(text(preview, 10), None);
         assert_eq!(text(b"null", 0), None);
         assert_eq!(text(b"[", 0), None);
+    }
+
+    #[test]
+    fn pinned_countdown_rolls_over_without_hiding_the_spawn() {
+        use BossBadge::*;
+        let text = DesktopSession::boss_badge;
+        let quiet = br#"{"pinned_next":12600}"#;
+        let spawn = br#"{"target":0,"pinned_next":12600}"#;
+        assert_eq!(text(quiet, 0), Some(Next(12600)));
+        assert_eq!(text(spawn, 0), Some(Spawn { elapsed: 0, next: Some(12600) }));
+        assert_eq!(text(spawn, 60), text(quiet, 60));
+        assert_eq!(text(quiet, 12599), Some(Next(1)));
+        assert_eq!(text(quiet, 12600), Some(Next(12600)));
+        assert_eq!(text(quiet, 12601), None);
+        assert_eq!(text(br#"{"target":0,"pinned_next":0}"#, 0), text(spawn, 0));
+        assert_eq!(text(quiet, -1), None);
+    }
+
+    #[test]
+    fn boss_pulse_only_runs_during_reminder_bursts() {
+        use BossBadge::*;
+        assert!(!Next(10).pulses());
+        assert!(Preview(10).pulses());
+        assert!(Alert(3600).pulses());
+        assert!(Alert(295).pulses());
+        assert!(!Alert(294).pulses());
+        assert!(Alert(45).pulses());
+        assert!(Spawn { elapsed: 9, next: None }.pulses());
+        assert!(!Spawn { elapsed: 10, next: Some(12590) }.pulses());
     }
 
     #[test]
@@ -416,22 +470,28 @@ pub struct DesktopSession {
 
 impl DesktopSession {
     // Separate from selection.json: reminders must not reset tracking or visibility.
-    pub fn boss_notice(&self) -> Option<String> {
+    pub fn boss_notice(&self, now: i64) -> Option<BossBadge> {
         let raw = fs::read(self.dir.join("boss.json")).ok()?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-        Self::boss_text(&raw, now)
+        Self::boss_badge(&raw, now)
     }
 
-    fn boss_text(raw: &[u8], now: u64) -> Option<String> {
-        let (at, preview): (u64, bool) = serde_json::from_slice(raw).ok()?;
-        if preview {
-            return (now < at && at - now <= 10).then(|| "世界 Boss · 提醒预览".into());
+    fn boss_badge(raw: &[u8], now: i64) -> Option<BossBadge> {
+        let notice: BossNotice = serde_json::from_slice(raw).ok()?;
+        let remaining = |at: i64| at.saturating_sub(now);
+        if let Some(t) = notice.preview_until.map(remaining).filter(|t| (1..=10).contains(t)) {
+            return Some(BossBadge::Preview(t));
         }
-        if at > now && at - now <= 1800 {
-            let left = at - now;
-            return Some(format!("世界 Boss 预计 {:02}:{:02} 后刷新", left / 60, left % 60));
+        // The desktop may publish the next deadline a fraction of a second after the overlay ticks.
+        let next = match notice.pinned_next.map(remaining) {
+            Some(0) => Some(PERIOD),
+            Some(t @ 1..=PERIOD) => Some(t),
+            _ => None,
+        };
+        match notice.target.map(remaining) {
+            Some(t @ 1..=3600) => Some(BossBadge::Alert(t)),
+            Some(t @ -59..=0) => Some(BossBadge::Spawn { elapsed: -t, next }),
+            _ => next.map(BossBadge::Next),
         }
-        (at <= now && now - at < 60).then(|| "世界 Boss · 预计已刷新".into())
     }
 
     pub fn new(dir: PathBuf) -> Self {

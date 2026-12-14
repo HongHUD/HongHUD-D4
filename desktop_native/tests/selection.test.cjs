@@ -45,9 +45,17 @@ test('world boss settings, preview and schedule stay independent of guide select
   assert.equal(e['boss-btn'].dataset.alert,'false');
   e['boss-lead'].value = '0';
   e['boss-lead'].onchange();
-  assert.deepEqual(messages.shift(),{boss:{lead:0,sound:false}});
+  assert.deepEqual(messages.shift(),{boss:{lead:0,sound:false,pinned:false}});
   context.bossSettings(0,false,false);
   assert.ok(e['boss-sound'].disabled);
+  e['boss-pinned'].checked = true;
+  e['boss-pinned'].onchange();
+  assert.deepEqual(messages.shift(),{boss:{lead:0,sound:false,pinned:true}});
+  context.bossSettings(60,true,false,true);
+  context.bossTick(at+90,at+12600,12600,null,false);
+  assert.equal(e['boss-status'].textContent,'提前 1 小时提醒');
+  assert.equal(e['boss-pinned'].checked,true);
+  assert.equal(e['boss-lead'].value,'60');
   e['boss-preview'].onclick();
   assert.deepEqual(messages.shift(),{boss:'preview'});
   context.bossTick(at+61,at+12600,12600,null,true);

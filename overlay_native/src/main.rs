@@ -548,7 +548,7 @@ fn run_overlay(
     affix_scanner.select_sockets(&build, overlay.variant_idx);
     let mut traced_scans = 0;
     let mut affix_help_until = None;
-    let mut boss_poll = Instant::now();
+    let mut boss_poll = None;
 
     loop {
         let mut reset_context = false;
@@ -595,9 +595,11 @@ fn run_overlay(
         }
 
         if desktop.as_ref().is_some_and(|d| d.stopping) { break; }
-        if let Some(session) = desktop.as_ref().filter(|_| Instant::now() >= boss_poll) {
-            boss_poll = Instant::now() + Duration::from_secs(1);
-            let notice = session.boss_notice();
+        let second = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_secs() as i64;
+        if let Some(session) = desktop.as_ref().filter(|_| boss_poll != Some(second)) {
+            boss_poll = Some(second);
+            let notice = session.boss_notice(second);
             if overlay.boss_notice != notice {
                 overlay.boss_notice = notice;
                 need_redraw = true;
@@ -1097,7 +1099,9 @@ fn run_overlay(
             None
         };
 
-        let hud_due = current.locked && last_hud_tick.elapsed() >= Duration::from_millis(250);
+        let hud_due = current.locked && last_hud_tick.elapsed() >= Duration::from_millis(250)
+            || overlay.visible && overlay.boss_notice.is_some_and(|badge| badge.pulses())
+                && last_hud_tick.elapsed() >= Duration::from_millis(65);
         // Refresh the held layer at submission, including ticks between game captures.
         if let Some(view) = paragon_view.as_mut().filter(|_| usable && overlay.visible) {
             let (latest, down) = if pressed {

@@ -100,14 +100,16 @@
       <select id="boss-lead" disabled>
         <option value="0">关闭提醒</option><option value="1">1 分钟</option><option value="5" selected>5 分钟</option>
         <option value="10">10 分钟</option><option value="15">15 分钟</option><option value="30">30 分钟</option>
+        <option value="60">1 小时</option>
       </select>
     </label>
     <div class="section-heading">
       <label class="check-option"><input type="checkbox" disabled id="boss-sound">播放系统提示音</label>
       <button type="button" class="quiet" id="boss-preview">预览提醒</button>
     </div>
+    <label class="check-option"><input type="checkbox" disabled id="boss-pinned">游戏内常驻倒计时</label>
     <p id="boss-error" role="alert" hidden>设置保存失败，已恢复原设置。</p>
-    <p class="settings-detail">按本机时间离线推算，每 3 小时 30 分一场，以游戏地图为准。保持助手运行，提醒会显示在顶栏和已开启的游戏高亮状态栏。</p>
+    <p class="settings-detail">开启高亮后，小地图时钟下方会显示提醒，最后一分钟持续发光。常驻倒计时在本场开始时切到下一场。提示音每场只响一次。每 3 小时 30 分推算一次，以游戏地图为准。</p>
   </form>
 </dialog>
 <dialog id="settings" class="surface" aria-labelledby="settings-title">

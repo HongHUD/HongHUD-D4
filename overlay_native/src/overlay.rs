@@ -1,3 +1,6 @@
+#[path = "boss_badge.rs"]
+mod boss_badge;
+use crate::desktop_session::BossBadge;
 use crate::affix::{AffixStyle, AffixView};
 use crate::feedback::{single_line, Feedback};
 use crate::build_data::{class_label, BuildData};
@@ -112,6 +115,7 @@ pub struct RimRecord {
 }
 
 struct CachedBrushes {
+    boss: ID2D1SolidColorBrush,
     gold_ring: ID2D1SolidColorBrush,
     badge_bg: ID2D1SolidColorBrush,
     text_gold: ID2D1SolidColorBrush,
@@ -182,6 +186,7 @@ pub struct Direct2DOverlay {
     d2d_rt: ID2D1RenderTarget,
     dwrite_factory: IDWriteFactory,
     hud_font: IDWriteTextFormat,
+    clock_font: IDWriteTextFormat,
     brushes: CachedBrushes,
     other_target: Option<(ID2D1RenderTarget, CachedBrushes)>,
     board_surface: Option<crate::paragon_surface::BoardSurface>,
@@ -197,7 +202,7 @@ pub struct Direct2DOverlay {
     pub affix_style: AffixStyle,
     pub affix_details: bool,
     always_show_details: bool,
-    pub boss_notice: Option<String>,
+    pub boss_notice: Option<BossBadge>,
     pub(crate) talisman_plan: Option<std::sync::Arc<crate::talisman::Plan>>,
     pub detail_panel: Option<crate::matcher::RectI>,
     listening_for_alt: bool,
@@ -519,6 +524,7 @@ impl Direct2DOverlay {
 
         // Pre-cache all brushes ONCE (0 COM allocations per frame!)
         let brushes = CachedBrushes {
+            boss: rt.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?,
             gold_ring: rt.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
                     r: 1.0,
@@ -746,6 +752,7 @@ impl Direct2DOverlay {
 
             let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let hud_font = hud_text_format(&dwrite_factory)?;
+            let clock_font = boss_badge::clock_font(&dwrite_factory)?;
 
             Ok(Self {
                 hwnd,
@@ -759,6 +766,7 @@ impl Direct2DOverlay {
                 d2d_rt: rt,
                 dwrite_factory,
                 hud_font,
+                clock_font,
                 brushes,
                 other_target: None,
                 board_surface: None,
@@ -1401,10 +1409,6 @@ impl Direct2DOverlay {
                 format!("洪哥暗黑4助手 · {} | 等待识别游戏职业 · F9隐藏", variant.name)
             };
 
-            let status = match &self.boss_notice {
-                Some(notice) => format!("{notice}  |  {status}"),
-                None => status,
-            };
             let status = single_line(&status, self.width - 68);
             let mut wide: Vec<u16> = status.encode_utf16().collect();
             // CJK glyphs are much wider than the old 9.2px guess, which wrapped the
@@ -1487,6 +1491,9 @@ impl Direct2DOverlay {
                 );
             }
 
+            if let Some(badge) = self.boss_notice.filter(|_| self.visible) {
+                self.draw_boss(badge);
+            }
             if self.d2d_rt.EndDraw(None, None).is_err() {
                 self.equipment_dc = EquipmentDc::default();
                 self.board_unavailable = self.board_target_active;

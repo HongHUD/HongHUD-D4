@@ -1,4 +1,7 @@
 use super::{atomic, ui};
+#[path = "../../scripts/boss_notice.rs"]
+mod boss_notice;
+use boss_notice::{BossNotice, PERIOD};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -10,7 +13,6 @@ use wry::WebView;
 
 // Regular world boss rotation, 2026-12-14 19:00 UTC. See docs/player-guide.md.
 const ANCHOR: i64 = 1_797_274_800;
-const PERIOD: i64 = 210 * 60;
 
 fn next_spawn(now: i64) -> i64 {
     now + PERIOD - (now - ANCHOR).rem_euclid(PERIOD)
@@ -21,12 +23,14 @@ struct Settings {
     lead: u8,
     sound: bool,
     #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
     notified: i64,
 }
 
 impl Settings {
     fn valid(&self) -> bool {
-        matches!(self.lead, 0 | 1 | 5 | 10 | 15 | 30)
+        matches!(self.lead, 0 | 1 | 5 | 10 | 15 | 30 | 60)
     }
 
     fn notice(&mut self, now: i64) -> (Option<i64>, bool) {
@@ -57,7 +61,7 @@ pub struct Timer {
     path: PathBuf,
     session: PathBuf,
     preview_until: i64,
-    last_notice: Option<(i64, bool)>,
+    last_notice: Option<BossNotice>,
     last_tick: Option<i64>,
     ready: bool,
 }
@@ -79,6 +83,7 @@ impl Timer {
             .unwrap_or(Settings {
                 lead: 5,
                 sound: false,
+                pinned: false,
                 notified: 0,
             });
         let session = home.join("session/boss.json");
@@ -119,8 +124,8 @@ impl Timer {
         ui(
             panel,
             &format!(
-                "bossSettings({}, {}, {})",
-                self.settings.lead, self.settings.sound, error
+                "bossSettings({}, {}, {}, {})",
+                self.settings.lead, self.settings.sound, error, self.settings.pinned
             ),
         );
         self.last_tick = None;
@@ -148,15 +153,15 @@ impl Timer {
             let _ = atomic(&self.path, &json!(self.settings));
         }
         let preview = now < self.preview_until && self.preview_until - now <= 10;
-        let notice = if preview {
-            Some((self.preview_until, true))
-        } else {
-            target.map(|t| (t, false))
-        };
+        let next = next_spawn(now);
+        let notice = (preview || target.is_some() || self.settings.pinned).then_some(BossNotice {
+            preview_until: preview.then_some(self.preview_until),
+            target,
+            pinned_next: self.settings.pinned.then_some(next),
+        });
         if notice != self.last_notice && atomic(&self.session, &json!(notice)).is_ok() {
             self.last_notice = notice;
         }
-        let next = next_spawn(now);
         ui(
             panel,
             &format!(
@@ -178,10 +183,24 @@ mod tests {
         assert_eq!(next_spawn(ANCHOR - PERIOD - 1), ANCHOR - PERIOD);
     }
     #[test]
+    fn hour_reminder_is_independent_of_the_pinned_countdown() {
+        let mut s: Settings = serde_json::from_str(r#"{"lead":60,"sound":true}"#).unwrap();
+        assert!(s.valid() && !s.pinned);
+        s.pinned = true;
+        assert_eq!(s.notice(ANCHOR - 3601), (None, false));
+        assert_eq!(s.notice(ANCHOR - 3600), (Some(ANCHOR), true));
+        assert_eq!(s.notice(ANCHOR), (Some(ANCHOR), false));
+        assert_eq!(next_spawn(ANCHOR), ANCHOR + PERIOD);
+        s.lead = 0;
+        assert_eq!(s.notice(ANCHOR + PERIOD - 1), (None, false));
+    }
+
+    #[test]
     fn reminder_catches_resume_once_and_never_replays_on_restart() {
         let mut s = Settings {
             lead: 5,
             sound: true,
+            pinned: false,
             notified: 0,
         };
         assert_eq!(s.notice(ANCHOR - 301), (None, false));
