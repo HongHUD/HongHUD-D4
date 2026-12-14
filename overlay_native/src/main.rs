@@ -548,6 +548,7 @@ fn run_overlay(
     affix_scanner.select_sockets(&build, overlay.variant_idx);
     let mut traced_scans = 0;
     let mut affix_help_until = None;
+    let mut boss_poll = Instant::now();
 
     loop {
         let mut reset_context = false;
@@ -594,6 +595,14 @@ fn run_overlay(
         }
 
         if desktop.as_ref().is_some_and(|d| d.stopping) { break; }
+        if let Some(session) = desktop.as_ref().filter(|_| Instant::now() >= boss_poll) {
+            boss_poll = Instant::now() + Duration::from_secs(1);
+            let notice = session.boss_notice();
+            if overlay.boss_notice != notice {
+                overlay.boss_notice = notice;
+                need_redraw = true;
+            }
+        }
         if desktop.as_ref().is_some_and(|d| d.read_failed) && selection_error.is_none() {
             selection_error = Some("无法读取最新配装，已暂停高亮".to_owned());
             reset_context = true;

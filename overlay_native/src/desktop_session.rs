@@ -111,6 +111,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn boss_notice_expires_and_rejects_stale_or_unreadable_sessions() {
+        let text = DesktopSession::boss_text;
+        let event = b"[3600,false]";
+        assert_eq!(text(event, 1799), None);
+        assert_eq!(text(event, 1800).as_deref(), Some("世界 Boss 预计 30:00 后刷新"));
+        assert_eq!(text(event, 3599).as_deref(), Some("世界 Boss 预计 00:01 后刷新"));
+        assert_eq!(text(event, 3600).as_deref(), Some("世界 Boss · 预计已刷新"));
+        assert_eq!(text(event, 3660), None);
+        assert_eq!(text(b"[10,true]", 0).as_deref(), Some("世界 Boss · 提醒预览"));
+        assert_eq!(text(b"[10,true]", 10), None);
+        assert_eq!(text(b"null", 0), None);
+        assert_eq!(text(b"[", 0), None);
+    }
+
+    #[test]
     fn partial_build_can_keep_equipment_without_a_tree_or_legacy_fallback() {
         let data = serde_json::json!({
             "bd":"25At","class":"Spiritborn","title":"partial",
@@ -400,6 +415,25 @@ pub struct DesktopSession {
 }
 
 impl DesktopSession {
+    // Separate from selection.json: reminders must not reset tracking or visibility.
+    pub fn boss_notice(&self) -> Option<String> {
+        let raw = fs::read(self.dir.join("boss.json")).ok()?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        Self::boss_text(&raw, now)
+    }
+
+    fn boss_text(raw: &[u8], now: u64) -> Option<String> {
+        let (at, preview): (u64, bool) = serde_json::from_slice(raw).ok()?;
+        if preview {
+            return (now < at && at - now <= 10).then(|| "世界 Boss · 提醒预览".into());
+        }
+        if at > now && at - now <= 1800 {
+            let left = at - now;
+            return Some(format!("世界 Boss 预计 {:02}:{:02} 后刷新", left / 60, left % 60));
+        }
+        (at <= now && now - at < 60).then(|| "世界 Boss · 预计已刷新".into())
+    }
+
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,

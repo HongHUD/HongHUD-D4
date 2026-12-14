@@ -197,6 +197,7 @@ pub struct Direct2DOverlay {
     pub affix_style: AffixStyle,
     pub affix_details: bool,
     always_show_details: bool,
+    pub boss_notice: Option<String>,
     pub(crate) talisman_plan: Option<std::sync::Arc<crate::talisman::Plan>>,
     pub detail_panel: Option<crate::matcher::RectI>,
     listening_for_alt: bool,
@@ -774,6 +775,7 @@ impl Direct2DOverlay {
                 affix_style: AffixStyle::default(),
                 affix_details: false,
                 always_show_details: false,
+                boss_notice: None,
                 talisman_plan: None,
                 detail_panel: None,
                 listening_for_alt: false,
@@ -1399,6 +1401,10 @@ impl Direct2DOverlay {
                 format!("洪哥暗黑4助手 · {} | 等待识别游戏职业 · F9隐藏", variant.name)
             };
 
+            let status = match &self.boss_notice {
+                Some(notice) => format!("{notice}  |  {status}"),
+                None => status,
+            };
             let status = single_line(&status, self.width - 68);
             let mut wide: Vec<u16> = status.encode_utf16().collect();
             // CJK glyphs are much wider than the old 9.2px guess, which wrapped the
