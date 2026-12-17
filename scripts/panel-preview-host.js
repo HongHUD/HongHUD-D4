@@ -68,19 +68,11 @@
           : null;
       });
     }
-    show(b, i, 1, true, null, [], plans);
-    setShelf([
-      {
-        id: b.bd,
-        title: b.title,
-        class: b.class,
-        variant: i,
-        name: b.variants[i].name,
-        season: b.source?.season,
-        complete: !b.source?.issues?.length,
-        starred: cards[0]?.starred,
-      },
-    ]);
+    const entry=library.get(b.bd);
+    const projected=b===entry.latest && entry.plans;
+    show(b, i, 1, true, null, projected ? entry.hints : [], projected || plans);
+    library.get(b.bd).variant=i;
+    renderShelf();
     status();
   }
   async function ready() {
@@ -90,10 +82,18 @@
     loadCatalogs(...catalogs);
     const saved = JSON.parse(sessionStorage.getItem("panel-reload") || "null");
     sessionStorage.removeItem("panel-reload");
-    const b = snapshot.build,
-      same = saved?.bd === b.bd;
-    const i = same ? saved.variantIndex : snapshot.variant;
-    load(b, b.variants[i] ? i : 0);
+    for(const {build:b,variant:v,hints,plans} of [snapshot,...(snapshot.library||[])]){
+      library.set(b.bd,{build:b,latest:b,variant:v,hints,plans,history:[],starred:false});
+    }
+    if(location.search.includes('compare')){
+      const old=await (await get('/previous')).json();
+      if(old.build.bd===snapshot.build.bd)previous=old;
+    }
+    if(previous)library.get(snapshot.build.bd).history.push(previous);
+    const entry=library.get(saved?.bd)||library.get(snapshot.build.bd);
+    const b=entry.build,same=saved?.bd===b.bd;
+    const i=same?saved.variantIndex:entry.variant;
+    load(b,b.variants[i]?i:0);
     if (same && Object.hasOwn(pages, saved.category)) browse(saved.category);
     diagnosticsSettings(settings);
     bossSettings(boss.lead, boss.sound, null, boss.pinned);
@@ -107,6 +107,14 @@
       }
     });
   }
+  let ticket=0,previous;
+  const library=new Map();
+  function renderShelf(){
+    setShelf([...library.values()].filter(e=>!e.removed).map(({build:b,variant:i,note,starred})=>({
+      id:b.bd,title:b.title,class:b.class,variant:i,name:b.variants[i].name,
+      season:b.source?.season,complete:!b.source?.issues?.length,note,starred
+    })));
+  }
   function dispatch(cmd) {
     if (cmd.ready)
       return ready().catch((e) => {
@@ -114,6 +122,7 @@
         feedback("预览数据加载失败，请查看控制台。", false, true);
       });
     if (cmd.variant != null) {
+      library.get(build.bd).variant=cmd.variant;
       selected(cmd.variant);
       status();
     } else if (cmd.core_affix) {
@@ -122,10 +131,25 @@
       else keys.delete(cmd.core_affix);
       coreUpdated(cmd.bd, [...keys]);
     } else if (cmd.guide) {
-      if (cmd.action === "star")
-        setShelf(cards.map((c) => ({ ...c, starred: cmd.on })));
-      else if (cmd.action === "open") load(build, variantIndex);
-      else setShelf(cards, "浏览器预览不会删除本机攻略。");
+      const entry=library.get(cmd.guide);
+      if(!entry)return;
+      const {history}=entry;
+      if(cmd.action==="history")historyList(cmd.guide,history.map((h,i)=>({stamp:h.stamp||Number(h.build.source.revision),revision:h.build.source.revision,variant:h.variant,name:h.build.variants[h.variant].name})));
+      else if(cmd.action==="version"){
+        const old=history.find(h=>(h.stamp||Number(h.build.source.revision))===cmd.stamp);
+        if(old)previewGuide(++ticket,old.build,old.variant,false,true,entry.build,entry.variant,true);
+      }else if(cmd.action==="source")window.open("https://www.d2core.com/d4/planner?bd="+encodeURIComponent(cmd.guide),"_blank","noopener");
+      else if(cmd.action==="open")load(entry.build,entry.variant);
+      else {
+        if(cmd.action==="note")entry.note=cmd.text;
+        if(cmd.action==="star")entry.starred=cmd.on;
+        if(cmd.action==="forget" && cmd.guide!==build.bd){
+          entry.removed=true;
+          removedGuide(cmd.guide);
+        }
+        if(cmd.action==="undo")entry.removed=false;
+        renderShelf();
+      }
     } else if (cmd.update) {
       updateStatus({ state: "error", message: "浏览器预览不执行更新。" });
     } else if (cmd.boss) {
@@ -133,24 +157,45 @@
       else boss = cmd.boss;
       bossSettings(boss.lead, boss.sound, null, boss.pinned);
       tick();
+    } else if (cmd.cancel_import) {
+      ticket++;
+    } else if (cmd.paste_guide) {
+      feedback("请在输入框按 Ctrl + V 粘贴链接。",false,true);
     } else if (cmd.offer_ticket != null) {
-      if (cmd.choose_index == null) dismissOffer();
-      else load(build, cmd.choose_index);
+      if(cmd.offer_ticket!==ticket)return;
+      if(cmd.choose_index==null)return dismissOffer();
+      const next=offeredGuide.b,entry=library.get(next.bd);
+      entry.removed=false;
+      if(cmd.favorite_only){
+        entry.starred=true;
+        renderShelf();
+        return importDone('已在预览中收藏，未修改本机攻略库');
+      }
+      if(next!==entry.build){
+        entry.history.unshift({build:entry.build,variant:entry.variant,stamp:Date.now()});
+        entry.history.length=Math.min(entry.history.length,10);
+      }
+      entry.build=next;
+      entry.variant=cmd.choose_index;
+      if(cmd.save_update){
+        renderShelf();
+        importDone('已保存预览版本');
+      }else load(next,entry.variant);
+      updateBadge(next.bd,next!==entry.latest);
     } else if (cmd.refresh || cmd.import) {
-      if (cmd.import && !cmd.import.includes(build.bd))
-        return feedback(
-          "浏览器只预览当前缓存。导入其他攻略请使用桌面端。",
-          false,
-          true,
-        );
-      offerPlans(
-        1,
-        build.bd,
-        build.title,
-        build.variants.map((v) => v.name),
-        build.source?.issues || [],
-        !!cmd.refresh,
-      );
+      const url=cmd.import?.startsWith('https:')?new URL(cmd.import):null;
+      const id=(url?url.searchParams.get('bd'):cmd.import)||build.bd;
+      const entry=library.get(id);
+      if(!entry)return feedback("该编号不在网页预览库中，请使用桌面端联网导入。",false,true);
+      const {build:b,latest,variant:v}=entry;
+      const i=url?.searchParams.has('var')?Number(url.searchParams.get('var'))-1:v;
+      if(!b.variants[i])return feedback("该方案不存在，请检查链接。",false,true);
+      if(cmd.refresh||cmd.online){
+        if(b===latest)return importDone('当前已是网页预览的最新缓存');
+        updateBadge(id,true);
+        return previewGuide(++ticket,latest,i,false,true,b,v);
+      }
+      previewGuide(++ticket,b,i,!entry.removed,false);
     } else {
       for (const [key, value] of Object.entries(cmd))
         if (Object.hasOwn(settingKeys, key)) settings[settingKeys[key]] = value;

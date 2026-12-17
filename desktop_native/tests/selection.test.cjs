@@ -16,7 +16,7 @@ function panel() {
   const elements = Object.fromEntries(Array.from(source('html').matchAll(/ id="([^"]+)"/g), m => [m[1], make()]));
   const messages = [];
   const context = {
-    overlayStates: {},
+    overlayStates: {}, URL,
     Option: function(text, value) { return {text,value}; },
     document: {getElementById:id => elements[id], createElement:make, createElementNS:make, querySelectorAll:() => []},
     window: {matchMedia:() => ({matches:true,addEventListener(){}}),
@@ -131,7 +131,7 @@ test('partial import exposes raw unknown slot as text, leaves skills available a
 test('returning from a refresh offer keeps the active plan and boss clock', () => {
   const {context, elements, messages} = panel();
   context.show(legacy,0,21,true,null);
-  context.offerPlans(3,'25BM','刷新',['方案一','方案二'],[],true);
+  context.previewGuide(3,{...legacy,variants:[{name:'方案一'},{name:'方案二'}]},null,false,true);
   context.bossTick(100,165,12600,165,false);
   elements['offer-back'].onclick();
   assert.deepEqual(messages.shift(),{offer_ticket:3});
@@ -145,13 +145,15 @@ test('returning from a refresh offer keeps the active plan and boss clock', () =
 test('duplicate display names remain distinguishable by source position and offer ticket', () => {
   const {context, elements, messages} = panel();
   context.show(legacy,0,21,true,null);
-  context.offerPlans(3,'25BM','刷新',['同名','同名'],['技能目录不可用'],true);
+  context.previewGuide(3,{...legacy,variants:[{name:'同名'},{name:'同名'}],source:{issues:['技能目录不可用']}},null,false,true);
   const [first,second] = elements['offer-options'].children;
-  assert.notEqual(first.textContent,second.textContent);
+  assert.notEqual(first.firstElementChild.firstElementChild.textContent,second.firstElementChild.firstElementChild.textContent);
   assert.match(elements['offer-note'].textContent,/技能目录不可用.*重新确认/);
   assert.equal(elements.refresh.disabled,true);
   second.onclick();
-  assert.deepEqual(messages.shift(),{offer_ticket:3,choose_index:1});
+  assert.equal(messages.length,0);
+  elements['offer-use'].onclick();
+  assert.deepEqual(messages.shift(),{offer_ticket:3,choose_index:1,favorite_only:false});
   context.dismissOffer();
   assert.equal(elements.refresh.disabled,false);
   assert.equal(elements.variants.value,'0');
@@ -212,6 +214,22 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
           [b.key,build.variants.map(v=>v.source.warplan?.[b.key] ?? null)]));
         show(build,variant,123,true,build.source.issues.length ? '25BM' : null,[],guides);
         window.sent.length = 0;
+        previewGuide(7,build,variant,false,false);
+        const row=$('offer-options').children[variant];
+        if(!row || row.getAttribute('aria-pressed')!=='true') throw Error('missing selected plan');
+        const active=(build.variants[variant].source.equipSkills||[]).filter(s=>s?.key||s?.icon);
+        if(active.length!==row.querySelectorAll('.loadout-icon').length)throw Error('skill count '+build.bd+' '+variant);
+        for(const mark of row.querySelectorAll('.inventory')){
+          mark.onpointermove();
+          if(!offerCard.querySelector('h3')||offerCard.querySelector('input:enabled'))throw Error('editable preview');
+          mark.onpointerleave();
+        }
+        if(window.sent.length)throw Error('preview changed selection');
+        cancelGuide();
+        previewGuide(8,build,variant,false,true,build,variant,true);
+        if(document.querySelector('.diff-row'))throw Error('identical versions differ');
+        cancelGuide();
+        window.sent.length = 0;
         const main = document.querySelector('main');
         let overflow = 0;
         for (const tab of document.querySelectorAll('[role=tab]')) {
@@ -241,6 +259,13 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
             renderDetail();
           }
           if(tab.dataset.page==='merc'){
+            const field=document.querySelector('.merc-field');
+            if(field){
+              const svg=field.querySelector('svg'),view=svg.getAttribute('viewBox');
+              svg.dispatchEvent(new WheelEvent('wheel',{deltaY:-120,bubbles:true}));
+              if(field.querySelector('.map-tools')||svg.getAttribute('viewBox')!==view)
+                throw Error('mercenary view must stay fixed');
+            }
             const plan=build.variants[variant].source.mercenary;
             const actual=[...document.querySelectorAll('.merc-node.chosen')].map(n=>n.dataset.key).sort();
             const wanted=Object.keys(plan?.spentMap||{}).filter(k=>plan.spentMap[k]>0).sort();
@@ -261,8 +286,15 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
             if (document.querySelectorAll('#atlas polyline').length!==trees[build.class].connections.length)
               throw Error('missing edges');
             const map=document.querySelector('.atlas-view svg'), view=map.getAttribute('viewBox');
-            document.querySelector('.map-tools button:nth-child(2)').click();
-            if(map.getAttribute('viewBox')===view) throw Error('map reset');
+            const buttons=document.querySelectorAll('.map-tools button');
+            const bg=map.querySelector('image.tree-backdrop'),talent=map.querySelector('.talent');
+            const scale=el=>el.getScreenCTM().a;
+            const base=scale(bg),first=scale(talent);
+            if(!bg||map.viewBox.baseVal.width!==2200) throw Error('tree initial scale');
+            for(let i=0;i<7;i++)buttons[2].click();
+            if(Math.abs(scale(bg)/base-2)>.001||Math.abs(scale(talent)/first-2)>.001)throw Error('bound zoom');
+            buttons[1].click();
+            if(map.getAttribute('viewBox')!==view) throw Error('map reset');
             document.querySelector('.skill-jump')?.click();
           }
           overflow = Math.max(overflow,main.scrollWidth-main.clientWidth,document.body.scrollWidth-innerWidth);
@@ -324,7 +356,7 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
   assert.equal(await page.locator('.slot .equipment-mark').count(),12);
   assert.equal(await page.locator('.piece .core-affix').count(),60);
   assert.ok(await page.locator('.gear-grid').evaluate(grid=>grid.scrollHeight<=grid.clientHeight));
-  await page.locator('.emblem .seal').evaluate(el=>el.decode());
+  await page.locator('.emblem .class-mark').evaluate(el=>el.decode());
   assert.ok(await page.locator('.piece .inventory').evaluateAll(frames=>frames.every(el=>{
     const {width,height} = el.getBoundingClientRect();
     return width>0 && Math.abs(height-width*1.5)<1;
@@ -405,4 +437,25 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
     {guide:'aB',action:'open',build_key:456}
   ]);
   assert.deepEqual(errors,[]);
+});
+
+test('share text extracts only valid planner links and keeps the requested plan',()=>{
+  const {context:c}=panel();
+  const link='https://www.d2core.com/d4/planner?bd=25BM&var=5';
+  assert.equal(c.parseGuideText('野蛮人旋风斩最新BD，暗黑核编号：25BM')[0].id,'25BM');
+  assert.equal(c.parseGuideText('【作者】 '+link+'。复制链接')[0].input,link);
+  assert.equal(c.parseGuideText(link+' '+link+' '+link.replace('25BM','25At')).length,2);
+  for(const bad of ['无关内容','https://d2core.com.example.org/d4/planner?bd=25BM',link+'x',link.replace('var=5','var=0')])
+    assert.equal(c.parseGuideText(bad).length,0);
+});
+
+test('bookmark and cancel never request activation',()=>{
+  const {context:c,elements:e,messages}=panel();
+  c.previewGuide(8,legacy,0,false,false);
+  e['offer-save'].onclick();
+  assert.deepEqual(messages.shift(),{offer_ticket:8,choose_index:0,favorite_only:true});
+  c.feedback('读取',true);
+  e['abort-guide'].onclick();
+  assert.deepEqual(messages.shift(),{cancel_import:true});
+  assert.equal(e.go.disabled,false);
 });

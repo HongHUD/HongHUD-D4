@@ -116,6 +116,19 @@ fn embedded_panel_smoke() {
                     &panel,
                     r#"(async()=>{
                   try {
+                    beginGuide();
+                    if(!importDialog.open)throw Error('missing import dialog');
+                    previewGuide(99,build,variantIndex,true,false);
+                    if($('offer-options').children.length!==build.variants.length)throw Error('missing plans');
+                    await Promise.all([...$('offer-options').querySelectorAll('img')].map(x=>x.decode()));
+                    const mark=$('offer-options').querySelector('.inventory');
+                    if(mark){
+                      mark.onpointermove();
+                      if(!offerCard.querySelector('.card-body'))throw Error('missing preview card');
+                      mark.onpointerleave();
+                    }
+                    cancelGuide();
+                    if(importDialog.open)throw Error('cannot cancel');
                     for(const id of ['gear','skills','boards','merc','warplan']){
                       const tab=document.getElementById('tab-'+id);
                       tab.click();

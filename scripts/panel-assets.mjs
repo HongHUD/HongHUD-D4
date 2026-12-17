@@ -21,8 +21,12 @@ for (const key of Object.keys(index).sort()) {
   assert(/^[\w-]+$/.test(key) && index[key].length === 3, key);
   assert(Number.isSafeInteger(start) && start >= 0 &&
     Number.isSafeInteger(length) && length >= 12 && start + length <= pack.length, key);
-  assert(/^client\/[\w-]+\/.+/.test(source), key);
-  versions.add(source.split("/")[1]);
+  if (key.startsWith('portrait-') && source === 'generated/portrait/'+key.slice(9)) {
+    // Generated illustrations are independent of the client build.
+  } else {
+    assert(/^client\/[\w-]+\/.+/.test(source), key);
+    versions.add(source.split("/")[1]);
+  }
   if (ranges.has(start)) assert.equal(ranges.get(start), length, key);
   ranges.set(start, length);
   const bytes = pack.subarray(start, start + length);

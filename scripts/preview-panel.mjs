@@ -77,6 +77,17 @@ function documentHtml() {
     );
 }
 function snapshot() {
+  if (process.env.PANEL_LIBRARY) {
+    const library = process.env.PANEL_LIBRARY.split(",").map(id => {
+      if (!/^[a-zA-Z0-9_-]{1,32}$/.test(id)) throw Error("Invalid guide ID");
+      const {build, variant} = JSON.parse(readFileSync(join(process.env.D4_PREVIEW_EXPORT, id+".json"),"utf8"));
+      if (build.bd !== id || !build.variants[variant]) throw Error("Invalid snapshot "+id);
+      const projection = JSON.parse(readFileSync(join(process.env.D4_PREVIEW_EXPORT,id+".panel.json"), "utf8"));
+      if (projection.revision !== build.source.revision) throw Error("Outdated projection "+id);
+      return {build, variant, ...projection};
+    });
+    return { ...library.shift(), library };
+  }
   if (process.env.LOCALAPPDATA && !process.argv.includes("--sample")) {
     try {
       const last = JSON.parse(
@@ -133,6 +144,10 @@ createServer((req, res) => {
     if (path === "/revision")
       return send("application/json", JSON.stringify(revision()));
     if (path === "/style") return send("text/css; charset=utf-8", styles());
+    if (path === "/previous" && process.env.PANEL_PREVIOUS) {
+      const previous=JSON.parse(readFileSync(process.env.PANEL_PREVIOUS,"utf8"));
+      return send("application/json",JSON.stringify({build:previous.build,variant:previous.variant}));
+    }
     if (path === "/snapshot")
       return send("application/json", JSON.stringify(snapshot()));
     if (path === "/catalogs")
