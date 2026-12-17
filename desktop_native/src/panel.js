@@ -19,6 +19,7 @@ const pages = {
   gear: {key:'gearAffixes', title:'目标装备', unit:'件', empty:'此方案没有列出目标装备。'},
   skills: {key:'nodes', title:'技能节点', unit:'个节点', empty:'此方案没有可显示的技能节点。'},
   boards: {key:'paragon', title:'巅峰盘顺序', unit:'块', empty:'此方案没有可显示的巅峰盘。'},
+  merc: {title:'佣兵',unit:'人',empty:'此方案没有提供佣兵配置。'},
   warplan: {title:'战争计划分支',unit:'个分支',empty:'这份攻略未提供战争计划加点。'}
 };
 const detail = document.createElement('section');
@@ -59,36 +60,225 @@ const gearTypes = {头盔:'Helm',胸甲:'ChestArmor',手套:'Gloves',裤子:'Leg
   法杖:'Staff',魔杖:'Wand',弓:'Bow',弩:'Crossbow2H',匕首:'Dagger',长柄武器:'Polearm',长杖:'Quarterstaff',
   法器:'Focus',图腾:'DruidOffhand',镰刀:'Scythe',双手镰刀:'Scythe2H',连枷:'Flail',盾牌:'Shield',剑刃戟:'Glaive'};
 function sourceItem(item) {
+  const ring = {'戒指一':9,'戒指二':10}[item.slot];
+  if(ring) {
+    const target=variant().source?.gear?.[ring];
+    if(target?.name===item.name)return target;
+  }
   const matches = Object.values(variant().source?.gear||{}).filter(g=>g?.name===item.name);
   // Ambiguous old imports cannot safely assign a socket or an aspect to a hand.
   return matches.length===1 ? matches[0] : null;
 }
+function itemGrade(source) {
+  if (!source) return 'common';
+  if (source.mythic || build.gearEffects?.uniqueItem?.[source.key]?.isMythic) return 'mythic';
+  if (source.type === 'uniqueItem') return 'unique';
+  return ['magic','rare','legendary','set','unique','mythic'].includes(source.type) ? source.type : 'common';
+}
 function equipmentMark(item) {
-  const source = sourceItem(item), icon = artMeta.unique?.[source?.key];
+  const source = sourceItem(item), icon = source?.type==='uniqueItem' && artMeta.unique?.[source.key];
+  const frame = node('span','','inventory');
+  frame.dataset.grade = itemGrade(source);
+  frame.append(art('inventory-'+frame.dataset.grade,'inventory-back'));
   const image = art(icon ? 'uniqueItem-'+icon : 'item-'+gearTypes[item.slot],'equipment-mark');
   image.title = icon ? item.name : item.slot+' · 部位图标';
-  return image;
+  frame.append(image);
+  return frame;
+}
+function socketEntries(item) {
+  const list=[];
+  for(const s of sourceItem(item)?.sockets||[]){
+    if(s?.type!=='rune'&&s?.type!=='gem')continue;
+    const rune=s.type==='rune';
+    const info=build.gearSockets?.[rune?'runes':'gems']?.find(g=>g.key===s.key&&g.icon===s.icon);
+    if(!info?.name)continue;
+    const quality=info.quality?.toLowerCase()||['magic','rare','legendary'][info.rarity];
+    const grade=Object.hasOwn(gradeNames,quality)?quality:'common';
+    list.push({info,rune,grade,icon:s.type+'-'+info.icon});
+  }
+  return list;
+}
+function socketCard(entry,item,pinned) {
+  const {info,rune,grade,icon}=entry;
+  const body=node('div','','card-body');
+  const head=node('div','','item-head');
+  const type=rune?(info.type==='ConditionRune'?'仪式符文':'祈告符文'):'宝石';
+  head.append(art(icon,'equipment-mark'),node('h3',info.name),node('div',(grade==='common'?'':gradeNames[grade])+type,'item-type'),
+    node('div',item.name,'item-power'));
+  body.append(head,node('div','','item-rule'));
+  for(const effect of info.affixesDesc||[]){
+    const line=node('div','','socket-effect');
+    richLine(line,typeof effect==='string'?effect:effect.line);
+    if(line.childNodes.length)body.append(line);
+  }
+  if(Number.isInteger(info.requireLv))body.append(node('div','需要等级: '+info.requireLv,'item-level'));
+  detail.dataset.grade=grade;
+  detail.dataset.pinned=String(pinned);
+  detail.replaceChildren(body);
+}
+function wireGearTarget(target,index,inlay) {
+  target.onpointerenter=e=>{
+    if(e.pointerType==='mouse'&&wide.matches&&!(choices.gear>=0))renderDetail(index,inlay);
+  };
+  target.onpointerleave=()=>{
+    if(category==='gear'&&wide.matches&&!(choices.gear>=0))renderDetail();
+  };
+  target.onclick=()=>{
+    choices.gear=choices.gear===index&&choices.inlay===inlay?-1:index;
+    choices.inlay=choices.gear<0?undefined:inlay;
+    renderDetail();
+  };
 }
 function readable(text) {
   return String(text||'').replace(/\{icon:bullet[^}]*\}/g,'• ').replace(/\{\/?(?:c(?:_\w+)?|u|b|i)\}/g,'').trim();
 }
-function gearFacts(item) {
-  const src = sourceItem(item);
-  if (!src) return;
-  const effect = Object.values(build.gearEffects || {}).map(group=>group?.[src.key]).find(e=>e?.name===item.name);
-  const desc = readable(effect?.affixesDesc);
-  if (desc && !desc.includes('{')) detail.append(node('h4','装备效果'),node('p',desc));
-  if (src.sockets?.length) {
-    detail.append(node('h4','镶嵌'));
-    for (const s of src.sockets) {
-      const group = s?.type==='rune' ? 'runes' : 'gems';
-      const info = build.gearSockets?.[group]?.find(g=>g.key===s?.key && g.icon===s.icon);
-      const line = node('div','','socket');
-      if (info) line.append(art(s.type+'-'+info.icon,'socket-art'));
-      line.append(node('span',info?.name || '未确认'));
-      detail.append(line);
-    }
+const gradeNames={common:'普通',magic:'魔法',rare:'稀有',legendary:'传奇',unique:'暗金',mythic:'神话暗金',set:'套装'};
+const numberText=n=>n.toLocaleString('zh-CN',{maximumFractionDigits:5});
+function richLine(parent,text) {
+  const clean=readable(text).replace(/\{(?:\/?c\w*|icon:[^}]+)\}/g,'');
+  if(!clean||/[{}]/.test(clean))return;
+  for(const part of clean.split(/(\[[\d,.]+\s*[-–]\s*[\d,.]+\]|\d[\d,.]*%?(?:\[x\])?)/g)){
+    if(part)parent.append(node('span',part,part.startsWith('[')?'interval':/^\d/.test(part)?'gold':''));
   }
+}
+function renderRoll(line,mod,entry,src) {
+  const tpl=readable(entry?.descTpl);
+  // Parse only a single numeric placeholder, never evaluate imported code.
+  const m=/([+x×]?)(?:\[\{value\d*\}(\s*\*\s*100)?(?:\|([~\d%x+.]+)\|)?\]|\{value\d*\})/i.exec(tpl);
+  if(!m||/[{}]/.test(tpl.replace(m[0],''))){
+    line.append(node('span',entry.label));
+    return;
+  }
+  const percent=m[3]?.includes('%');
+  const fmt=n=>numberText(n*(m[2]?100:1));
+  const cached=artMeta.affixSource && build.source?.catalogs?.affix===artMeta.affixSource && artMeta.rolls?.[mod.name];
+  const ranges=entry.ranges??(cached?.tpl===entry.descTpl?cached.ranges:null);
+  const tier=Array.isArray(ranges)&&ranges.filter(r=>Array.isArray(r)&&r.length===3&&r.every(Number.isFinite)
+    &&r[0]<=src.itemPower&&r[1]<=r[2]).sort((a,b)=>b[0]-a[0])[0];
+  const val=Number.isFinite(mod.value);
+  const range=tier?'['+fmt(tier[1])+' - '+fmt(tier[2])+']':'';
+  const value=val?fmt(mod.value):range;
+  const prefix=m[1]||(m[3]?.includes('x')?'x':m[3]?.includes('~')&&mod.value>=0?'+':'');
+  line.append(tpl.slice(0,m.index));
+  if(value)line.append(node('span',prefix+value+(percent?'%':''),val?'roll':'interval'));
+  const suffix=tpl.slice(m.index+m[0].length).trim();
+  if(suffix)line.append(' '+suffix);
+  if(val&&range&&tier[1]!==tier[2]){
+    const outside=mod.value<tier[1]||mod.value>tier[2];
+    const hint=node('span',' '+(outside?'基础 ':'')+range,'interval');
+    hint.title='暗黑核词缀基础范围';
+    line.append(hint);
+  }
+}
+function itemCard(item,pinned) {
+  const source=sourceItem(item),src=source||{},grade=itemGrade(source);
+  const effects=build.gearEffects||{};
+  const unique=src.type==='uniqueItem'&&effects.uniqueItem?.[src.key];
+  const base=unique?.name===item.name&&unique.equipType===src.itemType?unique:null;
+  const body=node('div','','card-body');
+  const hero=node('div','','item-head');
+  const icon=src.type==='uniqueItem' && artMeta.unique?.[src.key];
+  const image=art(icon?'uniqueItem-'+icon:'item-'+gearTypes[item.slot],'equipment-mark');
+  image.alt=icon?item.name:item.slot+'部位图标';
+  hero.append(image);
+  const title=node('h3',item.name);
+  const mods=Array.isArray(src.mods)?src.mods:[];
+  const greater=mods.filter(m=>m?.greater===true);
+  if(greater.length){
+    const end=node('span',item.name.slice(-1),'star-end');
+    end.append(art('card-greater','greater-star','强力词缀'));
+    title.replaceChildren(item.name.slice(0,-1),end);
+  }
+  const place=base?.equipTypeName||item.slot.replace(/^戒指[一二]$/,'戒指');
+  const ancestral=src.ancestral===true||greater.length>0;
+  hero.append(title,node('div',(ancestral?'先祖 ':'')+(source?gradeNames[grade]:'')+place,'item-type'));
+  if(Number.isFinite(src.itemPower))hero.append(node('div',numberText(src.itemPower)+' 物品强度','item-power'));
+  if(Number.isFinite(src.quality))hero.append(node('div',src.quality+' 品质','item-quality'));
+  if(src.transfiguredAspect||mods.some(m=>m?.name?.startsWith('X2_Transfiguration_'))){
+    const badge=node('div','','item-change');
+    badge.append(art('card-transfiguration','change-icon'),'已嬗变');
+    hero.append(badge);
+  }
+  body.append(hero,node('div','','item-rule'));
+  for(const value of [base?.armor,base?.damage,...(base?.damageDetails||[]),...(base?.implict||[])]){
+    if(typeof value==='string')body.append(node('div',readable(value),'item-base'));
+  }
+  const seen=new Set();
+  function affix(name,mod,entry){
+    const line=affixBox(name),box=line.firstElementChild;
+    const text=node('span','','stat-copy');
+    if(entry)renderRoll(text,mod,entry,src);
+    else text.textContent=name;
+    line.replaceChildren(box,text);
+    line.classList.toggle('greater',mod?.greater===true);
+    line.classList.toggle('crit',mod?.critLevel>0);
+    line.classList.toggle('changed',!!mod?.name?.startsWith('X2_Transfiguration_'));
+    if(entry?.tempered)text.append(node('small',' 回火','temper-label'));
+    const labels=[name,mod?.greater?'强力词缀':'',mod?.critLevel?'精造 '+mod.critLevel+' 次':''].filter(Boolean);
+    line.title=labels.join(' · ')+' · 点击标记核心词条';
+    box.setAttribute('aria-label','标记核心词条 '+name);
+    body.append(line);
+    seen.add(name);
+  }
+  for(const m of mods){
+    const entry=build.gearMods?.[m?.name];
+    if(!entry?.label)continue;
+    const label=entry.label+(entry.tempered?'（回火）':'');
+    if(item.labels?.includes(label))affix(label,m,entry);
+  }
+  for(const name of item.labels||[])if(!seen.has(name))affix(name);
+  if(item.unresolved){
+    const unknown=mods.filter(m=>m?.name&&!build.gearMods?.[m.name]?.label);
+    for(const m of unknown)body.append(node('div',m.name+(Number.isFinite(m.value)?' · 原值 '+numberText(m.value):''),'unknown-roll'));
+    body.append(node('small',item.unresolved+' 条词缀未匹配','interval'));
+  }
+  function power(value,kind=''){
+    if(!value)return;
+    const line=node('div','','item-affect '+kind);
+    richLine(line,value);
+    if(line.childNodes.length)body.append(line);
+  }
+  // The catalog also lists possible ordinary affixes. They are not author choices.
+  for(const line of base?.affixesDesc||[]){
+    if(typeof line==='string'&&/\{c_(unique|mythic|legendary|set)\}/.test(line))power(line);
+  }
+  const aspect=effects.aspect?.[src.key];
+  if(src.type==='legendary'&&aspect?.name===item.name)power(aspect.affixesDesc);
+  const extra=effects.aspect?.[src.transfiguredAspect];
+  if(src.transfiguredAspectName){
+    power(src.transfiguredAspectName,'changed');
+    if(extra?.name===src.transfiguredAspectName)power(extra.affixesDesc);
+  }
+  const seal=effects.horadric?.[src.horadric?.key];
+  if(seal?.descTpl)power(seal.descTpl.replace(/\+?\{c_number\}\{h\d+\}\{\/c\}/g,'').replace(/\s+/g,' '),'seal-line');
+  for(const {info,rune,icon} of socketEntries(item)){
+    const row=node('div','','socket'),copy=node('div','','socket-copy');
+    row.append(art(icon,'socket-art',info.name),copy);
+    if(rune){
+      copy.append(node('span',info.name+'　','rune-name'));
+      richLine(copy,(info.affixesDesc||[]).map(x=>x.line).join(' '));
+    }else{
+      const group=['护符','戒指一','戒指二'].includes(item.slot)?'首饰':
+        ['头盔','胸甲','手套','裤子','靴子'].includes(item.slot)?'防具':'武器';
+      const effect=info.affixesDesc?.find(t=>typeof t==='string'&&t.startsWith(group));
+      copy.textContent=effect?effect.replace(/^.*?[:：]\s*/,''):info.name;
+    }
+    row.title=info.name;
+    body.append(row);
+  }
+  const lore=artMeta.itemLore?.[src.key]||artMeta.itemLore?.[base?.oldKey];
+  const story=lore?.name===item.name&&lore.flavor;
+  if(story)body.append(node('div',readable(story),'item-lore'));
+  if(Number.isInteger(src.requireLv))body.append(node('div','需要等级: '+src.requireLv,'item-level'));
+  detail.dataset.grade=grade;
+  detail.dataset.pinned=String(pinned);
+  detail.replaceChildren(body);
+}
+function placeItem(button) {
+  const a=button.getBoundingClientRect(),w=detail.offsetWidth,h=detail.offsetHeight;
+  const x=a.right+10+w<=innerWidth-8?a.right+10:a.left-w-10;
+  detail.style.left=Math.max(8,Math.min(innerWidth-w-8,x))+'px';
+  detail.style.top=Math.max(8,Math.min(innerHeight-h-8,a.top+a.height/2-h*.37))+'px';
 }
 function affixBox(name) {
   const key = name.replace(/（回火）$/, '');
@@ -101,18 +291,48 @@ function affixBox(name) {
   label.append(box,document.createTextNode(name));
   return label;
 }
-function gearCard(row,button,item) {
+function gearCard(row,button,item,index) {
   const column = ['头盔','胸甲','手套','裤子'].includes(item.slot) ? 'armor' :
     ['靴子','护符','戒指一','戒指二'].includes(item.slot) ? 'jewel' : 'weapon';
   row.className = 'piece '+column;
-  button.append(equipmentMark(item),node('span',item.slot,'slot-place'),node('span',item.name,'slot-name'));
+  const mark = equipmentMark(item);
+  row.dataset.grade = mark.dataset.grade;
+  row.dataset.place = item.slot;
+  button.append(mark,node('span',item.slot,'slot-place'),node('span',item.name,'slot-name'));
   row.append(button);
+  wireGearTarget(button,index);
+  const entries=socketEntries(item);
+  if(entries.length){
+    const strip=node('div','','inlays');
+    entries.forEach(({info,grade,icon},i)=>{
+      const target=node('button','','inlay');
+      target.dataset.grade=grade;
+      const badge=node('span','','socket-badge');
+      badge.append(art(icon,'inlay-icon'));
+      target.append(badge,node('span',info.name,'inlay-name'));
+      wireGearTarget(target,index,i);
+      strip.append(target);
+    });
+    row.append(strip);
+  }
   for (const name of item.labels||[]) row.append(affixBox(name));
   if (item.unresolved) row.append(node('small',item.unresolved+' 条待确认'));
 }
 function emblem() {
   const badge = node('div','','emblem');
   badge.append(seal(build.class),node('h3',classes[build.class]||build.class),node('p','选择装备查看详情'));
+  const bar = node('div','','loadout');
+  const equipped = variant().source?.equipSkills;
+  const skills = [...skillBook.values()];
+  for (const skill of Array.isArray(equipped) ? equipped : []) {
+    if (!skill) continue;
+    const base = skills.find(s=>s.key && s.key===skill.key) || skills.find(s=>s.icon && s.icon===skill.icon);
+    if (!base) continue;
+    const icon = art('skill-'+(skill.icon || base.icon),'loadout-icon',base.name);
+    icon.title = base.name + (skill.rank ? ' · 等级 '+skill.rank : '');
+    bar.append(icon);
+  }
+  badge.append(bar);
   return badge;
 }
 function drawer(open) {
@@ -418,18 +638,20 @@ function warMap(branch, plan, host, mini=false) {
     group.append(diamond ? svg('path',{d:'M0 -36 L36 0 L0 36 L-36 0 Z'}) : svg('circle',{r:28}));
     const root=n.type==='root',choice=n.type==='choice',icon=root?branch.rootIcon:n.icon;
     if(icon){
-      const size=root?140:choice?106:120;
-      group.append(tile('frames',450,1750,root?140:rank?size*2:0,root?0:choice?1452:1332,size,diamond?78:67));
+      group.append(sprite('rim-'+(root?'root':(choice?'choice':'war')+(rank?'On':'')),diamond?78:67));
       group.append(sprite('war-'+icon,diamond?36:42));
     }
     if(rank){
       group.append(svg('rect',{x:3,y:6,width:37,height:36,rx:6}),vtext(21,23,rank));
     }else if(root&&!icon)group.append(vtext(0,0,'起'));
-    if (mini||root) continue;
-    const title = svg('title',{});
-    title.textContent = n.name+(rank ? ' · '+rank+' 点' : ' · 攻略未选');
-    group.append(title);
-    group.onpointerenter = group.onclick = ()=>highlight(n);
+    if (root) continue;
+    const meta=artMeta.war?.[branch.key+'/'+n.id];
+    hoverCard(group,n.name,(rank||0)+' / '+n.ranks+' 点',
+      meta?.name===n.name && meta.icon===n.icon?readable(meta.desc):'',icon?'war-'+icon:null);
+    if (mini) continue;
+    const showCard=group.onpointerenter;
+    group.onpointerenter=e=>{highlight(n);showCard(e);};
+    group.onclick = ()=>highlight(n);
     parts.set(n.id,[group]);
     if (!rank) continue;
     const button = node('button','','plan-node');
@@ -484,7 +706,27 @@ function warDetail(item) {
   preview(variantIndex);
 }
 
-function items(page) { return page==='warplan' ? warBranches : variant()[pages[page].key] || []; }
+// Older imports kept only weapons and affix targets in gearAffixes.
+// Restore named slots in the reader without adding synthetic affix targets to the overlay.
+function gearRows(v) {
+  const rows=v.gearAffixes||[];
+  const slots={0:'头盔',1:'胸甲',2:'手套',3:'裤子',4:'靴子',8:'护符',9:'戒指一',10:'戒指二'};
+  const missing=[];
+  for(const [id,slot] of Object.entries(slots)){
+    const src=v.source?.gear?.[id];
+    if(typeof src?.name==='string' && src.name && !rows.some(row=>row.slot===slot))
+      missing.push({slot,name:src.name,labels:[]});
+  }
+  return missing.length ? [...missing,...rows] : rows;
+}
+function items(page) {
+  if(page==='gear')return gearRows(variant());
+  if(page==='merc') {
+    const plan=variant().source?.mercenary;
+    return [plan?.primary,plan?.reinforcement].filter(Boolean);
+  }
+  return page==='warplan' ? warBranches : variant()[pages[page].key] || [];
+}
 function boardName(id) { return build.paragonBoards?.[id]?.name || id; }
 function skillName(item) {
   if (item.kind !== 'minor' && item.kind !== 'major') return item.name;
@@ -563,43 +805,52 @@ function boardDetail(board, index) {
   addFacts('接门',links.length ? links : ['暂无已确认的连接']);
   if (variant().paragonTopologyComplete === false) detail.append(node('p','部分盘面连接尚未确认。'));
 }
-function renderDetail() {
+function renderDetail(hoverIndex,inlay=Number.isInteger(hoverIndex)?undefined:choices.inlay) {
   updateGuidance();
-  const index = choices[category];
+  const index = Number.isInteger(hoverIndex) ? hoverIndex : choices[category];
   const item = items(category)[index];
   detail.remove();
   const rows = $('slots').children;
   for (let i=0; i<rows.length; i++) {
-    const button = rows[i].firstElementChild;
-    button.setAttribute('aria-expanded', String(i === index));
-    if (i === index) button.setAttribute('aria-controls',detail.id);
-    else button.removeAttribute('aria-controls');
+    const targets=[rows[i].firstElementChild,...(rows[i].querySelectorAll?.('.inlay')||[])];
+    targets.forEach((button,j)=>{
+      const expanded=i===index && j===(inlay==null?0:inlay+1);
+      button.setAttribute('aria-expanded',String(expanded));
+      if(expanded)button.setAttribute('aria-controls',detail.id);
+      else button.removeAttribute('aria-controls');
+    });
   }
-  if (category==='gear') {
-    const host = $('detail-host');
-    host.replaceChildren();
-    if (!item && rows.length) host.append(emblem());
+  detail.removeAttribute('popover');
+  delete detail.dataset.grade;
+  if(category==='gear'){
+    const host=$('detail-host');
+    if(rows.length && !host.firstElementChild)host.append(emblem());
+    if(!item)return;
+    const button=inlay==null?rows[index].firstElementChild:rows[index].querySelectorAll('.inlay')[inlay];
+    const pinned=!Number.isInteger(hoverIndex);
+    if(inlay==null)itemCard(item,pinned);
+    else socketCard(socketEntries(item)[inlay],item,pinned);
+    if(pinned){
+      const close=node('button','×','dismiss-piece');
+      close.setAttribute('aria-label','关闭装备详情');
+      close.onclick=()=>{choices.gear=-1;choices.inlay=undefined;renderDetail();button.focus({preventScroll:true});};
+      detail.append(close);
+    }
+    detail.setAttribute('popover','manual');
+    $('reader').append(detail);
+    detail.showPopover?.();
+    placeItem(button);
+    document.fonts?.ready.then(()=>{
+      if(detail.isConnected&&button.isConnected&&button.getAttribute('aria-expanded')==='true')placeItem(button);
+    });
+    return;
   }
   if (!item) return;
   const [label,name] = rowText(item,index);
   detail.replaceChildren();
-  if (category==='gear') {
-    const close = node('button','×','dismiss-piece');
-    close.setAttribute('aria-label','返回职业徽章');
-    close.onclick = ()=>{choices.gear = -1; renderDetail(); rows[index].firstElementChild.focus();};
-    detail.append(close,equipmentMark(item));
-  }
-  if (category!=='warplan') detail.append(node('span',category === 'gear' ? label : pages[category].title,'detail-label'));
+  if(category!=='warplan')detail.append(node('span',pages[category].title,'detail-label'));
   detail.append(node('h3',name));
-  if (category === 'gear') {
-    if (item.labels?.length) {
-      detail.append(node('h4','目标词条'),node('p','勾选后，整套配装中的同名词条将以金色高亮。'));
-      for (const name of item.labels) detail.append(affixBox(name));
-    }
-    else if (!item.unresolved) detail.append(node('p',build.source?.issues.length === 0 ? '攻略未列出目标词条。' : '本次未读到目标词条。'));
-    gearFacts(item);
-    if (item.unresolved) detail.append(node('p','另有 ' + item.unresolved + ' 条词条尚未解析。'));
-  } else if (category === 'skills') {
+  if (category==='skills') {
     addFacts('攻略投入',[item.points + ' 点']);
     if (item.maxRanks != null) detail.append(node('p','节点等级上限：' + item.maxRanks));
   } else if (category==='warplan') warDetail(item);
@@ -623,11 +874,26 @@ function vtext(x,y,text,cls='') {
 function sprite(key,size) {
   return vector('image',{x:-size/2,y:-size/2,width:size,height:size,href:artUrl(key)});
 }
-// Native planner sprite sheets, cropped in SVG without resampling the source files.
-function tile(key,w,h,x,y,side,size) {
-  const frame=vector('svg',{x:-size/2,y:-size/2,width:size,height:size,viewBox:[x,y,side,side].join(' '),overflow:'hidden'});
-  frame.append(vector('image',{width:w,height:h,href:artUrl(key)}));
-  return frame;
+const popover=node('aside','','node-popover');
+function hoverCard(mark,name,subtitle,body,icon) {
+  function open(e) {
+    if(e.buttons || e.pointerType==='touch')return;
+    const rect=mark.getBoundingClientRect();
+    const host=mark.closest('dialog')||document.body;
+    popover.setAttribute('role','tooltip');
+    popover.replaceChildren();
+    if(icon)popover.append(art(icon,'ability'));
+    popover.append(node('h3',name),node('strong',subtitle));
+    if(body)popover.append(node('p',body));
+    host.append(popover);
+    const w=popover.offsetWidth,h=popover.offsetHeight;
+    const x=rect.right+14+w<innerWidth ? rect.right+14 : rect.left-14-w;
+    popover.style.left=Math.max(8,Math.min(innerWidth-w-8,x))+'px';
+    popover.style.top=Math.max(8,Math.min(innerHeight-h-8,rect.top-h*.3))+'px';
+  }
+  mark.onpointerenter=open;
+  mark.onfocus=open;
+  mark.onpointerleave=mark.onblur=mark.onpointerdown=()=>popover.remove();
 }
 function action(text,handler,cls='map-action') {
   const b=node('button',text,cls);
@@ -635,9 +901,6 @@ function action(text,handler,cls='map-action') {
   return b;
 }
 function interactiveMark(group,label,handler) {
-  const title=vector('title');
-  title.textContent=label;
-  group.append(title);
   group.setAttribute('aria-label',label);
   group.setAttribute('role','button');
   group.setAttribute('tabindex',0);
@@ -717,6 +980,11 @@ function skillInfo(n) {
   if(!base||base.char!==build.class)return null;
   return r.mod==null?base:base.mods?.find(m=>m.id===r.mod);
 }
+function skillIcon(info,selected) {
+  if(info.icon!==3271654496)return info.icon;
+  return ['Werewolf','Werebear','Human'].includes(info.engName)
+    ? info.engName+(selected?'On':'') : null;
+}
 function skillDescription(info,rank) {
   const def=info?.rankedDesc||info;
   const text=Array.isArray(def?.desc)?def.desc.join('\n'):def?.desc;
@@ -759,7 +1027,7 @@ function skillTree(entries) {
     if(center)map.focus(...positions[indexes.get(n.id)],740);
     const base=skillBook.get(n.reward.id);
     const head=node('div','','art-heading');
-    if(info.icon)head.append(art('skill-'+info.icon,'ability'));
+    if(skillIcon(info,item))head.append(art('skill-'+skillIcon(info,item),'ability'));
     head.append(node('h3',info.name));
     rail.replaceChildren(head,node('small',n.reward.mod!=null?base.name+' · 分支':'主动技能'),
       node('h4',item?'攻略等级　'+item.points+' / '+item.maxRanks:'攻略未选'));
@@ -771,7 +1039,7 @@ function skillTree(entries) {
       const target=entries[selected.get(m.id)],meta=skillInfo(m);
       const b=action('',()=>pick(m),'target-row');
       b.title=skillName(target);
-      if(meta.icon)b.append(art('skill-'+meta.icon,'ability'));
+      if(skillIcon(meta,true))b.append(art('skill-'+skillIcon(meta,true),'ability'));
       b.append(node('span',meta.name),node('strong',target.points+' / '+target.maxRanks));
       rail.append(b);
     }
@@ -788,11 +1056,10 @@ function skillTree(entries) {
     if(!hub&&!meta){
       g.append(vector('circle',{r:7,class:hot.has(i)?'spark':'junction'}));
     }else{
-      const icon=hub?build.hubs?.[hubs.indexOf(n)]?.icon:meta.icon;
+      const icon=hub?build.hubs?.[hubs.indexOf(n)]?.icon:skillIcon(meta,item);
       const shape=active||major?vector('rect',{x:-r,y:-r,width:size,height:size,rx:7,transform:major?'rotate(45)':''}):vector('circle',{r});
-      const side=hub?224:active?120:60;
-      const top=hub?(hubs.indexOf(n)===5?988:764):active?1212:major?240:300;
-      g.append(shape,tile('frames',450,1750,hub?224:item?side*2:0,top,side,size*1.1));
+      const rim=hub?'hub':active?(item?'lit':'base'):(item?'modOn':'mod');
+      g.append(shape,sprite('rim-'+rim,size*1.12));
       if(icon){
         const image=sprite((hub?'hub-':'skill-')+icon,size*(hub ? .61 : major ? .76 : .80));
         if(major)image.style.clipPath='polygon(50% 0,100% 50%,50% 100%,0 50%)';
@@ -800,6 +1067,8 @@ function skillTree(entries) {
       }
       if(meta)interactiveMark(g,meta.name+' · '+(item?item.points+'/'+item.maxRanks:'攻略未选')+'\n'+
         skillDescription(meta,item?.points||1),()=>pick(n,false));
+      if(meta)hoverCard(g,meta.name,item?'攻略等级 '+item.points+' / '+item.maxRanks:'攻略未选',
+        skillDescription(meta,item?.points||1),icon?'skill-'+icon:null);
       if(item){
         const label=item.points+'/'+item.maxRanks;
         g.append(vector('rect',{x:-31,y:r-5,width:62,height:30,rx:5,class:'rank-bg'}),vtext(0,r+10,label,'rank'));
@@ -834,7 +1103,8 @@ function boardAtlas(boards) {
   const map=viewport(pointBounds([...centers.values()],246),'巅峰盘完整连接路线');
   map.frame.classList.add('board-field');
   const rail=node('div','','atlas-side'),info=node('div','','cell-info');
-  rail.append(node('h3','巅峰盘 · '+boards.length+' 块'));
+  const spent=boards.reduce((sum,b)=>sum+b.selected.length,0);
+  rail.append(node('h3','巅峰等级 300'),node('small','已花费 '+spent+' 点　可用 '+Math.max(0,342-spent)+' 点'));
   const coords=([x,y],r,c,turns)=>{
     for(let i=0;i<turns;i++)[r,c]=[c,20-r];
     return [x+(c-10)*20,y+(r-10)*20];
@@ -865,7 +1135,9 @@ function boardAtlas(boards) {
       jump.append(node('span',g.name+(g.rank==null?'':' · Lv.'+g.rank)));
     }
     rail.append(jump);
-    map.plane.append(vtext(x-114,y-204,name,'board-label'));
+    const plate=vector('rect',{x:x-210,y:y-210,width:420,height:420,class:'board-plate'});
+    map.plane.prepend(plate);
+    map.plane.append(vtext(x-208,y-218,name+' · 旋转 '+(board.rotation||0)+' 次','board-label'));
     for(const k of selected){
       if(k%21<20&&selected.has(k+1))edge(pos(k),pos(k+1),'route');
       if(selected.has(k+21))edge(pos(k),pos(k+21),'route');
@@ -880,9 +1152,11 @@ function boardAtlas(boards) {
       const label=g?.name||(title&&!title.includes('_')?title:['','普通节点','魔法节点','稀有节点','传奇节点','雕文插槽','接门','起点'][type]);
       const mark=vector('g',{transform:'translate('+cx+' '+cy+')',class:'cell kind-'+type+(on?' chosen':'')});
       const size=type>=4?21:type===3?17:14;
-      mark.append(vector('circle',{r:size/2}));
-      if(icon)mark.append(sprite('glyph-'+icon,39));
-      else if(column>=0)mark.append(tile('tiles',9728,320,column*64,on?(type<=4?type:1)*64:0,64,size));
+      const rim=['','plain','blue','rare','legend','socket','plain','plain'][type];
+      mark.append(vector('circle',{r:size/2}),sprite('rim-'+rim+(on?'On':''),20));
+      const symbol=icon?'glyph-'+icon:column>=0?'cell-'+def.cells[k]:null;
+      if(symbol)mark.append(sprite(symbol,icon?30:size*.78));
+      hoverCard(mark,label,(g?.rank?'等级 '+g.rank+' · ':'')+(on?'攻略目标':'攻略未选'),readable(desc),symbol);
       const show=()=>{
         select(board);
         info.append(node('strong',label+(g?.rank!=null?' · Lv.'+g.rank:'')),node('p',readable(desc||'')),node('small',on?'攻略目标':'攻略未选'));
@@ -899,9 +1173,106 @@ function boardAtlas(boards) {
 }
 
 
+function mercenaryAtlas() {
+  const plan=variant().source?.mercenary, catalog=build.mercenaryCatalog??artMeta.mercenaryCatalog;
+  const member=key=>catalog?.members?.find(m=>m.key===key);
+  const hired=member(plan?.primary);
+  $('slots').replaceChildren();
+  $('detail-host').replaceChildren();
+  $('slots').parentElement.hidden=true;
+  $('context-hint').textContent='';
+  if(!hired?.nodes?.length){
+    $('empty').hidden=false;
+    $('empty').textContent=plan?.primary?'当前佣兵未匹配到技能目录，请刷新攻略。':pages.merc.empty;
+    updateGuidance();
+    return;
+  }
+  const nodes=hired.nodes;
+  const spent=Object.entries(plan.spentMap||{}).filter(([,v])=>v!==0);
+  const picks=nodes.filter(n=>plan.spentMap?.[n.key]>0);
+  const valid=spent.length===picks.length && picks.every(n=>{
+    const rank=plan.spentMap[n.key];
+    const before=picks.reduce((sum,p)=>sum+(!p.no_interact&&p.section<n.section?plan.spentMap[p.key]:0),0);
+    return Number.isInteger(rank) && rank<=n.total_rank && before>=n.global_req &&
+      (!n.pre_req?.length||picks.some(p=>n.pre_req.includes(p.id))) &&
+      !picks.some(p=>n.choice?.includes(p.id));
+  });
+  const on=n=>valid&&picks.includes(n);
+  const points=nodes.map(n=>[n.left,n.top]);
+  const map=viewport(pointBounds(points,72),hired.name+' · 佣兵技能树');
+  map.frame.classList.add('merc-field');
+  const rail=node('div','','atlas-side'),focus=node('div','','merc-detail');
+  function portrait(m,role){
+    const head=node('div','','art-heading');
+    head.append(art('merc-'+m.key.replace(/^Mercenary_/,''),'ability'),node('h3',m.name));
+    rail.append(node('small',role+' · '+m.typeName),head);
+  }
+  portrait(hired,'雇佣');
+  if(!build.mercenaryCatalog)rail.append(node('small','使用内置佣兵目录'));
+  $('context-hint').textContent=valid?hired.name+' · 已选 '+picks.length+' 个节点':'佣兵加点存在冲突，已隐藏路线';
+  const support=member(plan.reinforcement);
+  const assist=support?.nodes.find(n=>n.key===plan.skill && n.skill.active && !n.no_interact);
+  const description=n=>{
+    const meta=artMeta.merc?.[n.key];
+    return meta?.id===n.skill.id ? meta.desc : '';
+  };
+  if(assist && support!==hired){
+    portrait(support,'援军');
+    const trigger=catalog.opportunities.find(o=>o.key===plan.opportunity);
+    const help=action(assist.skill.name,()=>inspect(assist,'援军技能'),'board-jump');
+    help.prepend(art('merc-'+assist.skill.icon,'ability'));
+    hoverCard(help,assist.skill.name,'援军技能',description(assist),'merc-'+assist.skill.icon);
+    rail.append(help,node('p',trigger?readable(trigger.desc):plan.opportunity?'触发条件未匹配':'攻略未指定触发条件'));
+  }else rail.append(node('p',plan.reinforcement||plan.skill?'援军配置未匹配':'攻略未配置援军'));
+  rail.append(focus);
+  const marks=new Map();
+  function inspect(n,status){
+    for(const [id,el] of marks)el.classList.toggle('focused',id===n.key);
+    focus.replaceChildren(node('h4',status),node('h3',n.skill.name),node('p',description(n)));
+  }
+  const root=nodes.find(n=>n.no_interact);
+  for(const n of nodes){
+    const parents=n.pre_req?.length?n.pre_req:n.section===1 && root?[root.id]:[];
+    for(const id of parents){
+      const p=nodes.find(v=>v.id===id);
+      if(p)map.plane.append(vector('line',{x1:p.left,y1:p.top,x2:n.left,y2:n.top,class:on(n)&&on(p)?'route':'merc-wire'}));
+    }
+  }
+  for(const n of nodes){
+    const status=on(n)?'攻略等级 '+plan.spentMap[n.key]+' / '+n.total_rank:valid?'攻略未选':'未确认';
+    const mark=vector('g',{class:'talent merc-node'+(on(n)?' chosen':''),transform:'translate('+n.left+' '+n.top+')'});
+    mark.setAttribute('data-key',n.key);
+    const rim=n.no_interact?'mercHub':(n.skill.active?'merc':'round')+(on(n)?'On':'');
+    const side=n.no_interact?106:n.skill.active?86:64;
+    const icon='merc-'+n.skill.icon;
+    mark.append(sprite('rim-'+rim,side),sprite(icon,side*.64));
+    interactiveMark(mark,n.skill.name+' · '+status,()=>inspect(n,status));
+    hoverCard(mark,n.skill.name,status,description(n),icon);
+    marks.set(n.key,mark);
+    map.plane.append(mark);
+  }
+  mountAtlas(map,rail);
+  marks.get((picks.find(n=>n.skill.active)||root||nodes[0]).key).onclick();
+  updateGuidance();
+}
+
+let comparing = false;
+function gearMode(compare) {
+  if(detail.dataset.grade){detail.remove();choices.gear=-1;choices.inlay=undefined;}
+  comparing = compare;
+  $('reader').dataset.mode = compare ? 'compare' : 'overview';
+  $('overview').setAttribute('aria-pressed',String(!compare));
+  $('compare').setAttribute('aria-pressed',String(compare));
+}
+$('overview').onclick = ()=>gearMode(false);
+$('compare').onclick = ()=>gearMode(true);
 function browse(page) {
+  detail.remove();
+  popover.remove();
   category = page;
   const entries = items(page);
+  $('gear-modes').hidden = page!=='gear' || !entries.length;
+  gearMode(comparing);
   for (const tab of tabs) {
     const active = tab.dataset.page === page;
     tab.setAttribute('aria-selected',String(active));
@@ -919,6 +1290,7 @@ function browse(page) {
   $('atlas').hidden=true;
   $('atlas').replaceChildren();
   if ($('slots').parentElement) $('slots').parentElement.hidden=false;
+  if(page==='merc')return mercenaryAtlas();
   if(page==='boards'&&boardAtlas(entries)){
     $('list-title').textContent='巅峰盘';
     $('context-hint').textContent='攻略路线 · '+entries.reduce((n,b)=>n+b.selected.length,0)+' 个节点　选择盘名放大';
@@ -929,12 +1301,16 @@ function browse(page) {
     $('context-hint').textContent='攻略目标 · '+entries.length+' 个节点　滚轮缩放，拖动平移'+(variant().unmatched?'　'+variant().unmatched+' 未匹配':'');
     return;
   }
+  let hand = 0;
   const rows = entries.map((item,index)=>{
     const row = document.createElement('div'), button = document.createElement('button');
     const [label,name] = rowText(item,index);
     button.className = 'slot';
     if (page==='warplan' && warPlan(item)) button.className += ' has-plan';
-    if (page==='gear') gearCard(row,button,item);
+    if (page==='gear') {
+      gearCard(row,button,item,index);
+      if (row.className==='piece weapon') row.dataset.hand = String(hand++);
+    }
     else if(page==='warplan'){
       const heading=node('span','','war-heading');
       heading.append(art('war-'+item.icon,'branch-icon'),node('span',name,'slot-name'),node('span',label,'slot-place'));
@@ -942,7 +1318,7 @@ function browse(page) {
       warMap(item,warPlan(item)||{},button,true);
     }
     else button.append(node('span',label,'slot-place'),node('span',name,'slot-name'),document.createElement('i'));
-    button.onclick = () => {
+    if(page!=='gear')button.onclick = () => {
       choices[page] = index === choices[page] && (page==='gear'||!wide.matches) ? -1 : index;
       renderDetail();
     };
@@ -951,6 +1327,7 @@ function browse(page) {
         {ArrowUp:-3,ArrowDown:3,ArrowLeft:-1,ArrowRight:1}[event.key] : {ArrowUp:-1,ArrowDown:1}[event.key];
       if (!step) return;
       event.preventDefault();
+      choices.inlay=undefined;
       choices[page] = (index + step + entries.length) % entries.length;
       $('slots').children[choices[page]].firstElementChild.focus();
       renderDetail();
@@ -989,6 +1366,7 @@ function show(b,i,key,cached,backup,hints=[],plans={}) {
   $('offer').hidden = true;
   offerTicket = null;
   build = b;
+  $('reader').style?.setProperty('--portrait','url("'+artUrl('portrait-'+b.class)+'")');
   $('reader').style?.setProperty('--class-bg','url("'+artUrl('bg-'+b.class)+'")');
   buildKey = key;
   warBranches = warOrder.flatMap(key=>{
@@ -996,7 +1374,7 @@ function show(b,i,key,cached,backup,hints=[],plans={}) {
     return branch && Array.isArray(plans[key]) ? [{...branch,plans:plans[key]}] : [];
   });
   choices = {};
-  category = Object.keys(pages).find(page => page==='warplan' ?
+  category = Object.keys(pages).find(page => page==='gear' ? gearRows(b.variants[i]).length : page==='merc' ? b.variants[i].source?.mercenary?.primary : page==='warplan' ?
     warBranches.some(branch=>warPlan(branch,i)) : b.variants[i][pages[page].key]?.length) || 'gear';
   $('active').hidden = $('library').hidden = $('history').hidden = $('highlight').hidden = false;
   $('welcome').hidden = true;
@@ -1025,9 +1403,19 @@ function show(b,i,key,cached,backup,hints=[],plans={}) {
   connecting();
   if (moveFocus) $('variants').focus();
 }
-$('reader').onkeydown = e=>{
-  if(e.key==='Escape' && category==='gear') detail.querySelector('.dismiss-piece')?.click();
-};
+function closeItem(){
+  if(category!=='gear'||!detail.isConnected)return;
+  const close=detail.querySelector('.dismiss-piece');
+  if(close)close.click();else renderDetail();
+}
+document.addEventListener?.('keydown',e=>{if(e.key==='Escape')closeItem();});
+document.addEventListener?.('pointerdown',e=>{
+  if(category==='gear'&&detail.isConnected&&!detail.contains(e.target)&&!e.target.closest('.piece .slot,.piece .inlay')){
+    choices.gear=-1;choices.inlay=undefined;
+    renderDetail();
+  }
+});
+window.addEventListener?.('resize',closeItem);
 tabs.forEach((tab,index)=>{
   tab.onclick = ()=>browse(tab.dataset.page);
   tab.onkeydown = event => {

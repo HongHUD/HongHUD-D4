@@ -649,6 +649,10 @@
                 if (typeof entry.tempered === "boolean") {
                     const eligibility = list => Array.isArray(list) && list.every(x=>typeof x==="string") ? list : undefined;
                     gearMods[key] = {label, tempered:entry.tempered, descTpl:entry.descTpl};
+                    if (Array.isArray(entry.effectList)) {
+                        gearMods[key].ranges = entry.effectList.filter(x=>x &&
+                            [x.ipower,x.min,x.max].every(Number.isFinite)).map(x=>[x.ipower,x.min,x.max]);
+                    }
                     if (entry.tempered && typeof entry.groupName==="string" && entry.groupName.trim()) {
                         Object.assign(gearMods[key], {groupName:entry.groupName,
                             itemType:eligibility(entry.itemType), charType:eligibility(entry.charType)});

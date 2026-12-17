@@ -173,7 +173,8 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
     const id = new URL(route.request().url()).pathname.slice(1);
     if (!index[id]) { errors.push(id); return route.abort(); }
     const [start,length] = index[id];
-    return route.fulfill({body:atlas.subarray(start,start+length),contentType:atlas[start]===137?'image/png':'image/webp'});
+    return route.fulfill({body:atlas.subarray(start,start+length),headers:{'Access-Control-Allow-Origin':'*'},
+      contentType:id.startsWith('font-')?'font/woff2':atlas[start]===137?'image/png':'image/webp'});
   });
   page.on('pageerror', e => errors.push(e.message));
   const read = (name, encoding='utf8') => fs.readFileSync(path.resolve(__dirname, '../src',name), encoding);
@@ -215,6 +216,36 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
         let overflow = 0;
         for (const tab of document.querySelectorAll('[role=tab]')) {
           tab.click();
+          if(tab.dataset.page==='gear'){
+            const gear=Object.values(build.variants[variant].source.gear||{}).filter(g=>g?.name);
+            const displayed=items('gear').map(sourceItem);
+            if(gear.length!==displayed.length||gear.some(g=>!displayed.includes(g)))throw Error('gear slots '+build.bd+' '+variant);
+            for(const [i,g] of displayed.entries()){
+              const row=$('slots').children[i];
+              const sockets=(g.sockets||[]).filter(Boolean);
+              const badges=row.querySelectorAll('.inlay');
+              if(badges.length!==sockets.length)throw Error('socket count '+g.name);
+              badges.forEach((badge,j)=>{
+                const s=sockets[j];
+                const info=build.gearSockets[s.type==='rune'?'runes':'gems'].find(x=>x.key===s.key&&x.icon===s.icon);
+                if(badge.textContent!==info.name||badge.getBoundingClientRect().top<row.querySelector('.slot-name').getBoundingClientRect().bottom-.5)
+                  throw Error('socket label '+build.bd+' '+g.name+' '+info.name+' @ '+innerWidth);
+              });
+              renderDetail(i);
+              const rect=detail.getBoundingClientRect();
+              if(rect.top<0||rect.left<0||rect.right>innerWidth||rect.bottom>innerHeight||
+                 !detail.querySelector('h3').textContent.includes(g.name)||
+                 /NaN|undefined|\{(?:VALUE|c_)|◇/i.test(detail.textContent))
+                throw Error('equipment detail '+build.bd+' '+g.name+' '+JSON.stringify(rect));
+            }
+            renderDetail();
+          }
+          if(tab.dataset.page==='merc'){
+            const plan=build.variants[variant].source.mercenary;
+            const actual=[...document.querySelectorAll('.merc-node.chosen')].map(n=>n.dataset.key).sort();
+            const wanted=Object.keys(plan?.spentMap||{}).filter(k=>plan.spentMap[k]>0).sort();
+            if(JSON.stringify(actual)!==JSON.stringify(wanted))throw Error('mercenary route '+build.bd+' '+variant);
+          }
           if(tab.dataset.page==='boards' && items('boards').length && build.variants[variant].paragonTopologyComplete){
             const boards=items('boards');
             if(document.querySelectorAll('.gate-link').length!==boards.length-1 ||
@@ -293,12 +324,48 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
   assert.equal(await page.locator('.slot .equipment-mark').count(),12);
   assert.equal(await page.locator('.piece .core-affix').count(),60);
   assert.ok(await page.locator('.gear-grid').evaluate(grid=>grid.scrollHeight<=grid.clientHeight));
-  await page.locator('.emblem img').evaluate(el=>el.decode());
-  await page.locator('.piece .slot').first().click();
+  await page.locator('.emblem .seal').evaluate(el=>el.decode());
+  assert.ok(await page.locator('.piece .inventory').evaluateAll(frames=>frames.every(el=>{
+    const {width,height} = el.getBoundingClientRect();
+    return width>0 && Math.abs(height-width*1.5)<1;
+  })));
+  const helm = page.locator('.piece .slot').first();
+  const cardGeometry = () => page.locator('#target-detail, .item-head h3, .item-head .equipment-mark, .item-rule, .card-body .core-affix')
+    .evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().toJSON()));
+  await helm.hover();
+  await page.evaluate(()=>document.fonts.ready);
+  const hovering = await cardGeometry();
+  await helm.click();
+  assert.equal(await page.isVisible('.dismiss-piece'),true);
+  assert.deepEqual(await cardGeometry(),hovering);
   await page.locator('.gear-detail .equipment-mark').evaluate(el=>el.decode());
   assert.equal(await page.locator('.gear-detail .socket img').count(),2);
+  assert.equal(await page.locator('.card-body .roll').first().textContent(),'+121');
+  assert.equal(await page.locator('.card-body .core-affix').count(),5);
+  await page.mouse.move(2,2);
+  assert.equal(await page.isVisible('.card-body'),true);
   await page.keyboard.press('Escape');
+  assert.equal(await page.isVisible('.card-body'),false);
+  // Explicit presentation fixtures for grades absent from the saved public plans.
+  await page.evaluate(async()=>{
+    const original=variant().source.gear[0];
+    try {
+      for(const grade of Object.keys(gradeNames)){
+        variant().source.gear[0]={...original,mythic:false,type:grade};
+        renderDetail(0);
+        const css=getComputedStyle(detail,'::before');
+        if(detail.dataset.grade!==grade||!css.borderImageSource.includes('tooltip-'+grade))throw Error(grade);
+        const texture=new Image();
+        texture.src=artUrl('tooltip-'+grade);
+        await texture.decode();
+      }
+    } finally {
+      variant().source.gear[0]=original;
+      renderDetail();
+    }
+  });
   assert.equal(await page.isVisible('.emblem'),true);
+  await page.click('#compare');
   await page.locator('.piece input').first().click();
   const change = await page.evaluate(()=>JSON.parse(window.sent.pop()));
   assert.equal(change.bd,'25BM');

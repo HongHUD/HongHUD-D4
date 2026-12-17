@@ -1,0 +1,11 @@
+{
+  "client": "74542_Win64Client_3_3_1",
+  "entries": 1693,
+  "unique": 1274,
+  "bytes": 20069164,
+  "sha256": {
+    "pack": "dac3965dce1714cdb6aca0053f2f37615e80ab9f73ff2ff988d15a74a4803d71",
+    "index": "e98552bc59f788f5ca594108bdb97b819573ef2fabace66df670a22a1981517d",
+    "metadata": "ab5f4e99f22730608333605376247ba0eef147f31c1ec7fdade9563c406c2178"
+  }
+}
