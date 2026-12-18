@@ -52,3 +52,9 @@ New-Item -ItemType Directory -Force -Path ./.local | Out-Null
 - 开发使用优化编译并开启增量缓存，关闭 LTO。编译产物位于所选工作区的 `dist/dev-target`。开发启动不生成 ZIP，不读写发布用的 `dist/last-build.txt`。开发构建不配置在线更新密钥。
 - 发布仍运行 `scripts/Build-HongHUD.ps1`，使用正式 release 参数、独立的 stage 目录及校验和。ZIP 中只保留一个启动脚本。发布或性能验收应使用正式构建。
 - 编译失败时查看所选目录的 `dist/dev/desktop_native.log` 和 `dist/dev/overlay_native.log`。资源校验失败时查看启动窗口。失败后不会启动旧包。若已打开助手，先正常关闭其桌面窗口，启动器不会强制结束其他进程。
+
+## 构建目录的保留和归档
+
+开发版在所选源码树的 dist/dev 下运行，增量缓存位于 dist/dev-target。开发版与正式版共用本机设置。源码树选择保存在入口仓库的 .local/dev-source.txt，清理 dist 不会移除它。
+
+运行 `./scripts/Move-BuildStages.ps1` 预览，添加 `-Apply` 才将闲置超过一天的 stage- 加 32 位小写十六进制编号的目录移入 .local/build-stages/。先结束构建和打包任务。保留 last-build.txt 指向的目录、正在运行的目录、开发缓存和命名发布包。归档只整理位置，不释放磁盘空间。需要恢复时，将对应目录原名移回 dist，避免覆盖同名文件。
