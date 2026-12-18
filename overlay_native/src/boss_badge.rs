@@ -22,7 +22,53 @@ fn pulse(ms: u128) -> f32 {
     (1.0 - phase.cos()) * 0.5
 }
 
+fn content(badge: BossBadge) -> (&'static str, Option<i64>, f32) {
+    match badge {
+        BossBadge::Next(t) | BossBadge::Alert(t) => ("世界 Boss", Some(t), 202.0),
+        BossBadge::Preview(t) => ("提醒预览", Some(t), 202.0),
+        BossBadge::Spawn { next: Some(t), .. } => ("预计已刷新  ·  下场", Some(t), 252.0),
+        BossBadge::Spawn { next: None, .. } => ("世界 Boss  ·  预计已刷新", None, 190.0),
+    }
+}
+
+const BADGE_HEIGHT: f32 = 27.0;
+
+// Outer minimap corner, not the inset parchment used for terrain matching.
+// The default HUD scales with client height, including on ultrawide displays.
+fn badge_transform(width: i32, height: i32, badge_width: f32) -> Matrix3x2 {
+    let scale = height as f32 / 1152.0;
+    let right = width as f32 - (19.0 * scale).round();
+    Matrix3x2 {
+        M11: scale,
+        M22: scale,
+        M31: right - badge_width * scale,
+        M32: (46.0 * scale).round(),
+        ..Default::default()
+    }
+}
+
 impl Direct2DOverlay {
+    // Translate only the direction indicator. Its orientation and all actual
+    // candidate coordinates must survive changes to the countdown.
+    pub(super) fn minimap_arrow(&self, arrow: [(i32, i32); 3]) -> [(i32, i32); 3] {
+        let Some(badge) = self.boss_notice else {
+            return arrow;
+        };
+        let transform = badge_transform(self.width, self.height, content(badge).2);
+        let pad = (9.0 * transform.M11).ceil() as i32;
+        let bottom = (transform.M32 + BADGE_HEIGHT * transform.M22).ceil() as i32 + pad;
+        let top = arrow.iter().map(|&(_, y)| y).min().unwrap();
+        if top < bottom
+            && arrow
+                .iter()
+                .any(|&(x, _)| x >= transform.M31.floor() as i32 - pad)
+        {
+            arrow.map(|(x, y)| (x, y + bottom - top))
+        } else {
+            arrow
+        }
+    }
+
     pub(super) unsafe fn draw_boss(&self, badge: BossBadge) {
         let glow = if badge.pulses() {
             pulse(
@@ -38,36 +84,18 @@ impl Direct2DOverlay {
     }
 
     unsafe fn paint_boss(&self, badge: BossBadge, glow: f32) {
-        let (label, seconds, width) = match badge {
-            BossBadge::Next(t) | BossBadge::Alert(t) => ("世界 Boss", Some(t), 202.0),
-            BossBadge::Preview(t) => ("提醒预览", Some(t), 202.0),
-            BossBadge::Spawn { next: Some(t), .. } => ("预计已刷新  ·  下场", Some(t), 252.0),
-            BossBadge::Spawn { next: None, .. } => ("世界 Boss  ·  预计已刷新", None, 190.0),
-        };
+        let (label, seconds, width) = content(badge);
         let active = !matches!(badge, BossBadge::Next(_));
         let rt = &self.d2d_rt;
         let brush = &self.brushes.boss;
         let tint = |r, g, b, a| brush.SetColor(&D2D1_COLOR_F { r, g, b, a });
-        let scale = self.height as f32 / 1152.0;
-        // Leave the upper edge of the minimap clear for points and arrows.
-        let right = if self.hellwyrm.marks.mini {
-            self.width as f32 - self.height as f32 * 0.289
-        } else {
-            self.width as f32
-        };
-        rt.SetTransform(&Matrix3x2 {
-            M11: scale,
-            M22: scale,
-            M31: (right - (width + 12.0) * scale).round(),
-            M32: (35.0 * scale).round(),
-            ..Default::default()
-        });
+        rt.SetTransform(&badge_transform(self.width, self.height, width));
         let frame = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: 0.0,
                 top: 0.0,
                 right: width,
-                bottom: 27.0,
+                bottom: BADGE_HEIGHT,
             },
             radiusX: 3.0,
             radiusY: 3.0,
@@ -118,7 +146,7 @@ impl Direct2DOverlay {
                     left,
                     top: 0.0,
                     right,
-                    bottom: 27.0,
+                    bottom: BADGE_HEIGHT,
                 },
                 brush,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -234,6 +262,89 @@ fn badge_stays_below_clock_and_keeps_digits_visible() {
             )
             .save(dir.join("single.png"))
             .unwrap();
+        }
+    }
+}
+
+#[test]
+fn minimap_markers_do_not_move_the_badge() {
+    use windows::Win32::Graphics::Gdi::GetPixel;
+    // Actual client size and outer minimap edges from the reported screenshot.
+    let mut hud = Direct2DOverlay::layer(2555, 1438, vec![]).unwrap();
+    unsafe {
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: 2555,
+            bottom: 120,
+        };
+        hud.dc_target.BindDC(hud.mem_dc, &area).unwrap();
+        let paint = |hud: &Direct2DOverlay| {
+            hud.d2d_rt.BeginDraw();
+            hud.d2d_rt.Clear(Some(&D2D1_COLOR_F::default()));
+            hud.draw_hellwyrms(&hud.hellwyrm.marks);
+            hud.paint_boss(hud.boss_notice.unwrap(), 0.);
+            hud.d2d_rt.EndDraw(None, None).unwrap();
+            let lit = |x, y| GetPixel(hud.mem_dc, x, y).0 != 0;
+            let top = (0..120).find(|&y| lit(2400, y));
+            let right = (0..2555).rev().find(|&x| lit(x, 74));
+            (top, right)
+        };
+        hud.boss_notice = Some(BossBadge::Next(1554));
+        let idle = paint(&hud);
+        hud.hellwyrm.marks.mini = true;
+        hud.hellwyrm.marks.radius = 8;
+        hud.hellwyrm.marks.arrow = Some([(2319, 93), (2331, 75), (2343, 93)]);
+        assert_eq!(paint(&hud), idle);
+        let arrow = hud.hellwyrm.marks.arrow.unwrap();
+        let moved = hud.minimap_arrow(arrow);
+        let shift = moved[1].1 - arrow[1].1;
+        assert!(shift > 0 && moved[1].1 > 98);
+        // Sample the left arm after the badge and arrow have both been painted.
+        assert!(GetPixel(hud.mem_dc, 2325, 84 + shift).0 & 255 > 145);
+        assert_eq!(moved, arrow.map(|(x, y)| (x, y + shift)));
+        assert_eq!(hud.minimap_arrow(moved), moved);
+        let clear = arrow.map(|(x, y)| (x - 160, y));
+        assert_eq!(hud.minimap_arrow(clear), clear);
+        hud.boss_notice = None;
+        assert_eq!(hud.minimap_arrow(arrow), arrow);
+        hud.boss_notice = Some(BossBadge::Next(1554));
+        hud.hellwyrm.marks.arrow = None;
+        hud.hellwyrm.marks.points.push((2200, 190));
+        assert_eq!(paint(&hud), idle);
+        // Antialiased 1px stroke straddles the logical frame.
+        assert!(matches!(idle, (Some(56..=57), Some(2530..=2531))), "{idle:?}");
+    }
+}
+
+#[test]
+fn all_boss_states_anchor_to_the_outer_minimap_corner() {
+    use BossBadge::*;
+    for (w, h, right, top) in [
+        (1280, 720, 1268, 29),
+        (1920, 1080, 1902, 43),
+        (2555, 1438, 2531, 57),
+        (2560, 1440, 2536, 58),
+        (3440, 1440, 3416, 58),
+        (3840, 2160, 3804, 86),
+    ] {
+        for badge in [
+            Next(1554),
+            Alert(60),
+            Preview(10),
+            Spawn {
+                elapsed: 0,
+                next: Some(12600),
+            },
+            Spawn {
+                elapsed: 0,
+                next: None,
+            },
+        ] {
+            let width = content(badge).2;
+            let t = badge_transform(w, h, width);
+            assert_eq!(t.M31 + width * t.M11, right as f32);
+            assert_eq!(t.M32, top as f32);
         }
     }
 }

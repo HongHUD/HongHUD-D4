@@ -108,7 +108,7 @@ impl Direct2DOverlay {
             probes.push((x - marks.radius, y));
             probes.push((x + marks.radius, y));
         }
-        if let Some([a, b, c]) = marks.arrow {
+        if let Some([a, b, c]) = marks.arrow.map(|arrow| hud.minimap_arrow(arrow)) {
             for (x, y) in [a, c] {
                 probes.push(((x + b.0) / 2, (y + b.1) / 2));
             }
