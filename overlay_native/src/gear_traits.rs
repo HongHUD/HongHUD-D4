@@ -1,7 +1,7 @@
 //! G3. Keep base attributes, requested modifiers and observed rolls separate.
 //! A recipe group is a candidate, not proof of unlocks, costs or an applied temper.
 use super::{affix_name, AffixView, BuildData, Line, RectI, ScanJob};
-use crate::build_data::BuildVariant;
+use crate::build_data::{equipment::item_type, BuildVariant};
 use serde_json::Value;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -396,7 +396,7 @@ impl AffixView {
         let keys = row["implicits"].as_array()?;
         let labels = row["implict"].as_array()?;
         if item["name"] != name
-            || item["itemType"].as_str()? != row["equipType"].as_str()?
+            || variant.equipment(self.target_index)?.sno_item? != u32::try_from(row["id"].as_u64()?).ok()?
             || keys.len() != labels.len()
             || !keys.iter().zip(labels).any(|(k, v)| k == "Indestructible" && v == "不可摧毁")
         {
@@ -482,7 +482,11 @@ fn planned(build: &BuildData, variant: &BuildVariant, index: usize) -> Vec<Strin
             let recipe = entry["groupName"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
-                .filter(|_| item["itemType"].as_str().is_some_and(|kind| accepts(&entry["itemType"], kind)))
+                .filter(|_| {
+                    let Some(sno) = variant.equipment(index).and_then(|i| i.sno_item_type) else { return false };
+                    entry["itemType"].as_array().is_some_and(|types| types.iter()
+                        .filter_map(|v| item_type(v.as_str()?)).any(|t| t.sno == sno))
+                })
                 .filter(|_| {
                     accepts(&entry["charType"], &build.class_name) || accepts(&entry["charType"], "Generic")
                 });

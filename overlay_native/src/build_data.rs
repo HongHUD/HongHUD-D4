@@ -370,7 +370,7 @@ impl BuildData {
             serde_json::from_str(include_str!("../../desktop_native/src/catalog.json"))
                 .expect("equipment slot catalog");
         for variant in &mut self.variants {
-            variant.import_v1_gear(&catalog);
+            variant.import_v1_gear(&catalog, &self.gear_effects, &self.gear_mods);
         }
         // Resolve once from the original slot. A pending scan keeps its own
         // immutable selection across a later variant change.

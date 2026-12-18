@@ -16,6 +16,7 @@ pub(crate) enum EffectKind {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Effect {
+    sno: u32,
     pub key: String,
     pub name: String,
     rule: Rule,
@@ -86,35 +87,62 @@ impl Plan {
     }
 }
 
+impl Catalog {
+    // The planner overloads "key" for two different SNO groups. Resolve the
+    // reference once, and leave ambiguous legacy records unbound.
+    pub(super) fn resolve_v1(&self, item: &mut super::equipment::Item, raw: &Value) {
+        use super::equipment::{affix_sno, item_definition, item_type};
+        let aspect = |key: &str| {
+            let effect = self.aspect.get(key)?;
+            let name = key.strip_prefix("Affix_").unwrap_or(key);
+            affix_sno(name).is_none_or(|id| id == effect.sno).then_some(effect)
+        };
+        item.sno_transfigured_affix = raw["transfiguredAspect"].as_str()
+            .and_then(aspect).map(|e| e.sno);
+        let Some(key) = raw["key"].as_str() else { return };
+        let kind = raw["type"].as_str();
+        if kind == Some("legendary") || (kind.is_none() && !self.unique.contains_key(key)) {
+            item.sno_affix = aspect(key)
+                .filter(|e| e.key == key && e.name == item.name).map(|e| e.sno);
+        } else if kind == Some("uniqueItem") || (kind.is_none() && !self.aspect.contains_key(key)) {
+            let Some((effect, row)) = self.unique.get(key) else { return };
+            let Some(ty) = item.sno_item_type.filter(|_| text(&raw["itemType"]).is_some()) else { return };
+            let expected = text(&row["equipType"]).and_then(item_type);
+            if effect.key == key && effect.name == item.name && expected.map(|t| t.sno) == Some(ty) {
+                if let Some(def) = item_definition(key) {
+                    if def.sno != effect.sno { return; }
+                    // A planner may group several client subtypes under Focus.
+                    item.sno_item_type = Some(def.sno_item_type);
+                }
+                item.sno_item = Some(effect.sno);
+            }
+        }
+    }
+}
+
 impl BuildData {
     pub(crate) fn unique_item(&self, key: &str) -> Option<&Value> {
         self.gear_effects.unique.get(key).map(|(_, raw)| raw)
     }
 
     pub(crate) fn gear_effects(&self, variant: usize, target: usize) -> Option<Effects<'_>> {
-        use super::equipment::Primary;
-        let item = self.variants.get(variant)?.equipment(target)?;
+        let v = self.variants.get(variant)?;
+        let item = v.equipment(target)?;
+        let (_, raw) = v.gear_source(target)?;
         let c = &self.gear_effects;
-        let unique = |key: &str| {
-            let (effect, row) = c.unique.get(key)?;
-            let ty = item.item_type.as_deref()?.trim();
-            (ty == text(&row["equipType"])?).then_some(effect)
-        };
-        let primary = item.primary.as_ref().and_then(|source| {
-            let (key, effect) = match source {
-                Primary::Legendary(a) => (&a.0, c.aspect.get(&a.0)?),
-                Primary::Unique { key, .. } => (key, unique(key)?),
-                Primary::Unspecified(key) if !c.aspect.contains_key(key) => (key, unique(key)?),
-                Primary::Unspecified(key) if !c.unique.contains_key(key) => (key, c.aspect.get(key)?),
-                _ => return None,
-            };
-            (&effect.key == key && item.name == effect.name).then_some(effect)
+        let primary = raw["key"].as_str().and_then(|key| {
+            if let Some(sno) = item.sno_item {
+                c.unique.get(key).map(|(e, _)| e).filter(|e| e.sno == sno)
+            } else {
+                c.aspect.get(key).filter(|e| Some(e.sno) == item.sno_affix)
+            }
         });
         // Only explicit conversions qualify, never native mythics.
-        let upgraded = primary.filter(|_| matches!(item.primary, Some(Primary::Unique { mythic: true, .. })))
+        let upgraded = primary.filter(|_| raw["type"] == "uniqueItem" && raw["mythic"] == true)
             .and_then(|e| upgraded_bounds(&e.rule, self.unique_item(&e.key)?));
-        let transfigured = item.transfigured.as_ref().and_then(|a| c.aspect.get(&a.0));
-        let key = item.horadric_key.as_deref();
+        let transfigured = raw["transfiguredAspect"].as_str().and_then(|key| c.aspect.get(key))
+            .filter(|e| Some(e.sno) == item.sno_transfigured_affix);
+        let key = raw["horadric"]["key"].as_str();
         let extra = key.and_then(|key| c.extra.get(key));
         let set = extra.and_then(|e| c.sets.get(&e.set_key));
         let legacy = key.and_then(|k| c.legacy.get(k)).filter(|_| extra.is_none());
@@ -179,6 +207,7 @@ impl Effect {
             .filter(|s| s.contains("冷却时间增加") && !s.contains('[') && s.chars().count() <= 17)
             .map(String::from);
         Some(Self {
+            sno: positive(&row["id"])?,
             key: text(&row["key"])?.into(), name: text(&row["name"])?.into(),
             rule: Rule::compile(&plain)?, cost,
         })
@@ -785,14 +814,26 @@ mod tests {
             let mut slots = std::collections::HashSet::new();
             for i in 0..v.gear_affixes.len() {
                 let (slot, item) = v.gear_source(i).unwrap();
+                let imported = v.equipment(i).unwrap();
+                assert!(imported.sno_item_type.is_some(), "{slot}");
+                assert!(imported.sno_affixes.iter().all(Option::is_some), "{slot}");
+                if item["key"] == "1HFocus_Unique_Sorc_100" {
+                    assert_eq!(imported.sno_item_type, Some(1041238));
+                }
                 assert!(slots.insert(slot));
                 counts[1] += 1;
                 let effects = b.gear_effects(index, i);
                 if let Some(k) = item["key"].as_str() {
                     let primary = effects.and_then(|e| e.primary).unwrap_or_else(|| panic!("{k}"));
                     assert_eq!(primary.key, k);
+                    if item["type"] == "legendary" {
+                        assert_eq!((imported.sno_affix, imported.sno_item), (Some(primary.sno), None));
+                    } else {
+                        assert_eq!((imported.sno_item, imported.sno_affix), (Some(primary.sno), None));
+                    }
                     counts[if item["type"] == "legendary" { 2 } else { 3 }] += 1;
                 } else {
+                    assert_eq!((imported.sno_item, imported.sno_affix), (None, None));
                     assert!(effects.is_none_or(|e| e.primary.is_none()));
                 }
                 if let Some(k) = item["transfiguredAspect"].as_str().filter(|k| !k.is_empty()) {

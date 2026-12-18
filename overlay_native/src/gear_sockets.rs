@@ -162,27 +162,19 @@ pub(crate) struct GearSockets<'a> {
     pub unresolved: usize,
 }
 
-fn host(slot: &str, item_type: &str) -> Option<&'static str> {
-    use super::equipment::{v1_slot, Armor, Jewelry, Slot};
-    // Cache validation also calls this before OCR targets have been projected.
-    // Do not apply a weapon effect to an unknown off-hand category.
-    match (v1_slot(slot)?, item_type) {
-        (Slot::Armor(Armor::Helm), "Helm")
-        | (Slot::Armor(Armor::Chest), "ChestArmor")
-        | (Slot::Armor(Armor::Gloves), "Gloves")
-        | (Slot::Armor(Armor::Pants), "Legs")
-        | (Slot::Armor(Armor::Boots), "Boots") => Some("防具"),
-        (Slot::Jewelry(Jewelry::Amulet), "Amulet")
-        | (Slot::Jewelry(Jewelry::FirstRing | Jewelry::SecondRing), "Ring") => Some("首饰"),
-        (
-            Slot::Weapon(_),
-            "Wand" | "Staff" | "Focus" | "Sword" | "Axe" | "Mace" | "Dagger" | "TwoHandedSword"
-            | "TwoHandedMace" | "TwoHandedAxe" | "Sword2H" | "Mace2H" | "Axe2H" | "Bow"
-            | "Crossbow" | "Crossbow2H" | "Polearm" | "Totem" | "DruidOffhand" | "Scythe"
-            | "Scythe2H" | "Quarterstaff" | "Glaive" | "Flail",
-        ) => Some("武器"),
-        _ => None,
+fn host(slot: &str, name: &str) -> Option<&'static str> {
+    use super::equipment::{item_type, v1_fixed_type, v1_weapon};
+    // Cache validation also runs before the overlay has projected its targets.
+    let ty = item_type(name)?;
+    if v1_weapon(slot) {
+        // arBodySlots describes eligibility, not the currently equipped hand.
+        // Keep shields out until their socket target has been verified.
+        return (name != "Shield" && ty.ar_body_slots.iter().any(|&s| matches!(s, 9 | 10)))
+            .then_some("武器");
     }
+    let expected = v1_fixed_type(slot)?;
+    if item_type(expected)?.sno != ty.sno { return None; }
+    Some(if matches!(expected, "Ring" | "Amulet") { "首饰" } else { "防具" })
 }
 
 impl BuildData {

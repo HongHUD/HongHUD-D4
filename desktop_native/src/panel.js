@@ -74,7 +74,8 @@ const weaponIds = ['5','6','12','13'];
 const weaponLabels = new Map(Object.entries(gearTypes).filter(([label])=>!fixedIds.has(label))
   .map(([label,type])=>[type,label]));
 for(const [alias,type] of Object.entries({TwoHandedSword:'Sword2H',TwoHandedMace:'Mace2H',
-    TwoHandedAxe:'Axe2H',Crossbow:'Crossbow2H',Totem:'DruidOffhand'})){
+    TwoHandedAxe:'Axe2H',Crossbow:'Crossbow2H',Totem:'DruidOffhand',
+    OffHandTotem:'DruidOffhand',FocusBookOffHand:'Focus',Sword_Phase_Blade:'Sword',Axe_Berserker_Axe:'Axe'})){
   weaponLabels.set(alias,weaponLabels.get(type));
 }
 function sourceItem(item) { return planItem(item,variant()); }

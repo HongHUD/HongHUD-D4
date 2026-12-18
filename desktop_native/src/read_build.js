@@ -651,6 +651,7 @@
                 if (typeof entry.tempered === "boolean") {
                     const eligibility = list => Array.isArray(list) && list.every(x=>typeof x==="string") ? list : undefined;
                     gearMods[key] = {label, tempered:entry.tempered, descTpl:entry.descTpl};
+                    if (uint(entry.id) && entry.id > 0) gearMods[key].snoAffix = entry.id;
                     if (Array.isArray(entry.effectList)) {
                         gearMods[key].ranges = entry.effectList.filter(x=>x &&
                             [x.ipower,x.min,x.max].every(Number.isFinite)).map(x=>[x.ipower,x.min,x.max]);
