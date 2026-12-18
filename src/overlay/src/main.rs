@@ -24,9 +24,9 @@ mod rim_dump;
 mod scene;
 mod skill_search;
 mod skill_progress;
-#[path = "../../shared/diagnostics_log.rs"]
+#[path = "../../shared/diagnostics/log.rs"]
 mod diagnostics_log;
-#[path = "../../shared/diagnostics_settings.rs"]
+#[path = "../../shared/diagnostics/settings.rs"]
 mod diagnostics_settings;
 #[path = "../../shared/hellwyrm_data.rs"]
 mod hellwyrm_data;

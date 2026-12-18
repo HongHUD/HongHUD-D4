@@ -74,7 +74,8 @@ SHA-256  B0FD808C54A7CB46D3E25DBF3E5944F674263C92C76265308A2F4B44E03EF9ED
 ```powershell
 node test/integration/check-highlight-coverage.cjs
 cargo test --locked --offline --manifest-path src/desktop/Cargo.toml -- --include-ignored --test-threads=1
-node --test test/desktop/*.test.cjs scripts/*.test.cjs
+$tests = Get-ChildItem test -Recurse -File -Filter '*.test.cjs'
+node --test $tests.FullName
 cargo test --locked --offline --release --manifest-path src/overlay/Cargo.toml
 cargo test --locked --offline --release --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- skill_progress::identity:: character_class:: scene:: window_change_during_draw failed_submission --include-ignored --test-threads=1
 cargo test --locked --offline --release --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- desktop_session::tests::class_mechanics_reach desktop_session::tests::exported_plans_reach equipment_replay::both_25cq_screens_highlight equipment_replay::item_power_on_real_cards warplan::tests::nine_mouse_branches warplan::tests::every_exported_variant warplan::tests::native_frames wrapped_unique_star_recovers empty_socket_cards --ignored --test-threads=1
