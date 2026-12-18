@@ -25,4 +25,4 @@
 
 - 从目标客户端的 CoreTOC 按组和原始名称核对 ID。以已有面板物品目录、导入目录和真实攻略覆盖的物品与词缀为范围，读取 Item 到 ItemType 的引用和 ItemType 的允许槽位。升级版本先复核字段布局，再更新版本号和引用表。
 - 区分平台别名和真实子类型。暗黑核的 `DruidOffhand` 对应 `OffHandTotem`。`Crossbow` 和 `Crossbow2H` 在游戏中是不同记录，即使界面都显示为“弩”，也要保留不同的 SNO。
-- 先运行 `cargo test --locked --manifest-path overlay_native/Cargo.toml build_data::equipment`。有离线攻略时，设置 `D4_IMPORT_REPLAY` 和独立的 `D4_IMPORT_EXPORT`，运行桌面端的 `public_plans_round_trip_through_desktop_selection`，再运行悬浮层的 `exported_effects_follow_every_original_slot` 和 `recipes_are_candidates_only_for_the_current_class_and_item`。这些回放用例需传入 `-- --ignored`。
+- 先运行 `cargo test --locked --manifest-path src/overlay/Cargo.toml build_data::equipment`。有离线攻略时，设置 `D4_IMPORT_REPLAY` 和独立的 `D4_IMPORT_EXPORT`，运行桌面端的 `public_plans_round_trip_through_desktop_selection`，再运行悬浮层的 `exported_effects_follow_every_original_slot` 和 `recipes_are_candidates_only_for_the_current_class_and_item`。这些回放用例需传入 `-- --ignored`。

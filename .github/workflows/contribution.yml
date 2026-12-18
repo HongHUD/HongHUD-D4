@@ -40,12 +40,14 @@ jobs:
       - name: Desktop and script tests
         shell: pwsh
         run: |
-          $tests = Get-ChildItem desktop_native/tests/*.test.cjs,scripts/*.test.cjs
+          $tests = Get-ChildItem test -Recurse -File -Filter '*.test.cjs'
           if (!$tests) { throw 'No Node.js tests found' }
           node --test $tests.FullName
+      - name: Verify panel resources
+        run: node scripts/assets/panel-assets.mjs --check
       - name: Desktop Rust tests
-        run: cargo test --locked --manifest-path desktop_native/Cargo.toml
+        run: cargo test --locked --manifest-path src/desktop/Cargo.toml
       - name: Check overlay test targets
-        run: cargo check --locked --tests --manifest-path overlay_native/Cargo.toml
+        run: cargo check --locked --tests --manifest-path src/overlay/Cargo.toml
       - name: Run overlay matcher tests
-        run: cargo test --locked --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- matcher::tests
+        run: cargo test --locked --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- matcher::tests
