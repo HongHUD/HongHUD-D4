@@ -86,7 +86,7 @@ test('the initial 25BM run exposed two overlong aspect blocks', () => {
     ].map(actual=>[actual,900]));
 });
 
-// Truth from 25BM/5 WGC captures and gear_socket_marks.rs. This short
+// Truth from 25BM/5 WGC captures and affix/sockets.rs. This short
 // dispatch sequence is synthetic; the live gem case below uses actual logs.
 const season = require('../overlay_native/tests/baselines/equipment-08-sockets.json');
 const helmet = [season[1],season[2],season.at(-1)];

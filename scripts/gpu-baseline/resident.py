@@ -14,6 +14,8 @@ from time import perf_counter, process_time, sleep
 
 
 HERE = Path(__file__).resolve().parent
+# prepare-resident.ps1 exports d97d5938, before the baselines/ migration.
+RESIDENT_CASES = "overlay_native/tests/equipment-baseline.json"
 
 
 def elapsed(start):
@@ -216,7 +218,7 @@ def one_frame(case, data, baseline, bridge, gpu, history=None):
 
 def replay(args, folder, out, bridge):
     baseline = reference()
-    cases = read(folder / "overlay_native/tests/baselines/equipment-baseline.json")
+    cases = read(folder / RESIDENT_CASES)
     assert args.split in {"tune", "holdout"}
     gpu = None
     history = {}
@@ -269,7 +271,7 @@ def stress(folder, out):
     # schedule. Elide all but the last waiting request after a busy interval.
     gpu = Resident(folder, out, False)
     baseline = reference()
-    cases = {c["id"]: c for c in read(folder / "overlay_native/tests/baselines/equipment-baseline.json")}
+    cases = {c["id"]: c for c in read(folder / RESIDENT_CASES)}
     names = ["helm", "pants-changed-aspect", "smith"]
     sink = Sink()
 

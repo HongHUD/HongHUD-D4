@@ -25,7 +25,7 @@ foreach ($stage in Get-ChildItem -LiteralPath $dist -Directory) {
     $files = Get-ChildItem -LiteralPath $source -Recurse -Force
     if ($files | Where-Object { $_.LastWriteTime -gt $limit -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }) { continue }
     if (Get-Process -Name 'HongHUD-D4','HongHUD-Overlay' -ErrorAction SilentlyContinue |
-        Where-Object { !$_.Path -or $_.Path -like "$source\*" }) { continue }
+        Where-Object { !$_.Path -or $_.Path.StartsWith("$source\", [StringComparison]::OrdinalIgnoreCase) }) { continue }
     if (!$Apply) { Write-Output "Would archive $source"; continue }
     if ([IO.File]::ReadAllText($marker).Trim() -ne $latest) { throw 'Last build changed' }
     [void][IO.Directory]::CreateDirectory($archive)
