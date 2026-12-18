@@ -92,30 +92,29 @@ impl BuildData {
     }
 
     pub(crate) fn gear_effects(&self, variant: usize, target: usize) -> Option<Effects<'_>> {
-        let (_, item) = self.variants.get(variant)?.gear_source(target)?;
+        use super::equipment::Primary;
+        let item = self.variants.get(variant)?.equipment(target)?;
         let c = &self.gear_effects;
-        let primary = item["key"].as_str().and_then(|key| {
-            // A unique item has its own equipment type. Do not let a stale
-            // catalog entry bind the right name and key to the wrong slot.
-            let unique = || {
-                let (effect, row) = c.unique.get(key)?;
-                (text(&item["itemType"])? == text(&row["equipType"])?).then_some(effect)
+        let unique = |key: &str| {
+            let (effect, row) = c.unique.get(key)?;
+            let ty = item.item_type.as_deref()?.trim();
+            (ty == text(&row["equipType"])?).then_some(effect)
+        };
+        let primary = item.primary.as_ref().and_then(|source| {
+            let (key, effect) = match source {
+                Primary::Legendary(a) => (&a.0, c.aspect.get(&a.0)?),
+                Primary::Unique { key, .. } => (key, unique(key)?),
+                Primary::Unspecified(key) if !c.aspect.contains_key(key) => (key, unique(key)?),
+                Primary::Unspecified(key) if !c.unique.contains_key(key) => (key, c.aspect.get(key)?),
+                _ => return None,
             };
-            let effect = match item["type"].as_str() {
-                Some("legendary") => c.aspect.get(key),
-                Some("uniqueItem") => unique(),
-                None if !c.aspect.contains_key(key) => unique(),
-                None if !c.unique.contains_key(key) => c.aspect.get(key),
-                _ => None,
-            }?;
-            (effect.key == key && item["name"].as_str()? == effect.name).then_some(effect)
+            (&effect.key == key && item.name == effect.name).then_some(effect)
         });
-        // Require an explicit conversion on this slot and a non-mythic
-        // source. Native mythics do not use the unique conversion rule.
-        let upgraded = primary.filter(|_| item["type"] == "uniqueItem" && item["mythic"] == true)
+        // Only explicit conversions qualify, never native mythics.
+        let upgraded = primary.filter(|_| matches!(item.primary, Some(Primary::Unique { mythic: true, .. })))
             .and_then(|e| upgraded_bounds(&e.rule, self.unique_item(&e.key)?));
-        let transfigured = item["transfiguredAspect"].as_str().and_then(|k| c.aspect.get(k));
-        let key = item["horadric"]["key"].as_str();
+        let transfigured = item.transfigured.as_ref().and_then(|a| c.aspect.get(&a.0));
+        let key = item.horadric_key.as_deref();
         let extra = key.and_then(|key| c.extra.get(key));
         let set = extra.and_then(|e| c.sets.get(&e.set_key));
         let legacy = key.and_then(|k| c.legacy.get(k)).filter(|_| extra.is_none());
