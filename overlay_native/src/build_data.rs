@@ -7,6 +7,8 @@ use std::path::Path;
 pub(crate) mod mercenary;
 #[path = "class_mechanics.rs"]
 pub(crate) mod class_mechanics;
+#[path = "equipment.rs"]
+pub(crate) mod equipment;
 #[path = "gear_effects.rs"]
 pub(crate) mod gear_effects;
 #[path = "consumables.rs"]
@@ -108,7 +110,7 @@ pub struct BuildVariant {
     pub gear_affixes: Vec<GearAffixes>,
     // Index of each resolved target into the original variant's gear map.
     #[serde(skip)]
-    gear_slots: Vec<Option<&'static str>>,
+    loadout: equipment::Loadout,
     #[serde(skip)]
     class_hint: Option<String>,
     #[serde(skip)]
@@ -250,7 +252,7 @@ fn read_warplan_catalog<'de, D: serde::Deserializer<'de>>(
 
 impl BuildVariant {
     pub(crate) fn gear_source(&self, target_index: usize) -> Option<(&'static str, &serde_json::Value)> {
-        let slot = self.gear_slots.get(target_index).copied().flatten()?;
+        let slot = self.loadout.entry(target_index)?.0;
         let item = self.source.as_ref()?.fields.get("gear")?.get(slot)?;
         Some((slot, item))
     }
@@ -368,40 +370,7 @@ impl BuildData {
             serde_json::from_str(include_str!("../../desktop_native/src/catalog.json"))
                 .expect("equipment slot catalog");
         for variant in &mut self.variants {
-            let Some(gear) = variant.source.as_ref()
-                .and_then(|source| source.fields.get("gear"))
-                .and_then(|gear| gear.as_object()) else { continue };
-            // Same numeric order and known weapon slots as read_build.js.
-            // Equal weapon names consume successive targets, even when an
-            // earlier slot has no power. Never infer one from a neighbour.
-            let targets = &mut variant.gear_affixes;
-            let slots = &mut variant.gear_slots;
-            *slots = vec![None; targets.len()];
-            for key in ["0", "1", "2", "3", "4", "5", "6", "8", "9", "10", "12", "13"] {
-                let Some(item) = gear.get(key) else { continue };
-                let Some(name) = item["name"].as_str().filter(|s| !s.is_empty()) else { continue };
-                let slot = if matches!(key, "5" | "6" | "12" | "13") {
-                    item["itemType"].as_str().and_then(|ty| catalog["types"][ty].as_str())
-                } else {
-                    catalog["slots"][key].as_str()
-                };
-                let Some(slot) = slot else { continue };
-                let power = item["itemPower"].as_u64()
-                    .and_then(|value| u32::try_from(value).ok()).filter(|&value| value != 0);
-                if let Some((origin, target)) = slots.iter_mut().zip(targets.iter_mut())
-                    .find(|(origin, target)| origin.is_none() && target.slot == slot && target.name == name)
-                {
-                    *origin = Some(key);
-                    target.item_power = power;
-                } else if power.is_some() && item["mods"].as_array().is_some_and(Vec::is_empty) {
-                    // The original affix projection omitted empty unique armor.
-                    slots.push(Some(key));
-                    targets.push(GearAffixes {
-                        slot: slot.into(), name: name.into(), labels: vec![],
-                        unresolved: 0, item_power: power, effects: None,
-                    });
-                }
-            }
+            variant.import_v1_gear(&catalog, &self.gear_effects, &self.gear_mods);
         }
         // Resolve once from the original slot. A pending scan keeps its own
         // immutable selection across a later variant change.

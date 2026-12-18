@@ -100,6 +100,10 @@
     "Scythe2H": "双手镰刀",
     "Quarterstaff": "长杖",
     "Glaive": "剑刃戟",
-    "Flail": "连枷"
+    "Flail": "连枷",
+    "OffHandTotem": "图腾",
+    "FocusBookOffHand": "法器",
+    "Sword_Phase_Blade": "剑",
+    "Axe_Berserker_Axe": "斧"
   }
 }

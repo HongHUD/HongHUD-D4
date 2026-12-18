@@ -659,6 +659,7 @@ if (process.env.HONGHUD_PLANNER_FIXTURES) {
         assert.deepEqual(Object.keys(gearMods || {}).sort(), selected.map(e => e.key).sort());
         for (const row of selected) {
             const entry = gearMods[row.key];
+            assert.equal(entry.snoAffix, row.id);
             assert.ok(entry.label);
             assert.equal(entry.tempered, row.tempered);
             assert.equal(entry.descTpl, row.descTpl);

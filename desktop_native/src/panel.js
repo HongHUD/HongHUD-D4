@@ -67,17 +67,31 @@ const gearTypes = {头盔:'Helm',胸甲:'ChestArmor',手套:'Gloves',裤子:'Leg
   戒指一:'Ring',戒指二:'Ring',剑:'Sword',双手剑:'Sword2H',锤:'Mace',双手锤:'Mace2H',斧:'Axe',双手斧:'Axe2H',
   法杖:'Staff',魔杖:'Wand',弓:'Bow',弩:'Crossbow2H',匕首:'Dagger',长柄武器:'Polearm',长杖:'Quarterstaff',
   法器:'Focus',图腾:'DruidOffhand',镰刀:'Scythe',双手镰刀:'Scythe2H',连枷:'Flail',盾牌:'Shield',剑刃戟:'Glaive'};
+const fixedSlots = {0:'头盔',1:'胸甲',2:'手套',3:'裤子',4:'靴子',8:'护符',9:'戒指一',10:'戒指二'};
+const fixedIds = new Map(Object.entries(fixedSlots).map(([id,label])=>[label,id]));
+const weaponIds = ['5','6','12','13'];
+// The icon keys use the short names. Import snapshots also contain these aliases.
+const weaponLabels = new Map(Object.entries(gearTypes).filter(([label])=>!fixedIds.has(label))
+  .map(([label,type])=>[type,label]));
+for(const [alias,type] of Object.entries({TwoHandedSword:'Sword2H',TwoHandedMace:'Mace2H',
+    TwoHandedAxe:'Axe2H',Crossbow:'Crossbow2H',Totem:'DruidOffhand',
+    OffHandTotem:'DruidOffhand',FocusBookOffHand:'Focus',Sword_Phase_Blade:'Sword',Axe_Berserker_Axe:'Axe'})){
+  weaponLabels.set(alias,weaponLabels.get(type));
+}
 function sourceItem(item) { return planItem(item,variant()); }
 function planItem(item,v) {
-  const ring = {'戒指一':9,'戒指二':10}[item.slot];
-  if(ring) {
-    const target=v.source?.gear?.[ring];
-    if(target?.name===item.name)return target;
-  }
-  const matches = Object.values(v.source?.gear||{}).filter(g=>g?.name===item.name);
-  // Ambiguous old imports cannot safely assign a socket or an aspect to a hand.
-  return matches.length===1 ? matches[0] : null;
+  const gear=v.source?.gear;
+  if(!gear || !item?.name)return null;
+  const id=fixedIds.get(item.slot);
+  if(id!==undefined)return gear[id]?.name===item.name ? gear[id] : null;
+  // read_build.js emits weapons in numeric slot order, skipping malformed mods.
+  const candidates=weaponIds.map(key=>gear[key]).filter(g=>g?.name===item.name &&
+    weaponLabels.get(g.itemType)===item.slot && (g.mods==null || Array.isArray(g.mods)));
+  const rows=(v.gearAffixes||[]).filter(row=>row.slot===item.slot && row.name===item.name);
+  if(!candidates.length || rows.length!==candidates.length)return null;
+  return candidates[rows.indexOf(item)] ?? null;
 }
+function gearList(value) { return Array.isArray(value) ? value : []; }
 function itemGrade(source,guide=build) {
   if (!source) return 'common';
   if (source.mythic || guide.gearEffects?.uniqueItem?.[source.key]?.isMythic) return 'mythic';
@@ -96,7 +110,7 @@ function equipmentMark(item,v=variant(),guide=build) {
 }
 function socketEntries(item,v=variant(),guide=build) {
   const list=[];
-  for(const s of planItem(item,v)?.sockets||[]){
+  for(const s of gearList(planItem(item,v)?.sockets)){
     if(s?.type!=='rune'&&s?.type!=='gem')continue;
     const rune=s.type==='rune';
     const info=guide.gearSockets?.[rune?'runes':'gems']?.find(g=>g.key===s.key&&g.icon===s.icon);
@@ -547,27 +561,26 @@ function guideMenu(c){
 function guideFields(b,v){
   const sections={装备:new Map(),技能树:new Map(),巅峰盘:new Map(),佣兵:new Map(),战争计划:new Map()};
   const put=(group,key,title,value)=>sections[group].set(key,{title,value:String(value)});
-  const slots=['头盔','胸甲','手套','裤子','靴子',null,null,null,'护符','戒指一','戒指二'];
   const src=v.source||{};
   for(const [id,g] of Object.entries(src.gear||{})){
     if(!g?.name)continue;
-    const slot=slots[id]||Object.keys(gearTypes).find(k=>gearTypes[k]===g.itemType)||('武器 '+id);
+    const slot=fixedSlots[id]||weaponLabels.get(g.itemType)||('武器 '+id);
     put('装备',id,slot,g.name);
     put('装备',id+'/quality',slot+' · 品质',[gradeNames[itemGrade(g,b)],g.itemPower&&'强度 '+g.itemPower,g.quality!=null&&'品质 '+g.quality,g.transfiguredAspectName].filter(Boolean).join(' · '));
-    for(const [i,m] of (g.mods||[]).entries()){
+    for(const [i,m] of gearList(g.mods).entries()){
       if(!m)continue;
       const def=b.gearMods?.[m.name],tpl=def?.descTpl||'';
       const value=m.value==null?'':numberText(m.value*(/\*\s*100/.test(tpl)?100:1))+(/%/.test(tpl)?'%':'');
       put('装备',id+'/mod'+i,slot+' · 词缀 '+(i+1),[m.greater&&'★',def?.label||m.name,value,m.critLevel&&'精造 '+m.critLevel].filter(Boolean).join(' '));
     }
-    for(const [i,s] of (g.sockets||[]).entries()){
+    for(const [i,s] of gearList(g.sockets).entries()){
       if(s)put('装备',id+'/socket'+i,slot+' · 插槽 '+(i+1),b.gearSockets?.[s.type==='rune'?'runes':'gems']?.find(x=>x.key===s.key)?.name||s.key);
     }
   }
   for(const [i,c] of Object.entries(src.charms||{})){
     if(!c?.key)continue;
     const def=[...b.charmCatalog?.charm||[],...b.charmCatalog?.seal||[]].find(x=>x.key===c.key);
-    put('装备','charm'+i,'护身符 · '+(+i+1),[def?.name||c.key,...(c.mods||[]).map(m=>m?.name&&[(b.gearMods?.[m.name]?.label||m.name),m.value].join(' '))].filter(Boolean).join(' · '));
+    put('装备','charm'+i,'护身符 · '+(+i+1),[def?.name||c.key,...gearList(c.mods).map(m=>m?.name&&[(b.gearMods?.[m.name]?.label||m.name),m.value].join(' '))].filter(Boolean).join(' · '));
   }
   for(const [i,key] of Object.entries(src.expertise||{})){
     const match=b.classCatalog?.expertise?.find?.(x=>x.key===key);
@@ -1220,9 +1233,8 @@ function warDetail(item) {
 // Restore named slots in the reader without adding synthetic affix targets to the overlay.
 function gearRows(v) {
   const rows=v.gearAffixes||[];
-  const slots={0:'头盔',1:'胸甲',2:'手套',3:'裤子',4:'靴子',8:'护符',9:'戒指一',10:'戒指二'};
   const missing=[];
-  for(const [id,slot] of Object.entries(slots)){
+  for(const [id,slot] of Object.entries(fixedSlots)){
     const src=v.source?.gear?.[id];
     if(typeof src?.name==='string' && src.name && !rows.some(row=>row.slot===slot))
       missing.push({slot,name:src.name,labels:[]});
