@@ -15,6 +15,12 @@ if ($DevelopmentRoot) {
 }
 $layout = & "$PSScriptRoot/Get-SourceLayout.ps1" -Root $root
 $catalogPath = "$root/$($layout.Catalog)"
+# A stale development copy must never stand in for a missing source asset.
+$requiredAssets = @('ocr/tiny_det.onnx','ocr/tiny_rec.onnx','ocr/tiny_dict.txt','ocr/LICENSE-APACHE',
+    'hub_basic.webp','hub_core.webp','hub_defensive.webp','hub_brawling.webp','hub_weapon_mastery.webp','hub_ultimate.webp')
+foreach ($name in $requiredAssets) {
+    if (!(Test-Path -LiteralPath "$root/data/assets/$name" -PathType Leaf)) { throw "Missing required asset: $name" }
+}
 $dist = Join-Path $root 'dist'
 $stage = Join-Path $dist ('stage-' + [guid]::NewGuid().ToString('N'))
 if ($DevelopmentRoot) { $stage = Join-Path $dist 'dev/run' }
@@ -53,7 +59,7 @@ if ($DevelopmentRoot) {
     $stamp = Join-Path $dist 'dev/ready.txt'
     # Verify the actual inputs and the staged runtime, including generated map indexes.
     $inputs = @(
-        $PSCommandPath, "$out/HongHUD-D4.exe", "$out/HongHUD-Overlay.exe",
+        $PSCommandPath, "$PSScriptRoot/Move-StaleDevAssets.ps1", "$out/HongHUD-D4.exe", "$out/HongHUD-Overlay.exe",
         "$root/$($layout.Desktop)/Cargo.lock", $catalogPath,
         "$root/docs/player-guide.md", "$root/brand/honghud-preview.png", "$root/LICENSE", "$root/NOTICE.md"
         Get-ChildItem "$root/data/assets","$root/data/hellwyrm" -File -Recurse | ForEach-Object FullName
@@ -131,7 +137,8 @@ Copy-Item "$root/data/assets/ocr" $assets -Recurse -Force
 Copy-Item "$root/data/assets/hub_*.webp" $assets
 $icons=Get-Content $catalogPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $hubCache=New-Item -ItemType Directory -Force "$Cache/hub-images"
-foreach($id in ($icons.icons.PSObject.Properties | ForEach-Object Value | Sort-Object -Unique)) {
+$iconIds = @($icons.icons.PSObject.Properties | ForEach-Object Value | Sort-Object -Unique)
+foreach($id in $iconIds) {
     $bundled=Join-Path "$root/data/assets" "$id.webp"
     if(Test-Path -LiteralPath $bundled){Copy-Item $bundled $assets;continue}
     $path=Join-Path $hubCache "$id.webp"
@@ -150,6 +157,7 @@ Copy-Item "$root/LICENSE" $stage
 Copy-Item "$root/NOTICE.md" $stage
 Copy-Item "$root/docs/player-guide.md" "$stage/使用说明.md"
 if ($DevelopmentRoot) {
+    & "$PSScriptRoot/Move-StaleDevAssets.ps1" -Root $root -IconIds $iconIds
     [IO.File]::WriteAllText($stamp, (Get-DevFingerprint))
     Write-Output $stage
     return

@@ -39,3 +39,32 @@ test('launcher resolves both binaries and catalog from one worktree', {skip: pro
   add('src/desktop/Cargo.toml');
   assert.throws(() => layout(root), /src\/overlay\/Cargo.toml/);
 });
+
+test('refresh retires removed development assets without touching unrelated files', {skip: process.platform !== 'win32'}, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'HongHUD assets '));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const dev = path.join(root, 'dist/dev');
+  const assets = path.join(dev, 'run/data/assets');
+  const source = path.join(root, 'data/assets');
+  const keep = ['hub_basic.webp', 'ocr/tiny_det.onnx'];
+  const stale = ['hub_old.webp', '456.webp', 'ocr/old.onnx'];
+  for (const folder of [assets,source]) {
+    fs.mkdirSync(path.join(folder,'ocr'), {recursive:true});
+    for (const name of keep) fs.writeFileSync(path.join(folder,name),name);
+  }
+  for (const name of [...stale,'123.webp','local.txt']) fs.writeFileSync(path.join(assets,name),name);
+  const script = path.resolve(__dirname, '../../scripts/build/Move-StaleDevAssets.ps1');
+  for (let i=0;i<2;i++) {
+    execFileSync('powershell.exe', ['-NoProfile','-ExecutionPolicy','RemoteSigned','-File',
+      script,'-Root',root,'-IconIds','123'], {windowsHide:true});
+  }
+  const retired = fs.readdirSync(dev).filter(p=>p.startsWith('retired-assets-'));
+  assert.equal(retired.length,1);
+  for (const name of stale) {
+    assert.equal(fs.existsSync(path.join(assets,name)),false);
+    assert.equal(fs.readFileSync(path.join(dev,retired[0],name),'utf8'),name);
+  }
+  for (const name of [...keep,'123.webp','local.txt']) {
+    assert.equal(fs.readFileSync(path.join(assets,name),'utf8'),name);
+  }
+});

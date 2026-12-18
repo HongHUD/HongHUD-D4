@@ -65,6 +65,8 @@ New-Item -ItemType Directory -Force -Path ./.local | Out-Null
 - 发布仍运行 `scripts/build/Build-HongHUD.ps1`，使用正式 release 参数、独立的 stage 目录及校验和。ZIP 中只保留一个启动脚本。发布或性能验收应使用正式构建。
 - 编译失败时查看所选目录的 `dist/dev/desktop.log` 和 `dist/dev/overlay.log`。资源校验失败时查看启动窗口。失败后不会启动旧包。若已打开助手，先正常关闭其桌面窗口，启动器不会强制结束其他进程。
 
+开发构建会检查 OCR 文件与技能树图标是否齐全。刷新运行目录时，已移除的图标及 OCR 文件会移至 `dist/dev/retired-assets-*`，保留原文件供核对。
+
 ## 构建目录的保留和归档
 
 开发版在所选源码树的 dist/dev 下运行，增量缓存位于 dist/dev-target。开发版与正式版共用本机设置。源码树选择保存在入口仓库的 .local/dev-source.txt，清理 dist 不会移除它。
