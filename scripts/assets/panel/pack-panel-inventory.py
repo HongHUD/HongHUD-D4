@@ -1,9 +1,10 @@
 """Refresh the desktop panel artwork from the read-only client and local exports."""
-import base64
+import argparse
 import io
 import json
+import subprocess
 import sys
-import argparse
+import tempfile
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
@@ -22,8 +23,9 @@ data = root / "data"
 build = cfg["build-name"]
 if build != "74542_Win64Client_3_3_1" or data.resolve().is_relative_to(d):
     raise ValueError("Review UI atlas bindings before changing builds")
-client = json.loads((preview / "client.json").read_bytes())
-assert client["build"] == build
+current = preview / "library" / build / "current"
+if json.loads((current / "report.json").read_bytes())["build"] != build:
+    raise ValueError("Export does not match the client build")
 index = json.loads((data / "panel-index.json").read_bytes())
 pack = (data / "panel.pack").read_bytes()
 assets = {k: (pack[p:p+n], origin) for k, (p,n,origin) in index.items()}
@@ -55,7 +57,6 @@ for grade, texture in dict(common=602969, magic=602965, rare=602273, legendary=6
     dest = io.BytesIO()
     tiles.save(dest,"WEBP",lossless=True)
     assets["tooltip-"+grade] = (dest.getvalue(), f"client/{build}/{texture}")
-current = preview / "library" / build / "current"
 for part, frame in dict(tl=4146987251,tr=3713853190,bl=1477700437,br=1526734248,
                         top=3758777576,bottom=1764126282,left=3780277120,right=202353459,
                         divider=4137763948,greater=2484882547,bullet=3978023528,
@@ -71,7 +72,7 @@ chars = set("".join(p.read_text("utf8") for p in (data/"panel-meta.json",
     data/"skills_zhCN.json",root/"src/desktop/web/panel.js")))
 chars.update(chr(i) for i in range(32,127))
 for role,sno in (("body",1300),("title",1302),("lore",171976)):
-    font=TTFont(current / f"fonts/zhCN/{sno}.ttf")
+    font=TTFont(current / f"fonts/zhCN/{sno}.ttf", recalcTimestamp=False)
     sub=subset.Subsetter()
     sub.populate(text="".join(sorted(chars)))
     sub.subset(font)
@@ -133,14 +134,9 @@ for key, texture in {"bg-Sorcerer":2537728,"bg-Barbarian":2528523,"board":144777
         dest = io.BytesIO()
         im.save(dest,"WEBP",quality=90)
         assets[key] = (dest.getvalue(),f"client/{build}/{texture}")
-for hero in ("Barbarian","Sorcerer","Druid","Rogue","Necromancer","Spiritborn","Paladin","Warlock"):
-    alias = {"Sorcerer":"hero0","Barbarian":"hero1"}.get(hero)
-    if alias:
-        raw = base64.b64decode(client["images"][alias].split(",")[1])
-    else:
-        raw = (preview / "library" / build / "current/class-art" / f"hero{hero}.webp").read_bytes()
-        assets["bg-"+hero] = ((current / "class-art" / f"tree{hero}.webp").read_bytes(),f"client/{build}/tree/{hero}")
-    assets["portrait-"+hero] = (raw, f"client/{build}/portrait/{hero}")
+# Portraits are independently authored. Refresh only the client tree backgrounds.
+for hero in ("Druid","Rogue","Necromancer","Spiritborn","Paladin","Warlock"):
+    assets["bg-"+hero] = ((current / "class-art" / f"tree{hero}.webp").read_bytes(),f"client/{build}/tree/{hero}")
 
 # The shapeshift modifier's own frame is fully transparent. SkillTreeV2
 # supplies the visible icon through Template_FormNode_* instead.
@@ -153,7 +149,9 @@ for form, idle, claimed in (("Werewolf",1883061828,1184433650),
 result = bytearray()
 index = {}
 for key, (raw, origin) in assets.items():
-    assert origin.startswith(f"client/{build}/"), key
+    portrait = key.startswith("portrait-") and origin == "generated/portrait/" + key.removeprefix("portrait-")
+    if not portrait and not origin.startswith(f"client/{build}/"):
+        raise ValueError(f"Unexpected origin for {key}: {origin}")
     if key.startswith("font-"):
         assert raw.startswith(b"wOF2")
     else:
@@ -164,5 +162,9 @@ for key, (raw, origin) in assets.items():
     result.extend(raw)
 print(len(index), len(result))
 if args.write:
-    (data / "panel.pack").write_bytes(result)
-    (data / "panel-index.json").write_bytes((json.dumps(index, ensure_ascii=False, indent=1)+"\n").encode())
+    with tempfile.TemporaryDirectory() as folder:
+        pending = Path(folder)
+        (pending / "panel.pack").write_bytes(result)
+        (pending / "panel-index.json").write_text(json.dumps(index), encoding="utf8")
+        subprocess.run(["node", str(root / "scripts/assets/panel-assets.mjs"),
+                        "--write", "--from", folder], check=True)

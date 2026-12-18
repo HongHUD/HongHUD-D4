@@ -7,6 +7,8 @@ const {values} = require('node:util').parseArgs({options: {
 if (!values.library || !values.dirs) throw Error('Expected --library <current> --dirs <dirs.json> [--write]');
 const read=file=>fs.readFileSync(path.resolve(__dirname,'../../..',file));
 const lib=path.resolve(values.library)+path.sep;
+const report = JSON.parse(fs.readFileSync(path.resolve(values.library, "report.json"), "utf8"));
+if (report.build !== "74542_Win64Client_3_3_1") throw Error("Unexpected client export version");
 const texts=JSON.parse(require('node:zlib').gunzipSync(read(lib+'locales/zhCN.json.gz')));
 const meta=JSON.parse(read('data/panel-meta.json'));
 meta.itemLore={};

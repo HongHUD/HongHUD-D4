@@ -7,6 +7,8 @@ const {values} = require('node:util').parseArgs({options: {
 if (!values.library) throw Error('Expected --library <current> [--write]');
 const root = path.resolve(__dirname, '../../..');
 const read = name => fs.readFileSync(path.resolve(root, name), 'utf8');
+const report = JSON.parse(fs.readFileSync(path.resolve(values.library, "report.json"), "utf8"));
+if (report.build !== "74542_Win64Client_3_3_1") throw Error("Unexpected client export version");
 const client = {formula:JSON.parse(read(path.resolve(values.library, 'formula.json')))};
 const code = read('experiments/build-planner/formula.js').split('function rollValue(')[0];
 const engine = new Function('client',code+'\nconst bastionKey="Spiritborn_Talent_Forest_4";return {interpreter,calcMissing}')(client);

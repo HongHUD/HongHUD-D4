@@ -2,12 +2,31 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
 
-const mode = process.argv[2] ?? "--check";
-assert(["--check", "--write"].includes(mode), "Use --check or --write");
+const { values } = parseArgs({ options: {
+  check: { type: "boolean" }, write: { type: "boolean" }, from: { type: "string" },
+} });
+assert(!(values.check && values.write), "Choose --check or --write");
+assert(!values.from || values.write, "--from requires --write");
 const file = name => new URL("../../data/" + name, import.meta.url);
-const pack = readFileSync(file("panel.pack"));
-const index = JSON.parse(readFileSync(file("panel-index.json")));
+// Validate a freshly generated pair before replacing any production files.
+const input = name => values.from ? join(values.from, name) : file(name);
+const pack = readFileSync(input("panel.pack"));
+const index = JSON.parse(readFileSync(input("panel-index.json")));
+// Client refreshes must keep independently authored portraits byte-for-byte.
+if (values.from) {
+  const previous = JSON.parse(readFileSync(file("panel-index.json")));
+  const original = readFileSync(file("panel.pack"));
+  for (const [key, [offset, size, source]] of Object.entries(previous)) {
+    if (!source.startsWith("generated/portrait/")) continue;
+    const [start, length, origin] = index[key] ?? [];
+    assert.equal(origin, source, "Changed portrait origin: " + key);
+    assert(original.subarray(offset, offset + size).equals(pack.subarray(start, start + length)),
+      "Changed portrait bytes: " + key);
+  }
+}
 const meta = readFileSync(file("panel-meta.json"));
 JSON.parse(meta);
 const sha = data => createHash("sha256").update(data).digest("hex");
@@ -60,7 +79,7 @@ const summary = {
 const manifest = Buffer.from(JSON.stringify(summary, null, 2) + "\n");
 for (const [name, bytes] of [["panel.pack", output], ["panel-index.json", catalog],
                             ["panel-assets.json", manifest]]) {
-  if (mode === "--write") writeFileSync(file(name), bytes);
+  if (values.write) writeFileSync(file(name), bytes);
   else assert(readFileSync(file(name)).equals(bytes), name + " is out of sync");
 }
 console.log(summary);
