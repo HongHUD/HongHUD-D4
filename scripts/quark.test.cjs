@@ -1,8 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { randomBytes } = require('node:crypto');
-const { seal, open } = require('./quark-state.cjs');
-const { uniqueFolder, missing, verifyFiles } = require('./sync-quark.cjs');
+const { verifyManifest, uniqueFolder, missing, verifyFiles } = require('./sync-quark.cjs');
 
 test('a retry sends only missing items, and never overwrites conflicts', () => {
   const files = [{name: 'build.zip.sha256', size: 100}, {name: 'build.zip', size: 200}];
@@ -23,12 +21,7 @@ test('non-stable and invalid tags never reach storage', () => {
   for (const tag of ['main', 'v1.2.3-beta', '../release', 'v1.2.3+4'])
     assert.throws(() => verifyFiles('.', tag), /stable/);
 });
-test('OAuth state encryption rejects tampering and key mismatch', () => {
-  const key = randomBytes(32);
-  const data = randomBytes(96);
-  const blob = seal(key, data);
-  assert.deepEqual(open(key, blob), data);
-  assert.throws(() => open(randomBytes(32), blob));
-  blob[29] ^= 1;
-  assert.throws(() => open(key, blob));
+test('reject unsigned release data before using the version in a URL', () => {
+  const payload = Buffer.from('{"version":"v1.2.3"}').toString('base64');
+  assert.throws(() => verifyManifest(JSON.stringify({payload, signature: 'AAAA'})), /signature/);
 });
