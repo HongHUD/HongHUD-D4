@@ -27,6 +27,40 @@ function panel() {
   return {context, elements, messages};
 }
 
+test('malformed seal and equipment modifiers do not break the gear page', () => {
+  const {context:c} = panel();
+  const seal = {key:'seal',icon:1,mods:{}};
+  const guide = {charmCatalog:{seal:[{key:'seal',icon:1,slots:4}]}};
+  const v = {source:{charms:[seal],gear:{0:{name:'头盔',mods:[{name:42},null]}}}};
+  assert.equal(c.talismanModel(v,guide).capacity,4);
+  seal.mods = [{name:'Talisman_SealAffix_AdditionalCharmSlot'}];
+  assert.equal(c.talismanModel(v,guide).capacity,5);
+  const target = c.document.createElement('div');
+  c.itemCard({name:'头盔',slot:'头盔',unresolved:2},false,guide,v,target);
+  assert.equal(target.dataset.grade,'common');
+});
+
+test('item cards match client types and only project verified gem effects', () => {
+  const {context:c} = panel();
+  function card(itemType,equipType,slot) {
+    const item = {name:'装备',slot};
+    const raw = {name:item.name,type:'uniqueItem',key:'U',itemType,
+      sockets:[{type:'gem',key:'G',icon:1}]};
+    const v = {source:{gear:{5:raw}},gearAffixes:[item]};
+    const guide = {gearEffects:{uniqueItem:{U:{name:raw.name,equipType,armor:'暗金详情'}}},
+      gearSockets:{gems:[{key:'G',icon:1,name:'宝石',affixesDesc:['武器：武器加成']}]}};
+    const target = c.document.createElement('div');
+    c.itemCard(item,false,guide,v,target);
+    const rows = target.firstElementChild.children;
+    return [rows.find(x=>x.className==='item-base')?.textContent,
+      rows.find(x=>x.className==='socket').children[1].textContent];
+  }
+  assert.deepEqual(card('TwoHandedSword','Sword2H','双手剑'),['暗金详情','武器加成']);
+  assert.deepEqual(card('Totem','OffHandTotem','图腾'),['暗金详情','武器加成']);
+  assert.deepEqual(card('Crossbow','Crossbow2H','弩'),[undefined,'武器加成']);
+  assert.deepEqual(card('Shield','Shield','盾牌'),['暗金详情','宝石']);
+});
+
 const legacy = {bd:'25BM', class:'Barbarian', variants:[{name:'开荒', nodes:[]}]};
 
 test('world boss settings, preview and schedule stay independent of guide selection', () => {

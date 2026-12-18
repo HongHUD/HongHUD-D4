@@ -73,10 +73,23 @@ const weaponIds = ['5','6','12','13'];
 // The icon keys use the short names. Import snapshots also contain these aliases.
 const weaponLabels = new Map(Object.entries(gearTypes).filter(([label])=>!fixedIds.has(label))
   .map(([label,type])=>[type,label]));
-for(const [alias,type] of Object.entries({TwoHandedSword:'Sword2H',TwoHandedMace:'Mace2H',
-    TwoHandedAxe:'Axe2H',Crossbow:'Crossbow2H',Totem:'DruidOffhand',
-    OffHandTotem:'DruidOffhand',FocusBookOffHand:'Focus',Sword_Phase_Blade:'Sword',Axe_Berserker_Axe:'Axe'})){
+// Only importer aliases identify the same client type (see build_data/equipment.rs).
+const typeAliases = new Map(Object.entries({TwoHandedSword:'Sword2H',TwoHandedMace:'Mace2H',
+  TwoHandedAxe:'Axe2H',Totem:'OffHandTotem',DruidOffhand:'OffHandTotem'}));
+function clientType(type) { return typeAliases.get(type) ?? type; }
+// Distinct client types can share a display label, e.g. both crossbows.
+for(const [alias,type] of Object.entries({Crossbow:'Crossbow2H',OffHandTotem:'DruidOffhand',
+    FocusBookOffHand:'Focus',Sword_Phase_Blade:'Sword',Axe_Berserker_Axe:'Axe'})){
   weaponLabels.set(alias,weaponLabels.get(type));
+}
+for(const [alias,type] of typeAliases)weaponLabels.set(alias,weaponLabels.get(type));
+function gemGroup(slot,type) {
+  if(fixedIds.has(slot)){
+    if(type!==gearTypes[slot])return null;
+    return type==='Ring'||type==='Amulet'?'首饰':'防具';
+  }
+  // Shield sockets have no verified host effect in gear_sockets.rs.
+  return type!=='Shield'&&weaponLabels.get(type)===slot?'武器':null;
 }
 function sourceItem(item) { return planItem(item,variant()); }
 function planItem(item,v) {
@@ -197,7 +210,7 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail) {
   const source=planItem(item,v),src=source||{},grade=itemGrade(source,guide);
   const effects=guide.gearEffects||{};
   const unique=src.type==='uniqueItem'&&effects.uniqueItem?.[src.key];
-  const base=unique?.name===item.name&&unique.equipType===src.itemType?unique:null;
+  const base=unique?.name===item.name&&typeof src.itemType==='string'&&clientType(unique.equipType)===clientType(src.itemType)?unique:null;
   const body=node('div','','card-body');
   const hero=node('div','','item-head');
   const icon=src.type==='uniqueItem' && artMeta.unique?.[src.key];
@@ -205,7 +218,7 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail) {
   image.alt=icon?item.name:item.slot+'部位图标';
   hero.append(image);
   const title=node('h3',item.name);
-  const mods=Array.isArray(src.mods)?src.mods:[];
+  const mods=gearList(src.mods).filter(mod=>typeof mod?.name==='string');
   const greater=mods.filter(m=>m?.greater===true);
   if(greater.length){
     const end=node('span',item.name.slice(-1),'star-end');
@@ -281,9 +294,8 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail) {
       copy.append(node('span',info.name+'　','rune-name'));
       richLine(copy,(info.affixesDesc||[]).map(x=>x.line).join(' '));
     }else{
-      const group=['护符','戒指一','戒指二'].includes(item.slot)?'首饰':
-        ['头盔','胸甲','手套','裤子','靴子'].includes(item.slot)?'防具':'武器';
-      const effect=info.affixesDesc?.find(t=>typeof t==='string'&&t.startsWith(group));
+      const group=gemGroup(item.slot,src.itemType);
+      const effect=group && gearList(info.affixesDesc).find(t=>typeof t==='string'&&t.startsWith(group));
       copy.textContent=effect?effect.replace(/^.*?[:：]\s*/,''):info.name;
     }
     row.title=info.name;
@@ -366,7 +378,7 @@ function talismanModel(v,guide) {
     return {name:info.name,src,info,power,grade:Object.hasOwn(gradeNames,quality)?quality:'common',
       affixes:catalog.affixes?.[kind]||[]};
   });
-  const extra=slots[0]?.src.mods?.some(m=>m?.name==='Talisman_SealAffix_AdditionalCharmSlot')?1:0;
+  const extra=gearList(slots[0]?.src.mods).some(m=>m?.name==='Talisman_SealAffix_AdditionalCharmSlot')?1:0;
   const capacity=Math.min(6,(slots[0]?.info?.slots||6)+extra);
   return {slots,sets,capacity,reduction:slots[0]?.info?.key==='Talisman_Seal_MythicUnique_03'?1:0};
 }
