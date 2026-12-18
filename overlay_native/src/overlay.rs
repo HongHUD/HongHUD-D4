@@ -1742,6 +1742,7 @@ impl Direct2DOverlay {
 
     unsafe fn draw_hellwyrms(&self, marks: &crate::hellwyrm::Marks) {
         if let Some(vertices) = marks.arrow {
+            let vertices = if marks.mini { self.minimap_arrow(vertices) } else { vertices };
             let [a, b, c] = vertices.map(|(x,y)| D2D_POINT_2F { x:x as f32, y:y as f32 });
             let stroke = (marks.radius as f32 * 0.55).max(2.0);
             for (brush, width) in [(&self.brushes.badge_bg, stroke+3.), (&self.brushes.gold_ring, stroke)] {
