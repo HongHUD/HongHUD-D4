@@ -63,7 +63,7 @@ cargo test --locked --offline --release --manifest-path overlay_native/Cargo.tom
 
 手套在 (1992,412)，第 27 次扫描 370.185 ms 提交，474、510 两行，提交后上边移动 11 像素又恢复，无复扫或撤销。未在这次悬停中重现大幅在途跳动。另有 8 次悬停在候选期间边框变化至少 64 像素，未重置。大幅手套跳动另验 `glove_rail_replay_keeps_the_scan_in_flight`。
 
-[头盔双卡](../overlay_native/tests/fixtures/equipment/helm-combo.png)和[已装单卡](../overlay_native/tests/fixtures/equipment/helm-equipped.png)均为脱敏 WGC 原像素。旧版把刻印之后直到页脚的所有行都画成了威能，分别多标了下面六行符文。现在以组合名和括号内的供品数字分界，仍跟踪整卡内容变化。[正式扫描器回放](../overlay_native/src/equipment_browse.rs)读取 25BM 第 5 套真实会话，双卡左侧 789 对 900，仅标题、力量及三行威能，右侧 850 对 900，仅力量及全抗，单卡也只有五行。双卡齐 381.106 ms，单卡 128.140 ms。符文 09 另验。尚未重跑修复后的整排实机。
+[头盔双卡](../overlay_native/tests/fixtures/equipment/helm-combo.png)和[已装单卡](../overlay_native/tests/fixtures/equipment/helm-equipped.png)均为脱敏 WGC 原像素。旧版把刻印之后直到页脚的所有行都画成了威能，分别多标了下面六行符文。现在以组合名和括号内的供品数字分界，仍跟踪整卡内容变化。[正式扫描器回放](../overlay_native/src/equipment_replay/browse.rs)读取 25BM 第 5 套真实会话，双卡左侧 789 对 900，仅标题、力量及三行威能，右侧 850 对 900，仅力量及全抗，单卡也只有五行。双卡齐 381.106 ms，单卡 128.140 ms。符文 09 另验。尚未重跑修复后的整排实机。
 
 同一识别线程连续跑两轮 25Cq 头盔和裤子。每轮 12 次悬停，其中两次在首帧后 36–40 ms、派发即离开，旧回包均丢弃。其余 10 次共 26/26 行，回看、左右移动 600 像素、模拟同格重排后无串物，末尾空白 4 帧无卡。首侧 290.306、309.815 ms，热 9 侧 P50 为 145.527、149.649 ms，P95 即最大 239.055、231.962 ms。共 1/20 超过 300 ms。未移动游戏物品或实际排序。悬浮层 release 154 通过、21 忽略，另跑上述两组回放，Node 16 通过。
 
@@ -83,7 +83,7 @@ node --test desktop_native/tests/*.test.cjs
 
 ## 游戏明示的单侧增减
 
-[识别端](../overlay_native/src/native_ocr.rs)只对同次定位里紧邻损失标题的红字框放行，跳过其余页脚。[对照](../overlay_native/src/affix_comparison.rs)要求两侧完整且选中同一目标。新增要有绿色同值变化、可信范围和唯一的名称及单位，跨行要求前行开括号及下一行对齐。损失还需红字、已装同名实值与单位一致。变化行参与旧卡校验，均不增加命中数。不推算整套收益。仍不可见的条件由玩家复核。
+[识别端](../overlay_native/src/native_ocr.rs)只对同次定位里紧邻损失标题的红字框放行，跳过其余页脚。[对照](../overlay_native/src/affix/comparison.rs)要求两侧完整且选中同一目标。新增要有绿色同值变化、可信范围和唯一的名称及单位，跨行要求前行开括号及下一行对齐。损失还需红字、已装同名实值与单位一致。变化行参与旧卡校验，均不增加命中数。不推算整套收益。仍不可见的条件由玩家复核。
 
 在 [08 效果目录](#按原始槽关联效果)导出后执行 `cargo test --locked --offline --release --manifest-path overlay_native/Cargo.toml affix::comparison::tests -- --include-ignored --test-threads=1 --nocapture`。25BM 第 5 套的[传奇胸甲](../overlay_native/tests/fixtures/equipment/chest-leg.png)与[稀有胸甲](../overlay_native/tests/fixtures/equipment/chest-rare.png)均由本轮实机 WGC 留样。两轮各 4 侧，每图两次扫描。传奇两侧各 2 条，怒气回复持平、生命上限增加 1,197、全抗减少 277，两侧齐为 290.59、257.29 ms。稀有焦点 0、已装 2，怒气回复减少 3、全抗减少 277，两侧齐为 160.08、161.13 ms。此处是静态回放结果。另验铁匠保留图，原两项和损失全抗 216 正确，**损失生命 388 漏读**，保留这个缺口，不放宽确认条件。
 
@@ -104,7 +104,7 @@ node --test desktop_native/tests/*.test.cjs
 
 ## 基础属性、固有行、强化与回火
 
-2026-12-12，简中窗口模式。用 01 的 10 份公开快照核对 55 套，再把 25Cq 第 4 套和 25BM 第 5 套交给正式 ORT 与[逐卡判断](../overlay_native/src/gear_traits.rs)。以下数值仅说明左、右卡分别读到了什么。F8 的“攻略”行来自当前变体，“制作候选”表示目录中有匹配配方。未用攻略数值推算玩家已达到的强化等级、解锁条件、材料或可制作次数。
+2026-12-12，简中窗口模式。用 01 的 10 份公开快照核对 55 套，再把 25Cq 第 4 套和 25BM 第 5 套交给正式 ORT 与[逐卡判断](../overlay_native/src/affix/traits.rs)。以下数值仅说明左、右卡分别读到了什么。F8 的“攻略”行来自当前变体，“制作候选”表示目录中有匹配配方。未用攻略数值推算玩家已达到的强化等级、解锁条件、材料或可制作次数。
 
 | 画面 | 基础护甲 | 单独核对的普通词条 | 不得计入 |
 | --- | --- | --- | --- |
@@ -200,7 +200,7 @@ release 默认 168 通过、28 忽略。另验 `compact_f8` 的 1024×576 两种
 
 - [早期对照数据](../overlay_native/tests/equipment-loss-ocr.json)用 `node scripts/check-equipment-loss.cjs` 复算。每侧预热后交替 ABBA 和 BAAB，各 204 次。A 原样读 113 行、取到 44 个候选。B 对全部小号纯红行增强对比，读 119 行、取到 51 个候选。OCR 的 P50 / P95 各为 62.275 / 100.605、62.951 / 97.202 ms。B 在独立铁匠图漏掉原先能确认的全元素抗性 216，拒用。这些耗时不能代表最终版。
 - 最终版本保留第一次结果，仅对损失标题下小号纯红、缺正号的整数尝试补读。仅允许原文首个数字变成加号或补前导加号，其余数值与名称必须一致，原先有符号的读数不动。忽略落在上一行左边的独立灰色圆点。另一侧必须存在唯一同名、同单位、同值和完整区间的实读词条。
-- [正式回放](../overlay_native/src/loss_replay.rs) `red_loss_rows_across_scales` 得 115/119、候选 51/51、双侧确认 50/51。四处非加减行仍有误字或标点干扰，均为宽 1024 的资源消耗减免或暴击伤害增倍。Triangle 1024 稀有胸甲已装怒气回复的区间少右括号，保留未知。独立铁匠图两次都恢复全元素抗性减少 216，生命上限减少 388 仍漏，未更改标注或放宽断言。
+- [正式回放](../overlay_native/src/affix/comparison/loss_replay.rs) `red_loss_rows_across_scales` 得 115/119、候选 51/51、双侧确认 50/51。四处非加减行仍有误字或标点干扰，均为宽 1024 的资源消耗减免或暴击伤害增倍。Triangle 1024 稀有胸甲已装怒气回复的区间少右括号，保留未知。独立铁匠图两次都恢复全元素抗性减少 216，生命上限减少 388 仍漏，未更改标注或放宽断言。
 - release 默认 170 通过、29 忽略。另跑上述 102 侧、6 项比较、离屏铁匠、3 项浏览通过。未测低分辨率实机补读耗时。
 
 ## 整排浏览与真实排序
@@ -254,7 +254,7 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- t
 
 [威能匹配](../overlay_native/src/gear_effects.rs)只在同名、同型传奇双手武器且主威能完整匹配时，允许单个乘法百分比的可见区间两端均为目录两倍。仍须实值落在卡面区间内。显示 138%、卡面 [100–140]%、目录 50–70%，不把攻略值当实读值。固定代价、嬗变、套装、不同武器或区间边界有误均不适用此路径。
 
-[原生回放](../overlay_native/src/equipment_browse.rs) `eternal_equipment_keeps_weapon_ranges_separate_from_the_catalog` 两轮均 16/16 行、3/3 强度。冷侧 310.969、280.597 ms，热侧 P50 / P95 分别 174.350 / 197.606、156.983 / 209.027 ms，4 个热侧均在 300 ms 内。release 默认 178 通过、31 忽略，另跑效果 6、整包浏览 4、职业 8、铁匠离屏 1、反馈 5 项。修后实机、星号和品质另验。
+[原生回放](../overlay_native/src/equipment_replay/browse.rs) `eternal_equipment_keeps_weapon_ranges_separate_from_the_catalog` 两轮均 16/16 行、3/3 强度。冷侧 310.969、280.597 ms，热侧 P50 / P95 分别 174.350 / 197.606、156.983 / 209.027 ms，4 个热侧均在 300 ms 内。release 默认 178 通过、31 忽略，另跑效果 6、整包浏览 4、职业 8、铁匠离屏 1、反馈 5 项。修后实机、星号和品质另验。
 
 ## 永恒装备的强效、回火与品质
 
@@ -266,7 +266,7 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- t
 | [迪博特的意志](../overlay_native/tests/fixtures/equipment/eternal-pants.png) | 31（+25）品质，基础护甲 2,505 | +2,524 护甲值有防御回火图形，范围 [1,250–2,000] | 归到攻略回火护甲，保留普通护甲未读到。攻略 2,000 和实际 2,524 分列。卡内词条 +6 物品品质不能再加到 31，黄色 +141 点力量不能当作橙字 |
 | [引导之长者钉锤](../overlay_native/tests/fixtures/equipment/eternal-hammer.png) | 25（+25）品质，基础每秒伤害 4,446 | 点力量 +720 同时有强效星和橙字，暴击几率 +7.5% 有强效星 | 威能前的金色小星和 x25% 物理伤害的蓝环不算强效。单独亮星不能确认回火来源。攻略暴击几率 5% 与实值独立 |
 
-[识别实现和回放](../overlay_native/src/gear_traits.rs)复用原生 OCR 已定位的行。在同一行左侧小范围内核对图形轮廓与颜色。仅验证原生 1440p 上两种强效星和一款防御回火标记。护甲回火还要求名称和可见区间吻合。01 目录中，`Tempered_Generic_Armor_Tier3` 对应 [1,250–2,000]，而普通 `X2_Armor_Greater` 的 900 强度范围为 [1,963–2,500]。不能只按实值高低或名称里的 Greater 分配目标。
+[识别实现和回放](../overlay_native/src/affix/traits.rs)复用原生 OCR 已定位的行。在同一行左侧小范围内核对图形轮廓与颜色。仅验证原生 1440p 上两种强效星和一款防御回火标记。护甲回火还要求名称和可见区间吻合。01 目录中，`Tempered_Generic_Armor_Tier3` 对应 [1,250–2,000]，而普通 `X2_Armor_Greater` 的 900 强度范围为 [1,963–2,500]。不能只按实值高低或名称里的 Greater 分配目标。
 
 橙字独立标注“强化待核”。三图没有单条强化等级文本，不能用颜色、星标、品质加值或原配装的 `critLevel` 猜当前等级。未验证其他图标、缩放及实际精造操作。现有证据为三张游戏原图的 F8 内容回放，未测修后实机可见时间。
 

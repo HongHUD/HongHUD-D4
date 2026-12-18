@@ -8,7 +8,6 @@ use super::{
 use crate::character_class::ClassFrame;
 use std::sync::Arc;
 
-#[path = "gem_item.rs"]
 mod gem_item;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

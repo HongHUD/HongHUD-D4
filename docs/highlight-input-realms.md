@@ -25,7 +25,7 @@ Windows 设备枚举显示 Xbox Wireless Controller、Xbox 控制器与 XINPUT �
 
 2026-12-12 用已有画面离线验证。起点为[野蛮人专精](../overlay_native/tests/fixtures/class/expertise-current.png)、[佣兵主页](../overlay_native/tests/fixtures/mercenary/eternal-mercenary.png)、[技能侧栏](../overlay_native/tests/fixtures/skill-pair-panel.webp)及[巅峰局部](../overlay_native/tests/fixtures/paragon/eternal-zoom.png)。每页分别换到两张 1024 × 576 手柄装备图及一张 2560 × 1440 [手柄幽暗之城](../overlay_native/tests/fixtures/war-plans.png)，再返回。12 组往返的首张异页帧都撤销旧页授权，第二张才确认新场景。三张手柄图分别路由到装备、装备、战争计划，均未误进专精、佣兵、技能或巅峰，不会触发这些新页的标记。两张装备图只作回归，未据其调整参数。
 
-[巅峰选盘](../overlay_native/src/paragon_guide.rs)另有输入切换缺陷。由真实 [25BM 第 5 套起始盘](../overlay_native/tests/fixtures/paragon/eternal-paragon-center.png)的接门进入模拟选盘页，保持指针不动，把红色鼠标按钮换为手柄 Y、B 色块，两次模拟返回相同的「血怒」标题。旧版沿用鼠标关口，手柄页没有可核实的居中关口却提示按 Y，并亮出两个框。现在切换布局时丢弃原关口和标题，手柄须重新确认居中关口。反向切回鼠标同样清除。单独提供已解算的关口后，模拟预览框的 3 px 描边避开 Y、B 色块。旋转或附接提示不指定输入方式。
+[巅峰选盘](../overlay_native/src/paragon/guide.rs)另有输入切换缺陷。由真实 [25BM 第 5 套起始盘](../overlay_native/tests/fixtures/paragon/eternal-paragon-center.png)的接门进入模拟选盘页，保持指针不动，把红色鼠标按钮换为手柄 Y、B 色块，两次模拟返回相同的「血怒」标题。旧版沿用鼠标关口，手柄页没有可核实的居中关口却提示按 Y，并亮出两个框。现在切换布局时丢弃原关口和标题，手柄须重新确认居中关口。反向切回鼠标同样清除。单独提供已解算的关口后，模拟预览框的 3 px 描边避开 Y、B 色块。旋转或附接提示不指定输入方式。
 
 ```powershell
 cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- controller_pages_revoke controller_picker_cannot controller_picker_requires closed_picker_drains_late_title same_pixels_after_reopening --test-threads=1 --nocapture
@@ -128,7 +128,7 @@ node --test scripts/check-skill-icons.test.cjs
 
 无参仅核对模板及跨职业相似度。有参另查 01 原始 `dirs.json`。两项测试均通过，覆盖重复基础编号、相同像素、纯色图、错职业、修饰跨职业借用。实机底栏分数另取本机 WGC 帧，不由目录脚本推断。
 
-[48 个位置的独立测量](../overlay_native/tests/skill-icon-scores.csv)保留头两名及最相似的其他职业。该轮的[职业识别](../overlay_native/src/skill_class.rs)只启用经验证的简中 2560×1440 居中键鼠布局。逐格先查上框和下框的明暗边线，再以 9 个偏移对照全库，相关系数至少 0.72 且领先不同图标至少 0.10。不同格指向不同职业时本次不投票。仅一格可信也可独立投票，不要求技能属于已加载攻略。没有合格图标时仍可用资源球。100 ms 内不重复采样，1 秒内两次职业一致才确认。装备布局已确认时跳过技能和球色，选角、断线和离开游戏重置。判断具体绑定仍需至少三种技能，判断未装仍需读全六格。
+[48 个位置的独立测量](../overlay_native/tests/skill-icon-scores.csv)保留头两名及最相似的其他职业。该轮的[职业识别](../overlay_native/src/skill_progress/identity.rs)只启用经验证的简中 2560×1440 居中键鼠布局。逐格先查上框和下框的明暗边线，再以 9 个偏移对照全库，相关系数至少 0.72 且领先不同图标至少 0.10。不同格指向不同职业时本次不投票。仅一格可信也可独立投票，不要求技能属于已加载攻略。没有合格图标时仍可用资源球。100 ms 内不重复采样，1 秒内两次职业一致才确认。装备布局已确认时跳过技能和球色，选角、断线和离开游戏重置。判断具体绑定仍需至少三种技能，判断未装仍需读全六格。
 
 赛季与永恒的分配页、永恒技能树初始和平移页各保留一格，轮流留下六个位置，共 24/24 确认野蛮人，另 24 次去下框、24 次去图标均不采信。八职业 194 个合成单图均归属正确，混合最相似两图、同帧跨职业冲突均不用于定职业。地图和断线无投票。release 职业、场景共 24 项通过，另跑一次计时。逐格缓存 70×70 BGRA 共至多 117,600 字节的图像，复用前仍查本帧边框及完整采样区域，不增加 OCR。
 

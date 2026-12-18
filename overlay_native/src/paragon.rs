@@ -7,10 +7,8 @@ use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[path = "paragon_guide.rs"]
 mod guide;
 pub use guide::ParagonGuide;
-#[path = "paragon_labels.rs"]
 mod labels;
 
 const SIDE: usize = 21;

@@ -52,4 +52,4 @@ cargo test --offline --release --locked -j1 --manifest-path overlay_native/Cargo
 
 永恒起始盘由[居中帧](../overlay_native/tests/fixtures/paragon/eternal-paragon-center.png)切入[雕文插槽提示](../overlay_native/tests/fixtures/paragon/eternal-pg-socket.png)。实机修复前 32 → 30，右框压到尚在绘制的两圈。这种卡的两段短金属边颜色偏暖，原有长边判据均未检出。现在保留原判据，仅在其未命中时近指针窄区查一对内边、标题底色、卡宽、横向上下边和高度，不依赖“退还”文字或剩余巅峰点数。
 
-[连续回放](../overlay_native/src/paragon_labels.rs)先锁定居中帧，再喂同一张短卡和相邻的三个指针位置，得到 32 → 28 → 28 → 28 → 32。排除矩形左上 (1492,672)、右下 (2069,809)，四个相交目标让位，接门和顶栏目标仍在。移开后没有遮罩。debug 巅峰 25 项通过、7 项条件忽略。单独从遮挡帧启动无法建立新盘面，实机重新进入与其他缩放仍待验。
+[连续回放](../overlay_native/src/paragon/labels.rs)先锁定居中帧，再喂同一张短卡和相邻的三个指针位置，得到 32 → 28 → 28 → 28 → 32。排除矩形左上 (1492,672)、右下 (2069,809)，四个相交目标让位，接门和顶栏目标仍在。移开后没有遮罩。debug 巅峰 25 项通过、7 项条件忽略。单独从遮挡帧启动无法建立新盘面，实机重新进入与其他缩放仍待验。

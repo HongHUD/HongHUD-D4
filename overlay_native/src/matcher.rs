@@ -98,7 +98,6 @@ struct SkillSignature {
     pixels: String,
 }
 
-#[path = "skill_arms.rs"]
 mod skill_arms;
 
 struct SkillTemplate {

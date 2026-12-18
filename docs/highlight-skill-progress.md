@@ -47,9 +47,9 @@ cargo test --release --offline --locked --manifest-path overlay_native/Cargo.tom
 
 ## 独立技能分配页
 
-简中键鼠、原生 2560×1440，职业已确认野蛮人。单独打开分配页后，[场景分类](../overlay_native/src/scene.rs)在两次新帧确认后才使用[分配页读数](../overlay_native/src/skill_assignment.rs)，无需先定位技能树。悬停踢击时说明卡挡住了标题，左侧首两组和末组分类徽记仍可见。分类徽记与底栏图标各自取证，职业未知、错职业、方案无可用技能栏或面板证据不足均不画目标。
+简中键鼠、原生 2560×1440，职业已确认野蛮人。单独打开分配页后，[场景分类](../overlay_native/src/scene.rs)在两次新帧确认后才使用[分配页读数](../overlay_native/src/skill_progress/assignment.rs)，无需先定位技能树。悬停踢击时说明卡挡住了标题，左侧首两组和末组分类徽记仍可见。分类徽记与底栏图标各自取证，职业未知、错职业、方案无可用技能栏或面板证据不足均不画目标。
 
-[原生回放](../overlay_native/src/assignment_replay.rs)中，`assign` 和 `assign-kick` 的 25BM 第 5 套均显示「技能栏 4/6 同位 · 战吼 3→2 · 挑战怒吼 2→3」。从左数的第 2、3 个实际图标上方分别标「目标3」「目标2」，其余四处不标。离屏 Direct2D 对两图的 12 处逐一核对，4 处应亮、8 处应空，未压住图标中心、按键、经验条中线或踢击图标。切到技能树侧栏，6 处标签全撤。五张技能树与一张巅峰图均未认作分配页。
+[原生回放](../overlay_native/src/overlay/assignment_replay.rs)中，`assign` 和 `assign-kick` 的 25BM 第 5 套均显示「技能栏 4/6 同位 · 战吼 3→2 · 挑战怒吼 2→3」。从左数的第 2、3 个实际图标上方分别标「目标3」「目标2」，其余四处不标。离屏 Direct2D 对两图的 12 处逐一核对，4 处应亮、8 处应空，未压住图标中心、按键、经验条中线或踢击图标。切到技能树侧栏，6 处标签全撤。五张技能树与一张巅峰图均未认作分配页。
 
 同一底栏切到第 1 套时，钢铁之肤提示未装。遮住第 2 格后，该格不再标记，第 3 格的战吼仍指向目标2，钢铁之肤回到待确认。全部遮住底栏或遮住最后一个分类徽记时不报匹配。该回放未实测改绑、拖动、重新学习、冷启动职业判定、其他职业、手柄或独立 UI 比例，也不从踢击的物品加成判断技能投入。
 
@@ -76,7 +76,7 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bi
 
 赛季第 4 套之后换德鲁伊 25xz 第 1 套，仅见职业不符，再换回 25BM 第 5 套。悬停踢击时仍为 4/6，腾空斩遮住分类徽记后撤销。16:15:50 退回树页，栏位标签消失。16:17:40 选角时职业、上次命中和问题都清空，16:18:06 永恒城内重新识别职业。16:18:46 打开分配页后原先的 2、3 号标记没有出现。第 5→1→5 套切回后重现 5/6，突刺打击的游戏说明另写「尚未学习」。单凭图标不在栏上不能判断是否已学。
 
-[回放](../overlay_native/src/assignment_replay.rs)使用仓内 [赛季](../overlay_native/tests/fixtures/class/seasonal-assign.png) 和 [永恒](../overlay_native/tests/fixtures/class/eternal-assign.png) 画面，仅保留面板与底栏。以同一个阅读器往返两种底栏并切方案，逐项断言摘要和标签。分配页、场景、反馈及共享状态 26 项通过。实机只覆盖上述键鼠交互，[手柄及其他布局](highlight-input-realms.md)待独立验收。另发现树页突刺打击的文字折行遮图标，旋风斩的标签与相邻小节点相交，当前 19/15 未读出，另立修正。
+[回放](../overlay_native/src/overlay/assignment_replay.rs)使用仓内 [赛季](../overlay_native/tests/fixtures/class/seasonal-assign.png) 和 [永恒](../overlay_native/tests/fixtures/class/eternal-assign.png) 画面，仅保留面板与底栏。以同一个阅读器往返两种底栏并切方案，逐项断言摘要和标签。分配页、场景、反馈及共享状态 26 项通过。实机只覆盖上述键鼠交互，[手柄及其他布局](highlight-input-realms.md)待独立验收。另发现树页突刺打击的文字折行遮图标，旋风斩的标签与相邻小节点相交，当前 19/15 未读出，另立修正。
 
 ### 两种导出复算
 
@@ -84,7 +84,7 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bi
 
 ### 技能树标签避让
 
-永恒巅峰 266 的侧栏上，原版「突刺打击 目标1/15」分成两行，数字越出底框并压住图标。「旋风斩 目标15/15」还盖到右上方圆形分支。改用 [DirectWrite 实测单行](../overlay_native/src/skill_captions.rs)，同一个布局直接绘制，常规倍率的字号从 20 调到 16 像素。优先贴近图标上方，必要时横移或放在游戏数字之下。保留攻略各节点、枢纽、已排标签和游戏原生等级的空间。没有完整位置时仅画外框。未出现在攻略中的其他分支仍需实机复查。
+永恒巅峰 266 的侧栏上，原版「突刺打击 目标1/15」分成两行，数字越出底框并压住图标。「旋风斩 目标15/15」还盖到右上方圆形分支。改用 [DirectWrite 实测单行](../overlay_native/src/overlay/skill_captions.rs)，同一个布局直接绘制，常规倍率的字号从 20 调到 16 像素。优先贴近图标上方，必要时横移或放在游戏数字之下。保留攻略各节点、枢纽、已排标签和游戏原生等级的空间。没有完整位置时仅画外框。未出现在攻略中的其他分支仍需实机复查。
 
 两张平移前后的原生坐标各测三种文本，微软雅黑粗体下两条目标标签宽 152、146 像素，含加成的长标签宽 219 像素，均为单行 24 像素高。验证边缘放不下、重复占用、换行字符，以及六处排版与相邻节点、等级数字无交集。用 `cargo test --offline --locked --manifest-path overlay_native/Cargo.toml -- skill_captions --test-threads=1`，两项通过。
 

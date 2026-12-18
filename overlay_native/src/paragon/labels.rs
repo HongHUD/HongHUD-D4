@@ -167,7 +167,7 @@ mod tests {
 
     fn solve_at(guide: &mut ParagonGuide, file: &Path, cursor: (f32, f32)) -> ParagonView {
         let selected: crate::desktop_session::Selection =
-            serde_json::from_str(include_str!("../tests/fixtures/paragon/25bm-v5.json")).unwrap();
+            serde_json::from_str(include_str!("../../tests/fixtures/paragon/25bm-v5.json")).unwrap();
         let mut image = image::open(file).unwrap().into_rgba8();
         for p in image.pixels_mut() {
             p.0.swap(0, 2);

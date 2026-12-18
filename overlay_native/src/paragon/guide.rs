@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[path = "preview_tracking.rs"]
 mod preview_tracking;
 use preview_tracking::{PreviewMask, PreviewTrack};
 
@@ -164,7 +163,6 @@ fn title_matches(text: &str, name: &str) -> bool {
         })
 }
 
-#[path = "paragon_compact.rs"]
 mod compact;
 
 // Node tooltips use two long metal rails and a flat, dark text area. Look for
@@ -1351,7 +1349,7 @@ mod tests {
     #[test]
     fn controller_picker_cannot_reuse_a_mouse_gate_without_a_visible_board() {
         let selection: crate::desktop_session::Selection = serde_json::from_str(
-            include_str!("../tests/fixtures/paragon/25bm-v5.json")).unwrap();
+            include_str!("../../tests/fixtures/paragon/25bm-v5.json")).unwrap();
         let build = &selection.build;
         let variant = &build.variants[selection.variant];
         let (mut guide, jobs, results) = delayed_picker();
@@ -1588,5 +1586,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "preview_replay.rs"]
 mod preview_replay;

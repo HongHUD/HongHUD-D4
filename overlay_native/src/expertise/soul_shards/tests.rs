@@ -15,7 +15,7 @@ const CASES: [&str; 6] = ["shards", "pink", "vanguard", "purple", "red", "fragme
 
 fn sample() -> BuildData {
     let catalog: Value =
-        serde_json::from_str(include_str!("../tests/fixtures/class-mechanics.json")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/class-mechanics.json")).unwrap();
     let plan = catalog["plans"]
         .as_array()
         .unwrap()

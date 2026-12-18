@@ -30,7 +30,7 @@ struct Card {
 }
 
 fn manifest() -> Vec<Case> {
-    serde_json::from_str(include_str!("../tests/equipment-baseline.json")).unwrap()
+    serde_json::from_str(include_str!("../../tests/equipment-baseline.json")).unwrap()
 }
 
 #[test]

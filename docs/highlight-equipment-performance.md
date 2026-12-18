@@ -86,7 +86,7 @@ A 为原识别逻辑。B 在每批最多六行识别前核对当前卡片的代�
 ### 复验与限制
 
 - 用 `node scripts/check-equipment-interrupt.cjs` 复算[交错回放记录](../overlay_native/tests/equipment-08-interrupt.jsonl)，也可指定记录路径。每行保存一个进程，`cold` 是首次读卡，`samples` 是其余八对。仅保留槽位、命中数、相对时间和是否取消。
-- 在 [02 的 release 环境](highlight-baseline.md)设置 `D4_IMPORT_EXPORT` 指向含 `25BM-5.json` 的目录，使用随包 Windows ORT。对照版只加入 [回放文件](../overlay_native/src/affix_fade_replay.rs) 的 `replace_a_running_read_with_a_complete_pair` 测试，保留原识别逻辑。下方命令在 B 上也会跑到首批完成后取消、同一模型重读的断言，核对原始 OCR 文字和坐标逐项一致。
+- 在 [02 的 release 环境](highlight-baseline.md)设置 `D4_IMPORT_EXPORT` 指向含 `25BM-5.json` 的目录，使用随包 Windows ORT。对照版只加入 [回放文件](../overlay_native/src/affix/fade_replay.rs) 的 `replace_a_running_read_with_a_complete_pair` 测试，保留原识别逻辑。下方命令在 B 上也会跑到首批完成后取消、同一模型重读的断言，核对原始 OCR 文字和坐标逐项一致。
 - B 的 release 默认测试 213 通过、52 忽略。另跑装备、原生 OCR、装备回放和 F8 布局，含需要本地素材的专项 90 项全过。02 的调参和保留集分别 3/3、6/6 正侧，合计 27/27 行、3/3 错槽负侧，无误亮、漏行或超时。
 
 ```powershell

@@ -11,17 +11,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[path = "affix_comparison.rs"]
 mod comparison;
-#[path = "gear_gems.rs"]
 pub(crate) mod gems;
-#[path = "gear_socket_marks.rs"]
 pub(crate) mod sockets;
-#[path = "gear_traits.rs"]
 mod traits;
-#[path = "rune_item.rs"]
 mod rune_item;
-#[path = "talisman_card.rs"]
 mod talisman_card;
 
 const LOCATE_WHILE_TRACKING: Duration = Duration::from_millis(100);
@@ -1242,7 +1236,6 @@ impl OpeningEdges {
 }
 
 #[cfg(test)]
-#[path = "affix_fade_replay.rs"]
 mod fade_replay;
 
 fn nearby(a: RectI, b: RectI, height: usize) -> bool {

@@ -285,5 +285,4 @@ pub(crate) fn page(frame: &Frame<'_>) -> bool {
 }
 
 #[cfg(test)]
-#[path = "talisman_tests.rs"]
 mod tests;

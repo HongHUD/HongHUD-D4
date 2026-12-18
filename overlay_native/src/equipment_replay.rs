@@ -1,9 +1,7 @@
 use super::*;
 use build_data::GearAffixes;
 
-#[path = "equipment_baseline.rs"]
 mod baseline;
-#[path = "equipment_browse.rs"]
 mod browse;
 
 const CASES: [(&str, &str, &str); 2] = [

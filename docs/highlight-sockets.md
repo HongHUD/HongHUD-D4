@@ -65,7 +65,7 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bi
 
 ### 逐卡实读与攻略对照
 
-2026-12-12，赛季野蛮人简中键鼠 2560×1440。下列帧在[逐卡回放](../overlay_native/src/talisman_card.rs)中使用 `CardLocator::find::<false>`、正式装备 OCR 模型和 `scan_lines`。每张裁卡只做一次识别，独立核对同卡标题、类别、强度和正文。只有居中的“已装备”条能确认已装。无该条的只称“卡面”，不凭左右次序推断。已装条、换行标题、强度、名单、件数或解锁行中任何一处被抹掉，原有图像签名都无法再通过。
+2026-12-12，赛季野蛮人简中键鼠 2560×1440。下列帧在[逐卡回放](../overlay_native/src/affix/talisman_card.rs)中使用 `CardLocator::find::<false>`、正式装备 OCR 模型和 `scan_lines`。每张裁卡只做一次识别，独立核对同卡标题、类别、强度和正文。只有居中的“已装备”条能确认已装。无该条的只称“卡面”，不凭左右次序推断。已装条、换行标题、强度、名单、件数或解锁行中任何一处被抹掉，原有图像签名都无法再通过。
 
 | 原生脱敏截图 | 卡面 | 标有已装备 |
 | --- | --- | --- |

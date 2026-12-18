@@ -159,5 +159,4 @@ impl View {
 }
 
 #[cfg(test)]
-#[path = "soul_shards_replay.rs"]
 mod tests;

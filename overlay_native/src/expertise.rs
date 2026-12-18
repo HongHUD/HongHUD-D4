@@ -5,7 +5,6 @@ use crate::build_data::{class_mechanics::definition, BuildData};
 use crate::character_class::CharacterClass;
 use crate::paragon::Frame;
 
-#[path = "soul_shards.rs"]
 pub(crate) mod soul_shards;
 
 type Point = (usize, usize);

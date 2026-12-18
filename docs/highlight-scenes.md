@@ -11,7 +11,7 @@
 | 攻略的技能节点、等级和巅峰盘结构 | 技能数值明确标为攻略目标。阵盘只有在职业、目录与拓扑可用时显示 | 换变体、换配装、退款、关闭选盘时作废旧搜索或读名结果。重开同名面板也不能接收前次回包 |
 | 标题及前台游戏窗口、可读客户区 | 使用同一份新帧分类，按页面启动对应识别。相对窗口坐标用于悬停、拖动、卡片和绘制 | 平移可保留局部坐标，换窗口或变化分辨率等待匹配尺寸的新帧。切出清除职业证据，读选择失败暂停，绘制失败隐藏并间隔 100 ms 重试 |
 
-[场景路由](../overlay_native/src/scene.rs)与[主循环](../overlay_native/src/main.rs)区分历史稳定页与本帧可用页。缓存帧不能确认变化。巅峰盘转入选盘期间保留入口线索，停止发布原盘结果。[读名任务](../overlay_native/src/paragon_guide.rs)限单个在途，过期回包非阻塞回收。[双卡定位](../overlay_native/src/affix_card.rs)复用原灰度采样。[装备识别](../overlay_native/src/affix.rs)按卡片独立检查文字、代次和返回时的行位置。
+[场景路由](../overlay_native/src/scene.rs)与[主循环](../overlay_native/src/main.rs)区分历史稳定页与本帧可用页。缓存帧不能确认变化。巅峰盘转入选盘期间保留入口线索，停止发布原盘结果。[读名任务](../overlay_native/src/paragon/guide.rs)限单个在途，过期回包非阻塞回收。[双卡定位](../overlay_native/src/affix_card.rs)复用原灰度采样。[装备识别](../overlay_native/src/affix.rs)按卡片独立检查文字、代次和返回时的行位置。
 
 ## 实机
 

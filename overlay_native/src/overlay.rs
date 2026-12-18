@@ -1,4 +1,3 @@
-#[path = "boss_badge.rs"]
 mod boss_badge;
 use crate::desktop_session::BossBadge;
 use crate::affix::{AffixStyle, AffixView};
@@ -58,32 +57,24 @@ use windows::Win32::UI::Input::{
 };
 use windows::Win32::UI::WindowsAndMessaging::WM_INPUT;
 
-#[path = "skill_captions.rs"]
 mod skill_captions;
 
 #[cfg(test)]
-#[path = "feedback_replay.rs"]
 mod feedback_replay;
 
 #[cfg(test)]
-#[path = "hellwyrm_replay.rs"]
 mod hellwyrm_replay;
 
 #[cfg(test)]
-#[path = "warplan_replay.rs"]
 mod warplan_replay;
 
 #[cfg(test)]
-#[path = "expertise_replay.rs"]
 mod expertise_replay;
 #[cfg(test)]
-#[path = "mercenary_replay.rs"]
 mod mercenary_replay;
 #[cfg(test)]
-#[path = "talisman_replay.rs"]
 mod talisman_replay;
 #[cfg(test)]
-#[path = "assignment_replay.rs"]
 mod assignment_replay;
 
 const HK_TOGGLE: i32 = 1;

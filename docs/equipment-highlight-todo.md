@@ -19,7 +19,7 @@
 | G4 · 7 `gearEffects.aspect[key]` | 总护甲值增加 100–150%，闪避冷却时间增加 100% | 3 行，实读 100%、区间及 100% 代价 | 0 行 |
 | R1 · 8 `sockets[0]`、`[1]` | 策尔、加尔 | 组合标题 1、条件 2、效果 2、溢出 1 | 0 行，损失区“插槽 (2)”不计 |
 
-- [词条与基础值](highlight-equipment.md#基础属性固有行强化与回火)分别为 **已装 1/5、焦点 2/5**。已装的[标题、力量与刻印](../overlay_native/src/equipment_browse.rs)在双卡的行中心 y=149、326、468、500、530，单卡为 203、380、523、554、584。两次各 5 行，另有 6 行符文。初版把下方六行都画成威能，两处合计多画 12 行。[原始失败记录](../overlay_native/tests/equipment-08-browse-initial.jsonl)保留供回归，修后威能止于供品标题前。
+- [词条与基础值](highlight-equipment.md#基础属性固有行强化与回火)分别为 **已装 1/5、焦点 2/5**。已装的[标题、力量与刻印](../overlay_native/src/equipment_replay/browse.rs)在双卡的行中心 y=149、326、468、500、530，单卡为 203、380、523、554、584。两次各 5 行，另有 6 行符文。初版把下方六行都画成威能，两处合计多画 12 行。[原始失败记录](../overlay_native/tests/equipment-08-browse-initial.jsonl)保留供回归，修后威能止于供品标题前。
 - [套装与条件](highlight-equipment.md#威能与套装逐行核对)由 `Talisman_SealAffix_Set_Barbarian_01_MaxFury` 查 `gearEffects.horadric`。目录的 `condition.setKey=Talisman_Barb_01`、`value=2` 只给出门槛。+11% 怒气上限仅通过[合成文字](../overlay_native/src/gear_effects.rs)验证，不能把 `rolls[0]=1` 当百分数。[同套双手锤](../overlay_native/tests/fixtures/equipment/set-damage.png)实读套装名与 +18%[x] 伤害两行，不能代证头盔效果、实际件数、至少一件对应神符或已激活。
 - [符文逐行读数](highlight-runes.md)来自 `Rune_Condition_CastRepeatSkill` 与 `Rune_Effect_CritBuff`。卡面显示施放 5 个技能、疲惫 3 秒、标注 1 次，暴击几率提高 **24%**、持续 5 秒、最多提高 10%，溢出获得多层效果。目录基础值 **2%**、冷却 **1 秒** 单列。战斗触发次数与层数未知。[同图换方案](highlight-socket-cards.md)后，25BM 第 3 套仅条件 2 行，25Cq 第 5 套仅效果和溢出共 3 行，第 4 套零行。
 

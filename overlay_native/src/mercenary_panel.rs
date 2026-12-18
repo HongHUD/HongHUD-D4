@@ -313,5 +313,4 @@ fn active(f: &Frame<'_>, row: usize) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-#[path = "mercenary_panel_tests.rs"]
 mod tests;
