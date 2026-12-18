@@ -1,7 +1,7 @@
 # Build & release outputs
 dist/
-overlay_native/target/
-desktop_native/target/
+src/overlay/target/
+src/desktop/target/
 
 # Local debug & runtime artifacts
 data/debug_*.jpg
