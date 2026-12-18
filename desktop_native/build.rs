@@ -1,4 +1,4 @@
-#[path = "../scripts/windows_brand.rs"]
+#[path = "../build-support/windows_brand.rs"]
 mod windows_brand;
 
 fn main() {

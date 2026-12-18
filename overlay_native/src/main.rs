@@ -6,6 +6,7 @@ mod affix_card;
 mod arsenal;
 mod affix_trace;
 mod background;
+#[path = "../../shared/build_data/mod.rs"]
 mod build_data;
 mod capture;
 mod character_class;
@@ -23,11 +24,11 @@ mod rim_dump;
 mod scene;
 mod skill_search;
 mod skill_progress;
-#[path = "../../scripts/diagnostics_log.rs"]
+#[path = "../../shared/diagnostics_log.rs"]
 mod diagnostics_log;
-#[path = "../../scripts/diagnostics_settings.rs"]
+#[path = "../../shared/diagnostics_settings.rs"]
 mod diagnostics_settings;
-#[path = "../../scripts/hellwyrm_data.rs"]
+#[path = "../../shared/hellwyrm_data.rs"]
 mod hellwyrm_data;
 mod telemetry;
 mod expertise;

@@ -8,9 +8,9 @@
 
 ## 采集范围
 
-从[公开列表](https://www.d2core.com/d4/builds)选取开荒、过渡、速刷、冲层和缺项样本，优先复核 [25BM 第 5 套](https://www.d2core.com/d4/planner?bd=25BM&var=5) 和 [25Cq](https://www.d2core.com/d4/planner?bd=25Cq)。直接下载首个链接仅得 HTTP 404 的应用壳，Chromium 匿名运行页面后两者均公开。10 份均读到 `is_public=true`、`deleted=false`，逐份切换总览、技能、巅峰、雇佣兵、战争计划、过滤器六个标签。标签存在不保证有内容，例如空过滤器仍可能显示上一页内容。逐一遍历各份公开 `data.variants`，对每份运行[原版导入器](../desktop_native/src/read_build.js)，逐变体比对返回值和[会话结构](../overlay_native/src/build_data.rs)。没有逐变体逐控件实机验收。
+从[公开列表](https://www.d2core.com/d4/builds)选取开荒、过渡、速刷、冲层和缺项样本，优先复核 [25BM 第 5 套](https://www.d2core.com/d4/planner?bd=25BM&var=5) 和 [25Cq](https://www.d2core.com/d4/planner?bd=25Cq)。直接下载首个链接仅得 HTTP 404 的应用壳，Chromium 匿名运行页面后两者均公开。10 份均读到 `is_public=true`、`deleted=false`，逐份切换总览、技能、巅峰、雇佣兵、战争计划、过滤器六个标签。标签存在不保证有内容，例如空过滤器仍可能显示上一页内容。逐一遍历各份公开 `data.variants`，对每份运行[原版导入器](../desktop_native/src/read_build.js)，逐变体比对返回值和[会话结构](../shared/build_data/mod.rs)。没有逐变体逐控件实机验收。
 
-全批目录基址为 [74415](https://cloudstorage.d2core.com/data/d4/74415/skilltree_zhCN.json?env=prod&v=2026120301)，文件名为目录名加 `_zhCN.json?env=prod&v=2026120301`。核对 skilltree、skills、paragon、affix、aspect、uniqueItem、gem、rune、talisman、expertise、mercenary、warplan、crafting、heart、horadricPower。目录定义只用于释义，不当作作者选择。基点导入器仅使用前四类和[本地槽位与图标](../desktop_native/src/catalog.json)，还会按需用不带查询串的地址另取 affix 和 paragon。页面的 affix 是数组，巅峰目录实际也以 URL 为键。没有证据表明将来两个地址总返回同一修订。
+全批目录基址为 [74415](https://cloudstorage.d2core.com/data/d4/74415/skilltree_zhCN.json?env=prod&v=2026120301)，文件名为目录名加 `_zhCN.json?env=prod&v=2026120301`。核对 skilltree、skills、paragon、affix、aspect、uniqueItem、gem、rune、talisman、expertise、mercenary、warplan、crafting、heart、horadricPower。目录定义只用于释义，不当作作者选择。基点导入器仅使用前四类和[本地槽位与图标](../shared/catalog.json)，还会按需用不带查询串的地址另取 affix 和 paragon。页面的 affix 是数组，巅峰目录实际也以 URL 为键。没有证据表明将来两个地址总返回同一修订。
 
 `var` 从 1 开始，对应 `variants[var-1]`。未见独立变体 ID。修订列为 `_updateTime` 原值，26c7 缺该字段，改列变体数组 JSON 的 SHA-256 前 16 位。〔无名〕表示源缺名。页面显示 S16 泰瑞尔之谋，渠道照录，不把 ptr 推断成玩家所在服务器。网页「灵巫」对应会话「魂灵师」。
 

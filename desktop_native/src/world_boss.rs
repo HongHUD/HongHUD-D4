@@ -1,5 +1,5 @@
 use super::{atomic, ui};
-#[path = "../../scripts/boss_notice.rs"]
+#[path = "../../shared/boss_notice.rs"]
 mod boss_notice;
 use boss_notice::{BossNotice, PERIOD};
 use serde::{Deserialize, Serialize};

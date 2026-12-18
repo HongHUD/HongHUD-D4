@@ -321,7 +321,7 @@ mod tests {
     use serde_json::json;
     fn sample(bd: &str) -> Value {
         let source: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/class-mechanics.json")).unwrap();
+            serde_json::from_str(include_str!("../../overlay_native/tests/fixtures/class-mechanics.json")).unwrap();
         let p = source["plans"].as_array().unwrap().iter().find(|p| p["bd"] == bd).unwrap();
         let variants: Vec<_> = p["variants"]
             .as_array()
@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn arsenal_rules_are_checked_separately_from_author_choices() {
         let rows: Vec<Value> =
-            serde_json::from_str(include_str!("../tests/fixtures/class-arsenal.json")).unwrap();
+            serde_json::from_str(include_str!("../../overlay_native/tests/fixtures/class-arsenal.json")).unwrap();
         assert_eq!(rows.len(), 14);
         for row in &rows {
             assert_eq!(checked_requirement(row, None), row["requirements"].as_str());

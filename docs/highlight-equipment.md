@@ -19,7 +19,7 @@
 
 ## 物品强度
 
-[悬浮层](../overlay_native/src/build_data.rs)在启动、切换会话时，按来源版本、槽、名称和同名出现顺序关联原始 `itemPower`。55 套逐一比对名称和数值，原始 530 件与投影一致，666、850、900、901 各 2、40、487、1 件。包括没有可读词条的 29 件，补回原来未投影的 16 件。旧缓存未提供版本或强度时不猜。25BM 第 5 套头盔明确为 900，独立于五个词条。完整强度标签和单个正整数须在同一行，等值时在数字左侧画单线。F8 和摘要分别给出实值及目标。未知、不同、损坏或疑似护甲数字均不画。
+[悬浮层](../shared/build_data/mod.rs)在启动、切换会话时，按来源版本、槽、名称和同名出现顺序关联原始 `itemPower`。55 套逐一比对名称和数值，原始 530 件与投影一致，666、850、900、901 各 2、40、487、1 件。包括没有可读词条的 29 件，补回原来未投影的 16 件。旧缓存未提供版本或强度时不猜。25BM 第 5 套头盔明确为 900，独立于五个词条。完整强度标签和单个正整数须在同一行，等值时在数字左侧画单线。F8 和摘要分别给出实值及目标。未知、不同、损坏或疑似护甲数字均不画。
 
 按 [03 导出](highlight-import.md)设定 `D4_IMPORT_EXPORT`，在 [02 环境](highlight-baseline.md)运行 `cargo test --locked --offline --release --manifest-path overlay_native/Cargo.toml item_power_on_real -- --ignored --nocapture` 和同命令的 `exported_plans` 过滤器。用[库中原图](../overlay_native/tests/fixtures)和预先标注的行坐标复核两轮。表内为每侧从回放开始到识别结果就绪的 ms，双卡同次输入。
 
@@ -69,7 +69,7 @@ cargo test --locked --offline --release --manifest-path overlay_native/Cargo.tom
 
 ## 按原始槽关联效果
 
-[桌面读取](../desktop_native/src/read_build.js)仅为配装用到的键取威能、暗金、赫拉迪姆、套装及旧版效果目录。共享超时，拒绝重复键。若 IPC 将达到 4 MB，先舍弃可选效果目录并提示。保留攻略原始栏位和条件。旧缓存不补造键。[悬浮层数据](../overlay_native/src/build_data.rs)在读入时为每个目标保留对应槽，避免同名装备互借效果。[效果解析](../overlay_native/src/gear_effects.rs)只用连续、完整的同卡文字认定当前值，保留嬗变和原效果两条，计数条件不等于激活。
+[桌面读取](../desktop_native/src/read_build.js)仅为配装用到的键取威能、暗金、赫拉迪姆、套装及旧版效果目录。共享超时，拒绝重复键。若 IPC 将达到 4 MB，先舍弃可选效果目录并提示。保留攻略原始栏位和条件。旧缓存不补造键。[悬浮层数据](../shared/build_data/mod.rs)在读入时为每个目标保留对应槽，避免同名装备互借效果。[效果解析](../overlay_native/src/gear_effects.rs)只用连续、完整的同卡文字认定当前值，保留嬗变和原效果两条，计数条件不等于激活。
 
 沿用 [03 采集样本](highlight-import.md)设置 `D4_IMPORT_REPLAY`、`HONGHUD_PLANNER_FIXTURES` 和 `NODE_PATH`，将 `D4_IMPORT_EXPORT` 指向新的空目录。12 月 12 日实测目录为 `%TEMP%/honghud-08-catalog-20261212/exports-verified`。早于这次改动的缓存不包含效果目录。
 

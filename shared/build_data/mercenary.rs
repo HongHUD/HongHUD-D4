@@ -271,7 +271,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     fn sample() -> Value {
-        serde_json::from_str(include_str!("../tests/mercenary-11.json")).unwrap()
+        serde_json::from_str(include_str!("../../overlay_native/tests/mercenary-11.json")).unwrap()
     }
     fn load(data: &Value, id: &str) -> Value {
         let original = data["plans"]

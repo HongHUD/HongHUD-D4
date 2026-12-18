@@ -19,7 +19,7 @@ const files = [
   src + "panel.js",
   brand + "app-black.svg",
   brand + "wordmark.svg",
-  "scripts/overlay_states.rs",
+  "shared/overlay_states.rs",
   "scripts/panel-preview-host.js",
   "desktop_native/Cargo.toml",
   "data/panel-index.json",
@@ -42,7 +42,7 @@ function styles() {
 function documentHtml() {
   const states = {};
   for (const [, key, wire, tone, label] of text(
-    "scripts/overlay_states.rs",
+    "shared/overlay_states.rs",
   ).matchAll(/(\w+)\s*=>\s*"([^"]+)",\s*"([^"]+)",\s*"([^"]+)";/g))
     states[key] = [wire, tone, label];
   if (!states.WaitingGame) throw Error("Missing overlay state table");

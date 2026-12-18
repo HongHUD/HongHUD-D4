@@ -1,5 +1,5 @@
 use crate::affix::AffixStyle;
-#[path = "../../scripts/boss_notice.rs"]
+#[path = "../../shared/boss_notice.rs"]
 mod boss_notice;
 use boss_notice::{BossNotice, PERIOD};
 use crate::build_data::BuildData;
@@ -9,7 +9,7 @@ use std::{fs, io};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-include!("../../scripts/overlay_states.rs");
+include!("../../shared/overlay_states.rs");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BossBadge {

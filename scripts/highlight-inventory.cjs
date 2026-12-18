@@ -64,7 +64,7 @@ async function live() {
     try {
         const context = await browser.newContext({locale:'zh-CN',viewport:{width:1600,height:1000}});
         const importer = readFileSync(join(__dirname,'../desktop_native/src/read_build.js'),'utf8');
-        const catalog = require('../desktop_native/src/catalog.json');
+        const catalog = require('../shared/catalog.json');
         const samples = [];
         for (const id of builds) {
             const page = await context.newPage();

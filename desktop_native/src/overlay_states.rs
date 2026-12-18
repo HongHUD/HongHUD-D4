@@ -1,4 +1,4 @@
-include!("../../scripts/overlay_states.rs");
+include!("../../shared/overlay_states.rs");
 
 macro_rules! panel_states {
     ($($state:ident => $wire:literal, $tone:literal, $label:literal;)*) => {

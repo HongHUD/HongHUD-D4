@@ -3,17 +3,11 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-#[path = "mercenary.rs"]
 pub(crate) mod mercenary;
-#[path = "class_mechanics.rs"]
 pub(crate) mod class_mechanics;
-#[path = "gear_effects.rs"]
 pub(crate) mod gear_effects;
-#[path = "consumables.rs"]
 pub(crate) mod consumables;
-#[path = "gear_sockets.rs"]
 pub(crate) mod gear_sockets;
-#[path = "gear_runes.rs"]
 pub(crate) mod gear_runes;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -365,7 +359,7 @@ impl BuildData {
             return self;
         }
         let catalog: serde_json::Value =
-            serde_json::from_str(include_str!("../../desktop_native/src/catalog.json"))
+            serde_json::from_str(include_str!("../catalog.json"))
                 .expect("equipment slot catalog");
         for variant in &mut self.variants {
             let Some(gear) = variant.source.as_ref()

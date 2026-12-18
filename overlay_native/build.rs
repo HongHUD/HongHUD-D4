@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
 mod skill_canvas;
-#[path = "../scripts/windows_brand.rs"]
+#[path = "../build-support/windows_brand.rs"]
 mod windows_brand;
 
 fn xy(pos: &Value) -> [f64; 2] {

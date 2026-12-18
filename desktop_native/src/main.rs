@@ -6,16 +6,16 @@ mod shelf;
 mod panel_art;
 // A snapshot must be readable by the overlay before it can replace the cache.
 #[allow(dead_code)]
-#[path = "../../overlay_native/src/build_data.rs"]
+#[path = "../../shared/build_data/mod.rs"]
 mod build_data;
 #[cfg(test)]
 mod selection_tests;
 mod diagnostics;
-#[path = "../../scripts/diagnostics_log.rs"]
+#[path = "../../shared/diagnostics_log.rs"]
 mod diagnostics_log;
-#[path = "../../scripts/diagnostics_settings.rs"]
+#[path = "../../shared/diagnostics_settings.rs"]
 mod diagnostics_settings;
-#[path = "../../scripts/hellwyrm_data.rs"]
+#[path = "../../shared/hellwyrm_data.rs"]
 mod hellwyrm_data;
 mod overlay_states;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -243,7 +243,7 @@ fn planner_view(
     ticket: u64,
     id: &str,
 ) -> wry::Result<WebView> {
-    let source = format!("{}({},{},true)", include_str!("read_build.js"), json!(id), include_str!("catalog.json"));
+    let source = format!("{}({},{},true)", include_str!("read_build.js"), json!(id), include_str!("../../shared/catalog.json"));
     let url = format!("https://www.d2core.com/d4/planner?bd={id}");
     WebViewBuilder::new_with_web_context(context)
         .with_url(&url)

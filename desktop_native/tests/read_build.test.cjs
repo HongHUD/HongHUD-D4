@@ -19,7 +19,7 @@ test("25BM variant 5 imports the leveling helm with both armor targets", async (
         zhCN_affix: {affix: keys.map((key, i) => ({key, descTpl: templates[i], tempered: i === 4,
             effectList:i===0?[{ipower:900,min:100,max:121,other:'ignored'},null,{ipower:0}]:undefined}))}
     }};
-    const result = await importBuild(store, "25BM", require("../src/catalog.json"));
+    const result = await importBuild(store, "25BM", require("../../shared/catalog.json"));
     assert.equal(result.error, undefined);
     assert.equal(result.build.gearMods.S04_Armor.tempered, false);
     assert.deepEqual(result.build.gearMods.S04_CoreStat_Strength.ranges,[[900,100,121]]);

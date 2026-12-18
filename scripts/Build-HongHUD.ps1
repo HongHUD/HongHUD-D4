@@ -13,6 +13,9 @@ if ($DevelopmentRoot) {
     if (!$StageOnly -or $Offline -or $HellwyrmAtlas) { throw 'Development requires the local stage-only profile.' }
     $root = (Resolve-Path -LiteralPath $DevelopmentRoot).Path
 }
+$catalogPath = "$root/shared/catalog.json"
+# Older source trees keep this file in the desktop project.
+if (!(Test-Path -LiteralPath $catalogPath)) { $catalogPath = "$root/desktop_native/src/catalog.json" }
 $dist = Join-Path $root 'dist'
 $stage = Join-Path $dist ('stage-' + [guid]::NewGuid().ToString('N'))
 if ($DevelopmentRoot) { $stage = Join-Path $dist 'dev/run' }
@@ -52,7 +55,7 @@ if ($DevelopmentRoot) {
     # Verify the actual inputs and the staged runtime, including generated map indexes.
     $inputs = @(
         $PSCommandPath, "$out/HongHUD-D4.exe", "$out/HongHUD-Overlay.exe",
-        "$root/desktop_native/Cargo.lock", "$root/desktop_native/src/catalog.json",
+        "$root/desktop_native/Cargo.lock", $catalogPath,
         "$root/docs/player-guide.md", "$root/brand/honghud-preview.png", "$root/LICENSE", "$root/NOTICE.md"
         Get-ChildItem "$root/data/assets","$root/data/hellwyrm" -File -Recurse | ForEach-Object FullName
     )
@@ -127,7 +130,7 @@ if ($prepare.ExitCode -ne 0) { throw 'Could not prepare map indexes' }
 & "$PSScriptRoot/Test-HellwyrmPayload.ps1" -Stage $stage
 Copy-Item "$root/data/assets/ocr" $assets -Recurse -Force
 Copy-Item "$root/data/assets/hub_*.webp" $assets
-$icons=Get-Content "$root/desktop_native/src/catalog.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+$icons=Get-Content $catalogPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $hubCache=New-Item -ItemType Directory -Force "$Cache/hub-images"
 foreach($id in ($icons.icons.PSObject.Properties | ForEach-Object Value | Sort-Object -Unique)) {
     $bundled=Join-Path "$root/data/assets" "$id.webp"

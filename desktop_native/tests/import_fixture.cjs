@@ -5,7 +5,7 @@ const { join } = require("node:path");
 const { runInNewContext } = require("node:vm");
 
 const importer = readFileSync(join(__dirname, "../src/read_build.js"), "utf8");
-const catalog = require("../src/catalog.json");
+const catalog = require("../../shared/catalog.json");
 
 async function importBuild(store, id, local = catalog, fetch = async () => ({ok:false}), onPoll) {
     let result, elapsed = 0;

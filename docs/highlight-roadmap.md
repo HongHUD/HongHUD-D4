@@ -252,7 +252,7 @@
 ### 01 的取样和交付说明
 
 1. 从 [25BM 第 5 套](https://www.d2core.com/d4/planner?bd=25BM&var=5) 和 [25Cq](https://www.d2core.com/d4/planner?bd=25Cq) 起步，复核链接当前是否公开及变体名称。每份公开配装遍历全部可用变体。继续补齐不同职业、开荒与成型、当季机制和缺项样本。失效链接记录原因并找替代。保留采集日期、配装号、实际变体标识、职业、赛季、来源修订或内容摘要、目录版本和最小必要的脱敏样例。
-2. 核对网页各标签、公开配装原始数据、依赖目录、[导入器](../desktop_native/src/read_build.js)、[会话数据](../overlay_native/src/build_data.rs)和[场景识别](../overlay_native/src/scene.rs)。对照导入前后字段，找出被丢弃、去重、改名或只保留标签的内容。页面不可访问时，已有缓存只能证明缓存实际保留的字段。
+2. 核对网页各标签、公开配装原始数据、依赖目录、[导入器](../desktop_native/src/read_build.js)、[会话数据](../shared/build_data/mod.rs)和[场景识别](../overlay_native/src/scene.rs)。对照导入前后字段，找出被丢弃、去重、改名或只保留标签的内容。页面不可访问时，已有缓存只能证明缓存实际保留的字段。
 3. 在 `docs/highlight-coverage.md` 建三张关联表。用稳定的目标编号连接它们。数组下标、槽位和动态 ID 归一化后仍保留一条真实路径供复查。
 
 | 表 | 每行代表什么 | 必填信息 |
