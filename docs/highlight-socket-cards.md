@@ -39,18 +39,18 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- a
 
 ## 赛季背包单卡、双卡和回看
 
-2026-12-12 14 时 56 分，赛季独狼野蛮人，简中键鼠 2560×1440，25BM 第 5 套。使用 `6182068` 的装备与符文路径，新进程单独记录。按[预先标注的顺序和行中心](../overlay_native/tests/equipment-08-sockets.json)从空格看第三格头盔、已装头盔、已装手套、传奇胸甲、稀有胸甲、再看第三格头盔，回到空格关页。实机停留数秒，不是快速掠过测试。
+2026-12-12 14 时 56 分，赛季独狼野蛮人，简中键鼠 2560×1440，25BM 第 5 套。使用 `6182068` 的装备与符文路径，新进程单独记录。按[预先标注的顺序和行中心](../overlay_native/tests/baselines/equipment-08-sockets.json)从空格看第三格头盔、已装头盔、已装手套、传奇胸甲、稀有胸甲、再看第三格头盔，回到空格关页。实机停留数秒，不是快速掠过测试。
 
-- [实机记录](../overlay_native/tests/equipment-08-sockets-rail.jsonl)中 10 侧，1 侧稀有胸甲明确零行。27 行标题、刻印和词条全部命中。已装 789 的策尔加尔在三次展示中均为标题 1、条件 2、效果 2、溢出 1，共 18/18。其他 7 侧明确为零，右侧“插槽 (2)”没有误亮。单卡 F8 在 (1061,273)，310×415，不挡装备，分开显示实读 24% 和目录基础 2%，套装激活未知。换到手套时收起。
+- [实机记录](../overlay_native/tests/baselines/equipment-08-sockets-rail.jsonl)中 10 侧，1 侧稀有胸甲明确零行。27 行标题、刻印和词条全部命中。已装 789 的策尔加尔在三次展示中均为标题 1、条件 2、效果 2、溢出 1，共 18/18。其他 7 侧明确为零，右侧“插槽 (2)”没有误亮。单卡 F8 在 (1061,273)，310×415，不挡装备，分开显示实读 24% 和目录基础 2%，套装激活未知。换到手套时收起。
 - **本轮整体失败**。手套首次 351.572 ms 正确提交两行。指针停在 (1992,412) 时先隐藏，约 1472.624 ms 重新成为候选，1708.064 ms 重复提交两行。两次顶底边范围不同，行中心仍是约 474、510。额外两行和同次悬停撤销均计错。没有观察到换物后沿用原符文。
 - 首双卡焦点、已装分别 461.785、580.374 ms，2/2 超 300 ms。后续 7 个应亮侧首次完整提交 P50 / P95 为 458.261 / 541.448 ms，7/7 超 300 ms。另有 1 个零行侧 385.512 ms。含首次时，焦点正例 5 个 P50 / P95 为 446.845 / 502.576 ms，已装 4 个为 512.821 / 580.374 ms。首可读到提交的 P95 分别 240.230、306.865 ms。以上为悬停到程序提交，未计显示器呈现。此轮没有在途取消，不能用旧卡中断实验替代。
 - [计分脚本](../scripts/check-equipment-browse.cjs)把插槽行与原行分开。检查种类、位置、卡片归属、与其他行重复、换格旧提交和撤销。旧日志缺少字段时无法证明零行。测试 39 项通过，历史排序、铁匠和初读回放仍通过。
 
 ```powershell
 node --test scripts/check-equipment-browse.test.cjs
-node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-09-eternal.jsonl overlay_native/tests/equipment-09-eternal.json
+node scripts/check-equipment-browse.cjs overlay_native/tests/baselines/equipment-09-eternal.jsonl overlay_native/tests/baselines/equipment-09-eternal.json
 # 以下应返回 1，第四次悬停消失并多提交一次
-node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-08-sockets-rail.jsonl overlay_native/tests/equipment-08-sockets.json
+node scripts/check-equipment-browse.cjs overlay_native/tests/baselines/equipment-08-sockets-rail.jsonl overlay_native/tests/baselines/equipment-08-sockets.json
 ```
 
 ## 赛季手套悬停时的闪烁
@@ -62,12 +62,12 @@ node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-08-socket
 - 24 帧成对双向验证，原先 28/552 次误撤，修正后 0/552 次。逐一遮挡整字、9×18 局部笔画、强度首位、稀有度首字，共 2,304 次均拒绝沿用。此批复算使用另采帧，未保存首次闪烁时的原始游戏视频。
 - 仓内仅保留两张 260×156 原像素裁片（来源第 4 与第 13 帧，屏幕左上 1420,264），无角色名。常规测试 `horadric_glove_keeps_its_rows_through_a_glow_change_but_revokes_on_replacement` 使用实机时序和边框变化，断言旧灰度失败、同卡不重开、标题和强度被覆盖即撤亮。可用 `cargo test --release --offline --locked --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay horadric_glove` 复跑。
 
-15 时 07 分使用修复后的 release、相同角色和标注顺序[再次实测](../overlay_native/tests/equipment-08-sockets-fixed.jsonl)。本轮不开 F8。手套停留 10,898.698 ms，390.412 ms 提交两行，未再次提交或撤亮。首个头盔双卡、单卡、两件胸甲和回看的亮行均符合标注。10 侧原行 27/27、符文 18/18，1 侧原行和 7 侧符文明确为零，漏亮、额外行、超时均为零。计分测试 39 项通过。
+15 时 07 分使用修复后的 release、相同角色和标注顺序[再次实测](../overlay_native/tests/baselines/equipment-08-sockets-fixed.jsonl)。本轮不开 F8。手套停留 10,898.698 ms，390.412 ms 提交两行，未再次提交或撤亮。首个头盔双卡、单卡、两件胸甲和回看的亮行均符合标注。10 侧原行 27/27、符文 18/18，1 侧原行和 7 侧符文明确为零，漏亮、额外行、超时均为零。计分测试 39 项通过。
 
 首双卡分别为 387.101、500.353 ms。后 7 个应亮侧 P50 / P95 为 447.779 / 501.779 ms，零行耗时 376.399 ms。9/9 个应亮侧超过 300 ms。全程焦点 5 个应亮侧首可读至提交 P50 / P95 为 168.221 / 212.395 ms，已装 4 个为 234.245 / 268.679 ms。这次修复针对误撤，单轮波动不能证明加速。按相同步骤复算，新日志应返回 0，旧日志仍返回 1。
 
 ```powershell
-node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-08-sockets-fixed.jsonl overlay_native/tests/equipment-08-sockets.json
+node scripts/check-equipment-browse.cjs overlay_native/tests/baselines/equipment-08-sockets-fixed.jsonl overlay_native/tests/baselines/equipment-08-sockets.json
 ```
 
 ## F8 详情按卡片区分
@@ -80,7 +80,7 @@ node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-08-socket
 
 ### 实机打开和换物
 
-[赛季 25BM 第 5 套同次记录](../overlay_native/tests/socket-09-sword.jsonl)按第 1、3、4、5 张的顺序分别展开 F8。诊断 single_detail 报告四次 overlap 均为 false，矩形按原屏像素 x、y、宽、高列出。
+[赛季 25BM 第 5 套同次记录](../overlay_native/tests/baselines/socket-09-sword.jsonl)按第 1、3、4、5 张的顺序分别展开 F8。诊断 single_detail 报告四次 overlap 均为 false，矩形按原屏像素 x、y、宽、高列出。
 
 | 卡片 | F8 框 | 现场核对 |
 | --- | --- | --- |

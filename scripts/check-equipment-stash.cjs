@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 
-const tests = join(__dirname, '../overlay_native/tests');
+const tests = join(__dirname, '../overlay_native/tests/baselines');
 const read = path => readFileSync(path, 'utf8').trim();
 const load = path => read(path).split(/\r?\n/).map(line => JSON.parse(line)).filter(e => e.id);
 const before = load(join(tests, 'equipment-baseline-runs.jsonl'));

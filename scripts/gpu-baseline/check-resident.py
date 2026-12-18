@@ -63,7 +63,7 @@ def main():
     parser.add_argument("lab", nargs="?", type=Path)
     parser.add_argument("--jsonl", action="store_true")
     args = parser.parse_args()
-    cases = read(HERE.parent.parent / "overlay_native/tests/equipment-baseline.json")
+    cases = read(HERE.parent.parent / "overlay_native/tests/baselines/equipment-baseline.json")
     base = {(s["id"], int(s["role"] == "equipped")): s for s in rows(HERE / "results.jsonl")
             if s["pair"].startswith("cpu-") and "id" in s}
     groups = [("history", "tune")] + [

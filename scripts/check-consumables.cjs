@@ -4,7 +4,7 @@ const assert=require("node:assert/strict");
 const {readFileSync}=require("node:fs");
 const {join}=require("node:path");
 const {createHash}=require("node:crypto");
-const sample=require("../overlay_native/tests/consumables-11.json");
+const sample=require("../overlay_native/tests/baselines/consumables-11.json");
 const read=file=>JSON.parse(readFileSync(file,"utf8"));
 const tag=s=>createHash("sha256").update(s,"utf8").digest("hex").slice(0,16);
 

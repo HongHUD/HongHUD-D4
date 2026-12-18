@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { join } = require('node:path');
-const data = process.argv[2] || join(__dirname, '../overlay_native/tests/equipment-08-draw.json');
+const data = process.argv[2] || join(__dirname, '../overlay_native/tests/baselines/equipment-08-draw.json');
 const runs = JSON.parse(fs.readFileSync(data, 'utf8'));
 const expected = ['ABBA'+'BAAB', 'BAAB'+'ABBA'];
 function stats(values) {
@@ -26,10 +26,10 @@ for (const [i,run] of runs.entries()) {
 
 
 const { extract, check } = require('./check-equipment-browse.cjs');
-const truth = require('../overlay_native/tests/equipment-08-row.json');
+const truth = require('../overlay_native/tests/baselines/equipment-08-row.json');
 const ref = [truth[0], {...truth[3],hidden:false}, truth[4], ...truth.slice(12)];
 for (const id of ['e', 'f']) {
-    const events = fs.readFileSync(join(__dirname, '../overlay_native/tests/equipment-08-row-'+id+'.jsonl'), 'utf8')
+    const events = fs.readFileSync(join(__dirname, '../overlay_native/tests/baselines/equipment-08-row-'+id+'.jsonl'), 'utf8')
         .trim().split(/\r?\n/).map(JSON.parse);
     const data = extract(events);
     const report = check(data,ref);

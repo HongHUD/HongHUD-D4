@@ -62,9 +62,9 @@ for(const [name,corrupt] of Object.entries({
 }
 
 test('the initial 25BM run exposed two overlong aspect blocks', () => {
-    const truth = require('../overlay_native/tests/equipment-08-browse.json');
+    const truth = require('../overlay_native/tests/baselines/equipment-08-browse.json');
     const log = require('node:fs').readFileSync(require('node:path').join(__dirname,
-        '../overlay_native/tests/equipment-08-browse-initial.jsonl'), 'utf8').trim().split(/\r?\n/).map(JSON.parse);
+        '../overlay_native/tests/baselines/equipment-08-browse-initial.jsonl'), 'utf8').trim().split(/\r?\n/).map(JSON.parse);
     const data = extract(log);
     assert.deepEqual(data.errors, []);
     assert.equal(data.scans, 28);
@@ -88,7 +88,7 @@ test('the initial 25BM run exposed two overlong aspect blocks', () => {
 
 // Truth from 25BM/5 WGC captures and gear_socket_marks.rs. This short
 // dispatch sequence is synthetic; the live gem case below uses actual logs.
-const season = require('../overlay_native/tests/equipment-08-sockets.json');
+const season = require('../overlay_native/tests/baselines/equipment-08-sockets.json');
 const helmet = [season[1],season[2],season.at(-1)];
 function helmTrace() {
     const log=[];
@@ -204,9 +204,9 @@ test('rejoining an interrupted stationary hover also shifts first readable time'
 });
 
 test('actual Eternal 25BM/5 equipment hovers: only +120 has a matching gem',()=>{
-    const truth=require('../overlay_native/tests/equipment-09-eternal.json');
+    const truth=require('../overlay_native/tests/baselines/equipment-09-eternal.json');
     const log=require('node:fs').readFileSync(require('node:path').join(__dirname,
-        '../overlay_native/tests/equipment-09-eternal.jsonl'),'utf8').trim().split(/\r?\n/).map(JSON.parse);
+        '../overlay_native/tests/baselines/equipment-09-eternal.jsonl'),'utf8').trim().split(/\r?\n/).map(JSON.parse);
     const result=check(extract(log),truth);
     assert.deepEqual(result.errors,[]);
     assert.deepEqual([result.expected,result.rows,result.sockets.rows,result.sockets.zeros],[3,16,1,2]);
@@ -216,7 +216,7 @@ test('actual Eternal 25BM/5 equipment hovers: only +120 has a matching gem',()=>
 
 test('loose rune marks remain separate when switching back to gem equipment',()=>{
     const log=require('node:fs').readFileSync(require('node:path').join(__dirname,
-        '../overlay_native/tests/equipment-09-moni-after.jsonl'),'utf8').trim().split(/\r?\n/).map(JSON.parse);
+        '../overlay_native/tests/baselines/equipment-09-moni-after.jsonl'),'utf8').trim().split(/\r?\n/).map(JSON.parse);
     const truth=[
         {point:[2095,1015],cards:[[0,'仪祭符文',1498,[782,918],{sockets:[]}]]},
         {point:[2167,1012],hidden:true,cards:[[0,'仪祭符文',1572,[],{sockets:[]}]]},
@@ -234,9 +234,9 @@ test('loose rune marks remain separate when switching back to gem equipment',()=
 });
 
 test('real seasonal single, pair and revisit score rune rows separately and fail glove resubmission',()=>{
-    const truth=require('../overlay_native/tests/equipment-08-sockets.json');
+    const truth=require('../overlay_native/tests/baselines/equipment-08-sockets.json');
     const log=require('node:fs').readFileSync(require('node:path').join(__dirname,
-        '../overlay_native/tests/equipment-08-sockets-rail.jsonl'),'utf8').trim().split(/\r?\n/).map(JSON.parse);
+        '../overlay_native/tests/baselines/equipment-08-sockets-rail.jsonl'),'utf8').trim().split(/\r?\n/).map(JSON.parse);
     const result=check(extract(log),truth);
     assert.deepEqual(result.errors,['hover 4 vanished after submit','4  unexpected submit 5']);
     assert.deepEqual([result.expected,result.rows,result.extras,result.missed,result.timeouts],[10,27,2,0,0]);

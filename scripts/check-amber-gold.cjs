@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const samples = require('../overlay_native/tests/realms-amber-gold.json');
+const samples = require('../overlay_native/tests/baselines/realms-amber-gold.json');
 // Only red-orange and gold competed in these samples. Check eligibility
 // against the same 69 px disk and two halves as the live sampler.
 let n = 0;

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const { join } = require('node:path');
 const { replay } = require('../desktop_native/tests/import_fixture.cjs');
 const anchors = require('../data/assets/skill_tree_anchors.json');
-const fixture = join(__dirname, '../overlay_native/tests/skill-12-source.jsonl');
+const fixture = join(__dirname, '../overlay_native/tests/baselines/skill-12-source.jsonl');
 const ids = ['25At','25BM','25Cq','25GM','25I3','25Ks','25xA','25xz','26b0','26c7'];
 
 async function collect(root, destination) {

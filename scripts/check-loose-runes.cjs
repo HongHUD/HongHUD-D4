@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
 const {createHash} = require("node:crypto");
-const rows = readFileSync(join(__dirname,"../overlay_native/tests/gear-09-source.jsonl"),"utf8")
+const rows = readFileSync(join(__dirname,"../overlay_native/tests/baselines/gear-09-source.jsonl"),"utf8")
     .trim().split(/\r?\n/).map(JSON.parse);
 assert.equal(rows.length,55);
 const moni = 2063887, yax = 1969054, tzic = 2093514;
@@ -29,7 +29,7 @@ console.log("55 selections / Moni 12 / Yax 0 / Tzic 6",process.argv[2] ? "/ 5 ma
 
 // Live submissions, separate from the static WGC replays above.
 function trace(stage) {
-    return readFileSync(join(__dirname, "../overlay_native/tests/equipment-09-moni-" + stage + ".jsonl"), "utf8")
+    return readFileSync(join(__dirname, "../overlay_native/tests/baselines/equipment-09-moni-" + stage + ".jsonl"), "utf8")
         .trim().split(/\r?\n/).map(JSON.parse);
 }
 const before = trace("before"), after = trace("after");

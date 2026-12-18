@@ -1,7 +1,7 @@
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const {importBuild}=require("./import_fixture.cjs");
-const source=require("../../overlay_native/tests/mercenary-11.json");
+const source=require("../../overlay_native/tests/baselines/mercenary-11.json");
 const url=source.url, mercenary=source.plans.find(b=>b.bd==="25BM").choices[4];
 function store(choice=mercenary) {
     return {data:{d4_build_test:{data:{is_public:true,char:"Barbarian",

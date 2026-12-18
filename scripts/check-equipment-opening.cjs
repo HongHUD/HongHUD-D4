@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
-const path = process.argv[2] || join(__dirname,'../overlay_native/tests/equipment-08-sorted.jsonl');
+const path = process.argv[2] || join(__dirname,'../overlay_native/tests/baselines/equipment-08-sorted.jsonl');
 const events = readFileSync(path,'utf8').trim().split(/\r?\n/).map(JSON.parse);
 const groups = [];
 for (const e of events) {

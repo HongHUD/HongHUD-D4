@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
-const reference = join(__dirname, '../overlay_native/tests/equipment-present.json');
+const reference = join(__dirname, '../overlay_native/tests/baselines/equipment-present.json');
 const hz = 10_000_000;
 // The first take includes recovery from the background frame cap. Preserve
 // its short [4,8) observation separately. The repeat uses [0,10) throughout.

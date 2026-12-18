@@ -4,9 +4,9 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { check, extract } = require('./check-equipment-browse.cjs');
-const truth = structuredClone(require('../overlay_native/tests/equipment-08-browse.json'));
+const truth = structuredClone(require('../overlay_native/tests/baselines/equipment-08-browse.json'));
 truth[11].cards[0][3].push(568,599); // set name and threshold bonus
-const events = readFileSync(join(__dirname,'../overlay_native/tests/equipment-08-sorted.jsonl'),'utf8')
+const events = readFileSync(join(__dirname,'../overlay_native/tests/baselines/equipment-08-sorted.jsonl'),'utf8')
     .trim().split(/\r?\n/).map(JSON.parse);
 const data = extract(events);
 assert.deepEqual(data.errors, []);

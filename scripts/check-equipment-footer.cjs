@@ -1,5 +1,5 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const src=process.argv[2]||path.join(__dirname,'../overlay_native/tests/equipment-08-footer.jsonl');
+const src=process.argv[2]||path.join(__dirname,'../overlay_native/tests/baselines/equipment-08-footer.jsonl');
 const logs=fs.readFileSync(src,'utf8').trim().split(/\r?\n/).map(JSON.parse);
 const ocr=logs.filter(r=>r.read),whole=logs.filter(r=>r.pairs);
 const p=(xs,k)=>xs.slice().sort((a,b)=>a-b)[Math.ceil(k*xs.length)-1];
@@ -44,7 +44,7 @@ for(const variant of ['A','B']) {
 // Full live sessions use the same independent row and socket annotations.
 // The first two sides belong to a single cold hover even with OCR prewarmed.
 const {extract,check}=require('./check-equipment-browse.cjs');
-const row=name=>fs.readFileSync(path.join(__dirname,'../overlay_native/tests/equipment-08-row'+name),'utf8');
+const row=name=>fs.readFileSync(path.join(__dirname,'../overlay_native/tests/baselines/equipment-08-row'+name),'utf8');
 const truth=JSON.parse(row('.json'));
 for(const tag of ['a','b']){
  const events=row('-'+tag+'.jsonl').trim().split(/\r?\n/).map(JSON.parse);

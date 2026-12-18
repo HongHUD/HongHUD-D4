@@ -25,7 +25,7 @@ fn screenshot() -> image::RgbaImage {
 }
 
 fn build(id: &str) -> BuildData {
-    let raw: Value = serde_json::from_str(include_str!("../../tests/mercenary-11.json")).unwrap();
+    let raw: Value = serde_json::from_str(include_str!("../../tests/baselines/mercenary-11.json")).unwrap();
     build_from(&raw, id)
 }
 
@@ -554,7 +554,7 @@ fn concealed_reinforcement_slots_are_independent_of_each_other_and_the_list() {
 fn reinforcement_catalog_changes_do_not_invent_an_unobserved_skill_or_trigger() {
     let img = image("tests/fixtures/mercenary/season-reinforce.png");
     let f = frame(&img);
-    let mut raw: Value = serde_json::from_str(include_str!("../../tests/mercenary-11.json")).unwrap();
+    let mut raw: Value = serde_json::from_str(include_str!("../../tests/baselines/mercenary-11.json")).unwrap();
     let time = raw["catalog"]["opportunities"]
         .as_array_mut()
         .unwrap()

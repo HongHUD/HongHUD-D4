@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const root = process.argv[2] || path.join(__dirname, '..', 'overlay_native', 'tests');
+const root = process.argv[2] || path.join(__dirname, '..', 'overlay_native', 'tests', 'baselines');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').trim().split(/\r?\n/).map(JSON.parse);
 const mean = a => a.reduce((x,y)=>x+y,0)/a.length;
 const p = (a, q) => a.slice().sort((x,y)=>x-y)[Math.ceil(a.length*q)-1];

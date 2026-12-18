@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 
-const tests = join(__dirname, '../overlay_native/tests');
+const tests = join(__dirname, '../overlay_native/tests/baselines');
 const load = path => readFileSync(path, 'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line));
 const cases = [
     // cursor, left and right crop x, expected game-pixel row centers from the game UI

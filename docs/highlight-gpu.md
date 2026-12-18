@@ -6,7 +6,7 @@
 
 ## 前台游戏实测
 
-在同一机器和玩家背包上依次运行 GPU 常驻原型和正式 CPU 版。简中鼠标、2560×1440、25BM 第 5 套胸甲，沿用 [04 已核对的格位和行](../overlay_native/tests/scene-live.json)。CPU 为 `c1913d6` release，未额外指定核心。GPU 原型沿用下文 `d97d593` 的正式 `finish_scan` 和当前目标的回退词表，按游戏窗口取帧、CuPy 定位和识别，Rust 匹配，独立透明 DComp 层绘制，未启用算子 profiling。两者版本、调度和提交方式均有区别。
+在同一机器和玩家背包上依次运行 GPU 常驻原型和正式 CPU 版。简中鼠标、2560×1440、25BM 第 5 套胸甲，沿用 [04 已核对的格位和行](../overlay_native/tests/baselines/scene-live.json)。CPU 为 `c1913d6` release，未额外指定核心。GPU 原型沿用下文 `d97d593` 的正式 `finish_scan` 和当前目标的回退词表，按游戏窗口取帧、CuPy 定位和识别，Rust 匹配，独立透明 DComp 层绘制，未启用算子 profiling。两者版本、调度和提交方式均有区别。
 
 [脱敏记录](../scripts/gpu-baseline/live-runs.json)保留两条路径的裁片、行坐标、时间、负载、清空和重画。CPU 按侧提交，GPU 同一帧先后计算两侧，最后一次合并提交。时间从软件观察到悬停开始，GPU 在记录新悬停前先清空前一件。未测鼠标硬件时间或屏幕实际发光时间。
 
@@ -62,7 +62,7 @@ pwsh -NoProfile -File "$lab/live/launch.ps1" -Tag check1 -Offline
 
 ## 同组装备回放
 
-在 [02 基线机器](highlight-baseline.md)上使用 i7-14650HX、RTX 5060 Ti 16311 MiB、617.42，Windows x64 GNU，release 构建。未控制后台负载。使用[同一份真值与顺序](../overlay_native/tests/equipment-baseline.json)。每个集合、每种执行路径各启动新进程。每组首屏双侧均按冷启动计，后续按热路径计。驱动和文件缓存可能复用。
+在 [02 基线机器](highlight-baseline.md)上使用 i7-14650HX、RTX 5060 Ti 16311 MiB、617.42，Windows x64 GNU，release 构建。未控制后台负载。使用[同一份真值与顺序](../overlay_native/tests/baselines/equipment-baseline.json)。每个集合、每种执行路径各启动新进程。每组首屏双侧均按冷启动计，后续按热路径计。驱动和文件缓存可能复用。
 
 [隔离补丁](../scripts/gpu-baseline/experiment.patch)仅在临时副本中增加 CUDA EP、观测与收尾逻辑。两边共用正式 `AffixScanner`、`finish_scan`、预处理、坐标及逐行判分，业务规则仍在 Rust CPU 上运行。CPU 使用随包 ORT，CUDA 使用 onnxruntime-gpu 及 HEURISTIC 卷积搜索，两者均为 1.32.0，二进制不同。下方另测显存常驻的 CuPy 路径。
 

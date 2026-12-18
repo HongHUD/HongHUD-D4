@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const {join} = require("node:path");
 const {createHash} = require("node:crypto");
-const fixture = join(__dirname,"../overlay_native/tests/gear-09-source.jsonl");
+const fixture = join(__dirname,"../overlay_native/tests/baselines/gear-09-source.jsonl");
 const builds = { "25At":7,"25BM":6,"25Cq":5,"25GM":5,"25I3":10,
     "25Ks":4,"25xA":8,"25xz":7,"26b0":2,"26c7":1 };
 const plans = Object.entries(builds).flatMap(([id,count]) =>

@@ -20,7 +20,7 @@ assert.throws(()=>movements({groups:[{...split[0],start:undefined},split[1]]}));
 assert.throws(()=>movements({groups:[{...split[0],cards:[[0]]},split[1]]}));
 
 for (const run of [3,4]) {
-    const path=join(__dirname,'../overlay_native/tests/equipment-08-f8-smith-'+run+'.jsonl');
+    const path=join(__dirname,'../overlay_native/tests/baselines/equipment-08-f8-smith-'+run+'.jsonl');
     const events=readFileSync(path,'utf8').trim().split(/\r?\n/).map(JSON.parse);
     const data=movements(extract(events));
     const result=check(data,truth);

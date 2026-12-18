@@ -4,7 +4,7 @@
 
 ## 手柄仓库双剑
 
-2026-12-12。沿用 [02 的 8 个用例、12 侧标注](../overlay_native/tests/equipment-baseline.json)，不改目标、时间窗和顺序。先用独立生成的低清中文标题及 11 种公开伤害增倍词缀复现 OCR 错字，固定代码后跑保留集。装备类型和单双手须完整，伤害类别可缺括号。乘法词缀的附加纠错只接受乘号、数字、百分号齐全且唯一的目录候选。损失区、错槽和歧义不作命中。
+2026-12-12。沿用 [02 的 8 个用例、12 侧标注](../overlay_native/tests/baselines/equipment-baseline.json)，不改目标、时间窗和顺序。先用独立生成的低清中文标题及 11 种公开伤害增倍词缀复现 OCR 错字，固定代码后跑保留集。装备类型和单双手须完整，伤害类别可缺括号。乘法词缀的附加纠错只接受乘号、数字、百分号齐全且唯一的目录候选。损失区、错槽和歧义不作命中。
 
 [仓库原图](../overlay_native/tests/fixtures/controller-stash.jpg)两轮均恢复左侧类型、右侧类型及力量、资源上限、暴击伤害增倍。原基线每轮 22/27 行，仅修标题为 26/27，补乘法词缀后每轮 27/27，正例 9/9 侧，错槽均为 NoTarget 3/3 侧，未见误亮、超时或可观测闪烁。悬停侧就绪 115.335、115.926 ms，已装侧 253.389、251.940 ms。
 
@@ -13,9 +13,9 @@
 | c1913d6 加仓库修复 | 303.772、266.322 | 307.073、271.471 | 1/3、0/3 | 1/6、0/6 |
 | 8156a50 加仓库修复 | 272.820、273.979 | 326.254、284.068 | 0/3、0/3 | 1/6、0/6 |
 
-[逐侧结果](../overlay_native/tests/equipment-08-stash-runs.jsonl)可用 [node scripts/check-equipment-stash.cjs](../scripts/check-equipment-stash.cjs) 复算，另传两轮 JSONL 路径可校验整合版。按 [02 顺序](highlight-baseline.md)重跑时将每行 BASELINE 后的 JSON 加入数字 run 1 或 2，依次保存为 JSONL。隔离版悬浮层 release 常规测试 132 通过、11 忽略，另跑 25Cq 双图通过。静态回放测至识别结果正确，未计实机手柄焦点、抓屏和绘制提交。
+[逐侧结果](../overlay_native/tests/baselines/equipment-08-stash-runs.jsonl)可用 [node scripts/check-equipment-stash.cjs](../scripts/check-equipment-stash.cjs) 复算，另传两轮 JSONL 路径可校验整合版。按 [02 顺序](highlight-baseline.md)重跑时将每行 BASELINE 后的 JSON 加入数字 run 1 或 2，依次保存为 JSONL。隔离版悬浮层 release 常规测试 132 通过、11 忽略，另跑 25Cq 双图通过。静态回放测至识别结果正确，未计实机手柄焦点、抓屏和绘制提交。
 
-[整合版逐侧结果](../overlay_native/tests/equipment-08-stash-integrated.jsonl)可运行 `node scripts/check-equipment-stash.cjs overlay_native/tests/equipment-08-stash-integrated.jsonl` 复查。两轮均为 27/27 行，正例 9/9 侧、错槽 3/3 侧，无误亮、闪烁或超时。仓库悬停侧 120.118、122.272 ms，已装侧 254.737、272.152 ms。冷 P50 247.184、263.548 ms，热 P50 156.333、150.640 ms，P95 均为当轮最大值，只有首轮一侧超过 300 ms。release 常规测试 148 通过、17 忽略，另跑 25Cq 双图、铁匠与战争计划离屏反馈通过。
+[整合版逐侧结果](../overlay_native/tests/baselines/equipment-08-stash-integrated.jsonl)可运行 `node scripts/check-equipment-stash.cjs overlay_native/tests/baselines/equipment-08-stash-integrated.jsonl` 复查。两轮均为 27/27 行，正例 9/9 侧、错槽 3/3 侧，无误亮、闪烁或超时。仓库悬停侧 120.118、122.272 ms，已装侧 254.737、272.152 ms。冷 P50 247.184、263.548 ms，热 P50 156.333、150.640 ms，P95 均为当轮最大值，只有首轮一侧超过 300 ms。release 常规测试 148 通过、17 忽略，另跑 25Cq 双图、铁匠与战争计划离屏反馈通过。
 
 ## 物品强度
 
@@ -43,7 +43,7 @@ F8 焦点对照将焦点卡的词条值减去已装卡的同名值，按“增�
 
 2026-12-12，隔离基点 c1913d6 加仓库、物品强度与差值补丁，悬浮层 release 常规测试 137 通过、13 忽略，另跑上述铁匠原图和 25Cq 双图均通过。02 两轮回放各 27/27 行，9/9 正例侧，3/3 明确错槽。冷 P95 218.924、222.983 ms，热 P95 203.968、210.272 ms，均无超过 300 ms。测试期间另有编译负载，未以该组数据声明提速。回放测到识别结果，F8 实际绘制、物品更换与手柄焦点另验。
 
-用 `node scripts/check-equipment-stash.cjs` 分别传入[隔离记录](../overlay_native/tests/equipment-08-comparison-runs.jsonl)和[整合记录](../overlay_native/tests/equipment-08-comparison-integrated.jsonl)。d7f44df 加差值后各 27/27 行，冷 P50 为 169.924、169.104 ms，P95 为 182.822、186.470 ms，热 P50 为 97.702、98.768 ms，P95 为 193.538、193.847 ms。各组 P95 即最大值，无超过 300 ms。release 常规 153 通过、19 忽略，另跑铁匠差值、十侧强度、25Cq 双图、铁匠和战争计划离屏通过。
+用 `node scripts/check-equipment-stash.cjs` 分别传入[隔离记录](../overlay_native/tests/baselines/equipment-08-comparison-runs.jsonl)和[整合记录](../overlay_native/tests/baselines/equipment-08-comparison-integrated.jsonl)。d7f44df 加差值后各 27/27 行，冷 P50 为 169.924、169.104 ms，P95 为 182.822、186.470 ms，热 P50 为 97.702、98.768 ms，P95 为 193.538、193.847 ms。各组 P95 即最大值，无超过 300 ms。release 常规 153 通过、19 忽略，另跑铁匠差值、十侧强度、25Cq 双图、铁匠和战争计划离屏通过。
 
 实机掉线重连后使用 25BM 第 5 套。首排第 4 格传奇胸甲，焦点和已装分别命中 2/5，强度均为 850 对 900。两边怒气回复均 3，F8 展开核对「持平 怒气回复」。面板位于 (489,146)，320 × 280 像素，未与任一卡交叠。移到相邻稀有胸甲时面板自动收起，焦点已读无命中、已装保留 2/5。点击前无需移走鼠标。两次悬停四侧提交依次 617.308、706.964、366.531、470.909 ms，全部超过 300 ms。首次模型启动占 145.723 ms。记录见本机临时目录 `honghud-08-browse-final-20261212/affix.jsonl` 的 scan 1–4 和 comparison。此处仅验同名差值。传奇卡还明确标有新增 1,197 生命和装备时损失 277 全元素抗性，稀有卡损失 3 怒气回复和 277 全抗，需另验单侧变化。
 
@@ -51,10 +51,10 @@ F8 焦点对照将焦点卡的词条值减去已装卡的同名值，按“增�
 
 2026-12-12，实机 25BM 第 5 套，2560 × 1440，鼠标。先看背包首排第 4–11 格，移到空格，接着看 1–5 格，回看第 4、5 格的两件胸甲，最后看已装手套、头盔并关闭。两侧位置来自实机画面，容差横向 50 像素、行中心 8 像素。第 2 格 F8 正确显示武器伤害 298 对 213 增加 85、力量 292 对 294 减少 2，面板在 (343,52)，320 × 343，与双卡无交叠。同样写有「赛斯切隆怒火」的这张卡实际增加伤害，不证明头盔的怒气上限目标。
 
-[逐侧标注](../overlay_native/tests/equipment-08-browse.json)只计本步骤应画的类型、名称、词条及威能，强度单独校验。对照[初次事件](../overlay_native/tests/equipment-08-browse-initial.jsonl)时，以下第一条命令**应当报错**，保留两侧多标共 12 行的失败。第二条检查误差、28 侧数值、两次 F8 以及错误代次和超时等反例。事件仅保留数值、目标类别、差值和候选边框变化，来自 6bed87c 的测试构建。全量原始日志位于上文临时目录。
+[逐侧标注](../overlay_native/tests/baselines/equipment-08-browse.json)只计本步骤应画的类型、名称、词条及威能，强度单独校验。对照[初次事件](../overlay_native/tests/baselines/equipment-08-browse-initial.jsonl)时，以下第一条命令**应当报错**，保留两侧多标共 12 行的失败。第二条检查误差、28 侧数值、两次 F8 以及错误代次和超时等反例。事件仅保留数值、目标类别、差值和候选边框变化，来自 6bed87c 的测试构建。全量原始日志位于上文临时目录。
 
 ```powershell
-node scripts/check-equipment-browse.cjs overlay_native/tests/equipment-08-browse-initial.jsonl overlay_native/tests/equipment-08-browse.json
+node scripts/check-equipment-browse.cjs overlay_native/tests/baselines/equipment-08-browse-initial.jsonl overlay_native/tests/baselines/equipment-08-browse.json
 node --test scripts/check-equipment-browse.test.cjs
 cargo test --locked --offline --release --manifest-path overlay_native/Cargo.toml equipment_replay::browse -- --ignored --nocapture --test-threads=1
 ```
@@ -69,7 +69,7 @@ cargo test --locked --offline --release --manifest-path overlay_native/Cargo.tom
 
 ## 按原始槽关联效果
 
-[桌面读取](../desktop_native/src/read_build.js)仅为配装用到的键取威能、暗金、赫拉迪姆、套装及旧版效果目录。共享超时，拒绝重复键。若 IPC 将达到 4 MB，先舍弃可选效果目录并提示。保留攻略原始栏位和条件。旧缓存不补造键。[悬浮层数据](../shared/build_data/mod.rs)在读入时为每个目标保留对应槽，避免同名装备互借效果。[效果解析](../overlay_native/src/gear_effects.rs)只用连续、完整的同卡文字认定当前值，保留嬗变和原效果两条，计数条件不等于激活。
+[桌面读取](../desktop_native/src/read_build.js)仅为配装用到的键取威能、暗金、赫拉迪姆、套装及旧版效果目录。共享超时，拒绝重复键。若 IPC 将达到 4 MB，先舍弃可选效果目录并提示。保留攻略原始栏位和条件。旧缓存不补造键。[悬浮层数据](../shared/build_data/mod.rs)在读入时为每个目标保留对应槽，避免同名装备互借效果。[效果解析](../shared/build_data/gear_effects.rs)只用连续、完整的同卡文字认定当前值，保留嬗变和原效果两条，计数条件不等于激活。
 
 沿用 [03 采集样本](highlight-import.md)设置 `D4_IMPORT_REPLAY`、`HONGHUD_PLANNER_FIXTURES` 和 `NODE_PATH`，将 `D4_IMPORT_EXPORT` 指向新的空目录。12 月 12 日实测目录为 `%TEMP%/honghud-08-catalog-20261212/exports-verified`。早于这次改动的缓存不包含效果目录。
 
@@ -87,7 +87,7 @@ node --test desktop_native/tests/*.test.cjs
 
 在 [08 效果目录](#按原始槽关联效果)导出后执行 `cargo test --locked --offline --release --manifest-path overlay_native/Cargo.toml affix::comparison::tests -- --include-ignored --test-threads=1 --nocapture`。25BM 第 5 套的[传奇胸甲](../overlay_native/tests/fixtures/equipment/chest-leg.png)与[稀有胸甲](../overlay_native/tests/fixtures/equipment/chest-rare.png)均由本轮实机 WGC 留样。两轮各 4 侧，每图两次扫描。传奇两侧各 2 条，怒气回复持平、生命上限增加 1,197、全抗减少 277，两侧齐为 290.59、257.29 ms。稀有焦点 0、已装 2，怒气回复减少 3、全抗减少 277，两侧齐为 160.08、161.13 ms。此处是静态回放结果。另验铁匠保留图，原两项和损失全抗 216 正确，**损失生命 388 漏读**，保留这个缺口，不放宽确认条件。
 
-**02 静态复测未通过性能预算**。Release 默认 157 通过、23 忽略，另验真实回放。下表每轮 12 侧均正确，含 9 个正例及 3 个负例，均无闪烁与超时。每格为毫秒 P50 / 最近秩 P95 / 超 300 ms 数（冷 3 侧、热 6 侧）。[初测](../overlay_native/tests/equipment-08-delta-integrated.jsonl)和[复测](../overlay_native/tests/equipment-08-delta-repeat.jsonl)后，同机同运行库按旧、新、新、旧顺序交错[旧版](../overlay_native/tests/equipment-08-delta-paired-base.jsonl)与[本版](../overlay_native/tests/equipment-08-delta-paired-candidate.jsonl)。旧版从 6bed87c 附近的对照副本构建，运行时不含本次跨行损失处理。后台游戏及同期编译造成的干扰未隔离，不能归因于单个改动。
+**02 静态复测未通过性能预算**。Release 默认 157 通过、23 忽略，另验真实回放。下表每轮 12 侧均正确，含 9 个正例及 3 个负例，均无闪烁与超时。每格为毫秒 P50 / 最近秩 P95 / 超 300 ms 数（冷 3 侧、热 6 侧）。[初测](../overlay_native/tests/baselines/equipment-08-delta-integrated.jsonl)和[复测](../overlay_native/tests/baselines/equipment-08-delta-repeat.jsonl)后，同机同运行库按旧、新、新、旧顺序交错[旧版](../overlay_native/tests/baselines/equipment-08-delta-paired-base.jsonl)与[本版](../overlay_native/tests/baselines/equipment-08-delta-paired-candidate.jsonl)。旧版从 6bed87c 附近的对照副本构建，运行时不含本次跨行损失处理。后台游戏及同期编译造成的干扰未隔离，不能归因于单个改动。
 
 | 回放 | 冷 3 | 热 6 |
 | --- | --- | --- |
@@ -156,7 +156,7 @@ cargo test --locked --offline --release --manifest-path overlay_native/Cargo.tom
 
 按上文导出后用 release 跑 `gear_effects`、`equipment_replay::browse`、`affix::`、`exported_plans` 和 `offscreen_smith_feedback`，加 `-- --include-ignored --test-threads=1 --nocapture`。默认 166 通过、28 忽略，另验 5、3、49、1、1 项通过。浏览两次各 26 行并丢弃两份旧回包。独立头盔双卡两侧齐为 419.808、353.873 ms，单卡为 174.275、176.502 ms。两侧齐的两次均超 300 ms。
 
-游戏在前台时按 02 回放，`node scripts/check-equipment-stash.cjs overlay_native/tests/equipment-08-effects.jsonl` 复算[逐侧记录](../overlay_native/tests/equipment-08-effects.jsonl)。每轮 9 正侧 27 行全中、3 负侧正确，零闪烁或超时。冷 3 侧 P50 / P95 为 215.950 / 257.274、216.026 / 242.692 ms，均无超 300 ms。热 6 侧为 173.986 / 321.517、165.006 / 280.274 ms，超 300 ms 分别 1/6、0/6。符合 02 静态门槛。
+游戏在前台时按 02 回放，`node scripts/check-equipment-stash.cjs overlay_native/tests/baselines/equipment-08-effects.jsonl` 复算[逐侧记录](../overlay_native/tests/baselines/equipment-08-effects.jsonl)。每轮 9 正侧 27 行全中、3 负侧正确，零闪烁或超时。冷 3 侧 P50 / P95 为 215.950 / 257.274、216.026 / 242.692 ms，均无超 300 ms。热 6 侧为 173.986 / 321.517、165.006 / 280.274 ms，超 300 ms 分别 1/6、0/6。符合 02 静态门槛。
 
 ### 迪博特的意志与错部位反例
 
@@ -181,14 +181,14 @@ cargo test --locked --offline -j1 --manifest-path overlay_native/Cargo.toml -- t
 
 2026-12-12，25BM 第 5 套，02 同机、同分解页、同三格、同一组人工标注。每轮单独重启 release CPU 悬浮层。导入包含后续补齐的效果与回火。按 F8 才创建 13 px 微软雅黑粗体 DirectWrite 布局，按含义整组换行，测量和绘制复用同一对象。容不下时明示剩余条数。换物和空格收起。实机只读，未选择分解、精造或回火。
 
-[初测一](../overlay_native/tests/equipment-08-f8-smith-1.jsonl)和[初测二](../overlay_native/tests/equipment-08-f8-smith-2.jsonl)的详情虽未压卡，却遮住了铁匠页签。初测一另有两次同坐标分段，缺失间隔，不能用于性能结论。修订后详情放在页签下，窄面板优先用左外侧空隙。两轮面板物理像素起点都是 (12,273)，宽 223，高 360 和 385，目视未挡页签、锤子、分解按钮或双卡。传奇显示怒气回复持平、生命上限增加 1197、全元素抗性减少 277。稀有显示怒气回复减少 3、全元素抗性减少 277，焦点零行仍列出五项未读目标。基础护甲 2231 与攻略回火 2000 分列。
+[初测一](../overlay_native/tests/baselines/equipment-08-f8-smith-1.jsonl)和[初测二](../overlay_native/tests/baselines/equipment-08-f8-smith-2.jsonl)的详情虽未压卡，却遮住了铁匠页签。初测一另有两次同坐标分段，缺失间隔，不能用于性能结论。修订后详情放在页签下，窄面板优先用左外侧空隙。两轮面板物理像素起点都是 (12,273)，宽 223，高 360 和 385，目视未挡页签、锤子、分解按钮或双卡。传奇显示怒气回复持平、生命上限增加 1197、全元素抗性减少 277。稀有显示怒气回复减少 3、全元素抗性减少 277，焦点零行仍列出五项未读目标。基础护甲 2231 与攻略回火 2000 分列。
 
 用 `node scripts/check-equipment-smith.cjs` [复算](../scripts/check-equipment-smith.cjs)。记录从进程内同一单调时钟起算。仅在这条已知连续换格的路径上合并相邻同坐标空段，若已提交后断开或缺时钟则拒绝。两轮热侧均从首次观测计时，分别补回 137.666 / 79.086 和 149.118 / 91.567 ms，包含中间未识页的时间。坐标容差 12 px，行中心 8 px。
 
 | 实机记录 | 侧、行、明读零行侧 | 冷侧 ms | 热侧 P50 / P95 ms | 热侧超 300 ms |
 | --- | --- | --- | --- | --- |
-| [修订一](../overlay_native/tests/equipment-08-f8-smith-3.jsonl) | 6、9、1 | 471.222 | 354.879 / 424.311 | 4/4 |
-| [修订二](../overlay_native/tests/equipment-08-f8-smith-4.jsonl) | 6、9、1 | 399.249 | 401.761 / 465.311 | 4/4 |
+| [修订一](../overlay_native/tests/baselines/equipment-08-f8-smith-3.jsonl) | 6、9、1 | 471.222 | 354.879 / 424.311 | 4/4 |
+| [修订二](../overlay_native/tests/baselines/equipment-08-f8-smith-4.jsonl) | 6、9、1 | 399.249 | 401.761 / 465.311 | 4/4 |
 
 两轮无错行、多亮或超时。热侧 P95 低于 02 的 502.952 ms，慢事件比例与基线相同。该实机路径满足替换的时间要求，但每轮热侧仅 4 个，P95 即最大值。不能把改进单独归因于排版，未测游戏满载帧时间和显示器发光时间。
 
@@ -198,14 +198,14 @@ release 默认 168 通过、28 忽略。另验 `compact_f8` 的 1024×576 两种
 
 2026-12-12，沿用三张 2560×1440 实拍图，按 Triangle、CatmullRom、Lanczos3、Gaussian 分别离线缩到宽 1024、1280、1440、1920。含原图共 51 对卡，119 行红字中可用于加减比较的是 51 行。缩放不代替游戏分辨率实测。
 
-- [早期对照数据](../overlay_native/tests/equipment-loss-ocr.json)用 `node scripts/check-equipment-loss.cjs` 复算。每侧预热后交替 ABBA 和 BAAB，各 204 次。A 原样读 113 行、取到 44 个候选。B 对全部小号纯红行增强对比，读 119 行、取到 51 个候选。OCR 的 P50 / P95 各为 62.275 / 100.605、62.951 / 97.202 ms。B 在独立铁匠图漏掉原先能确认的全元素抗性 216，拒用。这些耗时不能代表最终版。
+- [早期对照数据](../overlay_native/tests/baselines/equipment-loss-ocr.json)用 `node scripts/check-equipment-loss.cjs` 复算。每侧预热后交替 ABBA 和 BAAB，各 204 次。A 原样读 113 行、取到 44 个候选。B 对全部小号纯红行增强对比，读 119 行、取到 51 个候选。OCR 的 P50 / P95 各为 62.275 / 100.605、62.951 / 97.202 ms。B 在独立铁匠图漏掉原先能确认的全元素抗性 216，拒用。这些耗时不能代表最终版。
 - 最终版本保留第一次结果，仅对损失标题下小号纯红、缺正号的整数尝试补读。仅允许原文首个数字变成加号或补前导加号，其余数值与名称必须一致，原先有符号的读数不动。忽略落在上一行左边的独立灰色圆点。另一侧必须存在唯一同名、同单位、同值和完整区间的实读词条。
 - [正式回放](../overlay_native/src/affix/comparison/loss_replay.rs) `red_loss_rows_across_scales` 得 115/119、候选 51/51、双侧确认 50/51。四处非加减行仍有误字或标点干扰，均为宽 1024 的资源消耗减免或暴击伤害增倍。Triangle 1024 稀有胸甲已装怒气回复的区间少右括号，保留未知。独立铁匠图两次都恢复全元素抗性减少 216，生命上限减少 388 仍漏，未更改标注或放宽断言。
 - release 默认 170 通过、29 忽略。另跑上述 102 侧、6 项比较、离屏铁匠、3 项浏览通过。未测低分辨率实机补读耗时。
 
 ## 整排浏览与真实排序
 
-2026-12-12，25BM 第 5 套，赛季野蛮人，简中鼠标 2560×1440。[实机事件](../overlay_native/tests/equipment-08-sorted.jsonl)用 `node scripts/check-equipment-sort.cjs` 复算，沿用[原始逐格标注](../overlay_native/tests/equipment-08-browse.json)，为第 12 格双手钉锤加上单独核实的套装两行。原始标注留给旧版复查。
+2026-12-12，25BM 第 5 套，赛季野蛮人，简中鼠标 2560×1440。[实机事件](../overlay_native/tests/baselines/equipment-08-sorted.jsonl)用 `node scripts/check-equipment-sort.cjs` 复算，沿用[原始逐格标注](../overlay_native/tests/baselines/equipment-08-browse.json)，为第 12 格双手钉锤加上单独核实的套装两行。原始标注留给旧版复查。
 
 | 动作 | 结果 |
 | --- | --- |
@@ -244,7 +244,7 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- t
 
 ## 永恒领域的 900 强度装备
 
-保持 25BM 第 5 套，从赛季独狼换为永恒巅峰 266 野蛮人。实测[换号前后](../overlay_native/tests/equipment-08-realms.jsonl)，先核对双手钉锤与 F8，之后在角色选择页切换。永恒三件强度均独立命中 900。首次实测卡片就绪依次 461.042、505.987、449.561 ms，3/3 超过 300 ms，编译期间采集，不与 02 作性能比较。
+保持 25BM 第 5 套，从赛季独狼换为永恒巅峰 266 野蛮人。实测[换号前后](../overlay_native/tests/baselines/equipment-08-realms.jsonl)，先核对双手钉锤与 F8，之后在角色选择页切换。永恒三件强度均独立命中 900。首次实测卡片就绪依次 461.042、505.987、449.561 ms，3/3 超过 300 ms，编译期间采集，不与 02 作性能比较。
 
 | 已装实图 | 25BM 第 5 套逐行标注 | 初次实测及修复 |
 | --- | --- | --- |
@@ -252,7 +252,7 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- t
 | [迪博特的意志](../overlay_native/tests/fixtures/equipment/eternal-pants.png) | 力量 141、怒气回复 5、全抗 448、护甲 2524 | 4 行。底部两颗宝石的 120 和 90 不计入普通力量 |
 | [引导之长者钉锤](../overlay_native/tests/fixtures/equipment/eternal-hammer.png) | 装备名、双手锤、武器伤害 334、力量 720、暴击伤害增倍 33%、暴击几率 7.5%、引导效果两行 | 5 → 8 行。单独换行的亮星曾被识别为“荟”。完整标题在同一标题区左对齐且紧挨方形单字上方时优先采用。宝石 24%、20% 和其他物理增伤不亮 |
 
-[威能匹配](../overlay_native/src/gear_effects.rs)只在同名、同型传奇双手武器且主威能完整匹配时，允许单个乘法百分比的可见区间两端均为目录两倍。仍须实值落在卡面区间内。显示 138%、卡面 [100–140]%、目录 50–70%，不把攻略值当实读值。固定代价、嬗变、套装、不同武器或区间边界有误均不适用此路径。
+[威能匹配](../shared/build_data/gear_effects.rs)只在同名、同型传奇双手武器且主威能完整匹配时，允许单个乘法百分比的可见区间两端均为目录两倍。仍须实值落在卡面区间内。显示 138%、卡面 [100–140]%、目录 50–70%，不把攻略值当实读值。固定代价、嬗变、套装、不同武器或区间边界有误均不适用此路径。
 
 [原生回放](../overlay_native/src/equipment_replay/browse.rs) `eternal_equipment_keeps_weapon_ranges_separate_from_the_catalog` 两轮均 16/16 行、3/3 强度。冷侧 310.969、280.597 ms，热侧 P50 / P95 分别 174.350 / 197.606、156.983 / 209.027 ms，4 个热侧均在 300 ms 内。release 默认 178 通过、31 忽略，另跑效果 6、整包浏览 4、职业 8、铁匠离屏 1、反馈 5 项。修后实机、星号和品质另验。
 
@@ -289,7 +289,7 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml reci
 
 ## 08 焦点卡首个可读帧到派发
 
-[分段复算](../scripts/check-equipment-opening.cjs)使用 [08 真实整排、回访与整理记录](../overlay_native/tests/equipment-08-sorted.jsonl)。如同 `check-equipment-sort.cjs`，取 46 次悬停中的主流程，跳过 9 次前台重入，剔除冷首侧，按有高亮的 30 个热侧分别计算最近秩。逐侧总提交 P95 为 531.334 ms。首可读按最终标题及首个高亮行的边缘增益至少 85% 追溯，单独零行侧无此观测起点。零行焦点在同组有已装侧命中时仍计入两侧工作衔接。
+[分段复算](../scripts/check-equipment-opening.cjs)使用 [08 真实整排、回访与整理记录](../overlay_native/tests/baselines/equipment-08-sorted.jsonl)。如同 `check-equipment-sort.cjs`，取 46 次悬停中的主流程，跳过 9 次前台重入，剔除冷首侧，按有高亮的 30 个热侧分别计算最近秩。逐侧总提交 P95 为 531.334 ms。首可读按最终标题及首个高亮行的边缘增益至少 85% 追溯，单独零行侧无此观测起点。零行焦点在同组有已装侧命中时仍计入两侧工作衔接。
 
 | ms，P50 / P95 | 焦点 13 侧 | 已装 17 侧 |
 | --- | ---: | ---: |
@@ -365,7 +365,7 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- m
 
 ## 主手元素命运的完整标题与效果
 
-[赛季实机的第 2 张卡](../overlay_native/tests/socket-09-sword.jsonl)有 14 行。核对 25BM 第 5 套 `gear.13` 的 `Affix_legendary_generic_114`，目录 id 1485369。说明中间有空行，最后三行包括最多叠加 6 次的限制，仍属于同一威能。实读 48%，目录 40–60%。9 行正文独立于威能标题、剑种类、3 条普通命中与底部的 ×18% 物理伤害增倍头骨。攻略头骨为 ×28%，不作相符标记。
+[赛季实机的第 2 张卡](../overlay_native/tests/baselines/socket-09-sword.jsonl)有 14 行。核对 25BM 第 5 套 `gear.13` 的 `Affix_legendary_generic_114`，目录 id 1485369。说明中间有空行，最后三行包括最多叠加 6 次的限制，仍属于同一威能。实读 48%，目录 40–60%。9 行正文独立于威能标题、剑种类、3 条普通命中与底部的 ×18% 物理伤害增倍头骨。攻略头骨为 ×28%，不作相符标记。
 
 [实图](../overlay_native/tests/fixtures/gems/equipped-socket-main.png)的首行只读到“元素命运之皇家骨”，下一行独占一个“剑”。保持原首行选槽，仅识别到对应的威能前缀、传奇种类、同字高左对齐的单字续行与已核实武器类型完全一致时恢复标题。缺第一段、缺第二段、缺末行、改成 5 次、切到槽 6 重击均不亮这 9 行。遮住末行撤销。连同折行近似字、神话剑和头骨分离回归 5 项通过。标题修复为 CPU OCR 回放，未重新测量实机。
 
@@ -375,7 +375,7 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml -- e
 
 ## 永恒连枷和神话剑前台复测
 
-16:31–16:32，简中键鼠，2560×1440，永恒巅峰 266 野蛮人。临时 release，沿用上方两件 900 装备。用 `node scripts/check-eternal-flail.cjs` 复算 [五侧提交](../overlay_native/tests/equipment-08-eternal-flail.jsonl)。三次双卡和一次单卡 F8 均未与游戏卡片重叠。
+16:31–16:32，简中键鼠，2560×1440，永恒巅峰 266 野蛮人。临时 release，沿用上方两件 900 装备。用 `node scripts/check-eternal-flail.cjs` 复算 [五侧提交](../overlay_native/tests/baselines/equipment-08-eternal-flail.jsonl)。三次双卡和一次单卡 F8 均未与游戏卡片重叠。
 
 - 实机悬停 (1782, 1000)，25BM 第 5 套，焦点 2/5、已装 3/5，三项损失逐一为力量 65、暴击伤害增倍 13 个百分点、暴击几率 6.3 个百分点。
 - 原位切第 2 套，焦点 2/4、已装 3/4，第三项换成暴击伤害 63 个百分点。Alt 对照拉玛兰迪后，焦点 2/5、已装 4/5，多列资源上限损失 35，左卡效果四行全亮，Alt 间没有新扫描。此时双卡 F8 **仅列目录范围**，遗漏已装实值 0.65% 和卡面范围，另修。
@@ -400,7 +400,7 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bi
 
 16:49 网络恢复后前台 release 复验，重新登录永恒野蛮人，在 (1782, 1000) 悬停同一连枷，F8 打开后按两次 Alt。实机读到焦点与已装 2/4、3/4 → 2/5、4/5 → 2/4、3/4。中间一次左侧 F8 看到已装剑 0.65% 及两个不同区间，换回后这行和资源上限差值一起消失。三次均保留头骨实际与目标差别，移到空格后详情撤销，未换装。
 
-[复测记录](../overlay_native/tests/equipment-08-pair-effect.jsonl)用 `node scripts/check-eternal-flail.cjs` 连同旧样本核对，两次扫描、三次详情均无重叠，三项、四项、三项差值依次正确。日志核对面板和差值，正文由上述实图测试与前台检查核对。焦点和已装首次提交分别 422.782、568.500 ms，首可读起 209.826、355.544 ms，总时延 2/2 超过 300 ms，可读起 1/2 超过。
+[复测记录](../overlay_native/tests/baselines/equipment-08-pair-effect.jsonl)用 `node scripts/check-eternal-flail.cjs` 连同旧样本核对，两次扫描、三次详情均无重叠，三项、四项、三项差值依次正确。日志核对面板和差值，正文由上述实图测试与前台检查核对。焦点和已装首次提交分别 422.782、568.500 ms，首可读起 209.826、355.544 ms，总时延 2/2 超过 300 ms，可读起 1/2 超过。
 
 ### 王冠普通护甲和回火生命
 
@@ -431,10 +431,10 @@ cargo test --offline --locked -j1 --manifest-path overlay_native/Cargo.toml --bi
 - 修前缺生命 388，修后 debug、release 均为 missing loss rows=[]。强制核对怒气回复 +1、护甲 −382、全抗 −216、生命 −388，不能缺项或重复。反例含只有弱红、灰字、局部红点、横线、截断缓冲区。
 - 102 侧缩放回放仍为 115/119 行、51/51 损失候选、50/51 双侧确认。1024 宽 Triangle 稀有胸甲的已装侧怒气回复区间仍不完整。25BM 第 5 套传奇胸甲、稀有胸甲、窗口裤子均各两次扫描，三组差值通过。
 - 本次实机为赛季野蛮人背包，简中键鼠、2542×1333。用临时 debug 采集测试将当前双卡送入 AffixScanner 和 append_comparison，25BM 第 5 套，食尸鬼板甲胸对广袤胃衣，怒气回复减少 3、全抗减少 277，和屏幕一致。未复现实机同一件铁匠 388 胸甲，未测 F8 绘制。调试采集启动到双卡齐约 890 ms，不能作为 release 悬停延迟。
-- [两轮静态计时](../overlay_native/tests/phase2-equipment-runs.jsonl)各 12 侧、27/27 行、3/3 错槽，无额外行、超时和闪烁。冷 P95 326.813 / 342.980 ms，热 P95 393.079 / 387.867 ms。每轮六个热侧有两个超过 300 ms。手柄背包已装侧排队 146.242 / 142.508 ms，手柄仓库已装侧 100.360 / 99.237 ms，均为回放。尚无实机加速结论。
+- [两轮静态计时](../overlay_native/tests/baselines/phase2-equipment-runs.jsonl)各 12 侧、27/27 行、3/3 错槽，无额外行、超时和闪烁。冷 P95 326.813 / 342.980 ms，热 P95 393.079 / 387.867 ms。每轮六个热侧有两个超过 300 ms。手柄背包已装侧排队 146.242 / 142.508 ms，手柄仓库已装侧 100.360 / 99.237 ms，均为回放。尚无实机加速结论。
 - 悬浮层 release 首轮后台线程测试在工作开始前等待 2 秒超时，同一二进制完整重跑 288 通过、88 忽略。未改超时和线程逻辑。按前文导出 25BM-5 并配置 CPU ORT 后复算。
 
 ```powershell
 cargo test --release --locked --offline --manifest-path overlay_native/Cargo.toml --bin HongHUD-Overlay -- smith_comparison_from_two_live_ocr_crops item_changes_from_game_tooltips red_loss_rows_across_scales --ignored --test-threads=1 --nocapture
-node scripts/check-equipment-stash.cjs overlay_native/tests/phase2-equipment-runs.jsonl
+node scripts/check-equipment-stash.cjs overlay_native/tests/baselines/phase2-equipment-runs.jsonl
 ```

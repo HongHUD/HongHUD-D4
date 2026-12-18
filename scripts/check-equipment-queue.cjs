@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const root = process.argv[2] ?? path.join(__dirname, '..', 'overlay_native', 'tests');
+const root = process.argv[2] ?? path.join(__dirname, '..', 'overlay_native', 'tests', 'baselines');
 const p = (values, q) => values.slice().sort((a,b) => a-b)[Math.ceil(values.length*q)-1];
 const round = n => Math.round(n*1000)/1000;
 const all = [], excluded = [];

@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 
-const root = process.argv[2] || path.join(__dirname,'../overlay_native/tests');
+const root = process.argv[2] || path.join(__dirname,'../overlay_native/tests/baselines');
 function rows(file) {
     return fs.readFileSync(path.join(root,file),'utf8').trim().split(/\r?\n/).map(JSON.parse);
 }

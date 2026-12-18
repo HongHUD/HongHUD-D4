@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 
-const file = process.argv[2] || path.join(__dirname, '../overlay_native/tests/equipment-08-interrupt.jsonl');
+const file = process.argv[2] || path.join(__dirname, '../overlay_native/tests/baselines/equipment-08-interrupt.jsonl');
 const runs = fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).map(JSON.parse);
 assert.deepEqual(runs.map(r => r.run), [1, 2, 3, 4, 5, 6, 7, 8]);
 assert.equal(runs.map(r => r.id).join(''), 'ABBABAAB');

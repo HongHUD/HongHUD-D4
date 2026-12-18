@@ -732,7 +732,7 @@ mod tests {
         use std::path::Path;
         use std::time::{Duration, Instant};
         let truth: Vec<serde_json::Value> =
-            serde_json::from_str(include_str!("../../tests/equipment-baseline.json")).unwrap();
+            serde_json::from_str(include_str!("../../tests/baselines/equipment-baseline.json")).unwrap();
         let smith = truth.iter().find(|sample| sample["id"] == "smith").unwrap();
         let targets = [serde_json::from_value(smith["target"].clone()).unwrap()];
         let mut image = image::open("tests/fixtures/blacksmith-compare.jpg")

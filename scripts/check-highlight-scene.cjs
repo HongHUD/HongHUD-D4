@@ -28,7 +28,7 @@ function reduce() {
     return {states,groups,hold};
 }
 const file = feedback ? 'feedback-live.json' : 'scene-live.json';
-const data = input ? reduce() : JSON.parse(readFileSync(join(__dirname,'../overlay_native/tests',file)));
+const data = input ? reduce() : JSON.parse(readFileSync(join(__dirname,'../overlay_native/tests/baselines',file)));
 const primary = [[523,588],[483,519]];
 const zero = [[],[679,714]];
 const expected = feedback ? [primary,primary,zero] : [[],primary,[[624],[]],primary,primary,zero,[]];

@@ -10,7 +10,7 @@ const timing = args.includes('--timing')
 const order = ['cpu-tune', 'cuda-tune', 'cuda-holdout', 'cpu-holdout']
 const read = (...path) => fs.readFileSync(join(...path), 'utf8')
 const sha = (...path) => createHash('sha256').update(fs.readFileSync(join(...path))).digest('hex')
-const cases = JSON.parse(read(__dirname, '../../overlay_native/tests/equipment-baseline.json'))
+const cases = JSON.parse(read(__dirname, '../../overlay_native/tests/baselines/equipment-baseline.json'))
 const roles = ['hovered', 'equipped']
 const round = ms => Math.round(ms * 1000) / 1000
 

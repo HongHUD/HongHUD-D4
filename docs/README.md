@@ -10,6 +10,10 @@
 
 ## 开发与运维
 
+- [双端共享源码和构建依赖](../shared/README.md)
+- [资源生成与本机实验](../tools/panel-assets/README.md)
+- [测试、离线回放和历史基线](../overlay_native/tests/README.md)
+
 - [本地开发与启动](development.md)
 - [正式工具面板的网页预览](panel-preview.md)
 - [Windows 便携版更新](server-updates.md)

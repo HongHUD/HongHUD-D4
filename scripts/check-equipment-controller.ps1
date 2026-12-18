@@ -2,7 +2,7 @@
 # Use the Rust DirectWrite test to verify actual text rendering constraints.
 param([string]$Repo=(Join-Path $PSScriptRoot '..'))
 $ErrorActionPreference='Stop'
-$tests=Join-Path $Repo 'overlay_native/tests'
+$tests=Join-Path $Repo 'overlay_native/tests/baselines'
 $jobs=Get-Content -Encoding utf8 -LiteralPath (Join-Path $Repo 'scripts/gpu-baseline/results.jsonl') |
     ForEach-Object {ConvertFrom-Json -InputObject $_} |
     Where-Object {$_.pair -eq 'cpu-holdout' -and $_.id -in 'pad-bag','pad-stash'}
@@ -19,7 +19,7 @@ try {
     $oldW=[math]::Ceiling($graphics.MeasureString($sample,$font).Width+40)
     foreach($item in $truth | Where-Object {$_.id -in 'pad-bag','pad-stash'}) {
         $id=$item.id
-        $image=[System.Drawing.Bitmap]::new((Join-Path "$tests/fixtures" $item.fixture))
+        $image=[System.Drawing.Bitmap]::new((Join-Path "$tests/../fixtures" $item.fixture))
         try {
             $width=$image.Width
             $height=$image.Height

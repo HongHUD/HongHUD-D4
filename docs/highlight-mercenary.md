@@ -1,6 +1,6 @@
 # 11 佣兵人选、技能分支和援兵时机
 
-2026-12-12。[第 01 项](highlight-coverage.md)的 10 份公开配装、55 个变体重新经过桌面导入和选择流程。逐份对照原始 `mercenary` 和 [74415 目录](https://cloudstorage.d2core.com/data/d4/74415/mercenary_zhCN.json?env=prod&v=2026120301)。[复核样本](../overlay_native/tests/mercenary-11.json)只留配装号、修订、变体顺序、原始佣兵选择和必要定义。
+2026-12-12。[第 01 项](highlight-coverage.md)的 10 份公开配装、55 个变体重新经过桌面导入和选择流程。逐份对照原始 `mercenary` 和 [74415 目录](https://cloudstorage.d2core.com/data/d4/74415/mercenary_zhCN.json?env=prod&v=2026120301)。[复核样本](../overlay_native/tests/baselines/mercenary-11.json)只留配装号、修订、变体顺序、原始佣兵选择和必要定义。
 
 ## 结果
 
@@ -22,7 +22,7 @@
 ## 接口与边界
 
 - [导入器](../desktop_native/src/read_build.js)保留每个变体的原值。仅有选择时按网站公布的 URL 或页面缓存取一次 `zhCN_mercenary`。人选表的实际拼法为 `mecenaries`。以 `skillTree.mercenary` 和 `skills.char` 核对归属，再按完整键联接。原始键有无 `NPC_` 均不改写。超限先舍弃可选目录，解析失败保留配装及上次完整缓存。
-- [运行时映射](../overlay_native/src/mercenary.rs)按所选变体调用 `BuildData::mercenary_plan(index)`，返回主佣兵、作者指定点数及分支、援兵、主动技能和可选时机。校验等级、互斥、前置和已分配点数。固定特质不计可操作点。节点的 `left/top` 是网页布局坐标，不能用作屏幕落点。
+- [运行时映射](../shared/build_data/mercenary.rs)按所选变体调用 `BuildData::mercenary_plan(index)`，返回主佣兵、作者指定点数及分支、援兵、主动技能和可选时机。校验等级、互斥、前置和已分配点数。固定特质不计可操作点。节点的 `left/top` 是网页布局坐标，不能用作屏幕落点。
 - `Plan::action(role, owner, node_id, unlocked)` 只在当前界面、人选键、局部节点与解锁证据齐备时给出可操作目标。已锁、解锁未知、同号换人和固定特质均无结果。首页两行仅说明已显示的人选，不能据此调用技能动作。
 
 ## 复验

@@ -11,7 +11,7 @@ for (const run of ['a', 'b']) {
     const file = 'equipment-08-row-' + run + '.jsonl';
     const local = join(__dirname, file);
     const events = read(process.argv[2] ? join(process.argv[2], file)
-        : existsSync(local) ? local : join(__dirname, '../overlay_native/tests', file));
+        : existsSync(local) ? local : join(__dirname, '../overlay_native/tests/baselines', file));
     let now = [], index = 0;
     for (const e of events) {
         if (e.event === 'hover') now = [];
@@ -66,9 +66,9 @@ for (const card of [0,1]) {
 // Score those gestures as failures first. Also check every actual tooltip
 // against the same frozen annotations after the within-cell nudges.
 const {extract,check} = require('./check-equipment-browse.cjs');
-const truth = require('../overlay_native/tests/equipment-08-row.json');
+const truth = require('../overlay_native/tests/baselines/equipment-08-row.json');
 for (const [tag, retries] of [['c',[6]],['d',[7,13]]]) {
-    const events = read(join(__dirname, '../overlay_native/tests/equipment-08-row-'+tag+'.jsonl'));
+    const events = read(join(__dirname, '../overlay_native/tests/baselines/equipment-08-row-'+tag+'.jsonl'));
     const data = extract(events);
     assert.deepEqual(data.errors, []);
     const first = [], actual = [], failed = [];
@@ -111,7 +111,7 @@ for (const [tag, retries] of [['c',[6]],['d',[7,13]]]) {
 }
 // E is a new cold pair followed by three swaps, with the same annotations.
 {
-    const events = read(join(__dirname, '../overlay_native/tests/equipment-08-row-e.jsonl'));
+    const events = read(join(__dirname, '../overlay_native/tests/baselines/equipment-08-row-e.jsonl'));
     const data = extract(events);
     const ref = [truth[0], {...truth[3],hidden:false}, truth[4], ...truth.slice(12)];
     const test = check(data, ref);

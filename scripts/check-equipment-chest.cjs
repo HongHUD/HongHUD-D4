@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { join } = require('node:path');
-const path = process.argv[2] || join(__dirname,'../overlay_native/tests/equipment-08-row-c.jsonl');
+const path = process.argv[2] || join(__dirname,'../overlay_native/tests/baselines/equipment-08-row-c.jsonl');
 const rows = fs.readFileSync(path,'utf8').trim().split(/\r?\n/).map(JSON.parse);
 const get = (event,scan) => rows.find(r => r.event === event && r.scan === scan);
 const finish = get('scan_done',27);

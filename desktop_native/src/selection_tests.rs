@@ -375,7 +375,7 @@ fn incomplete_socket_catalog_cannot_replace_a_complete_selection() {
 fn mercenary_conflict_keeps_source_and_last_complete_cache() {
     let home = TestHome::new();
     let mut v = sample();
-    let raw: Value = serde_json::from_str(include_str!("../../overlay_native/tests/mercenary-11.json")).unwrap();
+    let raw: Value = serde_json::from_str(include_str!("../../overlay_native/tests/baselines/mercenary-11.json")).unwrap();
     let actual = raw["plans"].as_array().unwrap().iter().find(|p| p["bd"] == "25BM").unwrap();
     v["mercenaryCatalog"] = raw["catalog"].clone();
     v["variants"][0]["source"]["mercenary"] = actual["choices"][4].clone();

@@ -48,7 +48,7 @@ function decode(e) {
   return code;
 }
 function report(name, sequence) {
-  const events=fs.readFileSync(path.join(__dirname,'../overlay_native/tests/warplan-'+name+'.jsonl'),'utf8')
+  const events=fs.readFileSync(path.join(__dirname,'../overlay_native/tests/baselines/warplan-'+name+'.jsonl'),'utf8')
     .trim().split(/\r?\n/).map(line=>JSON.parse(line));
   const codes=events.map(decode);
   assert.equal(codes.join(''),sequence);
@@ -71,7 +71,7 @@ function report(name, sequence) {
 }
 report('initial','G-5-4-GZ+G?WWWL+W?UUU-V-VVH+D-5+?V-V');
 report('final','U+-GZ+-WL+-U+-');
-for (const [run, windows] of Object.entries(require('../overlay_native/tests/warplan-steady.json'))) {
+for (const [run, windows] of Object.entries(require('../overlay_native/tests/baselines/warplan-steady.json'))) {
   const total=k=>windows.reduce((sum,w)=>sum+w[k],0);
   assert(windows.length && windows.every(w=>w.ms>=4900 && w.probes>0 && w.reads>0));
   console.log({run,windows:windows.length,hz:1000*total('reads')/total('ms'),

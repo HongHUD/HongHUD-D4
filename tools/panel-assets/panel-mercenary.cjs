@@ -10,7 +10,7 @@ const read = name => fs.readFileSync(path.resolve(root, name), 'utf8');
 const client = {formula:JSON.parse(read(path.resolve(values.library, 'formula.json')))};
 const code = read('experiments/build-planner/formula.js').split('function rollValue(')[0];
 const engine = new Function('client',code+'\nconst bastionKey="Spiritborn_Talent_Forest_4";return {interpreter,calcMissing}')(client);
-const catalog = JSON.parse(read('overlay_native/tests/mercenary-11.json')).catalog;
+const catalog = JSON.parse(read('overlay_native/tests/baselines/mercenary-11.json')).catalog;
 const {members} = catalog;
 const meta = JSON.parse(read('data/panel-meta.json'));
 meta.mercenaryCatalog = catalog;

@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 fn offscreen_smith_feedback() {
     let data = Path::new("../data");
     let truth: Vec<serde_json::Value> =
-        serde_json::from_str(include_str!("../../tests/equipment-baseline.json")).unwrap();
+        serde_json::from_str(include_str!("../../tests/baselines/equipment-baseline.json")).unwrap();
     let smith = truth.iter().find(|c| c["id"] == "smith").unwrap();
     let targets = [serde_json::from_value(smith["target"].clone()).unwrap()];
     let mut build = BuildData::load(&data.join("build_25BM.json")).unwrap();

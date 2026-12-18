@@ -11,7 +11,7 @@ const truth = {
 };
 const filters = ["triangle", "catmull", "lanczos", "gaussian"];
 const clean = s => s.replace(/\s/g, "").replace(/^[。·•]+/, "").replace(/[×X]/g, "x");
-const file = join(__dirname, "../overlay_native/tests/equipment-loss-ocr.json");
+const file = join(__dirname, "../overlay_native/tests/baselines/equipment-loss-ocr.json");
 
 // The optional input is the isolated A/B harness log. Only release the
 // exact matches, indices of missed rows and timings, never raw screenshots.

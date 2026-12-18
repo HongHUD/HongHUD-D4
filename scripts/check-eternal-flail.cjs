@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { join } = require("node:path");
-const path = process.argv[2] || join(__dirname, "../overlay_native/tests/equipment-08-eternal-flail.jsonl");
+const path = process.argv[2] || join(__dirname, "../overlay_native/tests/baselines/equipment-08-eternal-flail.jsonl");
 const events = fs.readFileSync(path, "utf8").trim().split(/\r?\n/).map(JSON.parse);
 const of = name => events.filter(e => e.event === name);
 const shown = of("present");
@@ -33,7 +33,7 @@ console.table(shown.map(e => ({scan:e.scan,totalMs:e.ms,fromReadableMs:+(e.ms-e.
 // The log contains comparison rows, not the rendered text. The latter
 // is asserted on the real pair in eternal_flail_f8_both_effects_and_changes.
 if (!process.argv[2]) {
-    const repeat = fs.readFileSync(join(__dirname, "../overlay_native/tests/equipment-08-pair-effect.jsonl"), "utf8")
+    const repeat = fs.readFileSync(join(__dirname, "../overlay_native/tests/baselines/equipment-08-pair-effect.jsonl"), "utf8")
         .trim().split(/\r?\n/).map(JSON.parse);
     const selects = name => repeat.filter(e => e.event === name);
     assert.deepEqual(selects("scan").map(e => e.scan), [1,2]);

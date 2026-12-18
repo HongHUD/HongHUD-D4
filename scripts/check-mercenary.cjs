@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const {readFileSync, writeFileSync} = require("node:fs");
 const {join} = require("node:path");
-const fixture = join(__dirname, "../overlay_native/tests/mercenary-11.json");
+const fixture = join(__dirname, "../overlay_native/tests/baselines/mercenary-11.json");
 const builds = { "25At":7,"25BM":6,"25Cq":5,"25GM":5,"25I3":10,
     "25Ks":4,"25xA":8,"25xz":7,"26b0":2,"26c7":1 };
 const read = f => JSON.parse(readFileSync(f, "utf8"));

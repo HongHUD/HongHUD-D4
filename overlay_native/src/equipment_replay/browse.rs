@@ -57,7 +57,7 @@ fn quick_browse_revisit_reorder_and_clear() {
         },
     ];
     let cases: Vec<serde_json::Value> =
-        serde_json::from_str(include_str!("../../tests/equipment-baseline.json")).unwrap();
+        serde_json::from_str(include_str!("../../tests/baselines/equipment-baseline.json")).unwrap();
     let targets: [GearAffixes; 2] = ["helm", "pants-changed-aspect"].map(|id| {
         let c = cases.iter().find(|c| c["id"] == id).unwrap();
         assert_eq!(c["split"], "tune");
