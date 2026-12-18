@@ -86,6 +86,13 @@ const V1_SLOTS: [(&str, Slot); 12] = [
     ("13", Slot::Weapon(4)),
 ];
 
+pub(super) fn v1_slot(key: &str) -> Option<Slot> {
+    V1_SLOTS
+        .iter()
+        .find(|(id, _)| *id == key)
+        .map(|(_, slot)| *slot)
+}
+
 fn from_v1(slot: Slot, raw: &Value) -> Option<Equipment> {
     let name = raw["name"].as_str().filter(|s| !s.is_empty())?;
     let primary = raw["key"]
@@ -124,28 +131,50 @@ impl BuildVariant {
             return;
         };
         let targets = &mut self.gear_affixes;
+        // Retain named items for the build even if the importer skipped their OCR rows.
+        let items: Vec<_> = V1_SLOTS
+            .into_iter()
+            .filter_map(|(key, slot)| Some((key, from_v1(slot, gear.get(key)?)?)))
+            .collect();
+        let label_for = |key: &str, item: &Equipment| {
+            let mods = &gear[key]["mods"];
+            if !mods.is_null() && !mods.is_array() {
+                return None;
+            }
+            match item.slot {
+                Slot::Weapon(_) => catalog["types"][item.item_type.as_deref()?].as_str(),
+                _ => catalog["slots"][key].as_str(),
+            }
+        };
         let mut loadout = Loadout {
-            items: Vec::new(),
+            items,
             targets: vec![None; targets.len()],
         };
+        let original_len = targets.len();
         // Numeric order matches read_build.js. Even an unpowered weapon
         // consumes its own target when multiple weapons share a name.
-        for (key, slot) in V1_SLOTS {
-            let Some(raw) = gear.get(key) else { continue };
-            let Some(item) = from_v1(slot, raw) else {
+        for (index, (key, item)) in loadout.items.iter().enumerate() {
+            let Some(label) = label_for(key, item) else {
                 continue;
             };
-            let label = match item.slot {
-                Slot::Weapon(_) => item
-                    .item_type
-                    .as_deref()
-                    .and_then(|ty| catalog["types"][ty].as_str()),
-                _ => catalog["slots"][key].as_str(),
-            };
-            let index = loadout.items.len();
-            loadout.items.push((key, item));
-            let item = &loadout.items[index].1;
-            let Some(label) = label else { continue };
+            let raw = &gear[*key];
+            if matches!(item.slot, Slot::Weapon(_)) {
+                let rows = targets[..original_len]
+                    .iter()
+                    .filter(|t| t.slot == label && t.name == item.name)
+                    .count();
+                let candidates = loadout
+                    .items
+                    .iter()
+                    .filter(|(k, other)| {
+                        other.name == item.name && label_for(k, other) == Some(label)
+                    })
+                    .count();
+                // An incomplete legacy projection cannot identify which hand was kept.
+                if rows != 0 && rows != candidates {
+                    continue;
+                }
+            }
             if let Some((origin, target)) =
                 loadout
                     .targets
@@ -244,6 +273,39 @@ mod tests {
         assert_eq!(v.equipment(1).unwrap().primary, None);
         assert_eq!(v.gear_source(1).unwrap().0, "10");
         assert!(v.equipment(2).is_none());
+    }
+
+    #[test]
+    fn malformed_mods_cannot_steal_the_next_weapon_target() {
+        let gear = json!({
+            "5":{"name":"同名","itemType":"Sword","itemPower":800,"mods":{}},
+            "6":{"name":"同名","itemType":"Sword","itemPower":900,"mods":[]}
+        });
+        let v = imported(
+            gear,
+            json!([{"slot":"剑","name":"同名","labels":[],"unresolved":0}]),
+            1,
+        );
+        assert_eq!(v.gear_affixes.len(), 1);
+        assert_eq!(v.gear_source(0).unwrap().0, "6");
+        assert_eq!(v.equipment(0).unwrap().power, Some(900));
+    }
+
+    #[test]
+    fn incomplete_weapon_projection_does_not_guess_a_hand() {
+        let gear = json!({
+            "5":{"name":"同名","itemType":"Sword2H","itemPower":800,"mods":[]},
+            "6":{"name":"同名","itemType":"TwoHandedSword","itemPower":900,"mods":[]}
+        });
+        let v = imported(
+            gear,
+            json!([{"slot":"双手剑","name":"同名","labels":[],"unresolved":0}]),
+            1,
+        );
+        assert_eq!(v.equipped_items().count(), 2);
+        assert_eq!(v.gear_affixes.len(), 1);
+        assert!(v.gear_source(0).is_none());
+        assert_eq!(v.gear_affixes[0].item_power, None);
     }
 
     #[test]

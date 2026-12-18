@@ -163,14 +163,19 @@ pub(crate) struct GearSockets<'a> {
 }
 
 fn host(slot: &str, item_type: &str) -> Option<&'static str> {
+    use super::equipment::{v1_slot, Armor, Jewelry, Slot};
+    // Cache validation also calls this before OCR targets have been projected.
     // Do not apply a weapon effect to an unknown off-hand category.
-    match (slot, item_type) {
-        ("0", "Helm") | ("1", "ChestArmor") | ("2", "Gloves") | ("3", "Legs") | ("4", "Boots") => {
-            Some("防具")
-        }
-        ("8", "Amulet") | ("9" | "10", "Ring") => Some("首饰"),
+    match (v1_slot(slot)?, item_type) {
+        (Slot::Armor(Armor::Helm), "Helm")
+        | (Slot::Armor(Armor::Chest), "ChestArmor")
+        | (Slot::Armor(Armor::Gloves), "Gloves")
+        | (Slot::Armor(Armor::Pants), "Legs")
+        | (Slot::Armor(Armor::Boots), "Boots") => Some("防具"),
+        (Slot::Jewelry(Jewelry::Amulet), "Amulet")
+        | (Slot::Jewelry(Jewelry::FirstRing | Jewelry::SecondRing), "Ring") => Some("首饰"),
         (
-            "5" | "6" | "12" | "13",
+            Slot::Weapon(_),
             "Wand" | "Staff" | "Focus" | "Sword" | "Axe" | "Mace" | "Dagger" | "TwoHandedSword"
             | "TwoHandedMace" | "TwoHandedAxe" | "Sword2H" | "Mace2H" | "Axe2H" | "Bow"
             | "Crossbow" | "Crossbow2H" | "Polearm" | "Totem" | "DruidOffhand" | "Scythe"
