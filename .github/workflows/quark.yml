@@ -36,7 +36,11 @@ jobs:
         with:
           persist-credentials: false
       - run: node --test scripts/quark.test.cjs
+      - name: Check official Quark API connectivity without credentials
+        run: |
+          curl -fsSL --connect-timeout 10 --max-time 20 --retry 1 "https://open-api-drive.quark.cn/agent/v1/skill_config?req_id=$(date +%s%N)" | jq -e '.status == 0'
       - name: Verify CLI availability on hosted Linux without account access
+        if: "!cancelled()"
         run: |
           bash scripts/install-quark-ci.sh
           node "$RUNNER_TEMP/drive/scripts/quark-drive.cjs" --version
