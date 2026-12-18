@@ -80,22 +80,20 @@ function missing(items, files) {
   });
 }
 
-function sharedFiles(id, files) {
+function sharedFiles(id, files, run) {
   const found = [];
   for (let page = 1; page <= 100; page++) {
-    const data = cli('share-detail', '--url', share, '--pdir-fid', id, '--size', '50', '--page', String(page));
+    const data = run('share-detail', '--url', share, '--pdir-fid', id, '--size', '50', '--page', String(page));
     found.push(...data.files);
     if (data.files.length < 50 || missing(found, files).length === 0) break;
   }
   return found;
 }
 
-async function sync(dir, version, dryRun) {
-  console.log('正在核验安装包、校验文件和夸克分享目录…');
-  const files = verifyFiles(dir, version);
-  const publicId = uniqueFolder(cli('share-detail', '--url', share).files);
-  const target = uniqueFolder(rows(cli('search', '--keyword', folder, '--search-type', 'dir', '--stdout-only')));
-  const browse = fid => rows(cli('browse', '--parent-fid', fid, '--all'));
+async function sync(dir, version, dryRun, files, run = cli) {
+  const publicId = uniqueFolder(run('share-detail', '--url', share).files);
+  const target = uniqueFolder(rows(run('search', '--keyword', folder, '--search-type', 'dir', '--stdout-only')));
+  const browse = fid => rows(run('browse', '--parent-fid', fid, '--all'));
   const existing = browse(target);
   // The share exposes a raw FID. Both authenticated listings must identify the same items.
   const linked = browse(publicId);
@@ -109,13 +107,13 @@ async function sync(dir, version, dryRun) {
     return;
   }
   for (const file of pending) {
-    const result = cli('upload', path.resolve(dir, file.name), '--parent-fid', target);
+    const result = run('upload', path.resolve(dir, file.name), '--parent-fid', target);
     check(result.successCount === 1 && result.totalSize === file.size, 'Upload incomplete');
     console.log('已上传', file.name);
   }
   for (let attempt = 0; attempt < 4; attempt++) {
     if (attempt) await new Promise(resolve => setTimeout(resolve, 10000 * attempt));
-    if (!missing(sharedFiles(publicId, files), files).length) {
+    if (!missing(sharedFiles(publicId, files, run), files).length) {
       console.log('已核对原分享链接内的两个文件名和大小：', version, share);
       return;
     }
@@ -151,13 +149,14 @@ async function main() {
     console.log('正在下载', version);
     const zip = 'HongHUD-D4-' + version + '-test-windows-x64.zip';
     for (const file of [zip + '.sha256', zip]) download(dir, 'download/' + version, file);
-    await sync(dir, version, args[0] === '--check');
+    console.log('正在核验安装包、校验文件和夸克分享目录…');
+    await sync(dir, version, args[0] === '--check', verifyFiles(dir, version));
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
   }
 }
 
-module.exports = { verifyFiles, verifyManifest, missing, uniqueFolder };
+module.exports = { verifyFiles, verifyManifest, missing, uniqueFolder, sync };
 if (require.main === module) main().catch(error => {
   console.error(error.message);
   process.exitCode = 1;
