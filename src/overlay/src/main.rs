@@ -483,7 +483,7 @@ fn run_overlay(
         .map(|path| path.join("hubs"))
         .unwrap_or_else(|| assets.clone());
     let map_dir = desktop_dir.as_deref().and_then(Path::parent).map(Path::to_owned);
-    let mut desktop = desktop_dir.map(DesktopSession::new);
+    let mut desktop = desktop_dir.clone().map(DesktopSession::new);
     // The desktop writes its selection before spawning the overlay.
     let (build, mut selection_key, mut revision, initial_variant, visible, style) =
         if let Some(session) = desktop.as_mut() {
@@ -1164,6 +1164,7 @@ fn run_overlay(
         let feedback = if guidance { feedback } else { feedback::Feedback::default() };
         let affix_views = if guidance { affix_views } else { [None, None] };
         need_redraw |= overlay.sync_affix_details(scanning_affixes && affix_views[0].is_some());
+        need_redraw |= overlay.update_target_card(desktop_dir.as_deref(), revision, affix_views[0]);
         let changed = presented.is_none_or(|(pos, previous, had_guidance)| {
             pos != target || had_guidance != guidance
                 || markers_moved(previous, display, target.width, target.height)

@@ -115,16 +115,30 @@ fn platform_panels_offline() -> Result<()> {
         .with_ipc_handler(move |r| { let _ = tx.send_event(Action::Panel(r.body().clone())); })
         .build(&window)?;
     let deadline = Instant::now()+Duration::from_secs(45+expected as u64);
+    // Export the smith fixture's target through the real WebView IPC and session writer.
+    let export = std::env::var_os("D4_TARGET_CARD_REPLAY").map(PathBuf::from);
+    let mut engine = home.engine();
+    let mut fixture = Value::Null;
+    if export.is_some() {
+        fixture = samples.iter().find(|s|s[0]["bd"]=="25BM").unwrap()[0].clone();
+        let mut v = fixture["variants"][4].take();
+        let chest = v["gearAffixes"].as_array().unwrap().iter().find(|t|t["slot"]=="胸甲").unwrap().clone();
+        v["gearAffixes"] = json!([chest]);
+        fixture["variants"] = json!([v]);
+        engine.publish(&fixture,0,true)?;
+        engine.saved_variant = Some(0);
+    }
     let mut result = None;
     events.run_return(|event, _, flow| {
         if let Event::UserEvent(Action::Panel(raw)) = event {
             if raw.contains("\"ready\"") {
                 ui(&panel, panel_art::CATALOGS);
-                ui(&panel, &format!("window.multiSeasonSample={batch}"));
+                ui(&panel, &format!("window.multiSeasonSample={batch};window.smithFixture={fixture}"));
                 let pack = STANDARD.encode(include_bytes!("../../../data/import-enUS.json.gz"));
                 ui(&panel, &format!("window.samples={};window.language=loadLanguagePack('{pack}',true)",json!(samples)));
                 ui(&panel,r#"(async()=>{
                     let count=0,where='';
+                    const rendered=new Set();
                     try {
                         await window.language;
                         if(!gameText)throw Error('English unavailable');
@@ -140,6 +154,14 @@ fn platform_panels_offline() -> Result<()> {
                             }
                             show(b,i,1,true,null,hints,plans);
                             browse('gear');
+                            const item=v.gearAffixes?.find(t=>t.labels?.length);
+                            if(item&&!rendered.has(b.bd)){
+                                const card=await targetPreview(item,b,v);
+                                if(!card.jpeg.startsWith('/9j/')||card.jpeg.length<8000||
+                                    !card.rows.length||card.rows.some(r=>!item.labels.includes(r.label)||r.h<1||r.y<1))
+                                    throw Error('target card');
+                                rendered.add(b.bd);
+                            }
                             const rows=document.querySelectorAll('.piece');
                             if(rows.length!==Object.keys(v.source.gear).length)throw Error('slots '+rows.length);
                             for(const r of rows)r.querySelector('button').click();
@@ -151,9 +173,18 @@ fn platform_panels_offline() -> Result<()> {
                             browse('warplan');
                             count++;
                         }
+                        if(rendered.size<5)throw Error('Missing target previews '+rendered.size);
+                        if(window.smithFixture){
+                            gameText=null;
+                            show(window.smithFixture,0,1,true,null);
+                            await cacheTargetCards(1);
+                        }
                         send({count});
                     }catch(e){send({error:where+String(e)+e.stack})}
                 })()"#);
+            } else if raw.starts_with("{\"targetCard\":") {
+                assert!(raw.len() <= 524288);
+                target_card::save(&engine,&fixture,&serde_json::from_str(&raw).unwrap());
             } else if raw.contains("\"count\"") || raw.contains("\"error\"") {
                 result = Some(raw);
             }
@@ -164,6 +195,9 @@ fn platform_panels_offline() -> Result<()> {
     });
     println!("{} builds, {expected} skill variants, result {result:?}",samples.len());
     assert_eq!(result, Some(json!({"count":expected}).to_string()));
+    if let Some(dir) = export {
+        fs::copy(engine.session.join("target-0.card"),dir.join("target-0.card"))?;
+    }
     Ok(())
 }
 

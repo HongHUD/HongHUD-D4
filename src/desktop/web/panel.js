@@ -10,6 +10,10 @@ let build = null;
 let buildKey = null;
 let classHints = [];
 let variantIndex = 0;
+let targetRevision=0;
+function refreshTargetCards(){
+  if(targetRevision)cacheTargetCards(targetRevision);
+}
 let offerTicket = null;
 let category = 'gear';
 let guidanceStatus = '';
@@ -63,13 +67,13 @@ async function loadLanguagePack(encoded,english) {
     if(typeof english==='boolean')send({gameLanguage:select.value});
     else try { localStorage.setItem('honghud-game-language',select.value); } catch {}
     gameText=select.value==='enUS'?englishPack:null;
-    if(build)browse(category);
+    if(build){browse(category);refreshTargetCards();}
   };
   if(typeof english==='boolean')select.value=english?'enUS':'zhCN';
   else try { if(localStorage.getItem('honghud-game-language')==='enUS')select.value='enUS'; } catch {}
   if(select.value==='enUS'){
     gameText=englishPack;
-    if(build)browse(category);
+    if(build){browse(category);refreshTargetCards();}
   }
 }
 function localized(kind,key,row) {
@@ -333,6 +337,7 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail) {
     entry=localizedRoll(entry,mod?.name);
     const display=entry?.label||name;
     const line=affixBox(name,guide,target!==detail),box=line.firstElementChild;
+    line.dataset.stat=name;
     const text=node('span','','stat-copy');
     if(entry)renderRoll(text,mod,entry,src,guide);
     else text.textContent=name;
@@ -2087,6 +2092,7 @@ function browse(page) {
 function selected(i) {
   if (!build.variants[i]) return;
   variantIndex = i;
+  refreshTargetCards();
   const card = cards.find(c=>c.id===build.bd);
   if (card && (build.source?.issues?.length===0 || !card.complete)) {
     card.variant = i;

@@ -6,6 +6,7 @@ mod platform;
 use platform::Source;
 mod shelf;
 mod panel_art;
+mod target_card;
 // A snapshot must be readable by the overlay before it can replace the cache.
 #[allow(dead_code)]
 #[path = "../../shared/build_data/mod.rs"]
@@ -219,7 +220,7 @@ fn panel_document() -> String {
         .replace("/* PANEL_CSS */", &styles)
         .replace(
             "/* PANEL_JS */",
-            &include_str!("../web/panel.js").replace("/* OVERLAY_STATES */", &overlay_states::script()),
+            &concat!(include_str!("../web/panel.js"),"\n",include_str!("../web/target_card.js")).replace("/* OVERLAY_STATES */", &overlay_states::script()),
         )
 }
 fn ui(panel: &WebView, js: &str) {
@@ -240,7 +241,7 @@ fn show(panel: &WebView, engine: &Engine, b: &Value, i: usize, cached: bool) {
     };
     let (hints, plans) = build_cache::panel_guides(b);
     let class_hints = json!(hints);
-    ui(panel, &format!("show({b},{i},{},{cached},{},{class_hints},{plans})", engine.key, json!(backup)));
+    ui(panel, &format!("show({b},{i},{},{cached},{},{class_hints},{plans});cacheTargetCards({})", engine.key, json!(backup),engine.revision));
     show_shelf(panel, &engine.home, None);
 }
 fn build_error(diagnostics: &mut Diagnostics, panel: &WebView, error: impl std::fmt::Display) {
@@ -307,6 +308,7 @@ fn run() -> Result<()> {
         .map_err(|_| "请关闭其他 HongHUD 窗口后重试")?;
     let session = home.join("session");
     fs::create_dir_all(&session)?;
+    target_card::clear(&session);
     let old_status = session.join("status.json");
     if old_status.is_file() {
         fs::remove_file(old_status)?;
@@ -336,7 +338,7 @@ fn run() -> Result<()> {
         .with_custom_protocol("hudart".into(), |_, request| panel_art::image(request.uri().path()))
         .with_html(&panel_html)
         .with_ipc_handler(move |r| {
-            if r.body().len() <= 4096 {
+            if r.body().len() <= 4096 || (r.body().len() <= 524288 && r.body().starts_with("{\"targetCard\":")) {
                 let _ = tx.send_event(Action::Panel(r.body().clone()));
             }
         })
@@ -397,6 +399,10 @@ fn run() -> Result<()> {
             }
             Event::UserEvent(Action::Panel(raw))=>{
                 let Ok(cmd)=serde_json::from_str::<Value>(&raw) else{return;};
+                if cmd.get("targetCard").is_some(){
+                    target_card::save(&engine,&current,&cmd);
+                    return;
+                }
                 if cmd.get("build_key").is_some() && cmd["build_key"]!=engine.key {return;}
                 let ready=cmd["ready"]==true;
                 if let Some(url) = cmd["guideSite"].as_str() {
@@ -604,10 +610,10 @@ fn run() -> Result<()> {
                         }
                         Err(e)=>build_error(&mut diagnostics,&panel,e),
                     }
-                    ui(&panel,&format!("coreUpdated({}, {})",current["bd"],current.get("coreAffixes").cloned().unwrap_or(json!([]))));
+                    ui(&panel,&format!("coreUpdated({}, {});cacheTargetCards({})",current["bd"],current.get("coreAffixes").cloned().unwrap_or(json!([])),engine.revision));
                 }else if let Some(i)=cmd["variant"].as_u64(){
                     match engine.select(&current,i as usize,false){
-                        Ok(())=>{last_text.clear();ui(&panel,&format!("selected({i}); connecting();"));},
+                        Ok(())=>{last_text.clear();ui(&panel,&format!("selected({i}); connecting();cacheTargetCards({})",engine.revision));},
                         Err(e)=>{
                             diagnostics.record(Level::Error,"desktop_build_sync_failed",&e);
                             ui(&panel,&format!("stopped({})",json!(e.to_string())));

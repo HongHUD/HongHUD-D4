@@ -1,4 +1,5 @@
 mod boss_badge;
+mod target_card;
 use crate::desktop_session::BossBadge;
 use crate::affix::{AffixStyle, AffixView};
 use crate::feedback::{single_line, Feedback};
@@ -197,6 +198,7 @@ pub struct Direct2DOverlay {
     pub(crate) hellwyrm: crate::hellwyrm::Layer,
     pub affix_style: AffixStyle,
     pub affix_details: bool,
+    target_card: target_card::Cache,
     always_show_details: bool,
     pub boss_notice: Option<BossBadge>,
     pub(crate) talisman_plan: Option<std::sync::Arc<crate::talisman::Plan>>,
@@ -781,6 +783,7 @@ impl Direct2DOverlay {
                 hellwyrm: Default::default(),
                 affix_style: AffixStyle::default(),
                 affix_details: false,
+                target_card: target_card::Cache::default(),
                 always_show_details: false,
                 boss_notice: None,
                 talisman_plan: None,
@@ -1699,6 +1702,9 @@ impl Direct2DOverlay {
         &self, view: &AffixView, equipped: Option<&AffixView>, feedback: Feedback,
         build: &BuildData, variant: &crate::build_data::BuildVariant,
     ) -> Result<crate::matcher::RectI, usize> {
+        if let Some(rect) = self.draw_target_card(view, feedback, variant) {
+            return Ok(rect);
+        }
         let loose = view.rune_summary.as_ref().map(|_| view.slot.as_str());
         let paired = equipped.is_some() || feedback.bounds[1].is_some();
         let has_stats = !view.stats.is_empty() || equipped.is_some_and(|other| !other.stats.is_empty());

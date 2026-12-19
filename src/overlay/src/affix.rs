@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod comparison;
+pub(crate) use comparison::TargetMark;
 pub(crate) mod gems;
 pub(crate) mod sockets;
 mod traits;
@@ -86,7 +87,7 @@ pub struct AffixView {
     pub unresolved: usize,
     pub total: usize,
     pub card: RectI,
-    target_index: usize,
+    pub(crate) target_index: usize,
     pub choices: Vec<usize>,
     kind_rect: RectI,
     title_rect: RectI,

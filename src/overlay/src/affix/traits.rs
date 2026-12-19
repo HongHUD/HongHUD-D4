@@ -11,7 +11,7 @@ pub(super) struct Observed {
     pub(super) quality_bonus: Option<u32>,
     transmuted: bool,
     marks: Vec<String>,
-    uncertain_temper: bool,
+    pub(super) uncertain_temper: bool,
     pub(super) indestructible: Option<RectI>,
 }
 

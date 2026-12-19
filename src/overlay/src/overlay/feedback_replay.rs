@@ -158,6 +158,44 @@ fn offscreen_smith_feedback() {
     assert!(overlay.affix_details);
     overlay.set_window_active(false);
 
+    // Optional desktop export of the same 25BM chest as the smith fixture.
+    if let Some(dir) = std::env::var_os("D4_TARGET_CARD_REPLAY") {
+        let dir = Path::new(&dir);
+        let mut layer = Direct2DOverlay::layer(2048, 1152, vec![build.variants[0].name.clone()]).unwrap();
+        let window = WindowTarget { hwnd: layer.hwnd, width: 2048, height: 1152, ..window };
+        let mut scaled = feedback;
+        for r in scaled.bounds.iter_mut().flatten() {
+            r.x *= 2;
+            r.y *= 2;
+            r.w *= 2;
+            r.h *= 2;
+        }
+        layer.affix_details = true;
+        let start = Instant::now();
+        while !layer.update_target_card(Some(dir), 1, views[0]) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(layer.render(&build, &MatchResult::idle(0.0), window, None, None, None, None, views, scaled, None));
+        let panel = layer.detail_panel.unwrap();
+        assert!(!scaled.overlaps(panel));
+        assert_eq!(panel.w, 436);
+        let pixels = image::RgbImage::from_fn(panel.w as u32, panel.h as u32, |x,y| {
+            let color = unsafe { GetPixel(layer.mem_dc, panel.x+x as i32, panel.y+y as i32) }.0;
+            image::Rgb([color as u8, (color>>8) as u8, (color>>16) as u8])
+        });
+        pixels.save(dir.join("target-replay.png")).unwrap();
+        // The first row is below the requested +4. Life is missing.
+        // Armor is present, but its duplicate temper prevents a value comparison.
+        let first = pixels.get_pixel(26, 207).0;
+        let life = pixels.get_pixel(26, 232).0;
+        let armor = pixels.get_pixel(26, 283).0;
+        assert!(first[0] > first[2] && first[1] > 140, "{first:?}");
+        assert!(life[0] > 180 && life[1] < 100, "{life:?}");
+        assert!(armor[1] > armor[0] && armor[1] > 150, "{armor:?}");
+        assert!(layer.update_target_card(Some(dir), 2, views[0]));
+    }
+
     // The right-hand card mentions life only in the list of lost stats.
     // Read the same pixels with one known target, then an incomplete import.
     let mut life = targets;
