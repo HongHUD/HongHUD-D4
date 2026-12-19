@@ -277,6 +277,7 @@ type ScanOutcome = Result<Option<ScanResult>, AffixIssue>;
 struct BagHover {
     cell: Option<(i32, i32)>,
     resume: Option<Instant>,
+    previous: Option<((i32, i32), CachedCard)>,
 }
 
 impl BagHover {
@@ -288,6 +289,24 @@ impl BagHover {
             self.resume = Some(now + Duration::from_millis(70));
         }
         switched
+    }
+
+    fn accepts_frame(&mut self, frame: &[u8], size: (usize, usize), now: Instant) -> bool {
+        let Some(resume) = self.resume else { return true };
+        if let Some((origin, card)) = &self.previous {
+            // A stalled capture can repeat fully lit text well past the rail
+            // delay. Watch even the skipped frames for disappearance. Once
+            // the old rim is gone allow identical items at identical positions.
+            if self.cell != Some(*origin)
+                && (now < resume + Duration::from_millis(430)
+                    || rune_item::highlighted(frame, size, *origin))
+                && card.stamp.matches(frame, size, card.offset)
+            {
+                return false;
+            }
+            self.previous = None;
+        }
+        now >= resume
     }
 }
 
@@ -527,16 +546,17 @@ impl AffixScanner {
 
     pub fn clear(&mut self) -> bool {
         self.bag_hover = BagHover::default();
-        self.clear_cards()
+        self.clear_cards().0
     }
 
-    fn clear_cards(&mut self) -> bool {
+    fn clear_cards(&mut self) -> (bool, Option<CachedCard>) {
         let [hovered, equipped] = &mut self.cards;
-        let changed = hovered.clear() | equipped.clear();
+        let (changed, cached) = hovered.clear_with_cache();
+        let changed = changed | equipped.clear();
         if self.in_flight.is_some() {
             self.publish_generations();
         }
-        changed
+        (changed, cached)
     }
 
     fn publish_generations(&self) {
@@ -644,11 +664,18 @@ impl AffixScanner {
         let mut new_frame = new_frame;
         if equipment_tab && wheel.is_none() && self.inventory_y.is_some() {
             let cell = rune_item::bag_cells(size, cursor_x, self.inventory_y).next();
+            let origin = self.bag_hover.cell;
             if self.bag_hover.moved(cell, now) {
-                changed |= self.clear_cards();
+                let (cleared, cached) = self.clear_cards();
+                changed |= cleared;
+                if self.focus == rune_item::Focus::Equipment {
+                    if let (Some(origin), Some(card)) = (origin, cached) {
+                        self.bag_hover.previous = Some((origin, card));
+                    }
+                }
             }
             // Drain cancelled replies normally, even while ignoring the old pixels.
-            new_frame &= self.bag_hover.resume.is_none_or(|t| now >= t);
+            new_frame = new_frame && self.bag_hover.accepts_frame(frame, size, now);
         }
         self.frame_timing = trace_hover.filter(|_| new_frame).map(|hover| AffixFrameTiming {
             started_ms: now.saturating_duration_since(hover).as_secs_f64() * 1000.0,
@@ -931,13 +958,17 @@ impl CardTrack {
         changed
     }
     fn clear(&mut self) -> bool {
-        if self.opening.take().is_some() || self.cached.take().is_some() {
+        self.clear_with_cache().0
+    }
+
+    fn clear_with_cache(&mut self) -> (bool, Option<CachedCard>) {
+        let cached = self.cached.take();
+        if self.opening.take().is_some() || cached.is_some() {
             self.generation = self.generation.wrapping_add(1);
         }
-        self.cached = None;
         self.missed_frames = 0;
         let had_issue = self.issue.take().is_some();
-        self.discard_views() || had_issue
+        (self.discard_views() || had_issue, cached)
     }
 
     fn observe(
@@ -1071,6 +1102,7 @@ impl CardTrack {
     }
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct CachedCard {
     stamp: TextStamp,
     bounds: RectI,
@@ -1393,8 +1425,10 @@ pub(crate) fn tooltip_crop(width: usize, height: usize, cursor: (i32, i32)) -> O
     })
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct ContentStamp(Vec<[u8; 16]>, Option<Box<[u8]>>);
 
+#[cfg_attr(test, derive(Clone))]
 struct TextStamp {
     source: RectI,
     regions: Vec<(RectI, ContentStamp)>,
@@ -3183,6 +3217,59 @@ mod tests {
         assert!(!hover.moved(cell(2461, 1018), start + Duration::from_millis(35)));
         assert_eq!(hover.resume, Some(start + Duration::from_millis(70)));
         assert!(hover.moved(cell(2387, 1016), start + Duration::from_millis(80)));
+    }
+
+    #[test]
+    fn frozen_bag_tooltip_cannot_reopen_on_the_next_cell_after_the_rail_delay() {
+        let size = (2560, 1440);
+        let mut frame = vec![32; size.0 * size.1 * 4];
+        paint_rail_replay_text(&mut frame, size.0, 1700);
+        let bounds = RectI { x: 1650, y: 191, w: 532, h: 1181 };
+        let row = RectI { x: 1695, y: 296, w: 140, h: 24 };
+        let mut scanner = AffixScanner::new(Path::new("."), false);
+        scanner.set_inventory_y(1013);
+        let start = Instant::now();
+        let origin = rune_item::bag_cells(size, 2243, Some(1013)).next();
+        let next = rune_item::bag_cells(size, 2462, Some(1013)).next();
+        assert!(!scanner.bag_hover.moved(origin, start));
+        assert!(scanner.bag_hover.accepts_frame(&frame, size, start));
+        let track = &mut scanner.cards[0];
+        track.observe(&frame, size, Some(bounds), false, start);
+        let reply = rail_replay_result(&frame, size, bounds, row, "胸甲");
+        assert!(track.apply_scan(reply, &frame, size, start));
+        let targets = [target("胸甲", "测试", &["生命上限"])];
+        assert!(!scanner.update(&frame, size, &targets, true, 2243, false, None));
+        assert!(scanner.update(&frame, size, &targets, true, 2462, false, None));
+        assert!(scanner.views()[0].is_none());
+        let hover = &mut scanner.bag_hover;
+        let resume = hover.resume.unwrap();
+        let previous = hover.previous.clone();
+        for ms in [30, 55, 82, 155] {
+            assert!(!hover.accepts_frame(&frame, size, resume + Duration::from_millis(ms)));
+        }
+        let (x, y) = origin.unwrap();
+        let paint_rim = |frame: &mut [u8], value| {
+            for dx in -36_i32..=36 {
+                for dy in -53_i32..=53 {
+                    if dx.abs() == 36 || dy.abs() == 53 {
+                        let i = ((y + dy) as usize * size.0 + (x + dx) as usize) * 4;
+                        frame[i..i + 4].fill(value);
+                    }
+                }
+            }
+        };
+        paint_rim(&mut frame, 235);
+        assert!(!hover.accepts_frame(&frame, size, resume + Duration::from_secs(3)));
+        paint_rim(&mut frame, 32);
+        assert!(hover.accepts_frame(&frame, size, resume + Duration::from_secs(4)));
+        hover.previous = previous.clone();
+        // Even a brief disappearance inside the rail delay releases a duplicate.
+        assert!(!hover.accepts_frame(&vec![32; frame.len()], size, resume - Duration::from_millis(10)));
+        assert!(hover.accepts_frame(&frame, size, resume));
+        hover.previous = previous;
+        assert!(hover.moved(origin, resume));
+        assert!(hover.accepts_frame(&frame, size, hover.resume.unwrap()));
+        assert_ne!(origin, next);
     }
 
     #[test]

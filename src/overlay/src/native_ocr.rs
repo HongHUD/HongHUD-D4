@@ -8,6 +8,15 @@ use unicode_normalization::UnicodeNormalization;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const EQUIPMENT_DETECTOR_HEIGHT: usize = 1280;
 
+#[derive(Default, serde::Serialize)]
+struct ModelTiming {
+    detection_us: u64,
+    recognition_us: u64,
+    sampling_us: u64,
+    decoding_us: u64,
+    batches: Vec<(usize, usize)>,
+}
+
 pub(crate) struct OcrWorker {
     detector: Session,
     recognizer: Session,
@@ -18,6 +27,7 @@ pub(crate) struct OcrWorker {
     components: Vec<(usize, usize)>,
     boxes: Vec<RectI>,
     lower_boxes: Vec<RectI>,
+    timing: Option<ModelTiming>,
 }
 
 struct OcrThreads;
@@ -42,9 +52,9 @@ impl ThreadManager for OcrThreads {
 }
 
 fn inference_threads(cores: usize, equipment: bool) -> usize {
-    // On large hosts spend at most one quarter of logical CPUs per inference.
-    // Only the large equipment crops were measured with a wider pool.
-    (cores / 4).clamp(1, if equipment && cores >= 24 { 6 } else { 4 })
+    // The single equipment worker can use up to a third of a large host.
+    // Keep the smaller paragon pool and low-core budgets unchanged.
+    if equipment && cores >= 24 { 8 } else { (cores / 4).clamp(1, 4) }
 }
 
 impl OcrWorker {
@@ -78,8 +88,8 @@ impl OcrWorker {
             }
         };
         let threads = inference_threads(std::thread::available_parallelism().map_or(1, usize::from), equipment);
-        // Bound the extra CPU time of the larger pool between operators.
-        let spin_us = if threads > 4 { "20" } else { "100" };
+        // Keep the equipment pool awake across short gaps between operators.
+        let spin_us = if threads > 4 { "150" } else { "100" };
         let mut options = Session::builder(&environment)?
             .with_intra_threads(threads)?
             .with_thread_manager(OcrThreads)?
@@ -108,6 +118,7 @@ impl OcrWorker {
             components: Vec::new(),
             boxes: Vec::new(),
             lower_boxes: Vec::new(),
+            timing: None,
         })
     }
 
@@ -175,6 +186,7 @@ impl OcrWorker {
         // Use the original pass when the smaller tensor would save less than 10%.
         let reduced = dw * dh * 10 <= full_w * full_h * 9;
         let (region, dw, dh) = if reduced { (region, dw, dh) } else { (whole, full_w, full_h) };
+        self.timing = trace.then(ModelTiming::default);
         let started = trace.then(std::time::Instant::now);
         self.detect(pixels, w, region, dw, dh, equipment)?;
         let detected = started.map(|_| std::time::Instant::now());
@@ -197,6 +209,7 @@ impl OcrWorker {
             "full_input": [full_w, full_h],
             "first_detector_ms": (detected - started).as_secs_f64() * 1000.0,
             "full_fallback": fallback,
+            "model": self.timing.take(),
         }));
         Ok(Some(OcrResponse { lines, timing }))
     }
@@ -212,7 +225,12 @@ impl OcrWorker {
         let input = TensorRef::from_array_view(([1, 3, dh, dw], &*tensor))?;
         let output = {
             let _infer = crate::telemetry::span(if equipment { "ocr_det_model" } else { "paragon_ocr_det_model" });
-            self.detector.run(ort::inputs![input])?
+            let start = self.timing.as_ref().map(|_| std::time::Instant::now());
+            let result = self.detector.run(ort::inputs![input])?;
+            if let (Some(t), Some(start)) = (&mut self.timing, start) {
+                t.detection_us += start.elapsed().as_micros() as u64;
+            }
+            result
         };
         let (shape, map) = output[0].try_extract_tensor::<f32>()?;
         if shape.as_ref() != [1, 1, dh as i64, dw as i64] {
@@ -389,6 +407,7 @@ impl OcrWorker {
             } else {
                 original
             };
+            let start = self.timing.as_ref().map(|_| std::time::Instant::now());
             let len = group.len() * 3 * 48 * stride;
             self.tensor.resize(self.tensor.len().max(len), 0.);
             let tensor = &mut self.tensor[..len];
@@ -404,9 +423,17 @@ impl OcrWorker {
             let input = TensorRef::from_array_view((shape, &*tensor))?;
             let results = {
                 let _infer = crate::telemetry::span(if equipment { "ocr_rec_model" } else { "paragon_ocr_rec_model" });
-                self.recognizer.run(ort::inputs![input])?
+                let infer = start.map(|_| std::time::Instant::now());
+                let result = self.recognizer.run(ort::inputs![input])?;
+                if let (Some(t), Some(start), Some(infer)) = (&mut self.timing, start, infer) {
+                    t.sampling_us += (infer - start).as_micros() as u64;
+                    t.recognition_us += infer.elapsed().as_micros() as u64;
+                    t.batches.push((group.len(), stride));
+                }
+                result
             };
             let _decode = crate::telemetry::span(if equipment { "ocr_rec_decode" } else { "paragon_ocr_rec_decode" });
+            let decode = start.map(|_| std::time::Instant::now());
             let (shape, scores) = results[0].try_extract_tensor::<f32>()?;
             if shape.len() != 3
                 || shape[0] != group.len() as i64
@@ -439,6 +466,9 @@ impl OcrWorker {
                         h: rect.h,
                     });
                 }
+            }
+            if let (Some(t), Some(decode)) = (&mut self.timing, decode) {
+                t.decoding_us += decode.elapsed().as_micros() as u64;
             }
         }
         Ok(())
@@ -1138,7 +1168,7 @@ mod tests {
     fn ocr_leaves_compute_headroom_on_small_hosts() {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         println!("OCR intra-op threads={} on {cores} logical processors, inter-op threads=1", inference_threads(cores, true));
-        for (cores, threads) in [(1, 1), (2, 1), (4, 1), (8, 2), (12, 3), (16, 4), (20, 4), (23, 4), (24, 6), (32, 6)] {
+        for (cores, threads) in [(1, 1), (2, 1), (4, 1), (8, 2), (12, 3), (16, 4), (20, 4), (23, 4), (24, 8), (32, 8)] {
             assert_eq!(inference_threads(cores, true), threads);
             assert_eq!(inference_threads(cores, false), threads.min(4));
         }
