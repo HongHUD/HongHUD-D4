@@ -26,7 +26,7 @@
 
 - [HongHUD 暗黑核高亮执行总清单](highlight-roadmap.md)
 - [装备卡逐项验收](equipment-highlight-todo.md)
-- [游戏内统一合成、装备目标卡、淡入文字恢复与 OCR 分段实测](card-composition.md)
+- [游戏内统一合成、装备目标卡、重复悬停复用、淡入文字恢复与 OCR 分段实测](card-composition.md)
 - [高亮第一阶段试用验收](highlight-phase1-acceptance.md)
 - [暗黑核高亮覆盖表](highlight-coverage.md)
 - [02 · 双卡实机基线与回放](highlight-baseline.md)

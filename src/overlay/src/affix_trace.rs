@@ -229,7 +229,7 @@ impl AffixTrace {
             }
         }
         self.write(serde_json::json!({
-            "event":"present", "scan":scan, "slot":view.slot, "rows":view.rows.len(),
+            "event":"present", "scan":scan, "slot":view.slot, "title":view.title, "rows":view.rows.len(),
             "card":card, "header_x":view.tooltip_header().x, "power":view.item_power(),
             "row_centers":view.rows.iter().map(|r| r.y as f32 + r.h as f32 / 2.0).collect::<Vec<_>>(),
             "socket_marks":view.sockets.marks.iter().map(|(r, kind)| {

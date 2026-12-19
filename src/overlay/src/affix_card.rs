@@ -207,6 +207,11 @@ impl CardLocator {
         Some(LocatedCards { hovered, equipped: Some(equipped) })
     }
 
+    pub(crate) fn lone_equipped_banner(&self) -> bool {
+        self.candidates.iter().max_by_key(|card| card.score)
+            .is_some_and(|card| self.equipped_banner(*card, card.top))
+    }
+
     // A short non-set charm and its tall equipped comparison share a
     // footer rather than a header. Only on the wheel, reuse the same rail
     // candidates and require a unique banner and a cursor by the short card.
