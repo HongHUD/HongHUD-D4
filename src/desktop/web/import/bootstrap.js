@@ -9,6 +9,23 @@
 
     function links() {
         const out=new Set();
+        // Maxroll renders the planner inline. Only inspect this post's own
+        // blocks, since related posts also contain valid planner IDs.
+        if (article && platform==='Maxroll') {
+            const post=window.__remixContext?.state?.loaderData?.['branch-posts']?.post;
+            if (post?.slug===origin.pathname.split('/').filter(Boolean).pop() &&
+                !post.isPreview && Array.isArray(post.gutenbergBlock)) {
+                for (const block of post.gutenbergBlock) {
+                    const profile=block?.plannerProfile;
+                    if (block?.blockName!=='maxroll/planner-page' || profile?.game!=='d4' ||
+                        profile.public!==true || profile.deleted) continue;
+                    const match=/^https:\/\/maxroll\.gg\/d4\/planner\/([\w-]{1,64})\/?(#\d+)?$/.exec(block.attributes?.link);
+                    if (!match || match[1]!==profile.id) continue;
+                    out.add('https://maxroll.gg/d4/planner/'+match[1]+(match[2]||''));
+                    if (out.size>=32) return [...out];
+                }
+            }
+        }
         const root=document.querySelector('article, [itemprop=articleBody]')||document.querySelector('main')||document.body;
         for(const el of root?.querySelectorAll('a[href],iframe[src],[data-planner-id],[data-planner-url]')||[]){
             if(el.closest('nav,aside,footer,header,[role=navigation],[id*=comment i],[class*=related i],[class*=recommend i],[class*=featured i]'))continue;
@@ -24,6 +41,7 @@
                 const link=new URL(href,location.href);
                 if (link.protocol!=='https:'||link.port||link.username||link.password||link.href.length>1024) continue;
                 const site=link.hostname.replace(/^www\./,'')+link.pathname;
+                if (site.replace(/\/$/,'')==='maxroll.gg/d4/planner/builds') continue;
                 if (/^(maxroll\.gg\/d4\/planner\/[\w-]+|d4builds\.gg\/builds\/[\w-]+|mobalytics\.gg\/diablo-4\/(?:profile\/[\w-]+\/|planner\/)?builds\/[\w-]+|infinitybuilds\.gg\/[\w-]+\/builds\/[\w-]+|d2core\.com\/d4\/planner)\/?$/.test(site))
                     out.add(link.href);
             }catch{}

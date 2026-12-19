@@ -45,7 +45,19 @@ fn live_platform_imports() -> Result<()> {
         });
         window.set_visible(false);
         let result=(||->Result<()>{
-            let b=build_cache::imported(&home.0,&site.id,&ipc.ok_or("WebView timeout")?)?;
+            let raw=ipc.ok_or("WebView timeout")?;
+            if site.article {
+                let response:Value=serde_json::from_str(&raw)?;
+                let links=response["links"].as_array().ok_or_else(||format!("article: {}",response["error"]))?;
+                assert!(!links.is_empty());
+                for link in links {
+                    let source=Source::parse(link.as_str().ok_or("invalid link")?)?;
+                    assert!(!source.article);
+                }
+                println!("{} article: {}",site.label,response["links"]);
+                return Ok(());
+            }
+            let b=build_cache::imported(&home.0,&site.id,&raw)?;
             if let Some(folder)=std::env::var_os("D4_LIVE_EXPORT") {
                 fs::write(PathBuf::from(folder).join(format!("{}.json",site.id)),serde_json::to_vec(&b)?)?;
             }
