@@ -1,5 +1,8 @@
 mod boss_badge;
+mod native_item;
 mod target_card;
+#[cfg(test)]
+mod window_replay;
 use crate::desktop_session::BossBadge;
 use crate::affix::{AffixStyle, AffixView};
 use crate::feedback::{single_line, Feedback};
@@ -188,6 +191,7 @@ pub struct Direct2DOverlay {
     board_surface: Option<crate::paragon_surface::BoardSurface>,
     board_unavailable: bool,
     board_target_active: bool,
+    card_plane: bool,
     cached_font_px: i32,
     cached_skill_font: Option<IDWriteTextFormat>,
     variant_names: Vec<String>,
@@ -772,6 +776,7 @@ impl Direct2DOverlay {
                 board_surface: None,
                 board_unavailable: false,
                 board_target_active: false,
+                card_plane: false,
                 cached_font_px: 0,
                 cached_skill_font: None,
                 variant_names,
@@ -896,7 +901,17 @@ impl Direct2DOverlay {
             let mut changed = false;
             let mut affix_help = false;
             let mut cycle = false;
-            while PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_REMOVE).as_bool() {
+            // The DirectComposition HWND is a top-level sibling, not a child
+            // of the tray window. Filtering by self.hwnd starves its queue.
+            while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == windows::Win32::UI::WindowsAndMessaging::WM_QUIT {
+                    return OverlayEvent::Quit;
+                }
+                if msg.hwnd != self.hwnd {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                    continue;
+                }
                 if msg.message == WM_INPUT && (self.listening_for_alt || self.listening_for_zoom) {
                     cycle ^= self.input_event(msg.lParam);
                 } else if msg.message == WM_HOTKEY {
@@ -1055,7 +1070,15 @@ impl Direct2DOverlay {
     }
 
     pub fn composited_board(&self) -> bool {
-        self.board_target_active
+        self.board_target_active && !self.card_plane
+    }
+
+    pub(crate) fn card_gpu_active(&self) -> bool {
+        self.card_plane && self.board_target_active && !self.board_unavailable && self.window_shown
+    }
+
+    pub(crate) fn card_layer_active(&self) -> bool {
+        self.card_gpu_active() && self.board_surface.as_ref().is_some_and(|s| s.card_active())
     }
 
     // Offscreen replays own the destination and have no live foreground.
@@ -1087,7 +1110,12 @@ impl Direct2DOverlay {
         let map_plane = self.hellwyrm.marks.visible() && target.hwnd != self.hwnd;
         let board = paragon.and_then(|v| v.marks.first())
             .is_some_and(|m| m.pitch >= target.height as f32 * 0.054);
-        self.select_board_target(self.visible && (board || map_plane), target);
+        self.card_plane = self.visible && self.affix_details && affixes[0].is_some()
+            && target.hwnd != self.hwnd && crate::card_mode() != crate::CardMode::Layered;
+        self.select_board_target(self.visible && (board || map_plane || self.card_plane), target);
+        if self.board_target_active {
+            self.board_surface.as_ref().unwrap().begin_frame();
+        }
         if self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class, &mut authorize) {
             return true;
         }

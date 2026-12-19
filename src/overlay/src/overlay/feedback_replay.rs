@@ -193,7 +193,78 @@ fn offscreen_smith_feedback() {
         assert!(first[0] > first[2] && first[1] > 140, "{first:?}");
         assert!(life[0] > 180 && life[1] < 100, "{life:?}");
         assert!(armor[1] > armor[0] && armor[1] > 150, "{armor:?}");
+        // Simulate unavailable hardware for a game window distinct from the
+        // replay layer. The original DC must draw the same native target.
+        if crate::card_mode() == crate::CardMode::Composed {
+            layer.board_unavailable = true;
+            let game = WindowTarget { hwnd: overlay.hwnd, ..window };
+            assert!(layer.render(&build, &MatchResult::idle(0.0), game, None, None, None, None, views, scaled, None));
+            assert!(layer.card_plane && !layer.card_gpu_active() && !layer.card_layer_active());
+            assert_eq!(layer.detail_panel.unwrap().w, 436);
+            assert_eq!(unsafe { GetPixel(layer.mem_dc, panel.x+26, panel.y+232) }.0 & 255, life[0] as u32);
+        }
         assert!(layer.update_target_card(Some(dir), 2, views[0]));
+        if let Some(all) = std::env::var_os("D4_NATIVE_CARD_STRESS") {
+            let dir = Path::new(&all);
+            let plan = crate::desktop_session::DesktopSession::new(dir.to_owned()).poll().unwrap();
+            let mut hud = Direct2DOverlay::layer(2560,1440,vec!["stress".into()]).unwrap();
+            hud.variant_idx=plan.variant;
+            let game = WindowTarget { hwnd: overlay.hwnd, width:2560,height:1440, ..window };
+            let mut focus = views[0].unwrap().clone();
+            let count = plan.build.variants[plan.variant].gear_affixes.len();
+            assert!(count >= 8);
+            let mut active=0;
+            let mut seen=std::collections::HashSet::new();
+            let started=Instant::now();
+            let mut worst=Duration::ZERO;
+            let mut switches = Vec::with_capacity(240);
+            let mode = crate::card_mode();
+            for n in 0..240 {
+                let tick=Instant::now();
+                // Cancel pending loads, alternate cold slots, revisit hot ones,
+                // and hide the GPU window periodically while switching.
+                focus.target_index=(n+5)%count;
+                hud.affix_details=true;
+                hud.update_target_card(Some(dir),plan.revision,Some(&focus));
+                focus.target_index=n%count;
+                loop {
+                    hud.poll_events(true,true);
+                    hud.update_target_card(Some(dir),plan.revision,Some(&focus));
+                    if hud.card_ready(){break;}
+                    assert!(tick.elapsed()<Duration::from_secs(3),"load stalled at {n}");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert!(hud.render(&plan.build,&MatchResult::idle(0.0),game,None,None,None,None,
+                    [Some(&focus),views[1]],scaled,None));
+                assert_eq!(hud.card_layer_active(), mode == crate::CardMode::Composed, "slot {} at {n}", focus.target_index);
+                assert_eq!(hud.card_gpu_active(), mode != crate::CardMode::Layered);
+                assert!(hud.detail_panel.is_some_and(|panel| !scaled.overlaps(panel)));
+                switches.push(tick.elapsed());
+                let hwnd = if hud.card_gpu_active() {
+                    hud.board_surface.as_ref().unwrap().hwnd
+                } else {
+                    hud.hwnd
+                };
+                unsafe { PostMessageW(hwnd,windows::Win32::UI::WindowsAndMessaging::WM_APP+90,WPARAM(0),LPARAM(0)).unwrap(); }
+                hud.poll_events(true,true);
+                assert!(!unsafe{windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow(hwnd)}.as_bool());
+                seen.insert(focus.target_index);
+                active+=1;
+                if n%4==3 {
+                    hud.affix_details=false;
+                    assert!(hud.render(&plan.build,&MatchResult::idle(0.0),game,None,None,None,None,
+                        [None,None],Feedback::default(),None));
+                    assert!(!hud.card_layer_active());
+                }
+                worst=worst.max(tick.elapsed());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            switches.sort_unstable();
+            println!("{mode:?} native cards {active}, slots {}, elapsed {:?}, switch p50 {:?}, p95 {:?}, slowest including hide {worst:?}",
+                seen.len(), started.elapsed(), switches[119], switches[227]);
+            assert_eq!(seen.len(),count);
+            assert!(worst<Duration::from_secs(2));
+        }
     }
 
     // The right-hand card mentions life only in the list of lost stats.

@@ -5,6 +5,14 @@ mod affix;
 mod affix_card;
 mod arsenal;
 mod affix_trace;
+mod card_bench;
+
+#[path = "../../shared/card_event.rs"]
+mod card_event;
+mod card_mode;
+#[path = "../../shared/panel_assets.rs"]
+mod panel_assets;
+use card_mode::{current as card_mode, CardMode};
 mod background;
 #[path = "../../shared/build_data/mod.rs"]
 mod build_data;
@@ -557,6 +565,7 @@ fn run_overlay(
     let mut mode = WorkMode::Idle;
     let mut last_state = None;
     let mut affix_trace = affix_trace::AffixTrace::open();
+    let mut card_bench = card_bench::Bench::open();
     let mut paragon_guide = paragon::ParagonGuide::new(data_dir);
     paragon_guide.enable_background(build.clone(), overlay.variant_idx)?;
     let mut affix_scanner = affix::AffixScanner::new(data_dir, affix_trace.is_some());
@@ -1165,6 +1174,9 @@ fn run_overlay(
         let affix_views = if guidance { affix_views } else { [None, None] };
         need_redraw |= overlay.sync_affix_details(scanning_affixes && affix_views[0].is_some());
         need_redraw |= overlay.update_target_card(desktop_dir.as_deref(), revision, affix_views[0]);
+        let testing = card_bench.is_some() && overlay.affix_details && affix_views[0].is_some();
+        let bench_due = card_bench.as_mut().is_some_and(|b| b.due(testing && overlay.card_ready()));
+        need_redraw |= bench_due;
         let changed = presented.is_none_or(|(pos, previous, had_guidance)| {
             pos != target || had_guidance != guidance
                 || markers_moved(previous, display, target.width, target.height)
@@ -1180,6 +1192,7 @@ fn run_overlay(
         }
         if dirty && presentation.ready(Instant::now()) {
             let _render = telemetry::span("render");
+            let bench_started = testing.then(Instant::now);
             let submitted = overlay.render_if(
                 &build, &display, target, overlay_frame,
                 paragon_view.as_ref().filter(|_| guidance), warplan_view.as_ref().filter(|_| guidance),
@@ -1194,6 +1207,10 @@ fn run_overlay(
                 presented = None;
                 need_redraw = true;
                 continue;
+            }
+            if let (Some(bench), Some(start)) = (&mut card_bench, bench_started) {
+                let elapsed = start.elapsed();
+                bench.record(elapsed, bench_due, submitted, &overlay, feedback, affix_views[1].is_some());
             }
             presentation.record(submitted, Instant::now());
             if submitted && overlay.hellwyrm.marks.visible() {

@@ -1,42 +1,62 @@
+use super::native_item::{Atlas, Item, Layout};
 use super::*;
 use crate::{affix::TargetMark, matcher::RectI};
-use image::ImageDecoder;
 use std::{
+    cell::OnceCell,
+    collections::VecDeque,
     fs,
-    io::Cursor,
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant, SystemTime},
 };
-use windows::Win32::Graphics::Direct2D::{
-    Common::D2D_SIZE_U, ID2D1Bitmap, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
+use windows::{
+    core::HSTRING,
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+        System::Threading::{CreateEventW, WaitForSingleObject},
+    },
 };
-
-#[derive(serde::Deserialize)]
-struct Row {
-    label: String,
-    roll: String,
-    y: u32,
-    h: u32,
-}
-#[derive(serde::Deserialize)]
-struct Header {
-    revision: u64,
-    variant: usize,
-    index: usize,
-    rows: Vec<Row>,
-}
 type Key = (u64, usize, usize);
-struct Pixels {
-    rows: Vec<Row>,
-    height: u32,
-    bgra: Vec<u8>,
+struct Entry {
+    key: Key,
+    stamp: SystemTime,
+    item: Item,
+    layout: OnceCell<Option<Layout>>,
 }
-struct Card {
-    bitmap: ID2D1Bitmap,
-    rows: Vec<Row>,
-    height: u32,
-    red: ID2D1SolidColorBrush,
+struct Signal(HANDLE);
+impl Signal {
+    fn open(dir: &Path) -> Option<Self> {
+        let name = HSTRING::from(crate::card_event::event_name(dir));
+        unsafe { CreateEventW(None, false, false, &name).ok().map(Self) }
+    }
+    fn changed(&self) -> bool {
+        unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
+    }
+}
+impl Drop for Signal {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+type ResultCard = Option<(SystemTime, Item)>;
+struct Request {
+    key: Key,
+    path: PathBuf,
+    previous: Option<SystemTime>,
+    reply: mpsc::Sender<ResultCard>,
+}
+impl Request {
+    fn load(&self, atlas: &mut Atlas) -> ResultCard {
+        let meta = fs::metadata(&self.path).ok()?;
+        let stamp = meta.modified().ok()?;
+        if self.previous == Some(stamp) || meta.len() > 128 * 1024 {
+            return None;
+        }
+        let bytes = fs::read(&self.path).ok()?;
+        Some((stamp, atlas.read(&bytes, self.key)?))
+    }
 }
 
 #[derive(Default)]
@@ -44,78 +64,90 @@ pub(super) struct Cache {
     key: Option<Key>,
     checked: Option<Instant>,
     stamp: Option<SystemTime>,
-    pending: Option<mpsc::Receiver<Option<Pixels>>>,
-    card: Option<Card>,
+    pending: Option<mpsc::Receiver<ResultCard>>,
+    card: Option<Entry>,
+    recent: VecDeque<Entry>,
+    generation: u64,
+    art: std::cell::RefCell<Option<super::native_item::Art>>,
+    signal: Option<Signal>,
+    worker: Option<mpsc::SyncSender<Request>>,
 }
 
-fn decode(bytes: &[u8], key: Key) -> Option<Pixels> {
-    let end = bytes.iter().position(|b| *b == b'\n')?;
-    let header: Header = serde_json::from_slice(&bytes[..end]).ok()?;
-    if (header.revision, header.variant, header.index) != key || header.rows.len() > 64 {
-        return None;
+impl Cache {
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
     }
-    let decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(&bytes[end + 1..])).ok()?;
-    let (width, height) = decoder.dimensions();
-    if width != 436
-        || !(60..=1600).contains(&height)
-        || header
-            .rows
-            .iter()
-            .any(|r| r.h == 0 || r.y.saturating_add(r.h) > height)
-    {
-        return None;
+    fn changed(&mut self) {
+        self.art.get_mut().take();
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.generation = NEXT.fetch_add(1, Ordering::Relaxed);
     }
-    let mut bgra = image::DynamicImage::from_decoder(decoder)
-        .ok()?
-        .into_rgba8()
-        .into_raw();
-    for p in bgra.chunks_exact_mut(4) {
-        p.swap(0, 2);
+    fn trim(&mut self) {
+        while self.recent.len() + usize::from(self.card.is_some()) > 8 {
+            self.recent.pop_back();
+        }
     }
-    Some(Pixels {
-        rows: header.rows,
-        height,
-        bgra,
-    })
-}
-
-impl Pixels {
-    unsafe fn upload(self, rt: &ID2D1RenderTarget) -> windows::core::Result<Card> {
-        let bitmap = rt.CreateBitmap(
-            D2D_SIZE_U {
-                width: 436,
-                height: self.height,
-            },
-            Some(self.bgra.as_ptr().cast()),
-            436 * 4,
-            &D2D1_BITMAP_PROPERTIES {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: 96.,
-                dpiY: 96.,
-            },
-        )?;
-        let red = rt.CreateSolidColorBrush(
-            &D2D1_COLOR_F {
-                r: 1.,
-                g: 0.28,
-                b: 0.19,
-                a: 1.,
-            },
-            None,
-        )?;
-        Ok(Card {
-            bitmap,
-            rows: self.rows,
-            height: self.height,
-            red,
-        })
+    fn select(&mut self, key: Key) -> bool {
+        let redraw = self.card.is_some();
+        self.pending = None;
+        self.checked = None;
+        self.stamp = None;
+        if self.key.is_some_and(|old| old.0 == key.0 && old.1 == key.1) {
+            if let Some(entry) = self.card.take() {
+                self.recent.push_front(entry);
+            }
+            if let Some(index) = self.recent.iter().position(|entry| entry.key == key) {
+                self.card = self.recent.remove(index);
+                self.stamp = self.card.as_ref().map(|entry| entry.stamp);
+            }
+        } else {
+            self.card = None;
+            self.recent.clear();
+        }
+        self.key = Some(key);
+        self.changed();
+        redraw || self.card.is_some()
+    }
+    fn request(&mut self, key: Key, path: PathBuf) {
+        if self.worker.is_none() {
+            let (tx, rx) = mpsc::sync_channel::<Request>(1);
+            if std::thread::Builder::new()
+                .name("target-card".into())
+                .spawn(move || {
+                    let mut atlas = Atlas::default();
+                    while let Ok(job) = rx.recv() {
+                        let _ = job.reply.send(job.load(&mut atlas));
+                    }
+                })
+                .is_err()
+            {
+                return;
+            }
+            self.worker = Some(tx);
+        }
+        let (reply, rx) = mpsc::channel();
+        let request = Request {
+            key,
+            path,
+            previous: self.stamp,
+            reply,
+        };
+        match self.worker.as_ref().unwrap().try_send(request) {
+            Ok(()) => self.pending = Some(rx),
+            Err(mpsc::TrySendError::Full(_)) => self.checked = None,
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.worker = None;
+                self.checked = None;
+            }
+        }
     }
 }
 
 impl Direct2DOverlay {
+    pub(crate) fn card_ready(&self) -> bool {
+        self.target_card.card.is_some()
+    }
     pub(crate) fn update_target_card(
         &mut self,
         dir: Option<&Path>,
@@ -129,50 +161,45 @@ impl Direct2DOverlay {
         };
         let key = (revision, self.variant_idx, view.target_index);
         let cache = &mut self.target_card;
+
         let mut redraw = false;
         if cache.key != Some(key) {
-            redraw = cache.card.is_some();
-            *cache = Cache {
-                key: Some(key),
-                ..Cache::default()
-            };
+            redraw = cache.select(key);
         }
         if let Some(rx) = &cache.pending {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return redraw,
-                Ok(Some(image)) => {
-                    cache.card = unsafe { image.upload(&self.d2d_rt) }.ok();
+                Ok(Some((stamp, item))) => {
+                    cache.card = Some(Entry {
+                        key,
+                        stamp,
+                        item,
+                        layout: OnceCell::default(),
+                    });
+                    cache.stamp = Some(stamp);
+                    cache.trim();
+                    cache.changed();
                     redraw = true;
                 }
-                _ => {
-                    cache.stamp = None;
-                }
+                _ => {}
             }
             cache.pending = None;
         }
-        if cache
-            .checked
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(350))
+        if cache.signal.is_none() {
+            cache.signal = Signal::open(dir);
+        }
+        let interval = if cache.card.is_some() && cache.signal.is_some() {
+            Duration::from_secs(10)
+        } else {
+            Duration::from_millis(350)
+        };
+        if !cache.signal.as_ref().is_some_and(Signal::changed)
+            && cache.checked.is_some_and(|t| t.elapsed() < interval)
         {
             return redraw;
         }
         cache.checked = Some(Instant::now());
-        let path = dir.join(format!("target-{}.card", key.2));
-        let Ok(meta) = fs::metadata(&path) else {
-            return redraw;
-        };
-        let Ok(stamp) = meta.modified() else {
-            return redraw;
-        };
-        if cache.stamp == Some(stamp) || meta.len() > 524288 {
-            return redraw;
-        }
-        cache.stamp = Some(stamp);
-        let (tx, rx) = mpsc::channel();
-        cache.pending = Some(rx);
-        std::thread::spawn(move || {
-            let _ = tx.send(fs::read(path).ok().and_then(|bytes| decode(&bytes, key)));
-        });
+        cache.request(key, dir.join(format!("target-{}.card", key.2)));
         redraw
     }
 
@@ -185,7 +212,14 @@ impl Direct2DOverlay {
         if view.rune_summary.is_some() || view.talisman_summary.is_some() {
             return None;
         }
-        let card = self.target_card.card.as_ref()?;
+        let entry = self.target_card.card.as_ref()?;
+        if entry.key.1 != self.variant_idx || entry.key.2 != view.target_index {
+            return None;
+        }
+        let card = entry
+            .layout
+            .get_or_init(|| entry.item.layout(&self.dwrite_factory))
+            .as_ref()?;
         let target = variant.gear_affixes.get(view.target_index)?;
         let preferred = (436 * self.height / 1152).clamp(320, 872);
         let rect = (0..=7).find_map(|step| {
@@ -214,8 +248,14 @@ impl Direct2DOverlay {
         );
         let mut heading = format!("攻略目标 · {}", target.slot);
         if view.total > 0 {
-            let hits = view.total.saturating_sub(view.unresolved + view.missing.len());
-            let state = if view.missing_is_known() { "焦点命中" } else { "已识别" };
+            let hits = view
+                .total
+                .saturating_sub(view.unresolved + view.missing.len());
+            let state = if view.missing_is_known() {
+                "焦点命中"
+            } else {
+                "已识别"
+            };
             heading.push_str(&format!("    {state} {hits}/{}", view.total));
         }
         rt.DrawText(
@@ -237,32 +277,105 @@ impl Direct2DOverlay {
             right,
             bottom,
         };
-        rt.DrawBitmap(
-            &card.bitmap,
-            Some(&dst),
-            1.,
-            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-            None,
-        );
+        let staged = self.card_plane
+            && self.board_target_active
+            && crate::card_mode() == crate::CardMode::Composed
+            && self.board_surface.as_ref().is_some_and(|surface| {
+                surface.stage_card(
+                    self.target_card.generation(),
+                    &self._d2d_factory,
+                    436,
+                    card.height,
+                    dst,
+                    |surface_rt| entry.item.paint(surface_rt, card, &mut None),
+                )
+            });
+        if !staged {
+            let mut previous = Matrix3x2::default();
+            rt.GetTransform(&mut previous);
+            rt.SetTransform(&Matrix3x2 {
+                M11: (right - left) / 436.,
+                M22: (bottom - dst.top) / card.height as f32,
+                M31: left,
+                M32: dst.top,
+                ..Default::default()
+            });
+            let result = entry.item.paint(rt, card, &mut self.target_card.art.borrow_mut());
+            rt.SetTransform(&previous);
+            result?;
+        }
+        let red = rt
+            .CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 1.,
+                    g: 0.28,
+                    b: 0.19,
+                    a: 1.,
+                },
+                None,
+            )
+            .ok()?;
         let scale = (bottom - dst.top) / card.height as f32;
-        for row in &card.rows {
+        for (row, line) in entry.item.rows().iter().zip(&card.lines) {
+            if row.label.is_empty() {
+                continue;
+            }
             let brush = match view.target_mark(&target.labels, &row.label, &row.roll) {
                 Some(TargetMark::Matched) => &self.brushes.green_ring,
                 Some(TargetMark::Below) => &self.brushes.gold_ring,
-                Some(TargetMark::Missing) => &card.red,
+                Some(TargetMark::Missing) => &red,
                 None => continue,
             };
-            let y = dst.top + row.y as f32 * scale;
+            let y = dst.top + line.y * scale;
             rt.FillRectangle(
                 &D2D_RECT_F {
                     left: left + 24. * scale,
                     top: y + 2.,
                     right: left + 29. * scale,
-                    bottom: y + row.h as f32 * scale - 2.,
+                    bottom: y + line.h * scale - 2.,
                 },
                 brush,
             );
         }
         Some(rect)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn spec(i: usize) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+        "revision":8,"variant":2,"index":i,"grade":"legendary","art":"item-Ring",
+        "rows":[{"kind":"title","icon":"","core":false,"crit":false,"seal":false,"label":"","roll":"","runs":[["","重击威能"]]}]
+    })).unwrap()
+    }
+    #[test]
+    fn native_cards_reject_stale_results_and_bound_cache() {
+        let mut atlas = Atlas::default();
+        assert!(atlas.read(&spec(1), (9, 2, 1)).is_none());
+        assert!(atlas.read(&spec(1), (8, 2, 2)).is_none());
+        let mut cache = Cache::default();
+        for i in 0..12 {
+            let key = (8, 2, i);
+            cache.select(key);
+            cache.card = Some(Entry {
+                key,
+                stamp: SystemTime::UNIX_EPOCH,
+                item: atlas.read(&spec(i), key).unwrap(),
+                layout: OnceCell::default(),
+            });
+            cache.trim();
+        }
+        assert_eq!(cache.recent.len(), 7);
+        let generation = cache.generation();
+        let (tx, rx) = mpsc::channel();
+        cache.pending = Some(rx);
+        assert!(cache.select((8, 2, 6)));
+        assert!(tx.send(None).is_err());
+        assert!(cache.generation() > generation);
+        assert_eq!(cache.card.as_ref().unwrap().key, (8, 2, 6));
+        assert!(cache.select((9, 2, 6)));
+        assert!(cache.card.is_none() && cache.recent.is_empty());
     }
 }

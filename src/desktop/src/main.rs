@@ -7,6 +7,10 @@ use platform::Source;
 mod shelf;
 mod panel_art;
 mod target_card;
+#[path = "../../shared/card_event.rs"]
+mod card_event;
+#[path = "../../shared/panel_assets.rs"]
+mod panel_assets;
 // A snapshot must be readable by the overlay before it can replace the cache.
 #[allow(dead_code)]
 #[path = "../../shared/build_data/mod.rs"]
@@ -220,7 +224,8 @@ fn panel_document() -> String {
         .replace("/* PANEL_CSS */", &styles)
         .replace(
             "/* PANEL_JS */",
-            &concat!(include_str!("../web/panel.js"),"\n",include_str!("../web/target_card.js")).replace("/* OVERLAY_STATES */", &overlay_states::script()),
+            &concat!(include_str!("../web/panel.js"),"\n",include_str!("../web/target_card.js"))
+                .replace("/* OVERLAY_STATES */", &overlay_states::script()),
         )
 }
 fn ui(panel: &WebView, js: &str) {
@@ -338,7 +343,7 @@ fn run() -> Result<()> {
         .with_custom_protocol("hudart".into(), |_, request| panel_art::image(request.uri().path()))
         .with_html(&panel_html)
         .with_ipc_handler(move |r| {
-            if r.body().len() <= 4096 || (r.body().len() <= 524288 && r.body().starts_with("{\"targetCard\":")) {
+            if r.body().len() <= 4096 || (r.body().starts_with("{\"targetCard\":") && r.body().len() <= target_card::ipc_limit()) {
                 let _ = tx.send_event(Action::Panel(r.body().clone()));
             }
         })

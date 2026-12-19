@@ -157,8 +157,8 @@ fn platform_panels_offline() -> Result<()> {
                             const item=v.gearAffixes?.find(t=>t.labels?.length);
                             if(item&&!rendered.has(b.bd)){
                                 const card=await targetPreview(item,b,v);
-                                if(!card.jpeg.startsWith('/9j/')||card.jpeg.length<8000||
-                                    !card.rows.length||card.rows.some(r=>!item.labels.includes(r.label)||r.h<1||r.y<1))
+                                if(!card.grade || !card.rows.some(r=>r.kind==='title') ||
+                                    !card.rows.some(r=>r.label) || card.rows.some(r=>r.label&&!item.labels.includes(r.label)))
                                     throw Error('target card');
                                 rendered.add(b.bd);
                             }
@@ -183,7 +183,7 @@ fn platform_panels_offline() -> Result<()> {
                     }catch(e){send({error:where+String(e)+e.stack})}
                 })()"#);
             } else if raw.starts_with("{\"targetCard\":") {
-                assert!(raw.len() <= 524288);
+                assert!(raw.len() <= target_card::ipc_limit());
                 target_card::save(&engine,&fixture,&serde_json::from_str(&raw).unwrap());
             } else if raw.contains("\"count\"") || raw.contains("\"error\"") {
                 result = Some(raw);
@@ -197,6 +197,54 @@ fn platform_panels_offline() -> Result<()> {
     assert_eq!(result, Some(json!({"count":expected}).to_string()));
     if let Some(dir) = export {
         fs::copy(engine.session.join("target-0.card"),dir.join("target-0.card"))?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a saved local selection and WebView2"]
+fn export_benchmark_cards() -> Result<()> {
+    use tao::platform::{run_return::EventLoopExtRunReturn, windows::EventLoopBuilderExtWindows};
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    let dir = PathBuf::from(std::env::var("D4_CARD_EXPORT")?);
+    let snapshot: Value = serde_json::from_slice(&fs::read(dir.join("selection.json"))?)?;
+    let b = &snapshot["build"];
+    let i = snapshot["variant"].as_u64().unwrap() as usize;
+    let expected = b["variants"][i]["gearAffixes"].as_array().unwrap().len();
+    assert!(expected > 0);
+    engine.revision = snapshot["revision"].as_u64().unwrap();
+    engine.saved_variant = Some(i);
+    let mut events = EventLoopBuilder::<Action>::with_user_event().with_any_thread(true).build();
+    let window = WindowBuilder::new().with_visible(false).build(&events)?;
+    let mut context = WebContext::new(Some(home.0.join("webview")));
+    let tx = events.create_proxy();
+    let panel = WebViewBuilder::new_with_web_context(&mut context)
+        .with_custom_protocol("hudart".into(), |_, request| panel_art::image(request.uri().path()))
+        .with_html(panel_document())
+        .with_ipc_handler(move |r| { let _ = tx.send_event(Action::Panel(r.body().clone())); })
+        .build(&window)?;
+    let deadline = Instant::now()+Duration::from_secs(80);
+    let mut count = 0;
+    events.run_return(|event, _, flow| {
+        if let Event::UserEvent(Action::Panel(raw)) = event {
+            if raw.contains("\"ready\"") {
+                ui(&panel, panel_art::CATALOGS);
+                ui(&panel, &format!("show({b},{i},1,true,null);cacheTargetCards({})",engine.revision));
+            } else if raw.starts_with("{\"targetCard\":") {
+                assert!(raw.len() <= target_card::ipc_limit());
+                target_card::save(&engine,b,&serde_json::from_str(&raw).unwrap());
+                count+=1;
+            }
+        }
+        *flow = if count==expected || Instant::now()>=deadline {
+            ControlFlow::Exit
+        } else { ControlFlow::WaitUntil(deadline) };
+    });
+    assert_eq!(count,expected);
+    for index in 0..expected {
+        let file = format!("target-{index}.card");
+        fs::copy(engine.session.join(&file),dir.join(&file))?;
     }
     Ok(())
 }

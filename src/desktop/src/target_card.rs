@@ -1,6 +1,27 @@
-use super::{atomic_bytes, Engine, Value, STANDARD};
-use base64::Engine as _;
+use super::{atomic_bytes, Engine, Value};
+
 use std::{fs, path::Path};
+use windows::{
+    core::HSTRING,
+    Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE},
+    },
+};
+
+pub(super) fn ipc_limit() -> usize {
+    128 * 1024
+}
+
+fn notify(dir: &Path) {
+    let name = HSTRING::from(crate::card_event::event_name(dir));
+    unsafe {
+        if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, &name) {
+            let _ = SetEvent(event);
+            let _ = CloseHandle(event);
+        }
+    }
+}
 
 pub(super) fn clear(dir: &Path) {
     for index in 0..32 {
@@ -22,20 +43,17 @@ pub(super) fn save(engine: &Engine, build: &Value, cmd: &Value) {
     {
         return;
     }
-    let Ok(jpeg) = STANDARD.decode(cmd["jpeg"].as_str().unwrap_or_default()) else {
-        return;
-    };
-    if !jpeg.starts_with(&[0xff, 0xd8]) {
-        return;
-    }
-    let mut bytes = serde_json::json!({
-        "revision":engine.revision, "variant":variant, "index":index, "rows":cmd["rows"]
+    let bytes = serde_json::json!({
+        "revision":engine.revision, "variant":variant, "index":index,
+        "grade":cmd["grade"], "art":cmd["art"], "rows":cmd["rows"]
     })
-    .to_string()
-    .into_bytes();
-    bytes.push(b'\n');
-    bytes.extend(jpeg);
-    if let Err(error) = atomic_bytes(&engine.session.join(format!("target-{index}.card")), &bytes) {
+    .to_string();
+    if let Err(error) = atomic_bytes(
+        &engine.session.join(format!("target-{index}.card")),
+        bytes.as_bytes(),
+    ) {
         eprintln!("target card cache: {error}");
+    } else {
+        notify(&engine.session);
     }
 }

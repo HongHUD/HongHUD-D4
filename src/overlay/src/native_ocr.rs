@@ -78,6 +78,10 @@ impl OcrWorker {
         Ok(Self {
             detector: options
                 .clone()
+                // Repeating a tooltip shape can allocate a second contiguous
+                // activation buffer in ORT's CPU arena. Reuse individual
+                // allocations instead. Keep the recognizer's pattern cache.
+                .with_memory_pattern(false)?
                 .commit_from_file(assets.join("tiny_det.onnx"))?,
             recognizer: options.commit_from_file(assets.join("tiny_rec.onnx"))?,
             alphabet: std::iter::once(String::new())

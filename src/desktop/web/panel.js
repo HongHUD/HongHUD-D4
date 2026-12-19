@@ -281,7 +281,7 @@ function renderRoll(line,mod,entry,src,guide=build) {
     line.append(hint);
   }
 }
-function itemCard(item,pinned,guide=build,v=variant(),target=detail) {
+function itemCard(item,pinned,guide=build,v=variant(),target=detail,makeArt=art) {
   const source=planItem(item,v),src=source||{},grade=itemGrade(source,guide);
   const displayName=itemName(item,source);
   const effects=guide.gearEffects||{};
@@ -290,7 +290,7 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail) {
   const body=node('div','','card-body');
   const hero=node('div','','item-head');
   const icon=src.type==='uniqueItem' && artMeta.unique?.[src.key];
-  const image=art(icon?'uniqueItem-'+icon:'item-'+gearTypes[item.slot],'equipment-mark');
+  const image=makeArt(icon?'uniqueItem-'+icon:'item-'+gearTypes[item.slot],'equipment-mark');
   image.alt=icon?displayName:item.slot+'部位图标';
   hero.append(image);
   const title=node('h3',displayName);
@@ -298,7 +298,7 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail) {
   const greater=mods.filter(m=>m?.greater===true);
   if(greater.length){
     const end=node('span',displayName.slice(-1),'star-end');
-    end.append(art('card-greater','greater-star','强力词缀'));
+    end.append(makeArt('card-greater','greater-star','强力词缀'));
     title.replaceChildren(displayName.slice(0,-1),end);
   }
   const uniqueText=localized('uniqueItem',src.key,base);
@@ -309,7 +309,7 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail) {
   if(Number.isFinite(src.quality))hero.append(node('div',src.quality+(gameText?' Quality':' 品质'),'item-quality'));
   if(src.transfiguredAspect||mods.some(m=>m?.name?.startsWith('X2_Transfiguration_'))){
     const badge=node('div','','item-change');
-    badge.append(art('card-transfiguration','change-icon'),'已嬗变');
+    badge.append(makeArt('card-transfiguration','change-icon'),'已嬗变');
     hero.append(badge);
   }
   body.append(hero,node('div','','item-rule'));
@@ -386,7 +386,7 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail) {
   if(seal?.descTpl)power(seal.descTpl.replace(/\+?\{c_number\}\{h\d+\}\{\/c\}/g,'').replace(/\s+/g,' '),'seal-line');
   for(const {info,rune,icon} of socketEntries(item,v,guide)){
     const row=node('div','','socket'),copy=node('div','','socket-copy');
-    row.append(art(icon,'socket-art',info.name),copy);
+    row.append(makeArt(icon,'socket-art',info.name),copy);
     if(rune){
       copy.append(node('span',info.name+'　','rune-name'));
       richLine(copy,(info.affixesDesc||[]).map(x=>x.line).join(' '));
