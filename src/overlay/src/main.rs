@@ -1354,7 +1354,11 @@ fn run_overlay(
             CaptureStatus::NewFrame if current.locked || paragon_view.is_some() => 1,
             CaptureStatus::NewFrame => 8,
         };
-        thread::sleep(Duration::from_millis(wait));
+        if scanning_affixes {
+            affix_scanner.wait_for_reply(Duration::from_millis(wait));
+        } else {
+            thread::sleep(Duration::from_millis(wait));
+        }
     }
 
     Ok(())

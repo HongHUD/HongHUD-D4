@@ -317,6 +317,7 @@ pub struct AffixScanner {
     request: SyncSender<ScanRequest>,
     prepare_sent: bool,
     response: Receiver<ScanReply>,
+    wake: Receiver<()>,
     unavailable: Arc<OnceLock<AffixIssue>>,
     in_flight: Option<(usize, u64)>,
     queued_equipped: Option<u64>,
@@ -342,6 +343,7 @@ impl AffixScanner {
         // stable comparison may queue behind it, on a later fresh frame.
         let (request, jobs) = mpsc::sync_channel::<ScanRequest>(2);
         let (results, response) = mpsc::channel();
+        let (signal, wake) = mpsc::sync_channel(1);
         let unavailable = Arc::new(OnceLock::new());
         let worker_unavailable = Arc::clone(&unavailable);
         let generations = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
@@ -456,6 +458,7 @@ impl AffixScanner {
                 {
                     break;
                 }
+                let _ = signal.try_send(());
             }
         });
         Self {
@@ -463,6 +466,7 @@ impl AffixScanner {
             prepare_sent: false,
             core: Vec::new(),
             response,
+            wake,
             unavailable,
             in_flight: None,
             queued_equipped: None,
@@ -586,12 +590,25 @@ impl AffixScanner {
             && self.cards[1].opening.as_ref().is_some_and(|card| card.attempts == 0)
     }
 
+    pub fn wait_for_reply(&self, timeout: Duration) {
+        // Only wake the loop. The next tick still validates the cursor,
+        // scene, generation and frame before consuming either response.
+        if self.in_flight.is_none() {
+            thread::sleep(timeout);
+        } else {
+            let _ = self.wake.recv_timeout(timeout);
+        }
+    }
+
     /// A newly located hovered card and whether it can already be submitted.
     pub fn hovered_card_ocr_ready(&self, hover: Instant) -> Option<bool> {
         let hovered = &self.cards[0];
         hovered.opening.as_ref()
             .filter(|opening| hovered.missed_frames == 0 && opening.first_seen >= hover)
-            .map(|opening| !opening.preview && (opening.attempts != 0 || opening.can_scan(Instant::now())))
+            // A rejected preview can still occupy the worker. Keep the
+            // bounded confirmation cadence until its replacement can run.
+            .map(|opening| !opening.preview && (opening.attempts != 0
+                || (self.in_flight.is_none() && opening.can_scan(Instant::now()))))
     }
 
     pub fn equipment_hover_empty(&self) -> bool {
@@ -3412,7 +3429,16 @@ mod tests {
         let generation = resized.generation;
         resized.observe(&frame, size, Some(RectI { h: bounds.h + 4, ..bounds }), false, later);
         assert_ne!(generation, resized.generation);
-        assert_eq!(resized.opening.unwrap().attempts, 0);
+        assert_eq!(resized.opening.as_ref().unwrap().attempts, 0);
+        let mut scanner = AffixScanner::new(Path::new("."), false);
+        scanner.cards[0] = resized;
+        let opening = scanner.cards[0].opening.as_mut().unwrap();
+        opening.stable = true;
+        opening.retry_at = now;
+        scanner.in_flight = Some((0, generation));
+        assert_eq!(scanner.hovered_card_ocr_ready(now), Some(false));
+        scanner.in_flight = None;
+        assert_eq!(scanner.hovered_card_ocr_ready(now), Some(true));
 
         let mut changed = start();
         let blank = vec![32; frame.len()];
