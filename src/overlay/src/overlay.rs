@@ -1358,6 +1358,11 @@ impl Direct2DOverlay {
 
 
             let worms = &self.hellwyrm.marks;
+            // External builds use an opaque cache key. Keep it out of the HUD.
+            let guide = match build.source.as_ref().and_then(|s| s.channel.as_deref()) {
+                Some(site @ ("Maxroll" | "D4Builds" | "Mobalytics" | "InfinityBuilds")) => site,
+                _ => build.bd.as_str(),
+            };
             let status = if self.visible && worms.visible() {
                 self.draw_hellwyrms(worms);
                 let map = if worms.mini { "小地图" } else { "大地图" };
@@ -1369,24 +1374,24 @@ impl Direct2DOverlay {
             } else if let Some(class) = game_class.filter(|class| class.id() != build.class_name) {
                 format!("游戏角色是{}，当前配装适用于{}", class_label(class.id()), build.class_label())
             } else if let Some(view) = feedback.shards {
-                format!("{}  |  {} · {}", view.summary(build, self.variant_idx), build.bd, variant.name)
+                format!("{}  |  {} · {}", view.summary(build, self.variant_idx), guide, variant.name)
             } else if let Some(view) = expertise {
-                format!("{}  |  {} · {}", view.summary(), build.bd, variant.name)
+                format!("{}  |  {} · {}", view.summary(), guide, variant.name)
             } else if let Some(view) = warplan {
-                format!("{}  |  {} · {}", view.summary(build), build.bd, variant.name)
+                format!("{}  |  {} · {}", view.summary(build), guide, variant.name)
             } else if let Some(view) = paragon {
                 let count = view.visible_marks(self.width, self.height).count();
                 let mut line = if view.needs_class_confirmation {
                     format!(
                         "{} · {} | 查看游戏资源球或打开装备栏确认职业",
-                        build.bd, variant.name
+                        guide, variant.name
                     )
                 } else if let Some(instruction) = &view.instruction {
-                    format!("{} · {} | {instruction}", build.bd, variant.name)
+                    format!("{} · {} | {instruction}", guide, variant.name)
                 } else if count == 0 {
-                    format!("{} · {} | 巅峰盘定位中 · 缩小视野，露出盘边或接门", build.bd, variant.name)
+                    format!("{} · {} | 巅峰盘定位中 · 缩小视野，露出盘边或接门", guide, variant.name)
                 } else {
-                    format!("{} · {} | {} · {} 个标记", build.bd, variant.name, view.boards.join(" / "), count)
+                    format!("{} · {} | {} · {} 个标记", guide, variant.name, view.boards.join(" / "), count)
                 };
                 if let Some(label) = captions.summary {
                     line.push_str(" | ");
@@ -1394,18 +1399,18 @@ impl Direct2DOverlay {
                 }
                 line
             } else if let Some(view) = feedback.arsenal {
-                format!("{}  |  {} · {}", view.summary, build.bd, variant.name)
+                format!("{}  |  {} · {}", view.summary, guide, variant.name)
             } else if let Some(summary) = feedback.assignment.and_then(|v| v.summary(variant)) {
-                format!("{summary}  |  {} · {}", build.bd, variant.name)
+                format!("{summary}  |  {} · {}", guide, variant.name)
             } else if let Some((view, plan)) = feedback.talisman.zip(self.talisman_plan.as_ref()) {
                 let cards = affixes.map(|v| v.and_then(|card| card.talisman_summary.as_deref()));
                 let status = plan.card_summary(view, cards, feedback.cards, feedback.issue);
-                format!("{status}  |  {} · {}", build.bd, variant.name)
+                format!("{status}  |  {} · {}", guide, variant.name)
             } else if self.detail_panel.is_some() && affix_view.is_some_and(|v| v.rune_summary.is_some()) {
                 // A loose item is a single atomic group. Only suppress its
                 // duplicate summary if the whole panel actually fits.
                 let label = if self.always_show_details { "自动对照" } else { "F8 收起" };
-                format!("{label}  |  {} · {}", build.bd, variant.name)
+                format!("{label}  |  {} · {}", guide, variant.name)
             } else if !feedback.empty() {
                 let switch = affix_view.filter(|v| v.choices.len() > 1)
                     .map(|v| format!("{} · Alt 切换  |  ", single_line(&v.slot, 135)))
@@ -1416,22 +1421,22 @@ impl Direct2DOverlay {
                     // Keep the count ahead of the bounded status text. A
                     // visible panel has its own single omission notice.
                     let label = if self.always_show_details { "对照" } else { "F8" };
-                    format!("{label} 未展示 {hidden_details} 条  |  {switch}{summary}  |  {} · {}", build.bd, variant.name)
+                    format!("{label} 未展示 {hidden_details} 条  |  {switch}{summary}  |  {} · {}", guide, variant.name)
                 } else {
                     let key = if self.always_show_details { "" }
                         else if self.affix_details { " · F8 收起" }
                         else if affixes[0].is_some() { " · F8 对照" } else { "" };
-                    format!("{switch}{summary}{key}  |  {} · {}", build.bd, variant.name)
+                    format!("{switch}{summary}{key}  |  {} · {}", guide, variant.name)
                 }
             } else if m.locked {
                 let hint = build.class_hint(self.variant_idx, game_class.map(|class| class.id()));
                 if let Some(summary) = skill_summary {
                     let extra = hint.map(|h| format!(" · 攻略目标 {h}")).unwrap_or_default();
-                    format!("{} · {} | {summary}{extra} · F9 显隐", build.bd, variant.name)
+                    format!("{} · {} | {summary}{extra} · F9 显隐", guide, variant.name)
                 } else if let Some(hint) = hint {
-                    format!("{} · {} | 技能树已定位 · 攻略目标 {hint} · F9 显隐", build.bd, variant.name)
+                    format!("{} · {} | 技能树已定位 · 攻略目标 {hint} · F9 显隐", guide, variant.name)
                 } else {
-                    format!("{} · {} | 技能树已定位 · 显示攻略目标点数 · F9 显隐", build.bd, variant.name)
+                    format!("{} · {} | 技能树已定位 · 显示攻略目标点数 · F9 显隐", guide, variant.name)
                 }
             } else if let Some(class) = game_class {
                 format!(

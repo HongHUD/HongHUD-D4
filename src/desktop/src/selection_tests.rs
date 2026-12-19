@@ -1,5 +1,172 @@
 use super::*;
 
+#[test]
+fn platform_links_match_external_browser_allowlist() {
+    let sites = include_str!("../web/panel.html").split_once("id=\"guide-sites\"").unwrap().1
+        .split_once("</nav>").unwrap().0;
+    assert_eq!(sites.matches("href=").count(), GUIDE_SITES.len());
+    for url in GUIDE_SITES {
+        assert!(sites.contains(&format!("href=\"{url}\"")));
+    }
+}
+
+#[test]
+#[ignore = "public sites, WebView2 and D4_LIVE_LINKS (one HTTPS link per line)"]
+fn live_platform_imports() -> Result<()> {
+    use tao::platform::{run_return::EventLoopExtRunReturn, windows::EventLoopBuilderExtWindows};
+    let home = TestHome::new();
+    let mut events = EventLoopBuilder::<Action>::with_user_event().with_any_thread(true).build();
+    let window = WindowBuilder::new().with_visible(false).build(&events)?;
+    let mut context = WebContext::new(Some(home.0.join("webview")));
+    let links = std::env::var("D4_LIVE_LINKS")?;
+    let interactive=std::env::var_os("D4_LIVE_VERIFY").is_some();
+    assert!(!links.trim().is_empty());
+    let mut failures=Vec::new();
+    for (ticket,link) in links.lines().enumerate() {
+        let site=Source::parse(link)?;
+        let ticket=ticket as u64;
+        let _view=source_view(&mut context,&window,events.create_proxy(),ticket,&site)?;
+        let deadline=Instant::now()+Duration::from_secs(if interactive {150}else{50});
+        let mut ipc=None;
+        events.run_return(|event,_,flow| {
+            match event {
+                Event::UserEvent(Action::Import(t,raw)) if t==ticket=>ipc=Some(raw),
+                Event::UserEvent(Action::Verification(t)) if t==ticket=>{
+                    println!("{} verification requested",site.label);
+                    if interactive {
+                        window.set_title(&format!("HongHUD · 网站验证 · {}",site.label));
+                        window.set_visible(true);
+                    }
+                },
+                Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>ipc=Some(json!({"error":"verification cancelled"}).to_string()),
+                _=>()
+            }
+            *flow=if ipc.is_some() || Instant::now()>=deadline {ControlFlow::Exit}else{ControlFlow::WaitUntil(deadline)};
+        });
+        window.set_visible(false);
+        let result=(||->Result<()>{
+            let b=build_cache::imported(&home.0,&site.id,&ipc.ok_or("WebView timeout")?)?;
+            if let Some(folder)=std::env::var_os("D4_LIVE_EXPORT") {
+                fs::write(PathBuf::from(folder).join(format!("{}.json",site.id)),serde_json::to_vec(&b)?)?;
+            }
+            let cached=Source::saved(&b)?;
+            assert_eq!(cached.id,site.id);
+            let i=site.resolve(&b)?.unwrap_or(0);
+            let v=&b["variants"][i];
+            println!("{}: {} variants, {} points, {} items, {} boards, issues: {}",
+                site.label,b["variants"].as_array().unwrap().len(),v["totalPoints"],
+                v["source"]["gear"].as_object().map_or(0,|g|g.len()),v["paragon"].as_array().map_or(0,|p|p.len()),b["source"]["issues"]);
+            if v["totalPoints"].as_u64().unwrap_or(0)==0 || v["source"]["gear"].as_object().is_none_or(|g|g.is_empty())
+                || v["paragon"].as_array().is_none_or(Vec::is_empty) {return Err("Missing core modules".into());}
+            build_cache::remember(&home.0,&b,i)?;
+            let (saved,index)=shelf::open(&home.0,&site.id).ok_or("cache read failed")?;
+            assert_eq!(index,i);
+            assert_eq!(Source::saved(&saved)?.link(&saved,i),site.link(&b,i));
+            Ok(())
+        })();
+        if let Err(e)=result {failures.push(format!("{} {e}",site.label));}
+    }
+    assert!(failures.is_empty(),"{failures:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "five public captures in D4_PLATFORM_REPLAY and WebView2"]
+fn platform_panels_offline() -> Result<()> {
+    use tao::platform::{run_return::EventLoopExtRunReturn, windows::EventLoopBuilderExtWindows};
+    let home = TestHome::new();
+    let dir = PathBuf::from(std::env::var_os("D4_PLATFORM_REPLAY").ok_or("missing captures")?);
+    let mut samples = Vec::new();
+    let batch = std::env::var_os("D4_S16_REPLAY").is_some();
+    let mut expected = 0;
+    for file in fs::read_dir(dir)? {
+        let path = file?.path();
+        if path.extension().is_none_or(|s| s != "json") { continue; }
+        let b: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let site = Source::saved(&b)?;
+        if batch { assert_eq!(b["source"]["season"], 16, "{}", path.display()); }
+        let b = build_cache::imported(&home.0, &site.id, &json!({"build":b}).to_string())?;
+        println!("{} checks {}",site.label,b["source"]["issues"]);
+        expected += b["variants"].as_array().unwrap().iter().filter(|v| v["totalPoints"].as_u64().unwrap_or(0)>0).count();
+        if !batch && site.label!="暗黑核" {
+            let parsed: build_data::BuildData=serde_json::from_value(b.clone())?;
+            for index in 0..parsed.variants.len() {
+                let plan=parsed.mercenary_plan(index).expect("mercenary not projected");
+                assert!(!plan.incomplete,"{} variant {} mercenary",site.label,index);
+                assert!(plan.support.is_some_and(|s|s.opportunity.is_some()));
+                if site.label=="Mobalytics" {
+                    assert!(!parsed.class_plan(index).unwrap().incomplete);
+                }
+            }
+        }
+        build_cache::remember(&home.0, &b, 0)?;
+        let (cached, _) = shelf::open(&home.0, &site.id).ok_or("missing cache")?;
+        let (hints, plans) = build_cache::panel_guides(&cached);
+        samples.push(json!([cached,hints,plans]));
+    }
+    if batch { assert!(samples.len()>=5 && expected>0); } else { assert_eq!(samples.len(),5); assert_eq!(expected,19); }
+    let mut events = EventLoopBuilder::<Action>::with_user_event().with_any_thread(true).build();
+    let window = WindowBuilder::new().with_visible(false).build(&events)?;
+    let mut context = WebContext::new(Some(home.0.join("webview")));
+    let tx = events.create_proxy();
+    let panel = WebViewBuilder::new_with_web_context(&mut context)
+        .with_custom_protocol("hudart".into(), |_, request| panel_art::image(request.uri().path()))
+        .with_html(panel_document())
+        .with_ipc_handler(move |r| { let _ = tx.send_event(Action::Panel(r.body().clone())); })
+        .build(&window)?;
+    let deadline = Instant::now()+Duration::from_secs(45+expected as u64);
+    let mut result = None;
+    events.run_return(|event, _, flow| {
+        if let Event::UserEvent(Action::Panel(raw)) = event {
+            if raw.contains("\"ready\"") {
+                ui(&panel, panel_art::CATALOGS);
+                ui(&panel, &format!("window.multiSeasonSample={batch}"));
+                let pack = STANDARD.encode(include_bytes!("../../../data/import-enUS.json.gz"));
+                ui(&panel, &format!("window.samples={};window.language=loadLanguagePack('{pack}',true)",json!(samples)));
+                ui(&panel,r#"(async()=>{
+                    let count=0,where='';
+                    try {
+                        await window.language;
+                        if(!gameText)throw Error('English unavailable');
+                        for(const [b,hints,plans] of window.samples)for(const [i,v] of b.variants.entries()){
+                            where=b.bd+'/'+i;
+                            if(!v.totalPoints){
+                                if(Object.keys(v.source?.warplan||{}).length){
+                                    show(b,i,1,true,null,hints,plans);
+                                    browse('warplan');
+                                    if(!document.querySelector('.slot.has-plan'))throw Error('war plan only');
+                                }
+                                continue;
+                            }
+                            show(b,i,1,true,null,hints,plans);
+                            browse('gear');
+                            const rows=document.querySelectorAll('.piece');
+                            if(rows.length!==Object.keys(v.source.gear).length)throw Error('slots '+rows.length);
+                            for(const r of rows)r.querySelector('button').click();
+                            browse('skills');
+                            if(!document.querySelector('.talent.chosen'))throw Error('skill');
+                            browse('boards');
+                            if(document.querySelectorAll('.gate-link').length!==(window.multiSeasonSample?Math.max(0,v.paragon.length-1):4))throw Error('gates');
+                            browse('merc');
+                            browse('warplan');
+                            count++;
+                        }
+                        send({count});
+                    }catch(e){send({error:where+String(e)+e.stack})}
+                })()"#);
+            } else if raw.contains("\"count\"") || raw.contains("\"error\"") {
+                result = Some(raw);
+            }
+        }
+        *flow = if result.is_some() || Instant::now() >= deadline {
+            ControlFlow::Exit
+        } else { ControlFlow::WaitUntil(deadline) };
+    });
+    println!("{} builds, {expected} skill variants, result {result:?}",samples.len());
+    assert_eq!(result, Some(json!({"count":expected}).to_string()));
+    Ok(())
+}
+
 struct TestHome(PathBuf);
 
 impl TestHome {

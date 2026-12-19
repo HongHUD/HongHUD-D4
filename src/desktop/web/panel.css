@@ -238,6 +238,8 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 .check-option {gap:var(--s3);margin:0;padding:var(--s2) 0;color:var(--text);font-size:var(--fs-base);cursor:pointer}
 .settings-select {gap:var(--s3);margin:0;padding:var(--s1) 0;color:var(--text);font-size:var(--fs-base)}
 .settings-select select {width:auto;min-width:96px}
+#game-language {margin-left:auto}
+#game-language-help {color:var(--muted);padding-bottom:var(--s3);border-bottom:1px solid var(--line)}
 .settings-detail,#settings-feedback {margin-top:var(--s1);font-size:var(--fs-sm);overflow-wrap:anywhere}
 .settings-detail {color:var(--faint)}
 #details-help {margin:0 0 var(--s3) 26px;padding-bottom:var(--s3);border-bottom:1px solid var(--line)}
@@ -741,7 +743,10 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 #importer{padding:24px 18px 8px}
 #import-dialog .entry-row{margin-top:10px}
 #entry{flex:1;min-width:0}
-#import-dialog #feedback{min-height:38px;margin:10px 0;color:#c6b398}
+#guide-sites{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;margin-top:12px;color:#c6b398}
+#guide-sites a{color:var(--accent-hi);text-decoration:underline;text-underline-offset:3px}
+#guide-sites a:hover,#guide-sites a:focus-visible{color:#fff0d5}
+#import-dialog #feedback{min-height:1.5em;margin:10px 0;color:#c6b398}
 #import-dialog #form[data-result=error] #feedback{color:#fa9683}
 #form[aria-busy=true] #feedback::before{content:"";display:inline-block;width:12px;height:12px;border:2px solid #665038;border-top-color:#ffd696;border-radius:50%;margin-right:10px;animation:reading-guide 1s linear infinite}
 @keyframes reading-guide{to{transform:rotate(1turn)}}

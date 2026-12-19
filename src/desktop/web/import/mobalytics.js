@@ -1,0 +1,344 @@
+(async function mobalytics({doc,catalog}) {
+    const {data,wait,list,text,raw,issues,warn,norm,unique,classOf,forClass,equipment,socket,charm,mercenary}=catalog;
+    function extract() {
+        for(const script of doc.querySelectorAll("script")) {
+            const m=/^\s*window\.__PRELOADED_STATE__\s*=\s*(\{[\s\S]*\})\s*;?\s*$/.exec(script.textContent);
+            if(!m) continue;
+            let state;
+            try { state=JSON.parse(m[1]); } catch {continue;}
+            // Query positions vary. Do not collect documents in recommendations or comments.
+            const pending=[state],titles=new Map(),docs=[];
+            while(pending.length) {
+                const x=pending.pop(),d=x.userGeneratedDocumentBySlug?.data;
+                if(list(d?.data?.buildVariants?.values).length) docs.push(d);
+                for(const child of list(x.childrenVariants)) if(child?.id!=null&&text(child.title)) titles.set(String(child.id),child.title);
+                for(const [key,v] of Object.entries(x)) {
+                    if(v&&typeof v==="object"&&!/^(?:accountStore|comments|recommendations|featuredBuilds|buildVariants)$/.test(key)) pending.push(v);
+                }
+            }
+            if(docs.length>1) throw Error("发现多个主构筑，请使用独立构筑链接");
+            if(docs.length) return {document:docs[0],titles};
+        }
+    }
+    const {document,titles}=await wait(extract);
+    const build=document.data,tags=list(document.tags?.data),variants=build.buildVariants.values;
+    const classTag=tags.find(t=>t?.groupSlug==="class");
+    const char=classOf(classTag?.slug)||classOf(classTag?.name);
+    if(!char) throw Error("Mobalytics 职业未识别");
+    const season=tags.map(t=>text(t?.name).match(/^Season\s+(\d+)$/i)).find(Boolean);
+    const c=forClass(char);
+    const fields=["id","name","genericBuilder","customTrees","customBuilders","skillTree","assignedSkills","paragon","mercenary","warPlan","equipmentPriorityList","talismansPriorityList"];
+    const slots=new Map(Object.entries({helm:0,"chest-armor":1,gloves:2,pants:3,boots:4,amulet:8,"ring-1":9,"ring-2":10,
+        ...(char==="Barbarian"?{"bludgeoning-weapon":5,"dual-wield-weapon-1":6,"dual-wield-weapon-2":13,"slashing-weapon":12}:
+            char==="Rogue"?{"ranged-weapon":5,"dual-wield-weapon-1":12,"dual-wield-weapon-2":13}:{weapon:5,"main-hand":5,offhand:12,"off-hand":12})}));
+    const affixes=new Map();
+    for(const row of list(data.affix)) {
+        const label=data.en?.affixes?.[row.key];
+        if(!label||list(row.charType).length&&!row.charType.includes(char)&&!row.charType.includes("Generic")) continue;
+        const group=data.en?.temperGroups?.[row.key];
+        for(const name of group?[label,group+"-"+label]:[label]) {
+            const id=norm(name);
+            if(!affixes.has(id)) affixes.set(id,[]);
+            affixes.get(id).push(row);
+        }
+    }
+    const setEffects=new Map([
+        ["berserkers-crucible-damage-reduction-while-berserking","Talisman_SealAffix_Set_Barbarian_02_DamageReduction_WhileBerserking"],
+        ["berserkers-crucible-elite-damage","Talisman_SealAffix_Set_Barbarian_02_BerserkDamage"],
+        ["sescherons-fury-damage-reduction","Talisman_SealAffix_Set_Barbarian_01_DamageReduction"],
+        ["sescherons-fury-damage","Talisman_SealAffix_Set_Barbarian_01_AllDamage"]
+    ]);
+    function horadric(slug) {
+        const count=text(slug).match(/^1-set-count-to-(.+)$/);
+        const row=unique(list(data.talisman?.horadric?.affixes).filter(x=>count?
+            x.kind==="setCount"&&norm(data.talisman.itemSets?.[x.setKey]?.engName)===norm(count[1]):
+            x.key===setEffects.get(slug)));
+        if(row) return {key:row.key};
+    }
+    // Client enUS labels. The internal DualWield affix is displayed as Martial Skills.
+    const charmStats=new Map([
+        ["maximum-resource","Talisman_Charm_MaxResource_Percent"],
+        ["physical-resistance","Talisman_Charm_Resistance_Single_Physical"],
+        ["ranks-to-martial-skills","Talisman_Charm_SkillRankBonus_Barb_Category_DualWield"]
+    ]);
+    const sealStats=new Map([["critical-strike-damage","Talisman_SealAffix_Normal_CritDamage"]]);
+    function talisman(title,seal,m,generic) {
+        const item=generic?{type:"HoradricSeal",itemQuality:generic,mods:[]}:charm(title,seal);
+        if(!item) return null;
+        const kind=seal?"seal":"charm";
+        if(!generic)item.itemQuality=list(data.talisman?.[kind]).find(x=>x.key===item.key)?.quality;
+        for(const a of list(seal?m.sealStats:m.charmStats).filter(Boolean)) {
+            let key=(seal?sealStats:charmStats).get(a.id);
+            if(key&&!seal&&item.itemQuality==="Magic") key+="_MagicOnly";
+            const row=key&&list(data.talisman.affixes?.[kind]).find(x=>x.key===key&&
+                (!list(x.charType).length||x.charType.includes(char)||x.charType.includes("Generic")));
+            if(row) item.mods.push({name:row.key});
+            else warn("护身符词缀仅保留原始标识");
+        }
+        return item;
+    }
+    const bodies=data.barbarianBodySlots;
+    const weaponTypes=char==="Barbarian"?{5:bodies[11],6:bodies[14],13:bodies[15],12:bodies[12]}:
+        char==="Rogue"?{5:["Bow","Crossbow2H"],12:["Dagger","Sword"],13:["Dagger","Sword"]}:{};
+    const gemTypes=new Map();
+    for(const row of list(data.gem)) {
+        const type=/^Item_Gem_([A-Za-z]+)_\d+$/.exec(row.key)?.[1];
+        if(type) gemTypes.set(type.toLowerCase(),type);
+    }
+    function affix(id,tempered,item,explicits) {
+        if(!id) return;
+        let label=text(id).replace(/^ranks-to-/,"to-").replace(/-multipler$/,"-multiplier")
+            .replace("-restore-x-primary-resource","-restore-primary-resource");
+        if(label==="primary-core-stat"&&char==="Barbarian") label="strength";
+        // Both manuals use the same stat. Require a unique tempered row eligible on this slot.
+        if(label==="barbarian-motion-movement-speed"&&char==="Barbarian"&&tempered) label="movement-speed";
+        const rows=list(affixes.get(norm(label))).filter(r=>r.tempered===tempered);
+        // Unique items can guarantee explicit affixes outside normal slot rules (Stone of Jordan).
+        const fixed=unique(rows.filter(r=>explicits.includes(r.key)));
+        if(fixed) return fixed;
+        const types=item.itemType?[item.itemType]:item.itemTypes;
+        const matches=rows.filter(r=>(tempered||/^(?:S04_|X2_(?:DamageType_|SkillRankBonus_|(?:Fast_|Slow_|VeryFast_)?Weapon_Damage_|(?!Transfiguration_).+_Greater$))/.test(r.key))&&
+            (!types||!list(r.itemType).length||types.some(t=>r.itemType.includes(t))));
+        // A shared attribute template does not imply a shared numeric range.
+        const first=matches[0];
+        if(item.itemTypes&&matches.length>1&&Number.isInteger(first.family)&&first.descTpl&&
+            matches.every(x=>x.family===first.family&&x.descTpl===first.descTpl))
+            return {family:first.family,candidates:matches.map(x=>x.key)};
+        return unique(matches);
+    }
+    function loadout(builder) {
+        const gear={},charms=[];
+        for(const entry of list(builder?.slots)) {
+            const slug=text(entry?.gameSlotSlug),g=entry?.gameEntity;
+            if(!g) continue;
+            const title=text(g.title)||text(g.slug),m=g.modifiers||{};
+            if(g.type==="charms"||g.type==="seals") {
+                const seal=g.type==="seals",number=seal?0:Number(slug.match(/charm-([1-6])$/)?.[1]);
+                if(!Number.isInteger(number)){warn("护身符槽位未匹配");continue;}
+                // 74542 affix 2609197 adds a slot. Six equipped charms cannot identify the base seal.
+                const generic=seal&&g.slug==="new-seal"&&g.entity?.__typename==="D4Seal"&&text(g.entity.rarity);
+                if(generic)warn("封印只有品质和词缀，无法确认具体物品");
+                charms[number]=talisman(title,seal,m,generic);
+                continue;
+            }
+            // Legacy seasonal selections can remain in a current-season build.
+            // Keep these in genericBuilder, separate from inventory slots.
+            if(["chaosPerks","divineGifts","triadPowers"].includes(g.type)) continue;
+            const slot=slots.get(slug);
+            if(slot==null||gear[slot]){warn("装备部位未匹配或重复");continue;}
+            const aspect=g.type==="aspects";
+            const item=equipment(slot,aspect?null:title,aspect?title:null,unique(weaponTypes[slot]||[]));
+            if(!item.itemType&&weaponTypes[slot]) item.itemTypes=weaponTypes[slot];
+            const explicits=aspect?[]:list(data.uniqueItem?.find(x=>x.key===item.key)?.explicits);
+            if(!item.name||item.name==="装备") item.name=title;
+            for(const field of ["gearStats","temperingStats"]) {
+                for(const a of list(m[field]).filter(Boolean)) {
+                    // Several unique effects, runewords and extra affixes share the same English label.
+                    const tempered=field==="temperingStats";
+                    const row=affix(a.id,tempered,item,explicits);
+                    if(!row){warn("部分词缀未能唯一对应客户端记录");continue;}
+                    const mod=row.key?{name:row.key}:row;
+                    if(typeof a.isGreater==="boolean") mod.greater=a.isGreater;
+                    if(a.isMasterwork===true) mod.critLevel=1;
+                    item.mods.push(mod);
+                }
+            }
+            const sockets=list(m.socketStats);
+            // A bare gem name does not specify any of the client's nine ranks.
+            // Keep the exact placement in raw instead of manufacturing empty slots.
+            const bare=sockets.map(s=>s?.type==="gems"?gemTypes.get(text(s.slug).toLowerCase())||null:null);
+            if(bare.some(Boolean)) item.gemTypes=bare;
+            const mapped=sockets.map((s,i)=>s&&!bare[i]?socket(s.slug):null);
+            item.sockets=mapped.some(Boolean)?mapped:[];
+            const extra=list(m.kulleanTransfiguredStats).filter(Boolean);
+            if(extra.length===1) {
+                const aspect=catalog.lookup(data.aspect,extra[0].id,data.en?.aspects);
+                if(aspect) {
+                    item.transfiguredAspect=aspect.key;
+                    item.transfiguredAspectName=aspect.name;
+                    item.transfiguredAspectType=aspect.aspectType;
+                }else warn("嬗变威能未匹配");
+            }else if(extra.length>1)warn("多个嬗变威能仅保留原值");
+            const effects=list(m.horadricStats).filter(Boolean);
+            if(effects.length===1) item.horadric=horadric(effects[0].id);
+            if((extra.length&&!item.transfiguredAspect)||(effects.length&&!item.horadric)||list(m.transfiguredStats).some(Boolean))
+                warn("特殊装备属性仅保留原值");
+            gear[slot]=item;
+        }
+        return {gear,charms};
+    }
+    function points(tree) {
+        const skill={},skillOrder=[];
+        let complete=true;
+        for(const entry of list(tree?.skills)) {
+            const s=c.skill(entry?.skill?.slug);
+            const remove=entry?.actionType==="REFUND",k=c.reward(s);
+            if(!k||!c.keys.has(k)||!remove&&entry.actionType!=="ACTIVATE"){
+                complete=false;continue;
+            }
+            const rank=(skill[k]||0)+(remove?-1:1);
+            if(rank<0){complete=false;continue;}
+            skill[k]=rank;
+            skillOrder.push({id:s.mod==null?s.id:k,rank,...(remove?{remove:true}:{})});
+        }
+        if(!complete) warn("部分技能或撤点操作未确认，保留原始路径");
+        return {skill,skillOrder:complete?skillOrder:undefined};
+    }
+    function route(p) {
+        const out={},boards=new Map();
+        const prefix=char.toLowerCase()+"-";
+        const strip=slug=>text(slug).replace(new RegExp("^"+prefix,"i"),"");
+        for(const [index,b] of list(p?.boards).entries()) {
+            const slug=text(b?.board?.slug),name=strip(slug);
+            const id=unique(Object.keys(c.boards).filter(k=>name==="starter-board"?/_0+$/.test(k):norm(data.en?.boards?.[k])===norm(name)));
+            if(!id||out[id]||!Number.isSafeInteger(b.rotation)||b.rotation%90||!Number.isInteger(b.x)||!Number.isInteger(b.y)){
+                warn("巅峰盘名称、位置或旋转未匹配");continue;
+            }
+            boards.set(slug,id);
+            // Board positions use row, column. Node slugs use one-based column, row.
+            // Some boards retain accumulated turns (e.g. 540 degrees in Shadow Rogue).
+            const target=out[id]={index,x:b.y,y:b.x,rotate:((b.rotation/90)%4+4)%4,data:[],glyph:{},glyphRank:{}};
+            if(b.glyph?.slug) {
+                const at=c.boards[id].data.flatMap(line=>line.split(",")).indexOf("Generic_Socket");
+                c.glyph(id,target,at,strip(b.glyph.slug),b.glyphLevel);
+            }
+        }
+        for(const n of list(p?.nodes)) {
+            const m=/^(.+)-x(\d+)-y(\d+)$/.exec(text(n?.slug));
+            const id=m&&boards.get(m[1]);
+            if(!id||+m[2]<1||+m[2]>21||+m[3]<1||+m[3]>21){warn("巅峰节点所属盘或坐标未确认");continue;}
+            const key=c.cell(id,(+m[3]-1)*21+(+m[2]-1));
+            if(key) out[id].data.push(key);
+        }
+        // Mobalytics omits gate cells. Both rotated paths must actually reach the
+        // shared edge. Adjacency alone does not establish a connection.
+        function endpoint(id,dx,dy) {
+            const b=out[id];
+            for(let i=0;i<b.rotate;i++) [dx,dy]=[dy,-dx];
+            const row=10+10*dy,col=10+10*dx;
+            const inner=(row-dy)+"_"+(col-dx)+"_";
+            if(!b.data.some(k=>k.startsWith(inner))) return;
+            const edge=row+"_"+col+"_Generic_Gate";
+            if(c.boards[id].data[row].split(",")[col]==="Generic_Gate") return edge;
+        }
+        const placed=[];
+        for(const [id,b] of Object.entries(out)) {
+            const pairs=[];
+            for(const parent of placed) {
+                const x=b.x-out[parent].x,y=b.y-out[parent].y;
+                if(Math.abs(x)+Math.abs(y)!==1) {
+                    continue;
+                }
+                const src=endpoint(parent,x,y),dest=endpoint(id,-x,-y);
+                if(src&&dest) pairs.push({parent,src,dest});
+            }
+            if(pairs.length===1) {
+                const {parent,src,dest}=pairs[0];
+                b.parent=parent;
+                if(!out[parent].data.includes(src)) out[parent].data.push(src);
+                if(!b.data.includes(dest)) b.data.push(dest);
+            } else if(placed.length) warn("巅峰盘的连接点未确认");
+            placed.push(id);
+        }
+        return out;
+    }
+    function warplan(p) {
+        const out={},trees=new Map(Object.entries({"tree-of-whispers":"Whispers","nightmare-dungeons":"NightmareDungeons",
+            helltide:"Helltide","the-undercity":"Undercity","lair-bosses":"BossLair","infernal-hordes":"InfernalHordes","the-pit":"Pit",
+            "war-plan-tactics":"General","tyraels-boons":"Seasonal_General"}));
+        for(const t of list(p?.warplanTrees)) {
+            const branch="Warplans_"+trees.get(t?.warplanTree?.slug);
+            const names=data.warNames?.[branch];
+            if(!names){warn("战争计划分支未识别");continue;}
+            const nodes=out[branch]={};
+            for(const n of list(t.warplanNodes)) {
+                const slug=branch==="Warplans_General"?text(n?.slug).replace(/^war-plan-tactics-/,""):n?.slug;
+                const row=unique(Object.entries(names).filter(([en])=>norm(en)===norm(slug)));
+                if(!row){
+                    warn(branch==="Warplans_Undercity"&&n?.slug==="pathfinder"
+                        ?"库拉斯特地下城 · Pathfinder 在 74542 已无同名节点，保留原始选择"
+                        :"战争计划节点未匹配 · "+text(n?.slug).slice(0,80));
+                    continue;
+                }
+                const id=row[1]; nodes[id]=(nodes[id]||0)+1;
+            }
+        }
+        return out;
+    }
+    function hiredChoices(mer) {
+        // Shadow Rogue records both Subo's and Raheir's trees. Only the hired
+        // member contributes ranks. Preserve both histories in raw.mercenary.
+        const en=data.en?.mercenary;
+        const owner=slug=>unique(list(en?.mecenaries).filter(m=>norm(m.name)===norm(text(slug).split("-")[0])))?.key;
+        const primary=owner(mer?.primaryMercenary?.slug),support=owner(mer?.reinforcementMercenary?.slug);
+        if(!primary||!support||!Array.isArray(mer?.skillTree)) return mer?.skillTree;
+        return mer.skillTree.filter(step=>{
+            const row=unique(list(en.skills).filter(s=>norm(s.name)===norm(step?.skill?.slug)));
+            return !row||row.char!==support||data.group?.[row.id]!==29||data.sno?.[row.id]!==row.key;
+        });
+    }
+    function actionName(skill) {
+        // The source describes Laalish as a rankless Greater Demon summon.
+        // 74542 has a single matching command skill, outside the player skill tree.
+        if(char==="Warlock"&&skill?.slug==="summon-laalish"&&skill.classSlug==="warlock"&&
+            skill.section?.id==="warlock-greater-demons"&&skill.name==="Summon Laalish"&&skill.maxRank===0) {
+            const s=c.skill("Command Laalish");
+            if(s?.id===2471034&&s.active&&data.group[s.id]===29&&data.sno[s.id]==="Warlock_Command_Mastermind_Demon"&&
+                ["Greater Demon","Abyss","Soul Shard Command"].every(t=>s.engTags?.includes(t))) return s.key;
+        }
+        return skill?.slug;
+    }
+    function convert(v,i) {
+        const variantId=String(v.id??i);
+        const learned=points(v.skillTree);
+        const assigned=v.assignedSkills,mer=v.mercenary;
+        const equipSkills=[];
+        for(const entry of list(assigned?.skills)) {
+            const pos=entry?.position;
+            if(!Number.isInteger(pos)||pos<1||pos>6||equipSkills[pos-1]){warn("技能栏槽位未确认");continue;}
+            const item=c.equipped(actionName(entry.skill)||entry.slug,learned.skill);
+            const arsenal={"bludgeoning-weapon":"blunt","slashing-weapon":"slash","dual-wield":"dual"};
+            if(item&&Object.hasOwn(arsenal,entry.weaponArsenalSlot?.slug)) {
+                const choice=arsenal[entry.weaponArsenalSlot.slug];
+                const skill=unique(data.skills.filter(s=>s.char===char&&s.key===item.key&&data.group[s.id]===29));
+                if(char==="Barbarian"&&list(skill?.arsenalOptions).includes(choice)){
+                    item.arsenal=choice;
+                    item.arsenalOptions=skill.arsenalOptions;
+                }else warn("技能武器分配未确认");
+            }
+            equipSkills[pos-1]=item;
+        }
+        let expertise;
+        if(char==="Sorcerer") expertise=list(assigned?.enchantments).map(e=>c.equipped(e?.skill?.slug||e?.slug)?.key);
+        if(char==="Barbarian"&&list(assigned?.expertise).length) {
+            expertise=assigned.expertise.map(e=>unique(list(data.expertise).filter(a=>a.char===char&&
+                norm(a.key)===norm("Barbarian_WeaponExpertise_"+(e?.slug==="polearm"?"2HPolearm":e?.slug))))?.key);
+            if(expertise.some(x=>!x)) warn("职业专精未匹配");
+            expertise=expertise.filter(Boolean);
+        }
+        const source=raw(v,fields);
+        if(typeof build.lootFilter==="string") source.lootFilter=build.lootFilter;
+        return {name:titles.get(variantId)||text(v.name)||"方案 "+(i+1),variantId,raw:source,...learned,
+            ...loadout(v.genericBuilder),equipSkills,expertise,paragon:route(v.paragon),warplan:warplan(v.warPlan),
+            mercenary:mercenary(mer?.primaryMercenary?.slug,mer?.reinforcementMercenary?.slug,mer?.skill?.slug,
+                mer?.opportunity?.opportunity?.slug,hiredChoices(mer),mer?.opportunity?.skill?.slug,char)};
+    }
+    // The document's no-variant-id can be a blank scaffold (Ball Lightning)
+    // or contain a separate war plan (Dread Claws). Never infer inheritance.
+    const plans=[],supplement=[];
+    for(const v of variants) {
+        if(v.id==="no-variant-id"&&variants.length>1&&!v.skillTree&&!v.assignedSkills&&!v.paragon&&!v.mercenary&&
+           !list(v.genericBuilder?.slots).length&&!list(v.customTrees?.values).length&&!list(v.customBuilders?.values).length&&
+           !list(v.equipmentPriorityList).length&&!list(v.talismansPriorityList).length) {
+            if(list(v.warPlan?.warplanTrees).length) supplement.push(v);
+        } else plans.push(v);
+    }
+    const converted=plans.map(convert);
+    for(const v of supplement) {
+        const row=convert(v,converted.length);
+        if(!titles.get(row.variantId)&&!text(v.name)) row.name="战争计划";
+        converted.push(row);
+    }
+    return {char,title:text(build.name)||text(document.title)||doc.title,season:season?Number(season[1]):null,
+        variants:converted,issues:[...issues]};
+})

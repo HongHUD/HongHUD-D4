@@ -39,6 +39,7 @@ pub fn save(home: &Path, build: &Value, index: usize, snapshot: &[u8]) -> io::Re
     let mut bytes = serde_json::to_vec(&json!({
         "id":id, "title":build["title"], "class":build["class"],
         "season":build["source"]["season"], "variant":index,
+        "url":build["source"]["url"], "platform":build["source"]["platform"],
         "name":build["variants"][index]["name"], "complete":build_cache::complete(build)
     }))?;
     bytes.push(b'\n');

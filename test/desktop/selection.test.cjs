@@ -27,6 +27,17 @@ function panel() {
   return {context, elements, messages};
 }
 
+test('guide directory links open externally without submitting the import form', () => {
+  const {elements, messages} = panel();
+  const href = 'https://infinitybuilds.gg/zh/builds';
+  elements.entry.value = '25BM';
+  let prevented = false;
+  elements['guide-sites'].onclick({target:{closest:()=>({href})},preventDefault(){prevented=true;}});
+  assert.ok(prevented);
+  assert.deepEqual(messages,[{guideSite:href}]);
+  assert.equal(elements.entry.value,'25BM');
+});
+
 test('malformed seal and equipment modifiers do not break the gear page', () => {
   const {context:c} = panel();
   const seal = {key:'seal',icon:1,mods:{}};
@@ -481,6 +492,23 @@ test('share text extracts only valid planner links and keeps the requested plan'
   assert.equal(c.parseGuideText(link+' '+link+' '+link.replace('25BM','25At')).length,2);
   for(const bad of ['无关内容','https://d2core.com.example.org/d4/planner?bd=25BM',link+'x',link.replace('var=5','var=0')])
     assert.equal(c.parseGuideText(bad).length,0);
+});
+
+test('five sources preserve variant selectors, article origin and reject lookalikes',()=>{
+  const {context:c,elements:e,messages}=panel();
+  const links=['https://www.d2core.com/d4/planner?bd=25BM&var=5','https://maxroll.gg/d4/planner/abc#2',
+    'https://d4builds.gg/builds/build-name/?var=0','https://mobalytics.gg/diablo-4/builds/test?ws-ngf5-1=activeVariantId%2C5',
+    'https://infinitybuilds.gg/en/builds/abc?variant=v-a'];
+  const article='https://maxroll.gg/d4/build-guides/example';
+  assert.deepEqual(Array.from(c.parseGuideText([...links,...links].join(' ')),l=>l.input),links);
+  for(const bad of ['https://maxroll.gg.example.com/d4/planner/profile','https://mobalytics.gg@evil.example/diablo-4/builds/x','http://d4builds.gg/builds/x/'])
+    assert.equal(c.parseGuideText(bad).length,0);
+  e['import-dialog'].open=true;
+  e.offer.hidden=true;
+  c.articleLinks(links,article);
+  assert.equal(e['paste-list'].children.length,5);
+  e['paste-list'].children[2].onclick();
+  assert.deepEqual(messages.at(-1),{import:links[2],online:true,articleUrl:article});
 });
 
 test('bookmark and cancel never request activation',()=>{

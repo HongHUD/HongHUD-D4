@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 mod guide;
 pub use guide::ParagonGuide;
 mod labels;
+#[cfg(test)]
+mod platform_replay;
 
 const SIDE: usize = 21;
 const GATE: u8 = 6;
