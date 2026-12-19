@@ -186,13 +186,18 @@
                 } else warn("雕文未映射 · "+board.glyph);
             }
         }
-        for (const tile of tiles) {
+        const visits=new Map();
+        for (const [step,tile] of tiles.entries()) {
             const match=/^(.+)_r(\d{1,2})c(\d{1,2})$/i.exec(tile);
             const found=match && placed.find(p=>p.name===norm(match[1]));
             if (!found) {warn("巅峰节点所属盘未知");continue;}
             const row=Number(match[2])-1,col=Number(match[3])-1;
             const node=found.grid[row]?.[col];
-            if (node) found.b.data.push(row+"_"+col+"_"+node);
+            if (node) {
+                found.b.data.push(row+"_"+col+"_"+node);
+                found.firstStep??=step;
+                visits.set(step,{board:found,row,col});
+            }
             else warn("巅峰节点位置未确认");
         }
         // D4Builds does not include the gate cells in selectedTiles. Resolve
@@ -203,6 +208,11 @@
             if (grid[r]?.[c]==="Generic_Gate" && b.data.some(k=>k.startsWith((r-dy)+"_"+(c-dx)+"_")))
                 return r+"_"+c+"_Generic_Gate";
         }
+        const touches=(visit,board,cell)=>{
+            if (visit?.board!==board) return false;
+            const [r,c]=cell.split("_").map(Number);
+            return visit.row===r+Math.sign(10-r) && visit.col===c+Math.sign(10-c);
+        };
         placed.forEach((p,i)=>{
             if (!i) return;
             const links=[];
@@ -212,8 +222,13 @@
                 const from=gate(prev,dx,dy),to=gate(p,-dx,-dy);
                 if (from && to) links.push({prev,from,to});
             }
-            if (links.length!==1) {warn("巅峰盘接门未确认");return;}
-            const {prev,from,to}=links[0];
+            // A route can return to an earlier board. For multiple adjacent
+            // paths, require an explicit consecutive crossing into the first
+            // tile of the new board, without skipping any source entries.
+            const candidates=links.length<=1 ? links : links.filter(({prev,from,to})=>
+                touches(visits.get(p.firstStep-1),prev,from) && touches(visits.get(p.firstStep),p,to));
+            if (candidates.length!==1) {warn("巅峰盘接门未确认");return;}
+            const {prev,from,to}=candidates[0];
             p.b.parent=prev.key;
             if (!prev.b.data.includes(from)) prev.b.data.push(from);
             if (!p.b.data.includes(to)) p.b.data.push(to);

@@ -43,3 +43,16 @@ test('Maxroll keeps separate valid planners and ordinary links, excluding confli
     });
     assert.deepEqual(await discover(undefined,[planner+'old']),{links:[planner+'old']});
 });
+
+test('Maxroll published guides may embed a complete unlisted planner without a fragment',async()=>{
+    const guide=block('4v2jkg03');
+    guide.attributes.link=planner+'4v2jkg03';
+    guide.plannerProfile.public=false;
+    guide.plannerProfile.data={profiles:[{hidden:true},{name:'Starter'},{name:'Endgame'}],activeProfile:2};
+    const post={slug,gutenbergBlock:[guide]};
+    assert.deepEqual(await discover(post),{links:[guide.attributes.link+'#2']});
+    guide.attributes.link+='#1';
+    assert.deepEqual(await discover(post),{links:[guide.attributes.link]});
+    guide.plannerProfile.deleted=true;
+    assert.ok((await discover(post)).error);
+});

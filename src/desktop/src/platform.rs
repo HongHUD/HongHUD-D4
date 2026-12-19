@@ -165,6 +165,11 @@ impl Source {
             return Ok(self.index);
         };
         let variants = b["variants"].as_array().ok_or("缺少变体")?;
+        // A legacy zero-based cache may include hidden profiles. Force a
+        // fresh read for a numbered link rather than opening the wrong build.
+        if self.label == "Maxroll" && b["variants"][0]["source"]["variantId"] == "0" {
+            return Err("旧版 Maxroll 方案编号需要重新读取".into());
+        }
         let mut ids = variants
             .iter()
             .enumerate()
@@ -193,7 +198,7 @@ impl Source {
                 }
             }
             "Maxroll" => {
-                if let Some(v) = var {
+                if let Some(v) = var.filter(|_| b["variants"][0]["source"]["variantId"] != "0") {
                     u.set_fragment(Some(v));
                 }
             }
@@ -248,6 +253,17 @@ mod tests {
         assert_eq!(crate::guide_import::match_plan(&old, 0, &new), None);
         assert!(Source::article_url(&json!("https://evil.example/d4/build-guides/test")).is_none());
         assert!(Source::article_url(&json!("https://maxroll.gg/d4/planner/test")).is_none());
+    }
+    #[test]
+    fn maxroll_visible_numbers_and_legacy_cache() {
+        let url = "https://maxroll.gg/d4/planner/k1230j03#3";
+        let plan = Source::parse(url).unwrap();
+        let variants = |first: usize| json!({"variants": (first..first+3)
+            .map(|id| json!({"source":{"variantId":id.to_string()}})).collect::<Vec<_>>()});
+        assert_eq!(plan.resolve(&variants(1)).unwrap(), Some(2));
+        assert_eq!(plan.link(&variants(1), 2).as_str(), url);
+        assert!(plan.resolve(&variants(0)).is_err());
+        assert_eq!(plan.link(&variants(0), 2).fragment(), None);
     }
     #[test]
     fn links() {

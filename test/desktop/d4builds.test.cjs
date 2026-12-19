@@ -42,6 +42,23 @@ function mock(record,trees={},skills=skillRows) {
         throw Error('unexpected URL '+address);
     };
 }
+test('S16 Minion Necromancer enters Scent of Death from Frailty before returning to Wither',async()=>{
+    // Gate-adjacent tiles in source order, shortened from minion-necromancer-endgame.
+    const boards=[
+        ['Starting Board',0,0,0],['Wither',0,1,0],['Cult Leader',1,1,270],
+        ['Frailty',1,2,270],['Scent of Death',0,2,90]
+    ].map(([name,x,y,rotation])=>({name,x,y,rotation}));
+    const selectedTiles=['startingboard_r2c11','wither_r20c11','wither_r11c20','cultleader_r2c11',
+        'cultleader_r11c20','frailty_r11c2','frailty_r2c11','scentofdeath_r2c11',
+        'scentofdeath_r11c20','wither_r2c11'];
+    const run=async()=>adapter({url,data,fetch:mock({class:'Necromancer',season:16,paragon:{boards,selectedTiles}})});
+    const build=await run();
+    assert.equal(build.variants[0].paragon.Paragon_Necro_04.parent,'Paragon_Necro_10');
+    selectedTiles.splice(7,0,'unknown_r2c11');
+    const ambiguous=await run();
+    assert.equal(ambiguous.variants[0].paragon.Paragon_Necro_04.parent,undefined);
+    assert.ok(ambiguous.issues.some(x=>x.includes('巅峰盘接门未确认')));
+});
 test('D4Builds slug and zero-based variants preserve author choices without notes',async()=>{
     const raw={class:'Barbarian',season:16,name:'Whirlwind',variantName:'Leveling',owner:'private',notes:'text',skillTree,
         levelingOrder:[...Array(15).fill('Whirlwind'),'Cost Damage Bonus Whirlwind'],skills:['Whirlwind',null],

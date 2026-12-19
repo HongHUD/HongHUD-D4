@@ -17,11 +17,20 @@
                 !post.isPreview && Array.isArray(post.gutenbergBlock)) {
                 for (const block of post.gutenbergBlock) {
                     const profile=block?.plannerProfile;
-                    if (block?.blockName!=='maxroll/planner-page' || profile?.game!=='d4' ||
-                        profile.public!==true || profile.deleted) continue;
+                    if (block?.blockName!=='maxroll/planner-page' || profile?.game!=='d4' || profile.deleted) continue;
+                    // Some published guides embed a full, unlisted planner.
+                    // Never infer a link from an unpublished stub or a related post.
+                    const profiles=profile.data?.profiles;
+                    if (profile.public!==true && !(Array.isArray(profiles) && profiles.some(p=>p && !p.hidden))) continue;
                     const match=/^https:\/\/maxroll\.gg\/d4\/planner\/([\w-]{1,64})\/?(#\d+)?$/.exec(block.attributes?.link);
                     if (!match || match[1]!==profile.id) continue;
-                    out.add('https://maxroll.gg/d4/planner/'+match[1]+(match[2]||''));
+                    let fragment=match[2]||'';
+                    if (!fragment && Array.isArray(profiles) && !profile.data.embeds?.length) {
+                        const active=profile.data.activeProfile;
+                        if (Number.isInteger(active) && profiles[active] && !profiles[active].hidden)
+                            fragment='#'+profiles.slice(0,active+1).filter(p=>p && !p.hidden).length;
+                    }
+                    out.add('https://maxroll.gg/d4/planner/'+match[1]+fragment);
                     if (out.size>=32) return [...out];
                 }
             }

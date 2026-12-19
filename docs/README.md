@@ -5,7 +5,7 @@
 ## 玩家与运行
 
 - [洪哥暗黑4助手使用说明](player-guide.md)
-- [五平台构筑导入、游戏数据与回放](import-platforms.md)
+- [五平台构筑导入、原文实测、游戏数据与回放](import-platforms.md)
 - [地狱狂潮蠕虫候选点](hellwyrm.md)
 - [release-highlights](release-highlights.md)
 

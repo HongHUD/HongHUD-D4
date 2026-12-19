@@ -22,9 +22,11 @@ fn live_platform_imports() -> Result<()> {
     let interactive=std::env::var_os("D4_LIVE_VERIFY").is_some();
     assert!(!links.trim().is_empty());
     let mut failures=Vec::new();
-    for (ticket,link) in links.lines().enumerate() {
-        let site=Source::parse(link)?;
-        let ticket=ticket as u64;
+    let mut pending=links.lines().map(Source::parse).collect::<Result<std::collections::VecDeque<_>>>()?;
+    let mut ticket=0u64;
+    while let Some(site)=pending.pop_front() {
+        ticket+=1;
+        println!("Reading {}",site.page);
         let _view=source_view(&mut context,&window,events.create_proxy(),ticket,&site)?;
         let deadline=Instant::now()+Duration::from_secs(if interactive {150}else{50});
         let mut ipc=None;
@@ -49,15 +51,20 @@ fn live_platform_imports() -> Result<()> {
             if site.article {
                 let response:Value=serde_json::from_str(&raw)?;
                 let links=response["links"].as_array().ok_or_else(||format!("article: {}",response["error"]))?;
-                assert!(!links.is_empty());
+                assert!((1..=32).contains(&links.len()));
                 for link in links {
-                    let source=Source::parse(link.as_str().ok_or("invalid link")?)?;
+                    let mut source=Source::parse(link.as_str().ok_or("invalid link")?)?;
                     assert!(!source.article);
+                    source.referring_page=Some(site.page.clone());
+                    pending.push_back(source);
                 }
                 println!("{} article: {}",site.label,response["links"]);
                 return Ok(());
             }
-            let b=build_cache::imported(&home.0,&site.id,&raw)?;
+            let mut b=build_cache::imported(&home.0,&site.id,&raw)?;
+            if let Some(article)=&site.referring_page {
+                b["source"]["articleUrl"]=json!(article.as_str());
+            }
             if let Some(folder)=std::env::var_os("D4_LIVE_EXPORT") {
                 fs::write(PathBuf::from(folder).join(format!("{}.json",site.id)),serde_json::to_vec(&b)?)?;
             }
@@ -73,10 +80,11 @@ fn live_platform_imports() -> Result<()> {
             build_cache::remember(&home.0,&b,i)?;
             let (saved,index)=shelf::open(&home.0,&site.id).ok_or("cache read failed")?;
             assert_eq!(index,i);
+            assert_eq!(saved["source"]["articleUrl"],b["source"]["articleUrl"]);
             assert_eq!(Source::saved(&saved)?.link(&saved,i),site.link(&b,i));
             Ok(())
         })();
-        if let Err(e)=result {failures.push(format!("{} {e}",site.label));}
+        if let Err(e)=result {failures.push(format!("{} {e}",site.page));}
     }
     assert!(failures.is_empty(),"{failures:?}");
     Ok(())

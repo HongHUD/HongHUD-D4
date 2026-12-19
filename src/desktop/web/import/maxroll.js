@@ -240,7 +240,8 @@
         return {primary,spentMap,reinforcement,skill,opportunity};
     }
 
-    const variants = profiles.map((p,i)=>{
+    // Maxroll numbers the visible profiles from one for a visitor.
+    const variants = profiles.filter(p=>p && !p.hidden).map((p,i)=>{
         const warn = msg => issues.add("Maxroll 方案 "+(i+1)+" · "+msg);
         if (!p || typeof p !== "object") throw Error("Maxroll 方案格式错误");
         const raw = {profile:pick(p,"name class level worldTier items skillTree skillBar paragon warPlans world elixirs season technique arsenal expertise chaos mercenary enchants oath minionSpec minionUpgrades boons spiritBoons specialization spiritHall soulShards warlockShard warlockFragment"),items:{}};
@@ -294,7 +295,7 @@
             for (const id of ids) ranks[id] = (ranks[id] || 0) + 1;
         }
         if (p.elixirs?.length) warn("消耗品仅保留原文");
-        return {name:p.name || "方案 "+(i+1),variantId:String(i),raw,
+        return {name:p.name || "方案 "+(i+1),variantId:String(i+1),raw,
             ...gearFor(p,raw,warn),skill,skillOrder,equipSkills,expertise,warplan,
             paragon:route(step(p.paragon),warn),mercenary:mercenary(p.mercenary,warn)};
     });

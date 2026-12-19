@@ -1,5 +1,37 @@
 # 五平台构筑导入
 
+## 2026-12-19 第 16 赛季原文导入复测
+
+从 [Maxroll 终局榜](https://maxroll.gg/d4/tierlists/endgame-tier-list) 按梯度与职业选样，未按阅读量排序。桌面端 WebView2 从左列原文开始，自动读取文章返回的模拟器地址，导入后检查方案选择、缓存重开和原文地址。10 篇覆盖 8 个职业，共 44 套可见方案。
+
+| 原始攻略 | 文中解析出的模拟器与方案 | 可见方案数 |
+| --- | --- | ---: |
+| [旋风斩野蛮人](https://maxroll.gg/d4/build-guides/whirlwind-barbarian-guide) | [n42m2s0u#3](https://maxroll.gg/d4/planner/n42m2s0u#3) | 5 |
+| [球状闪电巫师](https://maxroll.gg/d4/build-guides/ball-lightning-sorcerer-guide) | [4v2jkg03#3](https://maxroll.gg/d4/planner/4v2jkg03#3) | 4 |
+| [践踏德鲁伊](https://maxroll.gg/d4/build-guides/trample-druid-guide) | [2v4n6c02#2](https://maxroll.gg/d4/planner/2v4n6c02#2) | 5 |
+| [盾冲圣骑士](https://maxroll.gg/d4/build-guides/shield-charge-paladin-guide) | [i339l008#3](https://maxroll.gg/d4/planner/i339l008#3) | 3 |
+| [乱舞游侠](https://maxroll.gg/d4/build-guides/flurry-rogue-guide) | [3d8faw0g#5](https://maxroll.gg/d4/planner/3d8faw0g#5) | 8 |
+| [刀锋之舞游侠](https://maxroll.gg/d4/build-guides/dance-of-knives-rogue-guide) | [fb76so02#3](https://maxroll.gg/d4/planner/fb76so02#3) | 5 |
+| [陨石巫师](https://maxroll.gg/d4/build-guides/meteor-sorcerer-guide) | [4v2pks03#3](https://maxroll.gg/d4/planner/4v2pks03#3) | 3 |
+| [Dread Claws 术士](https://maxroll.gg/d4/build-guides/dread-claws-warlock-guide) | [k1230j03#3](https://maxroll.gg/d4/planner/k1230j03#3) | 3 |
+| [Thrash 灵巫](https://maxroll.gg/d4/build-guides/thrash-spiritborn-guide) | [6445gd08#4](https://maxroll.gg/d4/planner/6445gd08#4) | 4 |
+| [骨魂死灵法师](https://maxroll.gg/d4/build-guides/bone-spirit-necromancer-guide) | [tm49ku0q#1](https://maxroll.gg/d4/planner/tm49ku0q#1) | 4 |
+
+7 篇原文的 plannerProfile.public 为 false，但正文嵌入可见方案，模拟器允许匿名读取。仅接受当前文章中链接与档案 ID 一致的有效构筑块，跳过预览、删除项和关联文章。按访客可见顺序从 1 编号，优先使用原文片段。无片段且没有 embeds 时按 activeProfile 换算。旧缓存从 0 编号，导入带编号的链接时重新读取。旋风斩的第 3 套为 Endgame。
+
+其余四站使用原站构筑页，未单独覆盖独立文章页。五站在线共成功 18/27 条，82 套方案。下表仅统计本轮在线结果。
+
+| 平台与样本 | 成功链接 | 方案 | 限制 |
+| --- | ---: | ---: | --- |
+| 暗黑核 [25I3](https://www.d2core.com/d4/planner?bd=25I3)、[25xA](https://www.d2core.com/d4/planner?bd=25xA)、[25At](https://www.d2core.com/d4/planner?bd=25At) | 3/3 | 26 | 直接导入构筑 |
+| D4Builds [球状闪电](https://d4builds.gg/builds/ball-lightning-sorcerer-endgame/)、[圣盾](https://d4builds.gg/builds/blessed-shield-paladin-endgame/)、[召唤死灵](https://d4builds.gg/builds/minion-necromancer-endgame/) | 3/3 | 5 | 部分宝石没有等级 |
+| Mobalytics [践踏](https://mobalytics.gg/diablo-4/builds/druid-trample-endgame-build-guide)、[球状闪电](https://mobalytics.gg/diablo-4/builds/sorcerer-ball-lightning-endgame-build-guide) | 2/5 | 7 | 术士、游侠、野蛮人触发网站验证 |
+| [InfinityBuilds](https://infinitybuilds.gg/zh/builds/WX_tGzXNR7) | 0/6 | 0 | 全部触发网站验证 |
+
+D4Builds 召唤死灵第 5 盘有两个相邻候选，来源没有明确父盘。仅当原始 selectedTiles 首次进入该盘前后两步连续、且双方节点分别紧邻旋转后相对的客户端接门时，才从多个候选中确定唯一连接。证据不足时保留未知。
+
+桌面面板离线复测另加 8 份既有样本，合计 26 份构筑、120 套技能方案，未计作新增在线成功。导入成功不表示每个词缀均有客户端映射。
+
 ## 2026-12-19 第 16 赛季实测
 
 24 份公开构筑均核对了来源赛季。各站热度口径不同，Maxroll 没有可核实的站内浏览排名。以下记录与下方五份早期回归样本分开统计。
@@ -25,7 +57,7 @@ WebView2 与悬浮层回放覆盖八个职业。114 个变体中有 112 套含�
 | 来源与样本 | 原始输入 | 方案定位与已知边界 |
 | --- | --- | --- |
 | [暗黑核](https://www.d2core.com/d4/planner?bd=25BM&var=5) | 页面公开构筑、变体与对应版本目录 | 保留原编号，var 从 1 开始 |
-| [Maxroll](https://maxroll.gg/d4/planner/kh52x506) | planners.maxroll.gg 的公开档案、profiles 和嵌套装备引用 | 按档案顺序读取，保留片段编号。SoJFakeGem 仅识别种类 |
+| [Maxroll](https://maxroll.gg/d4/planner/kh52x506) | planners.maxroll.gg 的公开档案、profiles 和嵌套装备引用 | 过滤隐藏方案，按访客顺序从 1 编号。SoJFakeGem 仅识别种类 |
 | [D4Builds](https://d4builds.gg/builds/ball-lightning-sorcerer-endgame/?var=0) | 页面数据解析出 UUID，读取站点公开 Firestore 文档与技能树、战争计划表 | var 从 0 开始。部分英文同名词缀、无等级的宝石和超过当前目录上限的点数不能直接映射 |
 | [Mobalytics](https://mobalytics.gg/diablo-4/builds/barbarian-whirl-wind-barb) | 页面预加载的主文档、buildVariants.values 和 childrenVariants | 以 activeVariantId 匹配。部分武器仅有大类，部分宝石无等级 |
 | [InfinityBuilds](https://infinitybuilds.gg/en/builds/barbarian-fL8P6vVSqI?variant=v-mx3ifexk-n0yux) | 页面 Next.js Flight 字符串中的公开构筑 | 按 variant 匹配。门坐标已旋转，普通节点使用原坐标，旧版威能不自动替换为新版 |

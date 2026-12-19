@@ -59,7 +59,7 @@ test("Maxroll S16 dereferences the selected item pool and reorders parent boards
     const v = build.variants[0];
     assert.equal(build.season,16);
     assert.equal(build.char,"Sorcerer");
-    assert.equal(v.variantId,"0");
+    assert.equal(v.variantId,"1");
     assert.equal(v.gear[0].mods[0].name,"S04_Armor");
     assert.deepEqual(v.gear[0].mods[1],{name:"Tempered_Generic_LifeMax_Tier3",value:3000,greater:true,critLevel:1});
     assert.equal(v.gear[0].sockets[1].type,"rune");
@@ -82,6 +82,14 @@ test("Maxroll S16 dereferences the selected item pool and reorders parent boards
     assert.equal(projected.paragon[0].glyphs[0].name,"战术家");
     assert.equal(projected.paragon.find(b=>b.id==="Paragon_Sorc_01").connection.parent,"Paragon_Sorc_02");
     assert.equal(projected.source.raw.profile.paragon.steps[0].data.order[0].index,136);
+});
+test("Maxroll uses one-based visitor links after removing hidden profiles",async()=>{
+    const input=fixture(), data=JSON.parse(input.data);
+    const profile=data.profiles[0];
+    data.profiles=[{...profile,hidden:true},profile,{...profile,name:"Endgame"}];
+    const result=await fromDoc({...input,data});
+    assert.deepEqual(result.variants.map(v=>[v.name,v.variantId]),[["0 to T12","1"],["Endgame","2"]]);
+    await assert.rejects(fromDoc({...input,data:{profiles:[{...profile,hidden:true}]}}));
 });
 test("Maxroll loads only the matching D4 profile without credentials",async()=>{
     const result = await importMaxroll({url,data,fetch:async(target,opts)=>{
@@ -147,14 +155,16 @@ test("December S16 planner records resolve client weapons, class glyphs and gran
     assert.equal(warlock.equipSkills[1],null);
     assert.deepEqual(warlock.expertise,["Warlock_ClassMechanic_Ritualist","Warlock_ClassMechanic_Ritualist_A"]);
 });
-test("replay 16 additional S16 Maxroll profiles from public December planners",{
+test("replay 14 visible S16 Maxroll profiles and exclude two hidden December profiles",{
     skip:!process.env.HONGHUD_MAXROLL_DECEMBER_REPLAY
 }, async()=>{
-    for(const [id,count,choices] of [["2v4n6c02",6,5],["iq3qx80u",6,1],["4m7e6107",2,2],["t57te00u",2,2]]){
+    for(const [id,count,choices] of [["2v4n6c02",5,5],["iq3qx80u",5,1],["4m7e6107",2,2],["t57te00u",2,2]]){
         const value=readFileSync(resolve(process.env.HONGHUD_MAXROLL_DECEMBER_REPLAY,"max-"+id+".json"),"utf8");
         const build=await importMaxroll({url:"https://maxroll.gg/d4/planner/"+id,data,doc:{body:{textContent:value}}});
         const projected=await project(build);
         assert.equal(projected.variants.length,count);
+        assert.deepEqual(projected.variants.map(v=>v.source.raw.profile.name),
+            JSON.parse(JSON.parse(value).data).profiles.filter(p=>!p.hidden).map(p=>p.name));
         for(const v of projected.variants) {
             const source=v.source;
             const tree=source.raw.profile.skillTree;
