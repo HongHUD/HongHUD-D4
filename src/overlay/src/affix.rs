@@ -275,6 +275,7 @@ type ScanOutcome = Result<Option<ScanResult>, AffixIssue>;
 
 #[derive(Default)]
 struct BagHover {
+    previewed: bool,
     cell: Option<(i32, i32)>,
     resume: Option<Instant>,
     previous: Option<((i32, i32), CachedCard)>,
@@ -285,6 +286,7 @@ impl BagHover {
         let switched = self.cell.is_some() && self.cell != cell;
         self.cell = cell;
         if switched {
+            self.previewed = false;
             // WGC can still show the previous rail for two 30 ms samples.
             self.resume = Some(now + Duration::from_millis(70));
         }
@@ -589,7 +591,7 @@ impl AffixScanner {
         let hovered = &self.cards[0];
         hovered.opening.as_ref()
             .filter(|opening| hovered.missed_frames == 0 && opening.first_seen >= hover)
-            .map(|opening| opening.attempts != 0 || opening.can_scan(Instant::now()))
+            .map(|opening| !opening.preview && (opening.attempts != 0 || opening.can_scan(Instant::now())))
     }
 
     pub fn equipment_hover_empty(&self) -> bool {
@@ -750,8 +752,15 @@ impl AffixScanner {
         if !new_frame || self.queued_equipped.is_some() {
             return changed;
         }
-        // Never speculate on a cached frame, a retry, or a deadline. When
-        // the focus still owns the worker we may stage exactly one confirmed
+        // Only a fresh, fully lit bag card may overlap the confirmation
+        // interval with OCR. Never extend this to retries or comparisons.
+        let preview = equipment_tab && wheel.is_none() && self.focus == rune_item::Focus::Equipment
+            && self.bag_hover.cell.is_some() && !self.bag_hover.previewed
+            && self.bag_hover.resume.is_some_and(|t| now >= t && now - t < Duration::from_millis(250))
+            && self.cards[0].opening.as_ref().is_some_and(|c| {
+                c.attempts == 0 && c.sample.white == 4 && !c.dispatchable(now, true)
+            });
+        // While the focus owns the worker we may stage exactly one confirmed
         // comparison so OCR can start as soon as the focus finishes.
         let comparison_only = match self.in_flight {
             None => false,
@@ -765,7 +774,8 @@ impl AffixScanner {
             .filter(|(i, track)| track.missed_frames == 0 && (!comparison_only || *i == 1))
             .filter_map(|(index, track)| {
                 let card = track.opening.as_mut().filter(|card| {
-                    card.dispatchable(now, index == 0 && self.focus == rune_item::Focus::Equipment)
+                    (index == 0 && preview)
+                        || card.dispatchable(now, index == 0 && self.focus == rune_item::Focus::Equipment)
                 })?;
                 Some((index, track.generation, card))
             })
@@ -814,10 +824,16 @@ impl AffixScanner {
                     self.in_flight = Some((card_index, generation));
                 }
                 self.scans_started += 1;
+                if preview && card_index == 0 {
+                    self.bag_hover.previewed = true;
+                    card.preview = true;
+                }
                 card.attempts += 1;
                 card.submitted = Some(card.sample.clone());
                 if let Some(timing) = &mut self.frame_timing {
-                    timing.ready = Some(if card.stable {
+                    timing.ready = Some(if card.preview {
+                        "preview"
+                    } else if card.stable {
                         "stable"
                     } else if card.faded {
                         "fade"
@@ -1020,8 +1036,21 @@ impl CardTrack {
             }
         }
 
-        if self.opening.as_mut().is_some_and(|opening| opening.observe(frame, size, bounds, now)) {
-            return false;
+        if let Some(opening) = self.opening.as_mut() {
+            let previous = opening.bounds;
+            if opening.observe(frame, size, bounds, now) {
+                if opening.preview {
+                    if previous != bounds || !opening.stable || opening.sample.white < 4
+                        || !opening.submitted.as_ref().is_some_and(|s| opening.sample.similar(s, 3))
+                    {
+                        self.generation = self.generation.wrapping_add(1);
+                        opening.discard_preview();
+                    } else {
+                        opening.preview = false;
+                    }
+                }
+                return false;
+            }
         }
         self.generation = self.generation.wrapping_add(1);
         self.opening = Some(OpeningCard::new(frame, size, bounds, now));
@@ -1039,6 +1068,12 @@ impl CardTrack {
         let Some(opening) = &mut self.opening else {
             return false;
         };
+        // A response may beat the next successful capture. Do not publish
+        // unconfirmed pixels or charge the regular retry budget.
+        if opening.preview {
+            opening.discard_preview();
+            return false;
+        }
         opening.retry_at = now + Duration::from_millis(24);
         if self.missed_frames > 0 && (self.missed_frames != 1 || !opening.worn_only_frame
             || !matches!(outcome, Ok(Some(_))))
@@ -1111,6 +1146,7 @@ struct CachedCard {
 }
 
 struct OpeningCard {
+    preview: bool,
     anchor: RectI,
     bounds: RectI,
     first_seen: Instant,
@@ -1124,8 +1160,15 @@ struct OpeningCard {
 }
 
 impl OpeningCard {
+    fn discard_preview(&mut self) {
+        self.preview = false;
+        self.submitted = None;
+        self.attempts = 0;
+    }
+
     fn new(frame: &[u8], size: (usize, usize), bounds: RectI, now: Instant) -> Self {
         Self {
+            preview: false,
             anchor: bounds,
             bounds,
             first_seen: now,
@@ -3338,6 +3381,49 @@ mod tests {
             stamp: TextStamp { source: bounds, regions: vec![(row, stamp)] },
             views: vec![view], issue: None,
         }))
+    }
+
+    #[test]
+    fn bag_preview_needs_a_fresh_matching_frame_before_delivery() {
+        let size = (2560, 1440);
+        let mut frame = vec![32; size.0 * size.1 * 4];
+        paint_rail_replay_text(&mut frame, size.0, 1450);
+        let bounds = RectI { x: 1402, y: 78, w: 533, h: 1065 };
+        let row = RectI { x: 1444, y: 296, w: 140, h: 24 };
+        let now = Instant::now();
+        let later = now + Duration::from_millis(20);
+        let start = || {
+            let mut track = CardTrack::default();
+            track.observe(&frame, size, Some(bounds), false, now);
+            let card = track.opening.as_mut().unwrap();
+            assert_eq!(card.sample.white, 4);
+            card.preview = true;
+            card.submitted = Some(card.sample.clone());
+            card.attempts = 1;
+            track
+        };
+        let reply = || rail_replay_result(&frame, size, bounds, row, "手套");
+        let mut early = start();
+        assert!(!early.apply_scan(reply(), &frame, size, later));
+        assert!(early.views.is_empty());
+        assert_eq!(early.opening.unwrap().attempts, 0);
+
+        let mut resized = start();
+        let generation = resized.generation;
+        resized.observe(&frame, size, Some(RectI { h: bounds.h + 4, ..bounds }), false, later);
+        assert_ne!(generation, resized.generation);
+        assert_eq!(resized.opening.unwrap().attempts, 0);
+
+        let mut changed = start();
+        let blank = vec![32; frame.len()];
+        changed.observe(&blank, size, Some(bounds), false, later);
+        assert_ne!(generation, changed.generation);
+
+        let mut matched = start();
+        matched.observe(&frame, size, Some(bounds), false, later);
+        assert_eq!(generation, matched.generation);
+        assert!(matched.apply_scan(reply(), &frame, size, later));
+        assert_eq!(matched.views.len(), 1);
     }
 
     #[test]
