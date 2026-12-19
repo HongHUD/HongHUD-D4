@@ -12,7 +12,7 @@ use windows::Win32::Graphics::{
 };
 
 #[derive(serde::Deserialize)]
-pub(super) struct Row {
+struct RawRow {
     pub label: String,
     pub roll: String,
     kind: String,
@@ -29,7 +29,74 @@ struct Spec {
     index: usize,
     grade: String,
     art: String,
-    rows: Vec<Row>,
+    rows: Vec<RawRow>,
+}
+
+pub(super) struct Row {
+    pub label: String,
+    pub roll: String,
+    kind: String,
+    icon: String,
+    core: bool,
+    wide: Box<[u16]>,
+    base: u32,
+    effects: Box<[(u32, DWRITE_TEXT_RANGE)]>,
+}
+impl Row {
+    fn prepare(row: RawRow, quality: u32) -> Self {
+        let base = match row.kind.as_str() {
+            _ if row.seal => 0xa0d687,
+            _ if row.core => 0xffdf8d,
+            "title" | "item-affect" | "item-type" => quality,
+            "item-power" | "interval" => 0xb7a996,
+            "item-quality" => 0xa3aaff,
+            _ => 0xd6cabc,
+        };
+
+        let mut wide = Vec::new();
+        let mut effects = Vec::new();
+        for (tone, s) in row.runs {
+            let start = wide.len();
+            wide.extend(s.encode_utf16());
+            if wide.len() == start {
+                continue;
+            }
+            let ink = match tone.as_str() {
+                "interval" => 0xb7a996,
+                "gold" | "temper-label" => 0xf4b865,
+                "roll" if row.crit => 0xdaa4ff,
+                "roll" => 0xfff464,
+                "rune-name" => 0xffdf8d,
+                _ => base,
+            };
+
+            if ink != base {
+                effects.push((
+                    ink,
+                    DWRITE_TEXT_RANGE {
+                        startPosition: start as u32,
+                        length: (wide.len() - start) as u32,
+                    },
+                ));
+            }
+        }
+        Self {
+            label: row.label,
+            roll: row.roll,
+            kind: row.kind,
+            icon: row.icon,
+            core: row.core,
+            wide: wide.into_boxed_slice(),
+            base,
+            effects: effects.into_boxed_slice(),
+        }
+    }
+    fn range(&self) -> DWRITE_TEXT_RANGE {
+        DWRITE_TEXT_RANGE {
+            startPosition: 0,
+            length: self.wide.len() as u32,
+        }
+    }
 }
 const FRAME: [&str; 10] = [
     "card-base",
@@ -46,14 +113,19 @@ const FRAME: [&str; 10] = [
 #[derive(Default)]
 pub(super) struct Atlas(HashMap<String, Weak<image::RgbaImage>>);
 pub(super) struct Item {
-    spec: Spec,
+    rows: Vec<Row>,
+    skin: String,
+    art: String,
     assets: HashMap<String, Arc<image::RgbaImage>>,
 }
-// Direct2D bitmaps belong to their render target. Keep only the current
-// item's art on the persistent DC/flip target, never a transient atlas surface.
+// Only immutable embedded game art is shared between slots. Direct2D bitmaps
+// belong to one target, so a transient atlas must never borrow a DC bitmap.
+const ART_BYTES: usize = 16 * 1024 * 1024;
 pub(super) struct Art {
     target: ID2D1RenderTarget,
-    images: HashMap<String, ID2D1Bitmap>,
+    images: HashMap<String, (ID2D1Bitmap, usize)>,
+    // Only the fixed native palette below supplies these keys.
+    brushes: HashMap<u32, ID2D1SolidColorBrush>,
 }
 impl Atlas {
     // Decode only embedded 74542 art, once per live resource. No UI thread I/O.
@@ -68,6 +140,7 @@ impl Atlas {
         self.0.retain(|_, v| v.strong_count() > 0);
         let skin = format!("tooltip-{}", spec.grade);
         let mut assets = HashMap::new();
+        let mut remaining = ART_BYTES;
         for id in FRAME
             .into_iter()
             .chain([skin.as_str(), spec.art.as_str()])
@@ -92,9 +165,29 @@ impl Atlas {
                 self.0.insert(id.into(), Arc::downgrade(&img));
                 img
             };
+            remaining = remaining.checked_sub(asset.as_raw().len())?;
             assets.insert(id.to_owned(), asset);
         }
-        Some(Item { spec, assets })
+        let quality = match spec.grade.as_str() {
+            "legendary" => 0xffa746,
+            "unique" => 0xffcca0,
+            "mythic" => 0xe4a6ff,
+            "set" => 0x8feb79,
+            "rare" => 0xffe46f,
+            "magic" => 0x92a3ff,
+            _ => 0xe0d5c5,
+        };
+        let rows = spec
+            .rows
+            .into_iter()
+            .map(|r| Row::prepare(r, quality))
+            .collect();
+        Some(Item {
+            rows,
+            skin,
+            art: spec.art,
+            assets,
+        })
     }
 }
 
@@ -128,7 +221,7 @@ fn color(hex: u32) -> D2D1_COLOR_F {
 }
 impl Item {
     pub fn rows(&self) -> &[Row] {
-        &self.spec.rows
+        &self.rows
     }
     pub unsafe fn layout(&self, f: &IDWriteFactory) -> Option<Layout> {
         let font = |title: bool| {
@@ -153,7 +246,7 @@ impl Item {
         };
         let title = font(true)?;
         let normal = font(false)?;
-        let mut lines = vec![];
+        let mut lines = Vec::with_capacity(self.rows.len());
         let mut y: f32 = 33.;
         let mut head = true;
         for row in self.rows() {
@@ -185,19 +278,17 @@ impl Item {
             } else {
                 401.
             };
-            let wide: Vec<_> = row
-                .runs
-                .iter()
-                .flat_map(|(_, s)| s.encode_utf16())
-                .collect();
             let text = f
                 .CreateTextLayout(
-                    &wide,
+                    &row.wide,
                     if heading { &title } else { &normal },
                     right - x,
                     4096.,
                 )
                 .ok()?;
+            if row.core && !row.wide.is_empty() {
+                text.SetUnderline(true, row.range()).ok()?;
+            }
             let mut m = DWRITE_TEXT_METRICS::default();
             text.GetMetrics(&mut m).ok()?;
             let h = m.height.ceil().max(if heading { 33. } else { 25. });
@@ -217,9 +308,30 @@ impl Item {
         (height <= 1600).then_some(Layout { height, lines })
     }
 
-    unsafe fn upload(&self, rt: &ID2D1RenderTarget) -> Option<Art> {
-        let mut images = HashMap::new();
+    pub(super) fn asset_sizes(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.assets
+            .iter()
+            .map(|(key, img)| (key.as_str(), img.as_raw().len()))
+    }
+
+    unsafe fn upload(&self, rt: &ID2D1RenderTarget, art: &mut Art) -> Option<()> {
+        let missing: usize = self
+            .asset_sizes()
+            .filter(|(id, _)| !art.images.contains_key(*id))
+            .map(|(_, size)| size)
+            .sum();
+        if missing == 0 {
+            return Some(());
+        }
+        // On pressure retain the active frame, grade skin and common icons.
+        let used: usize = art.images.values().map(|(_, bytes)| bytes).sum();
+        if used + missing > ART_BYTES || art.images.len() + self.assets.len() > 128 {
+            art.images.retain(|id, _| self.assets.contains_key(id));
+        }
         for (id, img) in &self.assets {
+            if art.images.contains_key(id) {
+                continue;
+            }
             let bmp = rt
                 .CreateBitmap(
                     D2D_SIZE_U {
@@ -238,18 +350,29 @@ impl Item {
                     },
                 )
                 .ok()?;
-            images.insert(id.clone(), bmp);
+            art.images.insert(id.clone(), (bmp, img.as_raw().len()));
         }
-        Some(Art { target: rt.clone(), images })
+        Some(())
     }
 
-    pub unsafe fn paint(&self, rt: &ID2D1RenderTarget, layout: &Layout, art: &mut Option<Art>) -> Option<()> {
+    pub unsafe fn paint(
+        &self,
+        rt: &ID2D1RenderTarget,
+        layout: &Layout,
+        art: &mut Option<Art>,
+    ) -> Option<()> {
         if art.as_ref().is_none_or(|a| &a.target != rt) {
-            *art = self.upload(rt);
+            *art = Some(Art {
+                target: rt.clone(),
+                images: HashMap::new(),
+                brushes: HashMap::new(),
+            });
         }
-        let images = &art.as_ref()?.images;
+        let art = art.as_mut()?;
+        self.upload(rt, art)?;
+        let images = &art.images;
         let draw = |id: &str, dst: D2D_RECT_F, src: Option<&D2D_RECT_F>| {
-            if let Some(b) = images.get(id) {
+            if let Some((b, _)) = images.get(id) {
                 rt.DrawBitmap(
                     b,
                     Some(&dst),
@@ -272,11 +395,19 @@ impl Item {
             }
         };
         let h = layout.height as f32;
-        let brush = |hex| rt.CreateSolidColorBrush(&color(hex), None).ok();
+        let brushes = &mut art.brushes;
+        let mut brush = |hex| {
+            if let Some(cached) = brushes.get(&hex) {
+                return Some(cached.clone());
+            }
+            let created = rt.CreateSolidColorBrush(&color(hex), None).ok()?;
+            brushes.insert(hex, created.clone());
+            Some(created)
+        };
         rt.FillRectangle(&rect(0., 0., 436., h), &brush(0x141215)?);
         draw("card-base", rect(3., 3., 430., h - 6.), None);
-        let skin = format!("tooltip-{}", self.spec.grade);
-        if let Some(img) = self.assets.get(&skin) {
+        let skin = self.skin.as_str();
+        if let Some(img) = self.assets.get(skin) {
             let dx = [14., 88., 348., 422.];
             let dy = [14., 88., h - 88., h - 14.];
             let cuts = |size: u32| [0., 128., size as f32 - 128., size as f32];
@@ -285,7 +416,7 @@ impl Item {
             for i in 0..3 {
                 for j in 0..3 {
                     draw(
-                        &skin,
+                        skin,
                         rect(dx[i], dy[j], dx[i + 1] - dx[i], dy[j + 1] - dy[j]),
                         Some(&rect(sx[i], sy[j], sx[i + 1] - sx[i], sy[j + 1] - sy[j])),
                     );
@@ -304,16 +435,7 @@ impl Item {
         ] {
             draw(id, rect(x, y, w, l), None);
         }
-        icon(&self.spec.art, 312., 43., 86.);
-        let quality = match self.spec.grade.as_str() {
-            "legendary" => 0xffa746,
-            "unique" => 0xffcca0,
-            "mythic" => 0xe4a6ff,
-            "set" => 0x8feb79,
-            "rare" => 0xffe46f,
-            "magic" => 0x92a3ff,
-            _ => 0xe0d5c5,
-        };
+        icon(&self.art, 312., 43., 86.);
         for (row, line) in self.rows().iter().zip(&layout.lines) {
             let Some(text) = &line.text else {
                 if let Some(i) = self.assets.get("card-divider") {
@@ -335,53 +457,47 @@ impl Item {
                     if row.icon == "card-bullet" { 16. } else { 22. },
                 )
             }
-            let base = match row.kind.as_str() {
-                _ if row.seal => 0xa0d687,
-                _ if row.core => 0xffdf8d,
-                "title" | "item-affect" | "item-type" => quality,
-                "item-power" | "interval" => 0xb7a996,
-                "item-quality" => 0xa3aaff,
-                _ => 0xd6cabc,
-            };
-            let mut start = 0;
-            for (tone, s) in &row.runs {
-                let range = DWRITE_TEXT_RANGE {
-                    startPosition: start,
-                    length: s.encode_utf16().count() as u32,
-                };
-                let ink = match tone.as_str() {
-                    "interval" => 0xb7a996,
-                    "gold" | "temper-label" => 0xf4b865,
-                    "roll" if row.crit => 0xdaa4ff,
-                    "roll" => 0xfff464,
-                    "rune-name" => 0xffdf8d,
-                    _ => base,
-                };
-                text.SetDrawingEffect(&brush(ink)?, range).ok()?;
-                if row.core {
-                    text.SetUnderline(true, range).ok()?;
+
+            let painted = (|| {
+                for &(ink, range) in &row.effects {
+                    text.SetDrawingEffect(&brush(ink)?, range).ok()?;
                 }
-                start += range.length;
+                rt.DrawTextLayout(
+                    D2D_POINT_2F {
+                        x: line.x,
+                        y: line.y,
+                    },
+                    text,
+                    &brush(row.base)?,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                Some(())
+            })();
+            // Release device-specific effects before reusing this layout on another target.
+            if !row.effects.is_empty() {
+                text.SetDrawingEffect(None, row.range()).ok()?;
             }
-            rt.DrawTextLayout(
-                D2D_POINT_2F {
-                    x: line.x,
-                    y: line.y,
-                },
-                text,
-                &brush(base)?,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-            );
-            // Layouts outlive render targets. Release device-specific brush references.
-            text.SetDrawingEffect(
-                None,
-                DWRITE_TEXT_RANGE {
-                    startPosition: 0,
-                    length: start,
-                },
-            )
-            .ok()?;
+            painted?;
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ink_ranges_use_utf16_offsets_and_skip_default_ink() {
+        let raw = serde_json::from_value(serde_json::json!({
+            "kind":"title", "icon":"", "core":false, "crit":true, "seal":false,
+            "label":"", "roll":"", "runs":[["","力🎯"],["roll","12"],["gold",""],["","点"]]
+        }))
+        .unwrap();
+        let row = Row::prepare(raw, 0xffa746);
+        assert_eq!(String::from_utf16(&row.wide).unwrap(), "力🎯12点");
+        assert_eq!(row.base, 0xffa746);
+        assert_eq!(row.effects.len(), 1);
+        let (color, range) = row.effects[0];
+        assert_eq!((color, range.startPosition, range.length), (0xdaa4ff, 3, 2));
     }
 }

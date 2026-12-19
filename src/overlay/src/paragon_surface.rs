@@ -1,5 +1,9 @@
 use crate::capture::WindowTarget;
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 use windows::core::{w, Interface, Result};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, POINT};
@@ -141,7 +145,14 @@ impl BoardSurface {
 
     pub fn begin_frame(&self) {
         // A denied frame must never leak its card into a later present.
-        self.card.borrow_mut().staged = None;
+        let mut card = self.card.borrow_mut();
+        card.staged = None;
+        card.wanted = false;
+    }
+
+    pub fn card_retry_due(&self) -> bool {
+        let card = self.card.borrow();
+        card.wanted && card.retry.due(Instant::now())
     }
 
     pub fn card_active(&self) -> bool {
@@ -158,14 +169,22 @@ impl BoardSurface {
         paint: impl FnOnce(&ID2D1RenderTarget) -> Option<()>,
     ) -> bool {
         let mut card = self.card.borrow_mut();
+        card.wanted = true;
+        if card.retry.blocked(Instant::now()) {
+            return false;
+        }
         let key = (generation, width, height);
-        if card.texture.as_ref().map(|(k, _)| *k) != Some(key) {
-            let Some(texture) =
-                (unsafe { paint_surface(&self.device, factory, width, height, paint) })
-            else {
+        let staged = card.textures.get_or_try_insert(key, || unsafe {
+            paint_surface(&self.device, factory, width, height, paint)
+        });
+        match staged {
+            None => {
+                card.retry.fail(Instant::now());
+                crate::telemetry::count("card_layer_stage_failed");
                 return false;
-            };
-            card.texture = Some((key, texture));
+            }
+            Some(true) => crate::telemetry::count("card_layer_cache_hit"),
+            Some(false) => crate::telemetry::count("card_layer_cache_miss"),
         }
         card.staged = Some((key, dst));
         true
@@ -186,7 +205,7 @@ impl BoardSurface {
             }
             let visual = card.visual.as_ref().unwrap();
             if card.shown.map(|(key, _)| key) != next.map(|(key, _)| key) {
-                visual.SetContent(&card.texture.as_ref().unwrap().1)?;
+                visual.SetContent(&card.textures.entries.front().unwrap().1)?;
             }
             visual.SetTransform2(&Matrix3x2 {
                 M11: (dst.right - dst.left) / width as f32,
@@ -200,22 +219,122 @@ impl BoardSurface {
         }
         self.device.Commit()?;
         card.shown = next;
+        if next.is_some() && card.retry.recovered() {
+            crate::telemetry::count("card_layer_recovered");
+        }
         Ok(())
     }
 
-    pub fn present(&self) -> bool {
-        unsafe { self.chain.Present(0, DXGI_PRESENT(0)).is_ok() && self.sync_card().is_ok() }
+    pub fn present(&self) -> std::result::Result<(), PresentError> {
+        unsafe {
+            if self.sync_card().is_err() {
+                crate::telemetry::count("card_layer_commit_failed");
+                let mut card = self.card.borrow_mut();
+                card.retry.fail(Instant::now());
+                card.textures.entries.clear();
+                card.visual = None;
+                card.shown = None;
+                // The failed transaction may have partially queued visual changes.
+                // Restore the foreground alone before retrying on the same chain.
+                self.root
+                    .RemoveAllVisuals()
+                    .and_then(|_| self.root.AddVisual(&self.foreground, true, None))
+                    .and_then(|_| self.device.Commit())
+                    .map_err(|_| PresentError::Main)?;
+                return Err(PresentError::CardLayer);
+            }
+            self.chain
+                .Present(0, DXGI_PRESENT(0))
+                .ok()
+                .map_err(|_| PresentError::Main)
+        }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PresentError {
+    CardLayer,
+    Main,
 }
 
 type CardKey = (u64, u32, u32);
 
 #[derive(Default)]
+struct Retry {
+    deadline: Option<Instant>,
+    failures: u8,
+}
+
+impl Retry {
+    fn fail(&mut self, now: Instant) {
+        self.deadline = Some(now + Duration::from_millis(500 << self.failures.min(4)));
+        self.failures = self.failures.saturating_add(1);
+    }
+    fn due(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|t| now >= t)
+    }
+    fn blocked(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|t| now < t)
+    }
+    fn recovered(&mut self) -> bool {
+        self.failures = 0;
+        self.deadline.take().is_some()
+    }
+}
+
+// Each entry is one fully painted BGRA card, scoped to this DComp device.
+// Keep recently visited equipment slots without retaining unlimited surfaces.
+struct CardTextures<T> {
+    entries: VecDeque<(CardKey, T)>,
+}
+impl<T> Default for CardTextures<T> {
+    fn default() -> Self {
+        Self {
+            entries: VecDeque::new(),
+        }
+    }
+}
+
+impl<T> CardTextures<T> {
+    const LIMIT: u64 = 16 * 1024 * 1024;
+
+    // On success the front is the staged surface. Never evict on failed paint.
+    fn get_or_try_insert(
+        &mut self,
+        key: CardKey,
+        paint: impl FnOnce() -> Option<T>,
+    ) -> Option<bool> {
+        if let Some(index) = self.entries.iter().position(|(k, _)| *k == key) {
+            if index != 0 {
+                let entry = self.entries.remove(index)?;
+                self.entries.push_front(entry);
+            }
+            return Some(true);
+        }
+        let bytes =
+            |(_, w, h): CardKey| u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4);
+        if bytes(key) == 0 || bytes(key) > Self::LIMIT {
+            return None;
+        }
+        let texture = paint()?;
+        self.entries.push_front((key, texture));
+        while self.entries.len() > 12
+            || self.entries.iter().map(|(k, _)| bytes(*k)).sum::<u64>() > Self::LIMIT
+        {
+            self.entries.pop_back();
+        }
+        Some(false)
+    }
+}
+
+#[derive(Default)]
 struct CardPlane {
-    texture: Option<(CardKey, IDCompositionSurface)>,
+    textures: CardTextures<IDCompositionSurface>,
     visual: Option<IDCompositionVisual>,
     staged: Option<(CardKey, D2D_RECT_F)>,
     shown: Option<(CardKey, D2D_RECT_F)>,
+    retry: Retry,
+    wanted: bool,
 }
 
 // The compositor owns this texture. BeginDraw may return a subregion of an
@@ -286,6 +405,70 @@ impl Drop for BoardSurface {
             let _ = DestroyWindow(self.hwnd);
         }
     }
+}
+
+#[test]
+fn card_textures_reuse_recent_slots_and_reject_stale_or_failed_paints() {
+    let mut textures = CardTextures::default();
+    for generation in 1..=12 {
+        assert_eq!(
+            textures.get_or_try_insert((generation, 436, 200), || Some(generation)),
+            Some(false)
+        );
+    }
+    assert_eq!(
+        textures.get_or_try_insert((1, 436, 200), || panic!("repaint")),
+        Some(true)
+    );
+    assert_eq!(textures.entries.front().unwrap().1, 1);
+    assert_eq!(textures.get_or_try_insert((13, 436, 200), || None), None);
+    assert_eq!(textures.entries.len(), 12);
+    assert_eq!(
+        textures.get_or_try_insert((13, 436, 200), || Some(13)),
+        Some(false)
+    );
+    assert!(!textures.entries.iter().any(|(_, v)| *v == 2));
+    assert_eq!(
+        textures.get_or_try_insert((1, 436, 201), || Some(10)),
+        Some(false)
+    );
+    assert_eq!(textures.entries.front().unwrap().1, 10);
+}
+
+#[test]
+fn card_textures_limit_bytes_before_accepting_more_cards() {
+    let mut textures = CardTextures::default();
+    for generation in 1..=8 {
+        textures
+            .get_or_try_insert((generation, 436, 1600), || Some(generation))
+            .unwrap();
+    }
+    assert_eq!(textures.entries.len(), 6);
+    assert_eq!(
+        textures.get_or_try_insert((9, u32::MAX, u32::MAX), || panic!("oversize")),
+        None
+    );
+    assert_eq!(
+        textures.get_or_try_insert((9, 0, 1), || panic!("zero")),
+        None
+    );
+}
+
+#[test]
+fn card_layer_retry_backs_off_and_resets_after_a_successful_commit() {
+    let mut retry = Retry::default();
+    let mut now = Instant::now();
+    assert!(!retry.blocked(now) && !retry.due(now));
+    for ms in [500, 1000, 2000, 4000, 8000, 8000] {
+        retry.fail(now);
+        now += Duration::from_millis(ms);
+        assert!(retry.blocked(now - Duration::from_millis(1)));
+        assert!(retry.due(now) && !retry.blocked(now));
+    }
+    assert!(retry.recovered());
+    assert!(!retry.due(now) && !retry.recovered());
+    retry.fail(now);
+    assert!(retry.due(now + Duration::from_millis(500)));
 }
 
 #[test]

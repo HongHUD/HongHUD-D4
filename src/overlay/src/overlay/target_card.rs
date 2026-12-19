@@ -20,8 +20,24 @@ type Key = (u64, usize, usize);
 struct Entry {
     key: Key,
     stamp: SystemTime,
+    generation: u64,
     item: Item,
     layout: OnceCell<Option<Layout>>,
+}
+impl Entry {
+    fn new(key: Key, stamp: SystemTime, item: Item) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        // A fresh decode gets a new identity even for an unchanged slot.
+        // Moving an entry in the LRU must preserve its painted texture.
+        Self {
+            key,
+            stamp,
+            generation: NEXT.fetch_add(1, Ordering::Relaxed),
+            item,
+            layout: OnceCell::default(),
+        }
+    }
 }
 struct Signal(HANDLE);
 impl Signal {
@@ -61,32 +77,56 @@ impl Request {
 
 #[derive(Default)]
 pub(super) struct Cache {
+    directory: Option<PathBuf>,
     key: Option<Key>,
     checked: Option<Instant>,
     stamp: Option<SystemTime>,
     pending: Option<mpsc::Receiver<ResultCard>>,
     card: Option<Entry>,
     recent: VecDeque<Entry>,
-    generation: u64,
     art: std::cell::RefCell<Option<super::native_item::Art>>,
+    missing_brush: OnceCell<ID2D1SolidColorBrush>,
     signal: Option<Signal>,
     worker: Option<mpsc::SyncSender<Request>>,
 }
 
 impl Cache {
-    pub(super) fn generation(&self) -> u64 {
-        self.generation
+    fn set_directory(&mut self, dir: &Path) {
+        if self.directory.as_deref() != Some(dir) {
+            *self = Self {
+                directory: Some(dir.to_owned()),
+                ..Self::default()
+            };
+        }
     }
-    fn changed(&mut self) {
+    pub(super) fn target_changed(&mut self) {
         self.art.get_mut().take();
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        self.generation = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.missing_brush.take();
     }
     fn trim(&mut self) {
-        while self.recent.len() + usize::from(self.card.is_some()) > 8 {
-            self.recent.pop_back();
-        }
+        // Shared Arc images count once, even when all slots use one skin.
+        let mut seen = std::collections::HashSet::new();
+        let mut remaining = 24 * 1024 * 1024usize;
+        let keep = self
+            .card
+            .iter()
+            .chain(&self.recent)
+            .take(12)
+            .take_while(|entry| {
+                entry.item.asset_sizes().all(|(key, size)| {
+                    if !seen.insert(key) {
+                        return true;
+                    }
+                    if size > remaining {
+                        return false;
+                    }
+                    remaining -= size;
+                    true
+                })
+            })
+            .count();
+        self.recent
+            .truncate(keep.saturating_sub(usize::from(self.card.is_some())));
     }
     fn select(&mut self, key: Key) -> bool {
         let redraw = self.card.is_some();
@@ -106,7 +146,6 @@ impl Cache {
             self.recent.clear();
         }
         self.key = Some(key);
-        self.changed();
         redraw || self.card.is_some()
     }
     fn request(&mut self, key: Key, path: PathBuf) {
@@ -162,23 +201,19 @@ impl Direct2DOverlay {
         let key = (revision, self.variant_idx, view.target_index);
         let cache = &mut self.target_card;
 
-        let mut redraw = false;
+        let old = cache.card.is_some();
+        cache.set_directory(dir);
+        let mut redraw = old && cache.card.is_none();
         if cache.key != Some(key) {
-            redraw = cache.select(key);
+            redraw |= cache.select(key);
         }
         if let Some(rx) = &cache.pending {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return redraw,
                 Ok(Some((stamp, item))) => {
-                    cache.card = Some(Entry {
-                        key,
-                        stamp,
-                        item,
-                        layout: OnceCell::default(),
-                    });
+                    cache.card = Some(Entry::new(key, stamp, item));
                     cache.stamp = Some(stamp);
                     cache.trim();
-                    cache.changed();
                     redraw = true;
                 }
                 _ => {}
@@ -282,7 +317,7 @@ impl Direct2DOverlay {
             && crate::card_mode() == crate::CardMode::Composed
             && self.board_surface.as_ref().is_some_and(|surface| {
                 surface.stage_card(
-                    self.target_card.generation(),
+                    entry.generation,
                     &self._d2d_factory,
                     436,
                     card.height,
@@ -300,21 +335,12 @@ impl Direct2DOverlay {
                 M32: dst.top,
                 ..Default::default()
             });
-            let result = entry.item.paint(rt, card, &mut self.target_card.art.borrow_mut());
+            let result = entry
+                .item
+                .paint(rt, card, &mut self.target_card.art.borrow_mut());
             rt.SetTransform(&previous);
             result?;
         }
-        let red = rt
-            .CreateSolidColorBrush(
-                &D2D1_COLOR_F {
-                    r: 1.,
-                    g: 0.28,
-                    b: 0.19,
-                    a: 1.,
-                },
-                None,
-            )
-            .ok()?;
         let scale = (bottom - dst.top) / card.height as f32;
         for (row, line) in entry.item.rows().iter().zip(&card.lines) {
             if row.label.is_empty() {
@@ -323,7 +349,25 @@ impl Direct2DOverlay {
             let brush = match view.target_mark(&target.labels, &row.label, &row.roll) {
                 Some(TargetMark::Matched) => &self.brushes.green_ring,
                 Some(TargetMark::Below) => &self.brushes.gold_ring,
-                Some(TargetMark::Missing) => &red,
+                Some(TargetMark::Missing) => {
+                    let red = &self.target_card.missing_brush;
+                    if red.get().is_none() {
+                        red.set(
+                            rt.CreateSolidColorBrush(
+                                &D2D1_COLOR_F {
+                                    r: 1.,
+                                    g: 0.28,
+                                    b: 0.19,
+                                    a: 1.,
+                                },
+                                None,
+                            )
+                            .ok()?,
+                        )
+                        .ok()?;
+                    }
+                    red.get()?
+                }
                 None => continue,
             };
             let y = dst.top + line.y * scale;
@@ -356,26 +400,43 @@ mod tests {
         assert!(atlas.read(&spec(1), (9, 2, 1)).is_none());
         assert!(atlas.read(&spec(1), (8, 2, 2)).is_none());
         let mut cache = Cache::default();
-        for i in 0..12 {
+        cache.set_directory(Path::new("first"));
+        for i in 0..16 {
             let key = (8, 2, i);
             cache.select(key);
-            cache.card = Some(Entry {
+            cache.card = Some(Entry::new(
                 key,
-                stamp: SystemTime::UNIX_EPOCH,
-                item: atlas.read(&spec(i), key).unwrap(),
-                layout: OnceCell::default(),
-            });
+                SystemTime::UNIX_EPOCH,
+                atlas.read(&spec(i), key).unwrap(),
+            ));
             cache.trim();
         }
-        assert_eq!(cache.recent.len(), 7);
-        let generation = cache.generation();
+        assert_eq!(cache.recent.len(), 11);
+        let generation = cache
+            .recent
+            .iter()
+            .find(|entry| entry.key.2 == 6)
+            .unwrap()
+            .generation;
         let (tx, rx) = mpsc::channel();
         cache.pending = Some(rx);
         assert!(cache.select((8, 2, 6)));
         assert!(tx.send(None).is_err());
-        assert!(cache.generation() > generation);
+        assert_eq!(cache.card.as_ref().unwrap().generation, generation);
+        let key = (8, 2, 6);
+        let replacement = Entry::new(
+            key,
+            SystemTime::UNIX_EPOCH,
+            atlas.read(&spec(6), key).unwrap(),
+        );
+        assert_ne!(replacement.generation, generation);
         assert_eq!(cache.card.as_ref().unwrap().key, (8, 2, 6));
+        cache.set_directory(Path::new("first"));
+        assert_eq!(cache.card.as_ref().unwrap().generation, generation);
         assert!(cache.select((9, 2, 6)));
         assert!(cache.card.is_none() && cache.recent.is_empty());
+        cache.card = Some(replacement);
+        cache.set_directory(Path::new("second"));
+        assert!(cache.card.is_none() && cache.key.is_none());
     }
 }

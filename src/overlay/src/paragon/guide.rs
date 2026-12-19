@@ -43,7 +43,7 @@ impl NameReader {
             let mut worker = None;
             while let Ok(job) = jobs.recv() {
                 if worker.is_none() {
-                    worker = OcrWorker::start(&assets).ok();
+                    worker = OcrWorker::start_paragon(&assets).ok();
                 }
                 let result = worker.as_mut().and_then(|ocr| {
                     ocr.read_crop(job.crop, job.height as usize, &job.pixels, false)

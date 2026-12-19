@@ -30,6 +30,22 @@ pub(super) enum Focus {
     },
 }
 
+// Geometry only invalidates a previous hover. Card identity still requires
+// a fresh frame and the normal visual checks.
+pub(super) fn bag_cells(
+    (width, height): (usize, usize), x: i32, y: Option<i32>,
+) -> impl Iterator<Item = (i32, i32)> {
+    let scale = height as f32 / 1440.;
+    let px = move |n: f32| (n * scale).round() as i32;
+    let column = (0..11)
+        .map(|i| width as i32 - px(98.0 + i as f32 * 73.5))
+        .find(|cx| (*cx - x).abs() <= px(37.));
+    (0..3).filter_map(move |i| {
+        let row = px(1015.5 + 108.5 * i as f32);
+        y.is_none_or(|v| (v - row).abs() <= px(55.)).then_some((column?, row))
+    })
+}
+
 impl Focus {
     pub(super) fn detect(
         frame: &[u8],
@@ -98,17 +114,7 @@ impl Focus {
         }
         // Same right-anchored 11-column grid as the equipment bag. Never
         // infer a rune from a drawn icon alone, including the selected tab.
-        let Some(column) = (0..11)
-            .map(|i| width as i32 - px(98.0 + i as f32 * 73.5))
-            .find(|cx| (*cx - x).abs() <= px(37.))
-        else {
-            return Self::Empty;
-        };
-        for i in 0..3 {
-            let row = px(1015.5 + 108.5 * i as f32);
-            if y.is_some_and(|v| (v - row).abs() > px(55.)) {
-                continue;
-            }
+        for (column, row) in bag_cells((width, height), x, y) {
             if [-53., 53.].into_iter().all(|d| rail(column, row, false, d))
                 && [-36., 36.].into_iter().all(|d| rail(column, row, true, d))
             {

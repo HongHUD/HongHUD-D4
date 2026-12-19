@@ -41,18 +41,28 @@ impl ThreadManager for OcrThreads {
     }
 }
 
-fn inference_threads(cores: usize) -> usize {
-    (cores / 4).clamp(1, 4)
+fn inference_threads(cores: usize, equipment: bool) -> usize {
+    // On large hosts spend at most one quarter of logical CPUs per inference.
+    // Only the large equipment crops were measured with a wider pool.
+    (cores / 4).clamp(1, if equipment && cores >= 24 { 6 } else { 4 })
 }
 
 impl OcrWorker {
     pub(crate) fn start(assets: &Path) -> Result<Self> {
-        Self::load(assets).inspect_err(|error| {
+        Self::start_for(assets, true)
+    }
+
+    pub(crate) fn start_paragon(assets: &Path) -> Result<Self> {
+        Self::start_for(assets, false)
+    }
+
+    fn start_for(assets: &Path, equipment: bool) -> Result<Self> {
+        Self::load(assets, equipment).inspect_err(|error| {
             telemetry::event(Level::Error, "ocr_model_load_failed", error);
         })
     }
 
-    fn load(assets: &Path) -> Result<Self> {
+    fn load(assets: &Path, equipment: bool) -> Result<Self> {
         // Equipment and paragon OCR run on different threads; ORT allows
         // only one environment per process. Each worker keeps its own sessions.
         static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
@@ -67,12 +77,16 @@ impl OcrWorker {
                 env
             }
         };
-        let threads = inference_threads(std::thread::available_parallelism().map_or(1, usize::from));
+        let threads = inference_threads(std::thread::available_parallelism().map_or(1, usize::from), equipment);
+        // Bound the extra CPU time of the larger pool between operators.
+        let spin_us = if threads > 4 { "20" } else { "100" };
         let mut options = Session::builder(&environment)?
             .with_intra_threads(threads)?
             .with_thread_manager(OcrThreads)?
             .with_inter_threads(1)?
-            .with_intra_op_spinning(false)?
+            .with_intra_op_spinning(true)?
+            .with_config_entry("session.intra_op.spin_duration_us", spin_us)?
+            .with_config_entry("session.intra_op.spin_backoff_max", "8")?
             .with_inter_op_spinning(false)?;
         let dictionary = std::fs::read_to_string(assets.join("tiny_dict.txt"))?;
         Ok(Self {
@@ -407,8 +421,10 @@ impl OcrWorker {
                 let mut text = String::new();
                 let mut prev = 0;
                 for row in seq.chunks_exact(self.alphabet.len()) {
-                    // The runtime check above selects AVX2 only on hosts that support it.
-                    let best = unsafe { argmax(row) };
+                    // tiny_rec.onnx outputs Softmax along the alphabet axis. A
+                    // clear blank majority cannot be beaten by any other symbol.
+                    // Keep a margin from ties and run the full decoder otherwise.
+                    let best = if row[0] > 0.55 { 0 } else { unsafe { argmax(row) } };
                     if best != 0 && best != prev {
                         text.push_str(&self.alphabet[best]);
                     }
@@ -660,6 +676,69 @@ fn argmax_avx2(row: &[f32]) -> usize {
 const DETECTOR_NORMALIZATION: [[f32; 256]; 3] = normalization(true);
 const RECOGNIZER_NORMALIZATION: [[f32; 256]; 3] = normalization(false);
 
+// Gather eight BGRA samples into planar channels. Preserve the scalar mix
+// order (no FMA) and exactly the same half-up rounding as the SSE2 path.
+#[target_feature(enable = "avx2")]
+unsafe fn sample_row_avx2(
+    a: &[u8],
+    b: &[u8],
+    fy: f32,
+    xs: &[(usize, usize, f32)],
+    blue: &mut [f32],
+    green: &mut [f32],
+    red: &mut [f32],
+    normalization: &[[f32; 256]; 3],
+) {
+    use std::arch::x86_64::*;
+    let fy = _mm256_set1_ps(fy);
+    let half = _mm256_set1_ps(0.5);
+    let mask = _mm256_set1_epi32(255);
+    for (block, group) in xs.chunks_exact(8).enumerate() {
+        // Offsets are pixel aligned within the source row. The rightmost
+        // pixel is clamped to the last four bytes by axis().
+        let left = _mm256_setr_epi32(
+            group[0].0 as i32,
+            group[1].0 as i32,
+            group[2].0 as i32,
+            group[3].0 as i32,
+            group[4].0 as i32,
+            group[5].0 as i32,
+            group[6].0 as i32,
+            group[7].0 as i32,
+        );
+        let right = _mm256_min_epi32(
+            _mm256_add_epi32(left, _mm256_set1_epi32(4)),
+            _mm256_set1_epi32(a.len() as i32 - 4),
+        );
+        let fx = _mm256_setr_ps(
+            group[0].2, group[1].2, group[2].2, group[3].2, group[4].2, group[5].2, group[6].2, group[7].2,
+        );
+        let tl = _mm256_i32gather_epi32::<1>(a.as_ptr().cast(), left);
+        let tr = _mm256_i32gather_epi32::<1>(a.as_ptr().cast(), right);
+        let bl = _mm256_i32gather_epi32::<1>(b.as_ptr().cast(), left);
+        let br = _mm256_i32gather_epi32::<1>(b.as_ptr().cast(), right);
+        let mix = |u, v, f| _mm256_add_ps(u, _mm256_mul_ps(_mm256_sub_ps(v, u), f));
+        macro_rules! channel {
+            ($bits:literal,$dst:ident,$i:literal) => {{
+                let unpack = |pixels| _mm256_cvtepi32_ps(_mm256_and_si256(mask, _mm256_srli_epi32::<$bits>(pixels)));
+                let value = mix(
+                    mix(unpack(tl), unpack(tr), fx),
+                    mix(unpack(bl), unpack(br), fx),
+                    fy,
+                );
+                let int = _mm256_cvttps_epi32(value);
+                let frac = _mm256_sub_ps(value, _mm256_cvtepi32_ps(int));
+                let rounded = _mm256_sub_epi32(int, _mm256_castps_si256(_mm256_cmp_ps::<_CMP_GE_OQ>(frac, half)));
+                let plane = _mm256_i32gather_ps::<4>(normalization[$i].as_ptr(), _mm256_and_si256(mask, rounded));
+                _mm256_storeu_ps($dst.as_mut_ptr().add(8 * block), plane);
+            }};
+        }
+        channel!(0, blue, 0);
+        channel!(8, green, 1);
+        channel!(16, red, 2);
+    }
+}
+
 const fn normalization(detector: bool) -> [[f32; 256]; 3] {
     let mut table = [[0.; 256]; 3];
     let mut c = 0;
@@ -708,6 +787,16 @@ fn sample(
     }));
     let (blue, rest) = dst.split_at_mut(stride * height);
     let (green, red) = rest.split_at_mut(stride * height);
+    // AVX2 uses signed byte offsets. Check the horizontal gather bounds
+    // once per tensor rather than on each row.
+    let vectorized = if std::is_x86_feature_detected!("avx2")
+        && width <= stride && rect.w <= i32::MAX / 4
+        && xs.iter().all(|&(left, _, _)| left / 4 < rect.w as usize)
+    {
+        width / 8 * 8
+    } else {
+        0
+    };
     for y in 0..height {
         let (a, b, fy) = axis(rect.h, height, y);
         let row = |sy| {
@@ -719,6 +808,9 @@ fn sample(
         let (blue, green, red) = (&mut blue[range.clone()], &mut green[range.clone()], &mut red[range]);
         // SSE2 processes BGRA together. Alpha is discarded, as before.
         unsafe {
+            if vectorized != 0 {
+                sample_row_avx2(a, b, fy, &xs[..vectorized], blue, green, red, normalization);
+            }
             let zero = _mm_setzero_si128();
             let half = _mm_set1_ps(0.5);
             let fy = _mm_set1_ps(fy);
@@ -727,7 +819,7 @@ fn sample(
                 _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(bgra, zero), zero))
             };
             let mix = |a, b, f| _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(b, a), f));
-            for (x, &(l, r, fx)) in xs.iter().enumerate() {
+            for (x, &(l, r, fx)) in xs.iter().enumerate().skip(vectorized) {
                 let fx = _mm_set1_ps(fx);
                 let top = mix(pixel(a, l), pixel(a, r), fx);
                 let bottom = mix(pixel(b, l), pixel(b, r), fx);
@@ -838,6 +930,71 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "real equipment cards, requires packaged ONNX Runtime"]
+    fn equipment_ocr_latency_replay() {
+        use std::{
+            hash::{DefaultHasher, Hash, Hasher},
+            time::Instant,
+        };
+        let mut engine = OcrWorker::start(Path::new("../../data/assets/ocr")).unwrap();
+        let mut loc = crate::affix_card::CardLocator::default();
+        let mut total = 0;
+        let mut digest = DefaultHasher::new();
+        let mut times = Vec::new();
+        for (file, x) in [
+            ("chest-leg", 1945),
+            ("chest-rare", 2018),
+            ("set-damage", 1870),
+            ("helm-combo", 1850),
+            ("helm-equipped", 1992),
+            ("eternal-helm", 1992),
+            ("eternal-pants", 1992),
+            ("eternal-hammer", 1992),
+        ] {
+            let mut image = image::open(format!("../../test/fixtures/equipment/{file}.png"))
+                .unwrap()
+                .into_rgba8();
+            for pix in image.pixels_mut() {
+                pix.0.swap(0, 2);
+            }
+            let size = (image.width() as usize, image.height() as usize);
+            let cards = loc.find::<false>(image.as_raw(), size, x).unwrap();
+            let mut pair = Vec::new();
+            for rect in [Some(cards.hovered), cards.equipped].into_iter().flatten() {
+                let mut crop = Vec::new();
+                for y in rect.y..rect.y + rect.h {
+                    let start = (y as usize * size.0 + rect.x as usize) * 4;
+                    crop.extend_from_slice(&image.as_raw()[start..start + rect.w as usize * 4]);
+                }
+                let start = Instant::now();
+                let result = engine
+                    .read_crop_with_trace(rect, size.1, &crop, true, true)
+                    .unwrap()
+                    .unwrap();
+                let first = start.elapsed().as_micros();
+                let bytes = serde_json::to_vec(&result.lines).unwrap();
+                bytes.hash(&mut digest);
+                total += result.lines.len();
+                pair.push((rect, crop, bytes, first, result.timing.unwrap()));
+            }
+            for (i, (rect, crop, bytes, first, trace)) in pair.iter().enumerate() {
+                let start = Instant::now();
+                let again = engine.read_crop(*rect, size.1, crop, true).unwrap().unwrap();
+                let second = start.elapsed().as_micros();
+                assert_eq!(&serde_json::to_vec(&again.lines).unwrap(), bytes);
+                assert!(!again.lines.is_empty());
+                times.extend([*first, second]);
+                println!("replay {file} {i} {first} {second} {trace}");
+            }
+        }
+        assert_eq!(times.len(), 24);
+        times.sort_unstable();
+        let mean = times.iter().sum::<u128>() as f64 / times.len() as f64;
+        let median = (times[11] + times[12]) as f64 / 2.;
+        println!("ocr lines={total} digest={:016x} mean_us={mean:.1} p50_us={median:.1} p95_us={}", digest.finish(), times[22]);
+    }
+
+    #[test]
     fn metadata_needs_an_exact_level_below_a_unique_header() {
         let level = RectI { x: 366, y: 434, w: 133, h: 28 };
         let price = RectI { x: 281, y: 486, w: 217, h: 31 };
@@ -922,7 +1079,7 @@ mod tests {
     fn sampled_pixels_keep_scalar_bilinear_rounding_and_clear_padding() {
         let pixels: Vec<u8> = (0..11 * 9 * 4).map(|i| (i * i + 29 * i) as u8).collect();
         let rect = RectI { x: 1, y: 2, w: 7, h: 6 };
-        for (width, height) in [(4, 3), (9, 7), (7, 6)] {
+        for (width, height) in [(4, 3), (9, 7), (7, 6), (8, 48), (32, 9), (63, 48), (480, 48)] {
             let stride = width + 2;
             let mut tensor = vec![1.; 3 * stride * height];
             sample(&pixels, 11, rect, width, height, stride, &mut tensor, &mut Vec::new(), &DETECTOR_NORMALIZATION);
@@ -980,9 +1137,10 @@ mod tests {
     #[test]
     fn ocr_leaves_compute_headroom_on_small_hosts() {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        println!("OCR intra-op threads={} on {cores} logical processors, inter-op threads=1", inference_threads(cores));
-        for (cores, threads) in [(1, 1), (2, 1), (4, 1), (8, 2), (12, 3), (16, 4), (32, 4)] {
-            assert_eq!(inference_threads(cores), threads);
+        println!("OCR intra-op threads={} on {cores} logical processors, inter-op threads=1", inference_threads(cores, true));
+        for (cores, threads) in [(1, 1), (2, 1), (4, 1), (8, 2), (12, 3), (16, 4), (20, 4), (23, 4), (24, 6), (32, 6)] {
+            assert_eq!(inference_threads(cores, true), threads);
+            assert_eq!(inference_threads(cores, false), threads.min(4));
         }
     }
 }

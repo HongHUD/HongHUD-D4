@@ -1,6 +1,6 @@
 use crate::affix_card::CardLocator;
 use crate::build_data::{gear_effects::EffectKind, BuildData, GearAffixes};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use crate::matcher::RectI;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -273,6 +273,24 @@ struct ScanResult {
 
 type ScanOutcome = Result<Option<ScanResult>, AffixIssue>;
 
+#[derive(Default)]
+struct BagHover {
+    cell: Option<(i32, i32)>,
+    resume: Option<Instant>,
+}
+
+impl BagHover {
+    fn moved(&mut self, cell: Option<(i32, i32)>, now: Instant) -> bool {
+        let switched = self.cell.is_some() && self.cell != cell;
+        self.cell = cell;
+        if switched {
+            // WGC can still show the previous rail for two 30 ms samples.
+            self.resume = Some(now + Duration::from_millis(70));
+        }
+        switched
+    }
+}
+
 pub struct AffixScanner {
     core: Vec<String>,
     request: SyncSender<ScanRequest>,
@@ -288,11 +306,12 @@ pub struct AffixScanner {
     runes: Option<Arc<rune_item::Plan>>,
     focus: rune_item::Focus,
     inventory_y: Option<i32>,
+    bag_hover: BagHover,
     next_locate: Instant,
     cards: [CardTrack; 2],
     scans_started: u64,
     trace: bool,
-    scan_trace: Option<serde_json::Value>,
+    scan_traces: VecDeque<serde_json::Value>,
     frame_timing: Option<AffixFrameTiming>,
 }
 
@@ -433,11 +452,12 @@ impl AffixScanner {
             runes: None,
             focus: rune_item::Focus::Equipment,
             inventory_y: None,
+            bag_hover: BagHover::default(),
             next_locate: Instant::now(),
             cards: Default::default(),
             scans_started: 0,
             trace,
-            scan_trace: None,
+            scan_traces: VecDeque::new(),
             frame_timing: None,
         }
     }
@@ -506,6 +526,11 @@ impl AffixScanner {
     }
 
     pub fn clear(&mut self) -> bool {
+        self.bag_hover = BagHover::default();
+        self.clear_cards()
+    }
+
+    fn clear_cards(&mut self) -> bool {
         let [hovered, equipped] = &mut self.cards;
         let changed = hovered.clear() | equipped.clear();
         if self.in_flight.is_some() {
@@ -521,7 +546,7 @@ impl AffixScanner {
     }
 
     pub fn take_scan_trace(&mut self) -> Option<serde_json::Value> {
-        self.scan_trace.take()
+        self.scan_traces.pop_front()
     }
 
     pub(crate) fn take_frame_timing(&mut self) -> Option<AffixFrameTiming> {
@@ -530,6 +555,13 @@ impl AffixScanner {
 
     pub fn scans_started(&self) -> u64 {
         self.scans_started
+    }
+
+    pub fn comparison_waiting_for_frame(&self) -> bool {
+        self.in_flight == Some((0, self.cards[0].generation))
+            && self.queued_equipped.is_none()
+            && self.cards[1].missed_frames == 0
+            && self.cards[1].opening.as_ref().is_some_and(|card| card.attempts == 0)
     }
 
     /// A newly located hovered card and whether it can already be submitted.
@@ -608,6 +640,16 @@ impl AffixScanner {
             }
         }
         let now = Instant::now();
+        let mut changed = false;
+        let mut new_frame = new_frame;
+        if equipment_tab && wheel.is_none() && self.inventory_y.is_some() {
+            let cell = rune_item::bag_cells(size, cursor_x, self.inventory_y).next();
+            if self.bag_hover.moved(cell, now) {
+                changed |= self.clear_cards();
+            }
+            // Drain cancelled replies normally, even while ignoring the old pixels.
+            new_frame &= self.bag_hover.resume.is_none_or(|t| now >= t);
+        }
         self.frame_timing = trace_hover.filter(|_| new_frame).map(|hover| AffixFrameTiming {
             started_ms: now.saturating_duration_since(hover).as_secs_f64() * 1000.0,
             scan_work_ms: 0.0,
@@ -618,7 +660,6 @@ impl AffixScanner {
             stable: None,
             ready: None,
         });
-        let mut changed = false;
         if !new_frame && self.focus.left_cell(cursor_x, self.inventory_y, size.1) {
             changed |= self.clear();
             self.focus = rune_item::Focus::Empty;
@@ -651,7 +692,9 @@ impl AffixScanner {
                 timing.stable = Some(opening.stable);
             }
         }
-        if self.in_flight.is_some() {
+        // Both replies can already be waiting after a frame or a cancellation.
+        // Retire them before dispatch so a stale pair cannot cost a fresh frame.
+        while self.in_flight.is_some() {
             match self.response.try_recv() {
                 Ok(ScanReply { card, generation, outcome, pixels, timing }) => {
                     self.in_flight = self.queued_equipped.take().map(|generation| (1, generation));
@@ -660,15 +703,15 @@ impl AffixScanner {
                     let current = generation == track.generation;
                     let applied = current && track.apply_scan(outcome, frame, size, now);
                     changed |= applied;
-                    self.scan_trace = timing.map(|(finished, mut trace)| {
+                    if let Some((finished, mut trace)) = timing {
                         trace["result_delivery_ms"] =
                             serde_json::json!(finished.elapsed().as_secs_f64() * 1000.0);
                         trace["current_generation"] = serde_json::json!(current);
                         trace["changed"] = serde_json::json!(applied);
-                        trace
-                    });
+                        self.scan_traces.push_back(trace);
+                    }
                 }
-                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     self.in_flight = None;
                     self.queued_equipped = None;
@@ -2332,17 +2375,14 @@ mod tests {
                 card: job.card, generation: job.generation, outcome: Err(AffixIssue::NoTarget),
                 pixels: job.pixels, timing: None,
             }).unwrap();
-            assert!(!tick(&mut scanner, false));
-            assert_eq!(scanner.card_status(), [CardStatus::Reading; 2]);
-            assert!(scanner.cards.iter().all(|track| track.issue.is_none()));
         }
-        assert!(scanner.queued_equipped.is_none());
-        assert!(scanner.in_flight.is_none());
         for track in &mut scanner.cards {
             track.opening.as_mut().unwrap().first_seen -= Duration::from_millis(30);
         }
         for i in 0..2 {
             assert!(!tick(&mut scanner, true));
+            assert_eq!(scanner.card_status(), [CardStatus::Reading; 2]);
+            assert!(scanner.cards.iter().all(|track| track.issue.is_none()));
             let ScanRequest::Read(job, _) = rx.try_recv().unwrap() else { panic!() };
             assert_eq!(job.card, i);
             assert_eq!(job.generation, scanner.cards[i].generation);
@@ -2980,6 +3020,38 @@ mod tests {
     }
 
     #[test]
+    fn one_tick_applies_both_ready_cards_and_preserves_trace_order() {
+        let size = (2048, 1440);
+        let frame = vec![32; size.0 * size.1 * 4];
+        let gear = target("胸甲", "任意", &["生命上限"]);
+        let mut scanner = AffixScanner::new(Path::new("."), true);
+        let (reply, response) = mpsc::channel();
+        scanner.response = response;
+        let now = Instant::now();
+        for (card, x) in [1425, 877].into_iter().enumerate() {
+            let bounds = RectI { x, y: 300, w: 543, h: 1117 };
+            let track = &mut scanner.cards[card];
+            track.observe(&frame, size, Some(bounds), false, now);
+            let scan = chest_scan(bounds, gear.clone(), &[], &["+100 生命上限", "耐久度"]);
+            reply.send(ScanReply {
+                card, generation: track.generation, pixels: Vec::new(), outcome: Ok(Some(scan)),
+                timing: Some((now, serde_json::json!({"card":card}))),
+            }).unwrap();
+        }
+        scanner.in_flight = Some((0, scanner.cards[0].generation));
+        scanner.queued_equipped = Some(scanner.cards[1].generation);
+        assert!(scanner.update(&frame, size, &[gear], true, 1990, false, None));
+        assert!(scanner.in_flight.is_none() && scanner.queued_equipped.is_none());
+        assert!(scanner.views().iter().all(Option::is_some));
+        for card in 0..2 {
+            let trace = scanner.take_scan_trace().unwrap();
+            assert_eq!(trace["card"], card);
+            assert_eq!(trace["changed"], true);
+        }
+        assert!(scanner.take_scan_trace().is_none());
+    }
+
+    #[test]
     fn exhausted_retries_stop_reading_even_after_a_stamp_rejection() {
         let size = (600, 360);
         let frame = vec![32; size.0 * size.1 * 4];
@@ -3097,6 +3169,20 @@ mod tests {
         assert_eq!((check.expected, check.actual), ("钉锤", "剑"));
         assert!(!check.matched());
         assert_eq!(view.rows, [mark_row(100, lines[3].rect, 1152)]);
+    }
+
+    #[test]
+    fn inventory_jump_cancels_old_card_without_delaying_small_moves() {
+        let start = Instant::now();
+        let mut hover = BagHover::default();
+        let cell = |x, y| rune_item::bag_cells((2560, 1440), x, Some(y)).next();
+        assert!(!hover.moved(cell(2387, 1230), start));
+        assert!(!hover.moved(cell(2391, 1235), start));
+        assert!(hover.resume.is_none());
+        assert!(hover.moved(cell(2462, 1016), start));
+        assert!(!hover.moved(cell(2461, 1018), start + Duration::from_millis(35)));
+        assert_eq!(hover.resume, Some(start + Duration::from_millis(70)));
+        assert!(hover.moved(cell(2387, 1016), start + Duration::from_millis(80)));
     }
 
     #[test]

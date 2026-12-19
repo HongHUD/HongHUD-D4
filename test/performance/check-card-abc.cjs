@@ -3,15 +3,23 @@ const assert = require('node:assert/strict');
 const runs = process.argv[2]
   ? JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'))
   : require('../baselines/card-abc-20261219.json');
-assert.equal(runs.map(r=>r.label[0]).join(''), 'ABCCBABCAACB');
+const sequence = runs.map(r=>r.label[0]).join('');
+const unified = ['PNNPNPPNNPPNPNNP','PNNPNPPNPNNPNPPN'].includes(sequence);
+if (!unified) assert.equal(sequence, 'ABCCBABCAACB');
 function quantile(values, p) {
   const sorted = [...values].sort((a,b)=>a-b);
   return sorted[Math.ceil(sorted.length*p)-1];
 }
 const mean = a => +(a.reduce((sum,x)=>sum+x,0)/a.length).toFixed(2);
-for (const mode of 'ABC') {
+for (const mode of (unified ? 'PN' : 'ABC')) {
   const selected = runs.filter(r=>r.label[0]===mode);
   for (const r of selected) {
+    if (unified) {
+      assert.equal(r.ocrMs.length,2);
+      assert.ok(r.grabMs.length && r.grabMs.every(t=>Number.isFinite(t) && t>=0));
+      assert.ok(r.focusMs>0 && r.bothMs>=r.focusMs);
+      assert.equal(r.gameIntervals100ns.length>0, sequence==='PNNPNPPNPNNPNPPN');
+    }
     assert.equal(r.drawUs.length,42);
     assert.ok(r.gameIntervals100ns.every(t=>Number.isInteger(t)&&t>0));
     assert.ok(r.drawUs.every(t=>Number.isInteger(t)&&t>0));
@@ -37,13 +45,20 @@ for (const mode of 'ABC') {
     submitFps: fps(game),
     ...(display.length ? {
       displayFps: fps(display), displayMs: pct(display,10000),
-      ocrMs: mean(selected.flatMap(r=>r.ocrMs))
+      ...(!unified ? {ocrMs: mean(selected.flatMap(r=>r.ocrMs))} : {})
     } : {}),
     over33ms: game.length ? game.filter(t=>t>1e7/30).length : null,
     ...(selected.every(r=>Number.isFinite(r.privateMiB)) ? {
       privateMiB: mean(selected.map(r=>r.privateMiB)),
       peakRssMiB: mean(selected.map(r=>r.peakMiB)),
-      dropped: selected.reduce((sum,r)=>sum+r.dropped,0)
+      dropped: game.length ? selected.reduce((sum,r)=>sum+r.dropped,0) : null
+    } : {}),
+    ...(unified ? {
+      grabMs: pct(selected.flatMap(r=>r.grabMs),1),
+      ocrMs: mean(selected.flatMap(r=>r.ocrMs)),
+      ocrP95: quantile(selected.flatMap(r=>r.ocrMs), .95),
+      focusMs: mean(selected.map(r=>r.focusMs)),
+      bothMs: mean(selected.map(r=>r.bothMs))
     } : {}),
     coldDrawMs: mean(selected.map(r=>r.firstDrawUs/1000)),
     firstCardMs: mean(selected.map(r=>r.cardMs)),

@@ -1015,8 +1015,9 @@ fn run_overlay(
         let scanning_cards = scanning_affixes || wheel_plan.is_some();
         let had_affix = affix_scanner.views().iter().any(Option::is_some);
         let trace_hover = affix_trace.as_mut().and_then(|trace| {
-            trace.observe_pointer(cursor, (target.width, target.height), scanning_cards)
+            trace.observe_pointer(cursor, (target.width, target.height), scanning_cards, now)
         });
+        let scans_before = affix_scanner.scans_started();
         let affix_changed = if let Some(plan) = wheel_plan {
             affix_scanner.update_talisman(
                 &frame_bgra, (target.width, target.height), plan, cursor.0 as i32, new_frame, trace_hover,
@@ -1053,6 +1054,7 @@ fn run_overlay(
             trace.capture(
                 &frame_bgra, (target.width, target.height),
                 cursor, grab_timing.filter(|_| new_frame),
+                new_frame.then(|| capturer.trace_source_time()).flatten(),
                 affix_scanner.take_frame_timing(),
             );
             if had_affix && affix_scanner.views().iter().all(Option::is_none) {
@@ -1063,7 +1065,7 @@ fn run_overlay(
                 traced_scans = scans;
                 trace.dispatch(scans, Instant::now());
             }
-            if let Some(completion) = affix_scanner.take_scan_trace() {
+            while let Some(completion) = affix_scanner.take_scan_trace() {
                 trace.completion(completion);
             }
         }
@@ -1176,7 +1178,7 @@ fn run_overlay(
         need_redraw |= overlay.update_target_card(desktop_dir.as_deref(), revision, affix_views[0]);
         let testing = card_bench.is_some() && overlay.affix_details && affix_views[0].is_some();
         let bench_due = card_bench.as_mut().is_some_and(|b| b.due(testing && overlay.card_ready()));
-        need_redraw |= bench_due;
+        need_redraw |= bench_due || overlay.composition_retry_due();
         let changed = presented.is_none_or(|(pos, previous, had_guidance)| {
             pos != target || had_guidance != guidance
                 || markers_moved(previous, display, target.width, target.height)
@@ -1327,6 +1329,14 @@ fn run_overlay(
         }
         if sampled {
             capture_pace.sampled(now, status, mode.capture_scene());
+            // One fresh comparison frame while focus OCR runs. Do not
+            // extend the hover burst or enqueue an unconfirmed card.
+            if scanning_affixes && affix_scanner.scans_started() != scans_before
+                && affix_scanner.comparison_waiting_for_frame()
+            {
+                // Allow two 60 Hz frames for the comparison to settle.
+                capture_pace.expedite(now, Duration::from_millis(34));
+            }
             if mode == WorkMode::Idle && usable && overlay.visible {
                 if let Some(interval) = overlay.hellwyrm.capture_interval(pressed) {
                     capture_pace.expedite(now, interval);

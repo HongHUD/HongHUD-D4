@@ -190,6 +190,10 @@ pub struct Direct2DOverlay {
     other_target: Option<(ID2D1RenderTarget, CachedBrushes)>,
     board_surface: Option<crate::paragon_surface::BoardSurface>,
     board_unavailable: bool,
+    retry_at: Option<std::time::Instant>,
+    failures: u8,
+    retry_card: bool,
+    dc_size: (i32, i32),
     board_target_active: bool,
     card_plane: bool,
     cached_font_px: i32,
@@ -618,11 +622,25 @@ impl Direct2DOverlay {
         Ok(brushes)
     }
 
+    fn composition_failed(&mut self, reason: &'static str) {
+        crate::telemetry::count(reason);
+        self.board_unavailable = true;
+        let delay = std::time::Duration::from_millis(500 << self.failures.min(4));
+        self.retry_at = Some(std::time::Instant::now() + delay);
+        self.failures = self.failures.saturating_add(1);
+    }
+
+    pub fn composition_retry_due(&self) -> bool {
+        self.visible && (self.retry_at.is_some_and(|t| std::time::Instant::now() >= t)
+            || (self.card_plane && self.board_surface.as_ref().is_some_and(|s| s.card_retry_due())))
+    }
+
     fn select_board_target(&mut self, want_board: bool, target: WindowTarget) {
         let resized = self.board_surface.as_ref().is_some_and(|s| s.bounds != target);
         if self.board_target_active && (!want_board || resized || self.board_unavailable) {
             self.set_window_active(false);
             let (rt, brushes) = self.other_target.as_mut().unwrap();
+            self.target_card.target_changed();
             std::mem::swap(&mut self.d2d_rt, rt);
             std::mem::swap(&mut self.brushes, brushes);
             self.board_target_active = false;
@@ -631,19 +649,24 @@ impl Direct2DOverlay {
             self.board_surface = None;
             self.other_target = None;
         }
-        if !want_board { self.board_unavailable = false; return; }
+        if !want_board { return; }
+        if self.retry_at.is_some_and(|t| std::time::Instant::now() >= t) {
+            self.board_unavailable = false;
+            self.retry_at = None;
+        }
         if self.board_target_active || self.board_unavailable { return; }
         if self.board_surface.is_none() {
             let created = unsafe {
                 crate::paragon_surface::BoardSurface::new(&self._d2d_factory, target)
                     .and_then(|(surface, rt)| Ok((surface, Self::brushes_for(&rt)?, rt)))
             };
-            let Ok((surface, brushes, rt)) = created else { self.board_unavailable = true; return };
+            let Ok((surface, brushes, rt)) = created else { self.composition_failed("composition_init_failed"); return };
             self.board_surface = Some(surface);
             self.other_target = Some((rt, brushes));
         }
         self.set_window_active(false);
         let (rt, brushes) = self.other_target.as_mut().unwrap();
+        self.target_card.target_changed();
         std::mem::swap(&mut self.d2d_rt, rt);
         std::mem::swap(&mut self.brushes, brushes);
         self.board_target_active = true;
@@ -727,8 +750,8 @@ impl Direct2DOverlay {
             let mem_dc = CreateCompatibleDC(screen_dc);
             let mut bmi = BITMAPINFO::default();
             bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-            bmi.bmiHeader.biWidth = width;
-            bmi.bmiHeader.biHeight = -height;
+            bmi.bmiHeader.biWidth = 1;
+            bmi.bmiHeader.biHeight = -1;
             bmi.bmiHeader.biPlanes = 1;
             bmi.bmiHeader.biBitCount = 32;
             bmi.bmiHeader.biCompression = BI_RGB.0;
@@ -775,6 +798,10 @@ impl Direct2DOverlay {
                 other_target: None,
                 board_surface: None,
                 board_unavailable: false,
+                retry_at: None,
+                failures: 0,
+                retry_card: false,
+                dc_size: (1, 1),
                 board_target_active: false,
                 card_plane: false,
                 cached_font_px: 0,
@@ -1046,7 +1073,7 @@ impl Direct2DOverlay {
     }
 
     fn resize_surface(&mut self, width: i32, height: i32) -> windows::core::Result<()> {
-        if (self.width, self.height) == (width, height) {
+        if self.dc_size == (width, height) {
             return Ok(());
         }
         unsafe {
@@ -1063,8 +1090,7 @@ impl Direct2DOverlay {
             let _ = DeleteObject(self.bitmap);
             self.bitmap = bitmap;
             self.equipment_dc = EquipmentDc::default();
-            self.width = width;
-            self.height = height;
+            self.dc_size = (width, height);
         }
         Ok(())
     }
@@ -1099,29 +1125,28 @@ impl Direct2DOverlay {
         game_class: Option<CharacterClass>,
         mut authorize: impl FnMut() -> bool,
     ) -> bool {
-        if self
-            .resize_surface(target.width as i32, target.height as i32)
-            .is_err()
-        {
-            return false;
-        }
-        // Offscreen pixel tests inspect the DC. Live maps share the board's
-        // transparent GPU surface and automatic DC fallback on device loss.
-        let map_plane = self.hellwyrm.marks.visible() && target.hwnd != self.hwnd;
-        let board = paragon.and_then(|v| v.marks.first())
-            .is_some_and(|m| m.pitch >= target.height as f32 * 0.054);
-        self.card_plane = self.visible && self.affix_details && affixes[0].is_some()
-            && target.hwnd != self.hwnd && crate::card_mode() != crate::CardMode::Layered;
-        self.select_board_target(self.visible && (board || map_plane || self.card_plane), target);
-        if self.board_target_active {
-            self.board_surface.as_ref().unwrap().begin_frame();
-        }
-        if self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class, &mut authorize) {
-            return true;
-        }
-        if self.board_target_active && self.board_unavailable {
-            self.select_board_target(true, target);
-            return self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class, &mut authorize);
+        self.width = target.width as i32;
+        self.height = target.height as i32;
+        // Self-targeted pixel replays and explicit A benchmarks need the DC.
+        let live = self.visible && target.hwnd != self.hwnd && crate::card_mode() != crate::CardMode::Layered;
+        self.card_plane = live && self.affix_details && affixes[0].is_some();
+        self.select_board_target(live, target);
+        // At most one redraw without the card visual, then one DC submission.
+        for pass in 0..3 {
+            if self.board_target_active {
+                self.board_surface.as_ref().unwrap().begin_frame();
+            } else if self.resize_surface(self.width, self.height).is_err() {
+                return false;
+            }
+            self.retry_card = false;
+            if self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class, &mut authorize) {
+                return true;
+            }
+            if self.board_target_active && self.board_unavailable {
+                self.select_board_target(false, target);
+            } else if !self.retry_card || pass != 0 {
+                return false;
+            }
         }
         false
     }
@@ -1566,14 +1591,25 @@ impl Direct2DOverlay {
             }
             if self.d2d_rt.EndDraw(None, None).is_err() {
                 self.equipment_dc = EquipmentDc::default();
-                self.board_unavailable = self.board_target_active;
+                if self.board_target_active { self.composition_failed("composition_end_draw_failed"); }
                 return false;
             }
             if !authorize() {
                 return false;
             }
             if self.board_target_active {
-                if !self.board_surface.as_ref().unwrap().present() { self.board_unavailable = true; return false; }
+                use crate::paragon_surface::PresentError;
+                match self.board_surface.as_ref().unwrap().present() {
+                    Ok(()) => {
+                        if self.failures > 0 { crate::telemetry::count("composition_recovered"); }
+                        self.failures = 0;
+                    }
+                    Err(PresentError::CardLayer) => { self.retry_card = true; return false; }
+                    Err(PresentError::Main) => {
+                        self.composition_failed("composition_present_failed");
+                        return false;
+                    }
+                }
                 self.set_window_active(true);
                 return true;
             }
