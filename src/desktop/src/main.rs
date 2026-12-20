@@ -501,6 +501,12 @@ fn run() -> Result<()> {
                                 Err(e)=>build_error(&mut diagnostics,&panel,e),
                             }
                         }
+                        Some("move") if cmd["on"].is_boolean() && cmd["after"].is_boolean()
+                            && (cmd["anchor"].is_null() || cmd["anchor"].is_string()) => {
+                            let anchor=cmd["anchor"].as_str().map(|key|(key,cmd["after"]==true));
+                            let result=shelf::reposition(&home,id,cmd["on"]==true,anchor);
+                            show_shelf(&panel,&home,result.err().map(|_|"排序未保存，请检查攻略库或重试。"));
+                        }
                         Some("star") if cmd["on"].is_boolean() => {
                             let result=shelf::star(&home,id,cmd["on"]==true);
                             show_shelf(&panel,&home,result.err().map(|_|"收藏状态未保存，请检查写入权限。"));

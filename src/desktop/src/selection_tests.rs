@@ -384,6 +384,78 @@ fn sample() -> Value {
 }
 
 #[test]
+fn shelf_migrates_legacy_stars_before_the_first_selection_write() {
+    let home = TestHome::new();
+    let h = &home.0;
+    let mut b = sample();
+    for id in ["AA","BB","CC"] {
+        b["bd"] = json!(id);
+        build_cache::remember(h,&b,0).unwrap();
+    }
+    let dir = h.join("guides");
+    fs::remove_file(dir.join("order.json")).unwrap();
+    fs::write(dir.join("4242.star"), []).unwrap();
+    let first = fs::File::options().write(true).open(dir.join("4141.guide")).unwrap();
+    first.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(60)).unwrap();
+    drop(first);
+    b["bd"] = json!("AA");
+    build_cache::remember(h,&b,1).unwrap();
+    let cards = shelf::list(h).unwrap();
+    assert_eq!(cards.iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), ["BB","CC","AA"]);
+    assert_eq!(cards[0]["starred"], true);
+    shelf::star(h,"BB",false).unwrap();
+    assert_eq!(shelf::list(h).unwrap()[0]["starred"], false);
+}
+
+#[test]
+fn shelf_manual_order_survives_selection_updates_undo_and_restart() {
+    fn sequence(h: &Path) -> Vec<String> {
+        shelf::list(h).unwrap().iter().map(|c| {
+            format!("{}{}", if c["starred"] == true { "*" } else { "" }, c["id"].as_str().unwrap())
+        }).collect()
+    }
+    if let Some(dir) = std::env::var_os("HONGHUD_TEST_SHELF_REOPEN") {
+        let h = Path::new(&dir);
+        assert!(build_cache::startup(h).is_some());
+        assert_eq!(sequence(h), ["*CC", "*AA", "DD", "BB"]);
+        return;
+    }
+    let home = TestHome::new();
+    let h = &home.0;
+    let mut b = sample();
+    for id in ["AA","BB","CC"] {
+        b["bd"] = json!(id);
+        build_cache::remember(h,&b,0).unwrap();
+    }
+    assert_eq!(sequence(h), ["CC","BB","AA"]);
+    shelf::reposition(h,"AA",false,Some(("CC",false))).unwrap();
+    assert_eq!(sequence(h), ["AA","CC","BB"]);
+    shelf::star(h,"AA",true).unwrap();
+    shelf::star(h,"BB",true).unwrap();
+    assert_eq!(sequence(h), ["*AA","*BB","CC"]);
+    shelf::reposition(h,"CC",true,Some(("BB",true))).unwrap();
+    shelf::reposition(h,"CC",true,Some(("AA",false))).unwrap();
+    shelf::reposition(h,"BB",false,None).unwrap();
+    b["bd"] = json!("DD");
+    build_cache::remember(h,&b,0).unwrap();
+    shelf::reposition(h,"AA",false,Some(("DD",true))).unwrap();
+    assert_eq!(sequence(h), ["*CC","DD","AA","BB"]);
+    shelf::star(h,"AA",true).unwrap();
+    shelf::forget(h,"CC").unwrap();
+    shelf::undo(h,"CC").unwrap();
+    assert!(shelf::reposition(h,"AA",true,Some(("BB",false))).is_err());
+    b["bd"] = json!("BB");
+    b["title"] = json!("新标题");
+    build_cache::remember(h,&b,1).unwrap();
+    assert_eq!(sequence(h), ["*CC","*AA","DD","BB"]);
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "selection_tests::shelf_manual_order_survives_selection_updates_undo_and_restart"])
+        .env("HONGHUD_TEST_SHELF_REOPEN",h).output().unwrap();
+    let log = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success() && log.contains("1 passed"), "{log}");
+}
+
+#[test]
 fn shelf_keeps_per_guide_selection_favorites_and_complete_snapshots() {
     let home = TestHome::new();
     let h = &home.0;

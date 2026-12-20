@@ -80,9 +80,17 @@ code {font:inherit;color:var(--muted)}
 .filters select {flex:1}
 #star-current[aria-pressed=true] {color:var(--accent);border-color:var(--accent-dim)}
 #shelf-error {color:var(--danger);font-size:var(--fs-sm)}
-#guide-list {min-height:0;overflow:auto;margin:0 calc(var(--s1) * -1);padding:0 var(--s1) var(--s2)}
-#guide-list h3 {display:flex;align-items:center;gap:var(--s3);margin:var(--s3) var(--s1) var(--s1);color:var(--faint);font-size:var(--fs-micro);font-weight:500;letter-spacing:.1em}
-#guide-list h3::after {content:'';height:1px;flex:1;background:var(--line)}
+#guide-list {min-height:0;overflow:auto;margin:0 calc(var(--s1) * -1);padding:0 var(--s1) var(--s2);overflow-anchor:none}
+#guide-list:has(.shelf-moving) {flex:1}
+.shelf-divider {padding:7px 4px 9px}
+.shelf-divider::after {content:'';display:block;height:1px;background:linear-gradient(90deg,#72543255,#bc915b,#72543255)}
+.shelf-row {user-select:none}
+.shelf-moving {opacity:.32}
+.shelf-ghost,.shelf-marker {position:fixed;pointer-events:none;z-index:1000}
+.shelf-ghost {background:#201d1a;opacity:.8;box-shadow:0 4px 14px #000a,inset 0 0 0 1px #b28856}
+.shelf-marker {height:2px;background:#ffd086;box-shadow:0 0 6px #da912b}
+.shelf-drop {padding:9px;color:var(--muted);font-size:var(--fs-sm);text-align:center;border:1px dashed #806443}
+.shelf-drop.over {background:#ba893329;border-color:#ffd086;color:#ffd086}
 .shelf-row {display:flex;align-items:center;margin-bottom:2px;border-radius:var(--r)}
 .shelf-row:hover {background:var(--raised)}
 .shelf-row[data-active=true] {background:var(--raised);box-shadow:inset 2px 0 var(--accent)}

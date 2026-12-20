@@ -813,7 +813,105 @@ function renderDiff(){
   box.append(list);
   if(!expanded)box.append(node('small','当前方案的对比项相同，其他方案、目录或来源信息可能有变化。'));
 }
+let cancelShelfDrag;
+function startShelfDrag(e,row,card) {
+  if(e.button!==0 || !e.isPrimary || e.target.closest('.shelf-action,.guide-more') || openingId)return;
+  cancelShelfDrag?.();
+  const list=$('guide-list'), rect=row.getBoundingClientRect();
+  const rows=Array.from(list.querySelectorAll('.shelf-row'));
+  const groups=[true,false].map(on=>rows.filter(r=>r.dataset.starred===String(on)));
+  let ghost,marker,zone,frame,drop,point=e;
+  function start(){
+    row.setPointerCapture(e.pointerId);
+    ghost=row.cloneNode(true);
+    ghost.classList.add('shelf-ghost');
+    ghost.inert=true;
+    ghost.style.width=rect.width+'px';
+    marker=node('div','','shelf-marker');
+    document.body.append(ghost,marker);
+    row.classList.add('shelf-moving');
+    if(!groups[0].length || !groups[1].length){
+      zone=node('div',groups[0].length?'拖到这里取消收藏':'★ 拖到这里收藏','shelf-drop');
+      if(groups[0].length)list.append(zone);
+      else list.prepend(zone);
+    }
+  }
+  function locate(){
+    const {clientX:x,clientY:y}=point, box=list.getBoundingClientRect();
+    ghost.style.left=rect.left+x-e.clientX+'px';
+    ghost.style.top=rect.top+y-e.clientY+'px';
+    marker.hidden=true;
+    drop=null;
+    zone?.classList.remove('over');
+    if(x<box.left || x>box.right || y<box.top || y>box.bottom)return;
+    const divider=list.querySelector('.shelf-divider')?.getBoundingClientRect();
+    const on=divider?y<(divider.top+divider.bottom)/2:
+      !groups[0].length?y<zone.getBoundingClientRect().bottom:
+      !zone || y<zone.getBoundingClientRect().top;
+    const targets=groups[on?0:1];
+    if(!targets.length){
+      zone.classList.add('over');
+      drop={on,anchor:null,after:false};
+      return;
+    }
+    // Use a neighbor ID, never a filtered index in the persisted list.
+    const target=targets.find(r=>y<=r.getBoundingClientRect().bottom) || targets.at(-1);
+    if(target===row)return;
+    const bounds=target.getBoundingClientRect(), after=y>(bounds.top+bounds.bottom)/2;
+    drop={on,anchor:target.dataset.id,after};
+    marker.style.left=bounds.left+'px';
+    marker.style.width=bounds.width+'px';
+    marker.style.top=Math.max(box.top,Math.min(box.bottom-2,after?bounds.bottom:bounds.top))+'px';
+    marker.hidden=false;
+  }
+  function scroll(){
+    const box=list.getBoundingClientRect(), {clientX:x,clientY:y}=point;
+    if(x>=box.left && x<=box.right && y>=box.top && y<=box.bottom){
+      const prev=list.scrollTop;
+      list.scrollTop+=y<box.top+24?-7:y>box.bottom-24?7:0;
+      if(prev!==list.scrollTop)locate();
+    }
+    frame=requestAnimationFrame(scroll);
+  }
+  function move(event){
+    if(event.pointerId!==e.pointerId)return;
+    if(!ghost){
+      if(Math.hypot(event.clientX-e.clientX,event.clientY-e.clientY)<6)return;
+      start();
+      scroll();
+    }
+    point=event;
+    locate();
+  }
+  function finish(event){
+    if(event.pointerId!==e.pointerId)return;
+    if(ghost){point=event;locate();}
+    cancel();
+    if(drop)send({guide:card.id,action:'move',build_key:buildKey??0,...drop});
+  }
+  function key(event){if(event.key==='Escape')cancel();}
+  function cancel(){
+    cancelShelfDrag=null;
+    window.removeEventListener('pointermove',move);
+    window.removeEventListener('pointerup',finish);
+    window.removeEventListener('pointercancel',cancel);
+    window.removeEventListener('blur',cancel);
+    window.removeEventListener('keydown',key);
+    if(!ghost)return;
+    cancelAnimationFrame(frame);
+    ghost.remove();marker.remove();zone?.remove();
+    row.classList.remove('shelf-moving');
+    // Keep capture through pointerup even after Escape so the button won't receive a click.
+  }
+  cancelShelfDrag=cancel;
+  window.addEventListener('pointermove',move);
+  window.addEventListener('pointerup',finish);
+  window.addEventListener('pointercancel',cancel);
+  window.addEventListener('blur',cancel);
+  window.addEventListener('keydown',key);
+}
 function drawShelf() {
+  cancelShelfDrag?.();
   const klass = $('guide-class').value;
   const query = $('guide-search').value.trim().toLowerCase();
   const list = $('guide-list');
@@ -831,14 +929,16 @@ function drawShelf() {
   $('manage').disabled = !cards.some(c=>c.id!==build?.bd);
   const rows = [];
   for (const starred of [true,false]) {
-    const group = shown.filter(c=>Boolean(c.starred)===starred).sort((a,b)=>
-      Number(b.id===build?.bd)-Number(a.id===build?.bd)||(b.used||0)-(a.used||0)||(b.season||0)-(a.season||0));
+    const group = shown.filter(c=>Boolean(c.starred)===starred);
     if (!group.length) continue;
-    // Group headings only earn their space once the list is long enough to scan.
-    if (shown.length > 3) rows.push(node('h3',(starred?'我的收藏':'最近使用')+'  ·  '+group.length));
+    if(!starred && rows.length)rows.push(node('div','','shelf-divider'));
     for (const c of group) {
       const active = c.id === build?.bd;
       const row = node('div','','shelf-row');
+      row.dataset.id=c.id;
+      row.dataset.starred=String(starred);
+      row.onpointerdown=e=>startShelfDrag(e,row,c);
+      row.ondragstart=e=>e.preventDefault();
       const open = node('button','','guide-open');
       const title = c.title || c.id;
       const label = classes[c.class] || c.class || '未知职业';
