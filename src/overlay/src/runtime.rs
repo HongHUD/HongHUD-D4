@@ -1,5 +1,6 @@
 //! Decisions shared by the live loop and deterministic offline replays.
 mod page;
+pub(crate) mod schedule;
 use crate::{capture::CaptureScene, scene::Scene};
 pub(crate) use page::{Boundary, Jobs, Page};
 

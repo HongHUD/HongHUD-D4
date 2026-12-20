@@ -351,6 +351,14 @@ pub struct AffixScanner {
     frame_timing: Option<AffixFrameTiming>,
 }
 
+/// One immutable selection of the two tracks for the current tick. The borrow
+/// prevents any consumer from changing selection midway through publication.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CardReadings<'a> {
+    pub views: [Option<&'a AffixView>; 2],
+    pub status: [CardStatus; 2],
+}
+
 impl AffixScanner {
     pub fn new(data_dir: &Path, trace: bool) -> Self {
         // One model owner. A focus scan can wait behind Prepare. Only the
@@ -542,9 +550,14 @@ impl AffixScanner {
     }
 
     /// Focused card and equipped comparison, using the same Alt selection as the marks.
+    #[cfg(test)]
     pub fn card_status(&self) -> [CardStatus; 2] {
+        self.readings().status
+    }
+
+    pub(crate) fn readings(&self) -> CardReadings<'_> {
         let views = self.views();
-        std::array::from_fn(|i| {
+        let status = std::array::from_fn(|i| {
             let track = &self.cards[i];
             if track.missed_frames != 0 {
                 CardStatus::Absent
@@ -564,7 +577,8 @@ impl AffixScanner {
             } else {
                 CardStatus::Unknown
             }
-        })
+        });
+        CardReadings { views, status }
     }
 
     pub fn card_bounds(&self) -> [Option<RectI>; 2] {

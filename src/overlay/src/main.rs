@@ -916,51 +916,21 @@ fn run_overlay(
                 }
             }
         }
-        let scanning_affixes = page.mode == WorkMode::Equipment && has_affix_targets;
-        let wheel_plan = overlay.talisman_plan.as_ref().filter(|_| page.panels.talisman.is_some());
-        let scanning_cards = scanning_affixes || wheel_plan.is_some();
-        let pointer = (cursor.0 as i32, cursor.1 as i32);
-        let item_pointer = if scanning_affixes {
-            ClassFrame::new(&frame_bgra, target.width, target.height)
-                .map_or(pointer, |class| class.equipment_pointer(pointer))
-        } else {
-            pointer
-        };
-        let had_affix = jobs.cards.views().iter().any(Option::is_some);
+        let card_task = runtime::schedule::CardTask::select(page.mode, &variant.gear_affixes,
+            plans.talisman.as_ref().filter(|_| page.panels.talisman.is_some()));
+        let scanning_affixes = matches!(card_task, runtime::schedule::CardTask::Equipment(_));
+        let scanning_cards = !matches!(card_task, runtime::schedule::CardTask::Skip);
+        let had_affix = affix_trace.is_some() && jobs.cards.views().iter().any(Option::is_some);
         let trace_hover = affix_trace.as_mut().and_then(|trace| {
             trace.observe_pointer(cursor, (target.width, target.height), scanning_cards, now)
         });
-        let scans_before = jobs.cards.scans_started();
-        let affix_changed = if let Some(plan) = wheel_plan {
-            jobs.cards.update_talisman(
-                &frame_bgra, (target.width, target.height), plan, cursor.0 as i32, new_frame, trace_hover,
-            )
-        } else if scanning_affixes {
-            jobs.cards.set_inventory_y(item_pointer.1);
-            jobs.cards.update(
-                &frame_bgra, (target.width, target.height), &variant.gear_affixes,
-                true, item_pointer.0, new_frame, trace_hover,
-            )
-        } else {
-            false
-        };
-        if scanning_cards && new_frame {
-            if scanning_affixes && jobs.cards.equipment_hover_empty()
-                && capture_pace.recover_equipment_hover(now)
-            {
-                if let (Some(trace), Some(hover)) = (&mut affix_trace, trace_hover) {
-                    trace.write(serde_json::json!({
-                        "event":"hover_recovered",
-                        "ms":now.saturating_duration_since(hover).as_secs_f64() * 1000.0
-                    }));
-                }
-            }
-            if let Some(ocr_ready) = capture_pace.equipment_hover_started()
-                .and_then(|hover| jobs.cards.hovered_card_ocr_ready(hover))
-            {
-                capture_pace.observe_equipment_hover(now, ocr_ready);
-            } else if affix_changed || jobs.cards.capture_activity(now) {
-                capture_pace.equipment_scan_activity(now);
+        let card_update = card_task.run(&mut jobs.cards, &frame, (x,y), new_frame, trace_hover, &mut capture_pace, now);
+        if card_update.recovered {
+            if let (Some(trace), Some(hover)) = (&mut affix_trace, trace_hover) {
+                trace.write(serde_json::json!({
+                    "event":"hover_recovered",
+                    "ms":now.saturating_duration_since(hover).as_secs_f64() * 1000.0
+                }));
             }
         }
         if let Some(trace) = affix_trace.as_mut() {
@@ -982,8 +952,9 @@ fn run_overlay(
                 trace.completion(completion);
             }
         }
-        let affix_views = jobs.cards.views();
-        let cards = if scanning_cards { jobs.cards.card_status() } else { Default::default() };
+        let readings = if scanning_cards { jobs.cards.readings() } else { Default::default() };
+        let cards = readings.status;
+        let affix_views = readings.views;
         if !scanning_affixes || cards != [affix::CardStatus::Absent; 2] {
             page.affix_help_until = None;
         } else if matches!(event, OverlayEvent::AffixHelp) {
@@ -998,7 +969,7 @@ fn run_overlay(
             feedback::Feedback {
                 cards,
                 bounds: jobs.cards.card_bounds(),
-                hover_x: Some(item_pointer.0),
+                hover_x: Some(card_update.hover_x),
                 body_edges: jobs.cards.body_edges,
                 issue: affix_issue,
                 ..Default::default()
@@ -1006,7 +977,7 @@ fn run_overlay(
         } else {
             feedback::Feedback {
                 cards,
-                issue: wheel_plan.and_then(|_| jobs.cards.issue()),
+                issue: if scanning_cards { jobs.cards.issue() } else { None },
                 ..page.panels
             }
         };
@@ -1098,7 +1069,7 @@ fn run_overlay(
             pos != target || had_guidance != guidance
                 || markers_moved(previous, display, target.width, target.height)
         });
-        let dirty = show && (need_redraw || changed || hud_due || paragon_redraw || affix_changed
+        let dirty = show && (need_redraw || changed || hud_due || paragon_redraw || card_update.changed
             || presented_feedback.cards != feedback.cards || presented_feedback.issue != feedback.issue
             || (overlay.affix_details && (presented_feedback.body_edges != feedback.body_edges
                 || presented_feedback.expansion_right() != feedback.expansion_right()))
@@ -1245,36 +1216,22 @@ fn run_overlay(
             });
         }
         if sampled {
-            capture_pace.sampled(now, status, page.mode.capture_scene());
-            // One fresh comparison frame while focus OCR runs. Do not
-            // extend the hover burst or enqueue an unconfirmed card.
-            if scanning_affixes && jobs.cards.scans_started() != scans_before
-                && jobs.cards.comparison_waiting_for_frame()
-            {
-                // Allow two 60 Hz frames for the comparison to settle.
-                capture_pace.expedite(now, Duration::from_millis(34));
-            }
-            if page.mode == WorkMode::Idle && usable && visible {
-                if let Some(interval) = overlay.hellwyrm.capture_interval(pressed) {
-                    capture_pace.expedite(now, interval);
-                }
-            }
-            if new_frame && scene_tracker.needs_confirmation() {
-                capture_pace.expedite_confirmation(now);
-            }
+            let hints = runtime::schedule::CaptureHints {
+                comparison_due: card_update.comparison_due,
+                map_interval: if page.mode == WorkMode::Idle && usable && visible {
+                    overlay.hellwyrm.capture_interval(pressed)
+                } else { None },
+                confirm_scene: new_frame && scene_tracker.needs_confirmation(),
+            };
+            hints.apply(&mut capture_pace, now, status, page.mode);
         }
-        let wait = match status {
-            CaptureStatus::Error => 8,
-            _ if page.mode == WorkMode::Idle && overlay.hellwyrm.fast_poll() => 4,
-            _ if page.mode == WorkMode::Idle => 16,
-            CaptureStatus::Unchanged => 3,
-            CaptureStatus::NewFrame if page.current.locked || page.paragon_view.is_some() => 1,
-            CaptureStatus::NewFrame => 8,
-        };
+        let wait = runtime::schedule::wait(page.mode, status,
+            page.mode == WorkMode::Idle && overlay.hellwyrm.fast_poll(),
+            page.current.locked || page.paragon_view.is_some());
         if scanning_affixes {
-            jobs.cards.wait_for_reply(Duration::from_millis(wait));
+            jobs.cards.wait_for_reply(wait);
         } else {
-            thread::sleep(Duration::from_millis(wait));
+            thread::sleep(wait);
         }
     }
 
