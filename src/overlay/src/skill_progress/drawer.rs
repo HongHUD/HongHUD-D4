@@ -19,9 +19,7 @@ pub(crate) fn bounds(frame: &RimFrame<'_>, view: ViewKind) -> Option<RectI> {
         for dy in (-12..=12).step_by(3) {
             for dx in (-14..=14).step_by(3) {
                 let i = (py(y + dy) * w + px(dx)) * 4;
-                let [b, g, r, _] = frame.pixels[i..i + 4] else {
-                    unreachable!()
-                };
+                let (b, g, r) = (frame.pixels[i], frame.pixels[i + 1], frame.pixels[i + 2]);
                 red += usize::from(r > 65 && r.saturating_sub(g.max(b)) > 40);
                 white += usize::from(g >= 130 && b >= 100 && r >= 120);
             }
@@ -59,6 +57,47 @@ pub(crate) fn bounds(frame: &RimFrame<'_>, view: ViewKind) -> Option<RectI> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captured_drawer_respects_scale_and_horizontal_center() {
+        for (state, open) in [("closed", false), ("open", true)] {
+            let mut crop = image::open(format!(
+                "../../test/fixtures/class/skill-drawer-{state}.png"
+            ))
+            .unwrap()
+            .into_rgba8();
+            for pixel in crop.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            for (w, h) in [(2560, 1440), (1920, 1080), (1280, 720), (3440, 1440)] {
+                let mut frame = image::RgbaImage::new(w, h);
+                let scaled = image::imageops::resize(
+                    &crop,
+                    220 * h / 1440,
+                    320 * h / 1440,
+                    image::imageops::FilterType::Triangle,
+                );
+                image::imageops::replace(
+                    &mut frame,
+                    &scaled,
+                    (w / 2 - 140 * h / 1440).into(),
+                    (1060 * h / 1440).into(),
+                );
+                let input = RimFrame {
+                    pixels: frame.as_raw(),
+                    width: w as usize,
+                    height: h as usize,
+                };
+                assert_eq!(
+                    bounds(&input, ViewKind::Fullscreen).is_some(),
+                    open,
+                    "{w} {state}"
+                );
+                assert!(bounds(&input, ViewKind::Panel).is_none());
+            }
+        }
+    }
+
     #[test]
     fn arrow_needs_the_heading_and_only_blocks_the_open_fullscreen_drawer() {
         for (width, height) in [(1280, 720), (2560, 1440), (3440, 1440)] {
