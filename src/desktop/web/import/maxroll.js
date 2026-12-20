@@ -132,7 +132,12 @@
             const kind = slot === "20" ? "seal" : /^2[1-6]$/.test(slot) ? "charm" : null;
             const catalog = kind ? index(talisman?.affixes?.[kind],"id") : affixes;
             const mods = [];
-            for (const a of [...list(item.explicits), ...list(item.tempered), ...(kind ? list(item.aspects) : [])]) {
+            // Maxroll's tooltip skips hidden rolls. The item's upgrade is quality,
+            // while upgrade on a visible affix marks the single masterwork.
+            const visible = [...list(item.explicits), ...list(item.tempered), ...(kind ? list(item.aspects) : [])]
+                .filter(a=>a?.hidden!==true);
+            const upgrades = visible.filter(a=>a?.upgrade>0);
+            for (const a of visible) {
                 // Unique powers and intrinsic effects are retained in raw. Never
                 // label them as random affixes or collapse multi-value rolls.
                 const name = catalog.get(a?.nid)?.key;
@@ -143,10 +148,11 @@
                 const mod = {name};
                 if (a.values?.length===1 && Number.isFinite(a.values[0])) mod.value = a.values[0];
                 if (typeof a.greater === "boolean") mod.greater = a.greater;
-                if (Number.isInteger(a.upgrade)) mod.critLevel = a.upgrade;
+                if (a.upgrade===0 || (a.upgrade===1 && upgrades.length===1)) mod.critLevel = a.upgrade;
                 mods.push(mod);
             }
-            const entry = {itemPower:item.power,quality:item.upgrade,mods};
+            const entry = {itemPower:item.power,mods};
+            if (Number.isInteger(item.upgrade) && item.upgrade>=0 && item.upgrade<=25) entry.quality=item.upgrade;
             if (item.horadric) {
                 const h = extras.get(item.horadric.nid);
                 if (h) entry.horadric = {key:h.key,rolls:item.horadric.values};

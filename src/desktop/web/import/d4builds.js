@@ -335,6 +335,9 @@
                 stats.includes("Wand") && stats.filter(s=>typeName(s)).length===1;
             const itemType=bodyTypes[slotId]??data.itemTypes?.[unique?.key]??unique?.equipType??
                 typeName(v.gearTypes?.[slot])??(wand?typeName("Wand"):undefined);
+            // Both flag arrays count empty positions and append the tempering rows.
+            const masterworking=array(v.masterworking?.[slot]);
+            const upgrades=masterworking.filter(value=>value>0);
             [...stats,...array(v.temperingStats?.[slot])].forEach((label,i)=>{
                 if (!label) return;
                 const tempered=i>=stats.length;
@@ -347,10 +350,10 @@
                     ?modLookup(itemType,null,false)("to Ball Lightning"):undefined;
                 const key=fixed&&normal&&fixed!==normal?undefined:fixed??normal??rank;
                 if (!key) {warn("装备词缀存在未映射项");return;}
-                const greater=v.greaterAffixes?.[slot]?.[i],crit=v.masterworking?.[slot]?.[i];
+                const greater=v.greaterAffixes?.[slot]?.[i],crit=masterworking[i];
                 const m={name:key};
                 if (greater===1 || greater===0) m.greater=!!greater;
-                if (Number.isInteger(crit) && crit>=0) m.critLevel=crit;
+                if (crit===0 || (crit===1 && upgrades.length===1)) m.critLevel=crit;
                 mods.push(m);
             });
             const gems=array(v.newGems?.[slot]);

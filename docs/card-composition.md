@@ -46,6 +46,15 @@ H 复用 15/16，戒指 7/8。另做 HAAH 快切四轮，第二轮仅录到末�
 
 常速原定 ADDA，首轮 A 有一次 570 ms 无扫描帧，整轮单列并补测为 DDAA。快速 DAAD 每轮六次，仅末件停留。计时从检测到换格开始，含游戏淡入和采集相位，止于悬浮层提交。CPU 按 24 逻辑处理器归一。小样本只支持交付等待缩短。运行 `node test/performance/check-equipment-restore-live.cjs` 校验记录和复算均值。
 
+## 74542 词缀标记与数值用色
+
+桌面端根据当前方案和原始词缀确定图标与数值颜色。target_card.js 将同一行的图标键、符号、数字和范围分段送给原生绘制，保留比较所需的完整 roll 文本。旧卡片只有 roll 时用中性色。核心偏好仅改变标记和词条强调，不重写数值颜色。
+
+- 图标来自 UIFontIcons 的 ItemTooltip 系列。普通词缀使用 AttributeBullet。强效、精造、精造强效、强效回火、嬗变和附魔各有独立定义。五站当前没有验证出可唯一确定附魔重洗的字段，蓝箭头仅用于查询。不能以交换、改值、数值超出范围推断附魔。
+- 回火类别来自 TemperedItemLabelGroups 和 Recipe 实际引用的 Affix。74542 配方的类别哈希在文件偏移 236，偏移 248 的两个字段给出词缀列表相对正文的地址和字节数。名称大小写和图标 token 的处理不同。生成器输出 1615 个类别唯一的词缀，另有三个亡灵仆从荆棘词缀跨类别，使用通用回火图标。验收时运行资源脚本和 test/desktop/gear-legend.test.cjs。
+- 仅确认单件一个明确精造目标。暗黑核读 greater 和 critLevel，Maxroll 区分物品和词缀的 upgrade，D4Builds 按槽位和原始下标对齐 greaterAffixes 与 masterworking，Mobalytics 读 isGreater 与 isMasterwork，InfinityBuilds 按未删除词缀唯一匹配 masterworkFinalAffixId。只有明确的品质字段才显示品质，不以精造或强效标记倒推品质。
+- test/fixtures/equipment 的 eternal-hammer.png 与 eternal-flail.png 为品质 25，普通数字蓝紫，精造目标橙色。eternal-pants.png 为 31（精造 25 和嬗变 6），普通数字黄，单个浅紫数值与附魔箭头共存。灰白参考 helm-equipped.png。用色是对截图的保守复现，未获得客户端完整颜色分支。即使总品质 31、嬗变加 6 与单个精造目标齐备，也不能排除附魔的影响。黄与浅紫只在图例展示，不从攻略推断。不要将 31 或 26 当作普遍阈值。其他未经核实的组合保留中性色，不重复计算攻略原值。
+
 ## 原生绘制
 
 桌面端复用攻略面板的本地化文案，向本机会话写入文字、部位、词缀状态和资源编号。悬浮层从 74542 资源包读取边框、装备和词缀等素材，用 Direct2D 和 DirectWrite 排版绘制。两端均使用客户端中文标题字体 1302 和正文字体 1300 的子集，DirectWrite 在进程内解包，加载失败才用系统字体。标题条采用 456381 图集的 199549110 石纹素材和 369421 金属框，装饰按画面重建。

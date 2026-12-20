@@ -202,3 +202,18 @@ test("replay all eight S16 Maxroll profiles through the shared projection",{
     }
     assert.deepEqual([total,refs,selected],[8,132,2433]);
 });
+
+test('Maxroll skips hidden rolls and preserves unsupported upgrade values in raw only',async()=>{
+    const doc=fixture(),items=JSON.parse(doc.data);
+    const helm=items.items[34];
+    helm.upgrade=-1;
+    helm.explicits.push({...helm.explicits[0],hidden:true,upgrade:1});
+    helm.tempered[0].upgrade=2;
+    doc.data=JSON.stringify(items);
+    const v=(await fromDoc(doc)).variants[0];
+    assert.equal(v.gear[0].quality,undefined);
+    assert.equal(v.gear[0].mods.length,2);
+    assert.equal(v.gear[0].mods[1].critLevel,undefined);
+    assert.equal(v.raw.items[34].tempered[0].upgrade,2);
+    assert.equal(v.raw.items[34].explicits[1].hidden,true);
+});

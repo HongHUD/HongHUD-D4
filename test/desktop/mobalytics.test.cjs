@@ -287,3 +287,14 @@ test("Mobalytics replays all four public Whirlwind variants from local raw recor
     }
     assert.equal(variants.flatMap(v=>Object.values(v.gear)).filter(g=>!g.itemType&&g.itemTypes?.length>1).length,7);
 });
+
+test('Mobalytics never infers quality or chooses between conflicting masterwork flags',async()=>{
+    const [v]=(await replay([{id:5,genericBuilder:{slots:[
+        {gameSlotSlug:'chest-armor',gameEntity:{type:'aspects',title:"Juggernaut's Aspect",
+            modifiers:{gearStats:[{id:'strength',isMasterwork:true}],
+                temperingStats:[{id:'worldly-endurance-armor',isGreater:true,isMasterwork:true}]}}}]}}])).variants;
+    assert.equal(v.gear[1].quality,undefined);
+    assert.equal(v.gear[1].mods.length,2);
+    assert.ok(v.gear[1].mods.every(m=>m.critLevel===undefined));
+    assert.equal(v.gear[1].mods[1].greater,true);
+});

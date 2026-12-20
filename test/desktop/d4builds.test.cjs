@@ -198,3 +198,17 @@ test('D4Builds real S16 documents and public encoded tables',{skip:!process.env.
         assert.ok(output.build.variants.every(v=>v.paragonTopologyComplete));
     }
 });
+
+test('D4Builds retains null positions and only promotes a single explicit masterwork',async()=>{
+    const raw={class:'Barbarian',season:16,name:'Whirlwind',skillTree,
+        gear:{Helm:"Juggernaut's Aspect"},newStats:{Helm:[null,'Strength','Maximum Life']},
+        greaterAffixes:{Helm:[null,1,null]},masterworking:{Helm:[0,0,1]}};
+    for(const [flags,expected] of [[[0,0,1],[0,1]],[[0,1,1],[undefined,undefined]],[[0,0,3],[0,undefined]]]){
+        raw.masterworking.Helm=flags;
+        const [v]=(await adapter({url,fetch:mock(raw),data})).variants;
+        assert.deepEqual(v.gear[0].mods.map(m=>m.critLevel),expected);
+        assert.equal(v.gear[0].mods[0].greater,true);
+        assert.equal(v.gear[0].quality,undefined);
+        assert.deepEqual(v.raw.masterworking.Helm,flags);
+    }
+});

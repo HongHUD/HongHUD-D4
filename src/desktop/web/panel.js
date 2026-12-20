@@ -258,7 +258,33 @@ function richLine(parent,text) {
     if(part)parent.append(node('span',part,part.startsWith('[')?'interval':/^\d/.test(part)?'gold':''));
   }
 }
-function renderRoll(line,mod,entry,src,guide=build) {
+// Display source rolls verbatim. Quality must never be applied to the number again.
+// Only reproduce colour combinations verified in the 74542 equipment captures.
+function itemEnhancement(src,mods) {
+  const selected=mods.filter(m=>m.critLevel!=null && m.critLevel!==0);
+  const master=selected.length===1 && selected[0].critLevel===1 ? selected[0] : null;
+  const bonus=mods.filter(m=>['X2_Transfiguration_AddQuality','X2_Transfiguration_AddQuality_Lesser'].includes(m.name));
+  const quality=Number.isInteger(src.quality)&&src.quality>=0 ? src.quality : null;
+  // The quality 31 capture also has a reroll. It cannot isolate the lilac trigger.
+  const standard=quality===25 && !bonus.length;
+  return {master,quality,standard,ambiguous:selected.length>0&&!master};
+}
+function affixDisplay(state,mod,tempered) {
+  if(!mod)return {icon:tempered?'temper':'bullet',tone:'roll'};
+  const master=state.master===mod, greater=mod.greater===true;
+  const changed=mod.name.startsWith('X2_Transfiguration_');
+  const group=artMeta.temperGroups?.[mod.name];
+  const icon=changed?'transfiguration':master?(greater?'enhanced':'masterwork'):
+    greater?(tempered?'temper-greater':'greater'):tempered?(typeof group==='string'?'temper-'+group:'temper'):'bullet';
+  const tone=state.standard&&!state.ambiguous?(master?'roll-master':'roll-quality'):'roll';
+  return {icon,tone,master,greater,changed};
+}
+function cardSymbol(line,icon) {
+  if(!icon)return;
+  line.dataset.icon='card-'+icon;
+  line.style.setProperty('--symbol','url("'+artUrl(line.dataset.icon)+'")');
+}
+function renderRoll(line,mod,entry,src,guide=build,tone="roll") {
   const tpl=readable(entry?.descTpl);
   // Parse only a single numeric placeholder, never evaluate imported code.
   const m=/([+x×]?)(?:\[\{value\d*\}(\s*\*\s*100)?(?:\|([~\d%x+.]+)\|)?\]|\{value\d*\})/i.exec(tpl);
@@ -277,7 +303,12 @@ function renderRoll(line,mod,entry,src,guide=build) {
   const value=val?fmt(mod.value):range;
   const prefix=m[1]||(m[3]?.includes('x')?'x':m[3]?.includes('~')&&mod.value>=0?'+':'');
   line.append(tpl.slice(0,m.index));
-  if(value)line.append(node('span',prefix+value+(percent?'%':''),val?'roll':'interval'));
+  if(val){
+    const roll=node('span','','roll');
+    if(prefix)roll.append(node('span',prefix,'roll-prefix'));
+    roll.append(node('span',value+(percent?'%':''),tone==='roll'?'roll-neutral':tone));
+    line.append(roll);
+  }else if(value)line.append(node('span',prefix+value+(percent?'%':''),'interval'));
   const suffix=tpl.slice(m.index+m[0].length).trim();
   if(suffix)line.append(' '+suffix);
   if(val&&range&&tier[1]!==tier[2]){
@@ -302,10 +333,11 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail,makeArt=art)
   hero.append(image);
   const title=node('h3',displayName);
   const mods=gearList(src.mods).filter(mod=>typeof mod?.name==='string');
+  const state=itemEnhancement(src,gearList(src.mods).filter(Boolean));
   const greater=mods.filter(m=>m?.greater===true);
   if(greater.length){
     const end=node('span',displayName.slice(-1),'star-end');
-    end.append(makeArt('card-greater','greater-star','强力词缀'));
+    end.append(makeArt('card-greater','greater-star',gameText?'Greater affix':'强效词缀'));
     title.replaceChildren(displayName.slice(0,-1),end);
   }
   const uniqueText=localized('uniqueItem',src.key,base);
@@ -313,7 +345,7 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail,makeArt=art)
   const ancestral=src.ancestral===true||greater.length>0;
   hero.append(title,node('div',(ancestral?(gameText?'Ancestral ':'先祖 '):'')+(source?gradeName(grade):'')+place,'item-type'));
   if(Number.isFinite(src.itemPower))hero.append(node('div',numberText(src.itemPower)+(gameText?' Item Power':' 物品强度'),'item-power'));
-  if(Number.isFinite(src.quality))hero.append(node('div',src.quality+(gameText?' Quality':' 品质'),'item-quality'));
+  if(state.quality!=null)hero.append(node('div',state.quality+(gameText?' Quality':' 品质'),'item-quality'));
   if(src.transfiguredAspect||mods.some(m=>m?.name?.startsWith('X2_Transfiguration_'))){
     const badge=node('div','','item-change');
     badge.append(makeArt('card-transfiguration','change-icon'),'已嬗变');
@@ -353,16 +385,17 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail,makeArt=art)
     const line=affixBox(name,guide,target!==detail),box=line.firstElementChild;
     line.dataset.stat=name;
     const text=node('span','','stat-copy');
-    if(entry)renderRoll(text,mod,entry,src,guide);
+    const tempered=entry?.tempered===true || name.endsWith('（回火）');
+    const mark=affixDisplay(state,mod,tempered);
+    cardSymbol(line,mark.icon);
+    if(entry)renderRoll(text,mod,entry,src,guide,mark.tone);
     else text.textContent=name;
     line.replaceChildren(box,text);
-    line.classList.toggle('greater',mod?.greater===true);
-    line.classList.toggle('crit',mod?.critLevel>0);
-    line.classList.toggle('changed',!!mod?.name?.startsWith('X2_Transfiguration_'));
-    if(entry?.tempered)text.append(node('small',gameText?' Tempered':' 回火','temper-label'));
-    const labels=[display,mod?.greater?'强力词缀':'',mod?.critLevel?'精造 '+mod.critLevel+' 次':''].filter(Boolean);
-    line.title=labels.join(' · ')+' · 点击标记核心词条';
-    box.setAttribute('aria-label','标记核心词条 '+display);
+    if(tempered)text.append(node('small',gameText?' Tempered':' 回火','temper-label'));
+    const labels=[display,mark.greater&&(gameText?'Greater affix':'强效词缀'),
+      mark.master&&(gameText?'Masterworked':'精造词缀'),mark.changed&&(gameText?'Transfigured':'嬗变')].filter(Boolean);
+    line.title=labels.join(' · ')+(gameText?' · Select core affix':' · 点击标记核心词条');
+    box.setAttribute('aria-label',(gameText?'Select core affix ':'标记核心词条 ')+display);
     body.append(line);
     seen.add(name);
   }
@@ -381,6 +414,8 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail,makeArt=art)
   function power(value,kind=''){
     if(!value)return;
     const line=node('div','','item-affect '+kind);
+    const symbol=kind==='changed'?'transfiguration':kind==='seal-line'?'':grade;
+    if(['transfiguration','legendary','unique','mythic'].includes(symbol))cardSymbol(line,symbol);
     richLine(line,value);
     if(line.childNodes.length)body.append(line);
   }
@@ -394,7 +429,7 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail,makeArt=art)
   if(src.transfiguredAspectName){
     const text=localized('aspect',src.transfiguredAspect,extra);
     power(text?.name||src.transfiguredAspectName,'changed');
-    if(extra?.name===src.transfiguredAspectName)power(text.affixesDesc);
+    if(extra?.name===src.transfiguredAspectName)power(text.affixesDesc,'changed');
   }
   const seal=effects.horadric?.[src.horadric?.key];
   if(seal?.descTpl)power(seal.descTpl.replace(/\+?\{c_number\}\{h\d+\}\{\/c\}/g,'').replace(/\s+/g,' '),'seal-line');
@@ -717,11 +752,12 @@ function guideFields(b,v){
     const slot=fixedSlots[id]||weaponLabels.get(g.itemType)||('武器 '+id);
     put('装备',id,slot,g.name);
     put('装备',id+'/quality',slot+' · 品质',[gradeNames[itemGrade(g,b)],g.itemPower&&'强度 '+g.itemPower,g.quality!=null&&'品质 '+g.quality,g.transfiguredAspectName].filter(Boolean).join(' · '));
+    const state=itemEnhancement(g,gearList(g.mods).filter(Boolean));
     for(const [i,m] of gearList(g.mods).entries()){
       if(!m)continue;
       const def=b.gearMods?.[m.name],tpl=def?.descTpl||'';
       const value=m.value==null?'':numberText(m.value*(/\*\s*100/.test(tpl)?100:1))+(/%/.test(tpl)?'%':'');
-      put('装备',id+'/mod'+i,slot+' · 词缀 '+(i+1),[m.greater&&'★',def?.label||m.name,value,m.critLevel&&'精造 '+m.critLevel].filter(Boolean).join(' '));
+      put('装备',id+'/mod'+i,slot+' · 词缀 '+(i+1),[m.greater===true&&'★',def?.label||m.name,value,state.master===m&&'精造'].filter(Boolean).join(' '));
     }
     for(const [i,s] of gearList(g.sockets).entries()){
       if(s)put('装备',id+'/socket'+i,slot+' · 插槽 '+(i+1),b.gearSockets?.[s.type==='rune'?'runes':'gems']?.find(x=>x.key===s.key)?.name||s.key);
@@ -1605,7 +1641,7 @@ function coreUpdated(bd, keys) {
   if (build?.bd !== bd) return;
   build.coreAffixes = keys;
   for (const label of $('reader').querySelectorAll('.core-affix')) {
-    label.firstElementChild.checked = keys.includes(label.textContent.replace(/（回火）$/, ''));
+    label.firstElementChild.checked = keys.includes((label.dataset.stat||label.textContent).replace(/（回火）$/, ''));
   }
 }
 function boardLinks(board) {
@@ -2440,3 +2476,76 @@ bossLead.onchange = bossSound.onchange = bossPinned.onchange = () => {
 };
 $('boss-preview').onclick = () => send({boss:'preview'});
 send({ready:true});
+
+// Client UIFontIcons names map to the same packed artwork as equipment cards.
+// Number colours below are visual examples, never predicates for item state.
+function openGearLegend() {
+  const text=(zh,en)=>gameText?en:zh;
+  const groups=[
+    ['词缀标记','Affix icons',[
+      ['bullet','普通词缀','Regular affix','空心菱形'],
+      ['greater','强效词缀','Greater affix','太古 红白星 GA'],
+      ['masterwork','精造词缀','Masterworked affix','蓝紫菱形'],
+      ['enhanced','精造＋强效','Masterworked greater affix','太古 橙星 GA'],
+      ['temper-greater','回火＋强效','Tempered greater affix','太古 红白星 GA'],
+      ['reroll','附魔重洗','Enchanted affix','蓝色循环箭头 reroll'],
+      ['transfiguration','嬗变词缀','Transfigured affix','骰子'],
+      ['temper','回火标记','Tempered affix'],
+    ]],
+    ['回火类别','Tempering categories',[
+      ['temper-offensive','进攻回火','Offensive temper','攻击 斧头'],
+      ['temper-defensive','防御回火','Defensive temper','盾牌'],
+      ['temper-resource','资源回火','Resource temper','火焰'],
+      ['temper-mobility','移动回火','Mobility temper','机动 翅膀'],
+      ['temper-utility','通用回火','Utility temper','辅助'],
+      ['temper-weapon','武器回火','Weapon temper','双剑'],
+    ]],
+    ['威能标记','Power icons',[
+      ['legendary','传奇威能','Legendary power','金星'],
+      ['unique','暗金威能','Unique power','星形'],
+      ['mythic','神话威能','Mythic power','紫星'],
+    ]],
+    ['数值颜色 · 游戏截图示例','Value colours · observed examples',[
+      ['#e1dfda','灰白 · 基础或未确认','Off-white · base or unknown'],
+      ['#8b8bf6','蓝紫 · 品质 25','Blue-violet · quality 25'],
+      ['#f98f0a','橙色 · 品质 25 的精造词缀','Orange · quality 25, masterworked'],
+      ['#edef13','黄色 · 条件待确认','Yellow · trigger unverified','品质 31 25 嬗变 quality transfigured'],
+      ['#e0a8f0','浅紫 · 条件待确认','Lilac · trigger unverified','品质 31 25 嬗变 quality transfigured'],
+    ]],
+  ];
+  const search=$('legend-search'), results=$('legend-results');
+  $('legend-title').textContent=text('装备图标与颜色','Item icons and colours');
+  $('legend-close').textContent=text('关闭','Close');
+  search.placeholder=text('搜索名称、颜色或形状，如「太古」「盾牌」「紫色」','Search in English or Chinese, e.g. greater, temper, orange');
+  search.setAttribute('aria-label',text('查询装备标记','Search item markings'));
+  $('legend-note').textContent=text(
+    '图标取自游戏客户端。强效与强效回火的星形图标相似，需结合回火信息判断。黄色和浅紫色见于品质 31（25＋嬗变 6）的同一件装备，未确认品质阈值。不能单凭颜色判定强化状态。',
+    'Icons come from the game client. Greater and tempered greater stars look alike. Check tempering details. Yellow and lilac appeared on one item at quality 31 (25 + 6 from transfiguration). No threshold was verified. Colour alone cannot identify upgrades.');
+  function render() {
+    const terms=search.value.toLowerCase().replace(/([红黄蓝紫白橙])色/g,'$1').trim().split(/[\s＋+]+/);
+    results.replaceChildren();
+    for(const [zh,en,rows] of groups) {
+      const list=node('ul','');
+      for(const [key,cn,name,aliases=''] of rows) {
+        const keywords=[zh,en,cn.replace('＋',''),name,aliases].join(' ').toLowerCase();
+        if(!terms.every(term=>keywords.includes(term)))continue;
+        const entry=node('li','');
+        if(key.startsWith('#')) {
+          const sample=node('strong','12','legend-sample');
+          sample.style.color=key;
+          entry.append(sample);
+        } else entry.append(art('card-'+key,'legend-icon'));
+        entry.append(node('span',text(cn,name)));
+        list.append(entry);
+      }
+      if(list.childElementCount)results.append(node('h3',text(zh,en)),list);
+    }
+    if(!results.childElementCount)results.append(node('p',text('未找到匹配的标记，请换个关键词。','No matches. Try a different term.')));
+    results.scrollTop=0;
+  }
+  search.value='';
+  search.oninput=render;
+  render();
+  $('gear-legend').showModal();
+}
+$('gear-key').onclick=$('settings-gear-key').onclick=openGearLegend;

@@ -8,7 +8,7 @@ const read = name => fs.readFileSync(path.join(__dirname, "../..", name));
 const pack = read("data/import-enUS.json.gz").toString("base64");
 function panel(language) {
     const make=()=>({
-        children:[],dataset:{},classList:{toggle(){}},
+        children:[],dataset:{},classList:{toggle(){}},style:{setProperty(key,value){this[key]=value;}},
         get firstElementChild(){return this.children[0];},
         get childNodes(){return this.children;},
         append(...kids){this.children.push(...kids);},

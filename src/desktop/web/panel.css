@@ -711,22 +711,23 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 }
 :is(#target-detail,.preview-item) .core-affix input {
   appearance:none;position:absolute;left:0;top:.12em;width:1em;height:1em;
-  background:transparent url(http://hudart.localhost/card-bullet) center/75% no-repeat;
+  background:transparent var(--symbol,none) center/61.54% no-repeat;
   border:0;border-radius:0;box-shadow:none;cursor:pointer;
 }
-:is(#target-detail,.preview-item) .core-affix.greater input{background-image:url(http://hudart.localhost/card-greater);background-size:100%}
-:is(#target-detail,.preview-item) .core-affix.temper:not(.greater) input{background-image:url(http://hudart.localhost/card-temper)}
-:is(#target-detail,.preview-item) .core-affix.crit input{background-image:url(http://hudart.localhost/card-masterwork);background-size:90%}
-:is(#target-detail,.preview-item) .core-affix.greater.crit input{background-image:url(http://hudart.localhost/card-enhanced);background-size:100%}
-:is(#target-detail,.preview-item) .core-affix.changed input{background-image:url(http://hudart.localhost/card-transfiguration)}
+:is(#target-detail,.preview-item) .core-affix[data-icon=card-bullet] input{background-size:30.77%}
+:is(#target-detail,.preview-item) .core-affix[data-icon=card-transfiguration] input{background-size:76.92%}
 :is(#target-detail,.preview-item) .core-affix:has(:checked) .stat-copy{color:#ffdf8d;text-decoration:underline;text-decoration-color:#9d7735}
 :is(#target-detail,.preview-item) .core-affix:hover .stat-copy{color:white}
 :is(#target-detail,.preview-item) .core-affix:has(:checked) input{outline:1px solid #ecc078;background-color:#583e0c}
-.roll{color:#fff464}
-.crit .roll{color:#daa4ff}
+.roll,.roll-neutral{color:#e1dfda}
+.roll-prefix{color:#beb5a8}
+.roll-quality{color:#8b8bf6}
+.roll-master{color:#f98f0a}
+.roll-yellow{color:#edef13}
+.roll-lilac{color:#e0a8f0}
 .temper-label,.gold{color:#f4b865}
 .item-affect{margin-top:.15em;color:var(--quality)}
-.item-affect::before{content:"";position:absolute;top:-.05em;left:-.18em;width:1.42em;height:1.42em;background:url(http://hudart.localhost/card-aspect) center/contain no-repeat}
+.item-affect::before{content:"";position:absolute;top:-.05em;left:-.18em;width:1.42em;height:1.42em;background:var(--symbol,none) center/contain no-repeat}
 .item-affect.seal-line{color:#a0d687}
 :is(#target-detail,.preview-item) .socket{align-items:flex-start;gap:.1em;margin-top:.2em}
 :is(#target-detail,.preview-item) .socket-art{width:1.25em;height:1.4em;flex:none}
@@ -792,7 +793,7 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 :is(#reader #target-detail,#import-dialog .preview-item)[data-grade] .item-head~:is(.core-affix,.item-affect){padding-left:1.26923em;margin:0}
 :is(#target-detail,.preview-item) .item-head~.socket{margin-top:0;gap:.23em}
 :is(#target-detail,.preview-item) .item-head~.socket .socket-art{width:1.03846em;height:1.34615em}
-.item-head~.item-affect::before{width:1.03846em;height:1.03846em;top:.15385em;left:-.07692em}
+.item-head~.item-affect::before{width:.76923em;height:.76923em;top:.28846em;left:.05769em}
 .item-head~.item-base{font-size:inherit}
 
 /* Guide import uses the same stone, borders, typography and inventory slots as the reader. */
@@ -967,4 +968,30 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
    #reader[data-mode=overview] .gear-grid .inlay {font-size:11px}
    #reader[data-mode=overview] .gear-grid .emblem:has(.loadout){padding:6px 0 13px}
  }
+}
+
+/* Offline item key. The settings entry is also available without a build. */
+#reader:not([aria-labelledby=tab-gear]) #gear-key {display:none}
+#gear-key,#settings-gear-key {color:var(--accent-hi);font-size:var(--fs-sm);text-decoration:underline;text-underline-offset:3px}
+#gear-key:hover,#settings-gear-key:hover {color:var(--text)}
+#gear-legend {
+  width:min(795px,96vw);height:min(728px,94dvh);margin:auto;
+  background:linear-gradient(#191617f5,#100f0ef7),var(--iron);
+  border:3px double #806449;box-shadow:0 12px 40px black;
+}
+#gear-legend[open] {display:flex;flex-direction:column}
+#gear-legend .section-heading {flex:none;color:var(--ivory)}
+#legend-search {flex:none;width:100%;padding:var(--s2) var(--s3);background:var(--well);border:1px solid var(--line-hover);border-radius:var(--r)}
+#legend-results {flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding-right:var(--s1);margin-block:var(--s2)}
+#legend-results h3 {display:flex;align-items:center;gap:var(--s3);font:600 var(--fs-md) var(--display);margin:var(--s3) 0 var(--s2);color:var(--accent-hi)}
+#legend-results h3::after {content:"";flex:1;height:1px;background:var(--edge)}
+#legend-results ul {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(206px,100%),1fr));gap:var(--s1);list-style:none;padding:0;margin:0}
+#legend-results li {display:flex;align-items:center;gap:var(--s3);min-height:44px;padding:var(--s1) var(--s3);border-radius:var(--r);background:#ffffff09}
+#legend-results li:hover {background:#ffffff12}
+#legend-results .legend-icon,#legend-results .legend-sample {width:28px;height:28px;object-fit:contain;flex:none;text-align:center;font:700 var(--fs-xl)/28px var(--sans)}
+#legend-note {border-top:1px solid var(--edge);padding-top:var(--s2);font-size:var(--fs-sm);color:var(--muted)}
+@media (max-height:740px) {
+  #gear-legend {padding:var(--s3)}
+  #legend-results h3 {margin:var(--s2) 0 var(--s1)}
+  #legend-results li {min-height:38px}
 }

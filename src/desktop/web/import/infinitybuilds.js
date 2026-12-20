@@ -92,7 +92,7 @@
                     item.key=base;
                 }
             }
-            if(Number.isInteger(g.masterworkLevel)) item.quality=g.masterworkLevel;
+            if(Number.isInteger(g.masterworkLevel)&&g.masterworkLevel>=0&&g.masterworkLevel<=25) item.quality=g.masterworkLevel;
             for(const a of list(g.affixes)) {
                 if(!a||a.removed) continue;
                 const name=affixId(a.affixId);
@@ -100,6 +100,7 @@
                 const mod={name};
                 if(Number.isFinite(a.value)) mod.value=roll(name,a.value);
                 if(typeof a.greater==="boolean") mod.greater=a.greater;
+                // swapped can occur on several affixes and does not identify an enchantment.
                 if(a.affixId===g.masterworkFinalAffixId&&g.affixes.filter(v=>!v?.removed&&v?.affixId===a.affixId).length===1) mod.critLevel=1;
                 item.mods.push(mod);
             }

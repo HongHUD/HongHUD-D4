@@ -171,3 +171,14 @@ test("InfinityBuilds rotates gate IDs back to local cells and scales display per
     assert.equal(v.gear[0].mods[1].value,1450);
     assert.equal(v.gear[0].horadric.rolls[0],0.15);
 });
+
+test('InfinityBuilds does not guess an enchantment or pick an ambiguous masterwork target',async()=>{
+    const id='affix-s04-resource-max-allclasses';
+    const [v]=(await replay([{id:'v-mx3ifexk-n0yux',gear:[
+        {kind:'unique',slot:'helm',itemId:'item-helm-unique-barb-100-itm',masterworkLevel:-1,
+            masterworkFinalAffixId:id,affixes:[{affixId:id,swapped:true},{affixId:id,swapped:true}]}
+    ]}])).variants;
+    assert.equal(v.gear[0].quality,undefined);
+    assert.deepEqual(v.gear[0].mods,[{name:'S04_Resource_Max_AllClasses'},{name:'S04_Resource_Max_AllClasses'}]);
+    assert.equal(v.raw.gear[0].affixes[0].swapped,true);
+});

@@ -282,6 +282,7 @@
             if(!item.itemType&&weaponTypes[slot]) item.itemTypes=weaponTypes[slot];
             const explicits=aspect?[]:list(data.uniqueItem?.find(x=>x.key===item.key)?.explicits);
             if(!item.name||item.name==="装备") item.name=title;
+            const masterworks=[...list(m.gearStats),...list(m.temperingStats)].filter(a=>a?.isMasterwork===true);
             for(const field of ["gearStats","temperingStats"]) {
                 for(const a of list(m[field]).filter(Boolean)) {
                     // Several unique effects, runewords and extra affixes share the same English label.
@@ -290,7 +291,7 @@
                     if(!row){warn("部分词缀未能唯一对应客户端记录");continue;}
                     const mod=row.key?{name:row.key}:row;
                     if(typeof a.isGreater==="boolean") mod.greater=a.isGreater;
-                    if(a.isMasterwork===true) mod.critLevel=1;
+                    if(a.isMasterwork===true&&masterworks.length===1) mod.critLevel=1;
                     item.mods.push(mod);
                 }
             }

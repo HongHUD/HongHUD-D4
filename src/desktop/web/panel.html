@@ -89,7 +89,7 @@
       <button role="tab" id="tab-warplan" data-page="warplan" aria-controls="reader"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 22V3 M5 4Q9 1 13 4T21 4L18 9L21 14Q17 17 13 14T5 14"/></svg>战争计划 <small></small></button>
     </div>
     <div id="reader" role="tabpanel" aria-labelledby="tab-gear">
-      <div class="section-heading"><h2 id="list-title"></h2><span id="context-hint"></span>
+      <div class="section-heading"><h2 id="list-title"></h2><button id="gear-key" aria-haspopup="dialog" aria-controls="gear-legend">图标与颜色</button><span id="context-hint"></span>
         <div id="gear-modes" hidden><button id="overview" aria-pressed="true">角色总览</button><button id="compare" aria-pressed="false">词条对照</button></div>
       </div>
       <p id="class-hint" hidden></p>
@@ -100,6 +100,12 @@
   </section>
 </main>
 </div>
+<dialog id="gear-legend" aria-labelledby="legend-title" class="surface">
+  <form method="dialog" class="section-heading"><h2 id="legend-title"></h2><button class="quiet" id="legend-close">关闭</button></form>
+  <input type="search" id="legend-search" autocomplete="off" autofocus>
+  <div id="legend-results" tabindex="0"></div>
+  <p id="legend-note"></p>
+</dialog>
 <dialog id="forget-guide" aria-labelledby="forget-heading" class="surface">
   <h2 id="forget-heading">从攻略库移除？</h2>
   <p id="forget-description"></p>
@@ -146,6 +152,7 @@
     <p id="game-language-help" class="settings-detail">只影响助手内的游戏名称与描述。单语言内容保留原文，游戏高亮保持不变。</p>
     <label class="check-option"><input id="always-show-details" type="checkbox" aria-describedby="details-help" disabled>一直显示装备词条对照</label>
     <p id="details-help" class="settings-detail">悬停装备时自动展开，移开后收起。关闭此项可用 F8 手动切换。</p>
+    <button type="button" class="quiet" id="settings-gear-key" aria-haspopup="dialog" aria-controls="gear-legend">查询装备图标与颜色</button>
     <fieldset id="hellwyrm-options" disabled class="map-options" aria-describedby="hellwyrm-help">
       <legend>地狱狂潮 · 蠕虫候选点</legend>
       <div class="map-views">

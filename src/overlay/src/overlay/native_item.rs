@@ -19,7 +19,6 @@ struct RawRow {
     runs: Vec<(String, String)>,
     icon: String,
     core: bool,
-    crit: bool,
     seal: bool,
 }
 #[derive(serde::Deserialize)]
@@ -67,8 +66,13 @@ impl Row {
             let ink = match tone.as_str() {
                 "interval" => 0xb7a996,
                 "gold" | "temper-label" => 0xf4b865,
-                "roll" if row.crit => 0xdaa4ff,
-                "roll" => 0xfff464,
+                // Legacy cards only carry "roll". No verified colour survives that format.
+                "roll" | "roll-neutral" => 0xe1dfda,
+                "roll-prefix" => 0xbeb5a8,
+                "roll-quality" => 0x8b8bf6,
+                "roll-master" => 0xf98f0a,
+                "roll-yellow" => 0xedef13,
+                "roll-lilac" => 0xe0a8f0,
                 "rune-name" => 0xffdf8d,
                 _ => base,
             };
@@ -608,12 +612,13 @@ impl Item {
                 }
                 icon(&row.icon, 46. + x, line.y + y + 7., 29.)
             } else {
-                icon(
-                    &row.icon,
-                    if row.icon == "card-bullet" { 46. } else { 42. },
-                    line.y + if row.icon == "card-bullet" { 8. } else { 4. },
-                    if row.icon == "card-bullet" { 19. } else { 27. },
-                )
+                let size = match row.icon.as_str() {
+                    "card-bullet" => 8.,
+                    "card-transfiguration" | "card-legendary" | "card-unique" | "card-mythic" => 20.,
+                    _ if row.kind == "core-affix" => 16.,
+                    _ => 27.,
+                };
+                icon(&row.icon, 55.5 - size / 2., line.y + 17.5 - size / 2., size)
             }
 
             let painted = (|| {
@@ -774,6 +779,19 @@ mod tests {
         }
     }
     #[test]
+    fn affix_tones_survive_core_highlighting() {
+        let raw = serde_json::from_value(serde_json::json!({
+            "kind":"core-affix","icon":"card-enhanced","core":true,"seal":false,
+            "label":"资源上限","roll":"+20","runs":[["roll-prefix","+"],["roll-master","20"],
+                ["roll-quality","1"],["roll-neutral","2"],["roll-yellow","3"],["roll-lilac","4"]]
+        })).unwrap();
+        let row = Row::prepare(raw, 0xffa746);
+        assert_eq!(row.effects.iter().map(|(c,_)| *c).collect::<Vec<_>>(),
+            [0xbeb5a8, 0xf98f0a, 0x8b8bf6, 0xe1dfda, 0xedef13, 0xe0a8f0]);
+        assert_eq!(row.roll, "+20");
+    }
+
+    #[test]
     fn ink_ranges_use_utf16_offsets_and_skip_default_ink() {
         let raw = serde_json::from_value(serde_json::json!({
             "kind":"title", "icon":"", "core":false, "crit":true, "seal":false,
@@ -785,6 +803,6 @@ mod tests {
         assert_eq!(row.base, 0xffa746);
         assert_eq!(row.effects.len(), 1);
         let (color, range) = row.effects[0];
-        assert_eq!((color, range.startPosition, range.length), (0xdaa4ff, 3, 2));
+        assert_eq!((color, range.startPosition, range.length), (0xe1dfda, 3, 2));
     }
 }
