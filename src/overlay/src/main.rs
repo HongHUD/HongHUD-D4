@@ -59,7 +59,7 @@ use desktop_session::{DesktopSession, DesktopStatus, OverlayState, Selection};
 use matcher::{MatchResult, SkillTreeMatcher};
 use overlay::{Direct2DOverlay, OverlayEvent};
 use rim_dump::RimDumper;
-use scene::{Scene, SceneTracker};
+use scene::Scene;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -522,12 +522,11 @@ fn run_overlay(
     let mut last_hud_tick = Instant::now();
     let mut capture_pace = CapturePace::default();
     let mut capture_failed = false;
-    let mut frame_ready = false;
     let mut selection_error = None;
     let warplan_trace = warplan_trace::Trace::open();
     let mut plans = runtime::Plans::new(&build, initial_variant);
     let mut class_tracker = ClassTracker::default();
-    let mut scene_tracker = SceneTracker::default();
+    let mut observations = runtime::schedule::Observations::default();
     let mut last_state = None;
     let mut affix_trace = affix_trace::AffixTrace::open();
     let mut card_bench = card_bench::Bench::open();
@@ -659,8 +658,8 @@ fn run_overlay(
             page.reset(runtime::Boundary::Session, &mut jobs, &mut overlay, &mut capture_pace);
             presented = None;
             presented_feedback = feedback::Feedback::default();
-            frame_ready = false;
-            scene_tracker = SceneTracker::default();
+            observations.reset_context(surface_changed);
+            need_redraw = true;
         }
         let Some(target) = foreground else {
             if surface_changed { capturer.detach(); }
@@ -751,23 +750,18 @@ fn run_overlay(
         };
         let cursor = (x as f32, y as f32);
         let dimensions_match = (target.width, target.height) == (capturer.width, capturer.height);
-        let new_frame = matches!(status, CaptureStatus::NewFrame) && dimensions_match;
-        if new_frame {
-            frame_ready = true;
-        }
+        let (new_frame, usable) = observations.capture(status, dimensions_match);
+        let scene_tracker = &mut observations.scenes;
         let frame = paragon::Frame {
             pixels: &frame_bgra,
             width: target.width,
             height: target.height,
         };
-        let usable = frame_ready && dimensions_match && !matches!(status, CaptureStatus::Error);
         let previous_class = class_tracker.confirmed();
         if !usable || !visible {
             need_redraw |= overlay.hellwyrm.clear();
         }
-        if !usable {
-            scene_tracker = SceneTracker::default();
-        } else if !new_frame && visible && overlay.hellwyrm.enabled() {
+        if usable && !new_frame && visible && overlay.hellwyrm.enabled() {
             // WGC may deliver no more pixels while the map stays stationary.
             if map_options_changed || matches!(event, OverlayEvent::Changed) {
                 let class = ClassFrame::new(frame.pixels, frame.width, frame.height);
@@ -822,12 +816,16 @@ fn run_overlay(
                 jobs.skills.reset();
                 need_redraw = true;
             }
-            let next_mode = page.mode.next(&scene_tracker, active, || jobs.paragon.fading(cursor));
+            let next_mode = page.mode.next(scene_tracker, active, || jobs.paragon.fading(cursor));
             if page.mode != next_mode {
                 page.reset(runtime::Boundary::Mode(next_mode, now), &mut jobs, &mut overlay, &mut capture_pace);
                 need_redraw = true;
             }
+            let had_wheel = page.panels.talisman.is_some();
             let panel = page.read_panel(&frame, &build, overlay.variant_idx, &plans, game_class, now);
+            if had_wheel && page.panels.talisman.is_none() {
+                jobs.cards.clear();
+            }
             need_redraw |= panel.redraw;
             if panel.activity { capture_pace.activity(now, page.mode.capture_scene()); }
             if page.mode == WorkMode::Paragon {
@@ -961,12 +959,11 @@ fn run_overlay(
                 if let Some(matcher) = &mut jobs.matcher { matcher.reset(); }
                 jobs.skills.reset();
                 page.current = MatchResult::idle(0.0);
-                frame_ready = false;
             }
             page.drag_settle.check_at = None;
         }
         // The bezel search needs the exact frame the pose was solved on.
-        let overlay_frame: Option<&[u8]> = if frame_ready && dimensions_match {
+        let overlay_frame: Option<&[u8]> = if usable {
             Some(solved_frame.as_deref().unwrap_or(&frame_bgra))
         } else {
             None
@@ -985,7 +982,7 @@ fn run_overlay(
             paragon_redraw |= jobs.paragon.refresh_display(view, latest, down);
         }
         let draw_start = (affix_trace.is_some() || jobs.warplan_trace.is_some()).then(Instant::now);
-        let publication = runtime::Publication::compose(&page, &plans, &scene_tracker,
+        let publication = runtime::Publication::compose(&page, &plans, scene_tracker,
             visible && usable, wrong_class, feedback, affix_views);
         let (show, guidance) = (publication.show, publication.guidance);
         let runtime::Display { pose: display, affixes: affix_views, feedback, .. } = publication.content;

@@ -14,6 +14,35 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Observations belong to the game surface, never to the selected guide.
+/// A valid cached frame can retain a confirmed scene but cannot confirm a
+/// pending one or start a fresh scan. A surface change invalidates both.
+#[derive(Default)]
+pub(crate) struct Observations {
+    pub scenes: crate::scene::SceneTracker,
+    ready: bool,
+}
+impl Observations {
+    pub(crate) fn reset_context(&mut self, surface_changed: bool) {
+        if surface_changed {
+            *self = Self::default();
+        }
+    }
+
+    pub(crate) fn capture(
+        &mut self,
+        status: CaptureStatus,
+        dimensions_match: bool,
+    ) -> (bool, bool) {
+        if !dimensions_match || matches!(status, CaptureStatus::Error) {
+            *self = Self::default();
+        }
+        let fresh = dimensions_match && matches!(status, CaptureStatus::NewFrame);
+        self.ready |= fresh;
+        (fresh, self.ready)
+    }
+}
+
 pub(crate) enum CardTask<'a> {
     Skip,
     Equipment(&'a [GearAffixes]),
@@ -55,7 +84,10 @@ impl<'a> CardTask<'a> {
         let before = scanner.scans_started();
         let equipment = matches!(self, Self::Equipment(_));
         let (changed, hover_x) = match self {
-            Self::Skip => return CardUpdate::default(),
+            Self::Skip => {
+                scanner.retire_cancelled();
+                return CardUpdate::default();
+            }
             Self::Talisman(plan) => (
                 scanner.update_talisman(frame.pixels, size, plan, pointer.0, fresh, trace_hover),
                 pointer.0,
@@ -220,4 +252,52 @@ mod tests {
             ));
         }
     }
+}
+
+#[test]
+fn same_surface_can_reuse_confirmed_context_but_not_advance_a_pending_scene() {
+    use crate::scene::Scene;
+    use CaptureStatus::*;
+    let mut seen = Observations::default();
+    for _ in 0..2 {
+        assert_eq!(seen.capture(NewFrame, true), (true, true));
+        seen.scenes.observe(Scene::Equipment);
+    }
+    seen.reset_context(false);
+    for _ in 0..30 {
+        assert_eq!(seen.capture(Unchanged, true), (false, true));
+        assert_eq!(seen.scenes.actionable(), Scene::Equipment);
+    }
+    seen.scenes.observe(Scene::Temper);
+    seen.reset_context(false);
+    assert_eq!(seen.capture(Unchanged, true), (false, true));
+    assert_eq!(seen.scenes.actionable(), Scene::Idle);
+    for (status, dimensions, surface) in [
+        (Unchanged, true, true),
+        (NewFrame, false, false),
+        (Error, true, false),
+    ] {
+        seen.capture(NewFrame, true);
+        seen.scenes.observe(Scene::Equipment);
+        seen.scenes.observe(Scene::Equipment);
+        seen.reset_context(surface);
+        assert_eq!(seen.capture(status, dimensions), (false, false));
+        assert_eq!(seen.capture(Unchanged, true), (false, false));
+        assert_eq!(seen.scenes.actionable(), Scene::Unknown);
+    }
+}
+
+#[test]
+fn mode_entry_keeps_the_active_tree_cadence_distinct_from_loop_wait() {
+    let mut pace = CapturePace::default();
+    let now = Instant::now();
+    pace.wake();
+    pace.activity(now, WorkMode::Paragon.capture_scene());
+    CaptureHints::default().apply(&mut pace, now, CaptureStatus::NewFrame, WorkMode::Paragon);
+    assert!(!pace.ready(now + Duration::from_millis(15)));
+    assert!(pace.ready(now + Duration::from_millis(16)));
+    assert_eq!(
+        wait(WorkMode::Paragon, CaptureStatus::NewFrame, false, true),
+        Duration::from_millis(1)
+    );
 }

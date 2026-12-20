@@ -40,8 +40,8 @@ pub(crate) struct Jobs {
 }
 
 pub(crate) enum Boundary {
-    // Selection, surface or both changed. Caller also drops the last frame,
-    // page confirmations and presented state before considering new input.
+    // Drop guide results on either change. Only a surface change discards
+    // the last valid observations, which contain no guide data.
     Session,
     Mode(WorkMode, Instant),
 }

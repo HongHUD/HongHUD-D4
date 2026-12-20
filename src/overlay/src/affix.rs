@@ -700,6 +700,54 @@ impl AffixScanner {
         self.update_cards(frame, size, &[], false, cursor_x, new_frame, trace_hover, Some(plan))
     }
 
+    /// Release completed work even if the current page has no OCR tasks. No
+    /// pixels or results are authorized here, including on an A -> B -> A switch.
+    pub(crate) fn retire_cancelled(&mut self) {
+        if self.in_flight.is_some() {
+            self.collect_replies(None, Instant::now(), false);
+        }
+    }
+
+    fn collect_replies(&mut self, source: Option<(&[u8], (usize,usize))>, now: Instant, equipment_tab: bool) -> bool {
+        let mut changed = false;
+        // Both replies can already be waiting after a frame or a cancellation.
+        // Retire them before dispatch so a stale pair cannot cost a fresh frame.
+        while self.in_flight.is_some() {
+            match self.response.try_recv() {
+                Ok(ScanReply { card, generation, outcome, pixels, timing, fresh }) => {
+                    self.in_flight = self.queued_equipped.take().map(|generation| (1, generation));
+                    self.crop_buffer = pixels;
+                    let track = &mut self.cards[card];
+                    let current = source.is_some() && generation == track.generation;
+                    let applied = current && source.is_some_and(|(frame,size)| track.apply_scan(outcome, frame, size, now));
+                    if applied && card == 0 && equipment_tab
+                        && self.focus == rune_item::Focus::Equipment && source.is_some_and(|(_,size)| size == (2560, 1440))
+                    {
+                        if let (Some(cell), Some((crop, lines))) = (self.bag_hover.cell, fresh) {
+                            self.bag_hover.repeats.remember(cell, crop, lines, &self.crop_buffer, track);
+                        }
+                    }
+                    changed |= applied;
+                    if let Some((finished, mut trace)) = timing {
+                        trace["result_delivery_ms"] =
+                            serde_json::json!(finished.elapsed().as_secs_f64() * 1000.0);
+                        trace["current_generation"] = serde_json::json!(current);
+                        trace["changed"] = serde_json::json!(applied);
+                        self.scan_traces.push_back(trace);
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.in_flight = None;
+                    self.queued_equipped = None;
+                    let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
+                    return self.clear() || changed;
+                }
+            }
+        }
+        changed
+    }
+
     fn update_cards(
         &mut self,
         frame: &[u8],
@@ -786,41 +834,8 @@ impl AffixScanner {
                 timing.stable = Some(opening.stable);
             }
         }
-        // Both replies can already be waiting after a frame or a cancellation.
-        // Retire them before dispatch so a stale pair cannot cost a fresh frame.
-        while self.in_flight.is_some() {
-            match self.response.try_recv() {
-                Ok(ScanReply { card, generation, outcome, pixels, timing, fresh }) => {
-                    self.in_flight = self.queued_equipped.take().map(|generation| (1, generation));
-                    self.crop_buffer = pixels;
-                    let track = &mut self.cards[card];
-                    let current = generation == track.generation;
-                    let applied = current && track.apply_scan(outcome, frame, size, now);
-                    if applied && card == 0 && equipment_tab && wheel.is_none()
-                        && self.focus == rune_item::Focus::Equipment && size == (2560, 1440)
-                    {
-                        if let (Some(cell), Some((crop, lines))) = (self.bag_hover.cell, fresh) {
-                            self.bag_hover.repeats.remember(cell, crop, lines, &self.crop_buffer, track);
-                        }
-                    }
-                    changed |= applied;
-                    if let Some((finished, mut trace)) = timing {
-                        trace["result_delivery_ms"] =
-                            serde_json::json!(finished.elapsed().as_secs_f64() * 1000.0);
-                        trace["current_generation"] = serde_json::json!(current);
-                        trace["changed"] = serde_json::json!(applied);
-                        self.scan_traces.push_back(trace);
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    self.in_flight = None;
-                    self.queued_equipped = None;
-                    let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
-                    return self.clear() || changed;
-                }
-            }
-        }
+        changed |= self.collect_replies(Some((frame,size)), now, equipment_tab && wheel.is_none());
+        if self.unavailable.get().is_some() { return changed; }
         if !new_frame || self.queued_equipped.is_some() {
             return changed;
         }
@@ -2547,6 +2562,27 @@ mod tests {
             labels: labels.iter().map(|label| (*label).into()).collect(),
             unresolved: 0,
         }
+    }
+
+    #[test]
+    fn cancelled_replies_retire_without_another_equipment_frame() {
+        let mut scanner = AffixScanner::new(Path::new(""), false);
+        let (reply, responses) = mpsc::channel();
+        scanner.response = responses;
+        scanner.in_flight = Some((0, 2));
+        scanner.queued_equipped = Some(3);
+        scanner.clear();
+        scanner.retire_cancelled();
+        assert_eq!(scanner.in_flight, Some((0, 2)));
+        for (card, generation) in [(0,2),(1,3)] {
+            reply.send(ScanReply {fresh: None, card, generation, outcome: Err(AffixIssue::NoTarget),
+                pixels: vec![], timing: None}).unwrap();
+            scanner.retire_cancelled();
+            assert_eq!(scanner.in_flight, if card == 0 { Some((1,3)) } else { None });
+            assert!(scanner.cards.iter().all(|track| track.issue.is_none()));
+        }
+        assert!(scanner.queued_equipped.is_none());
+        assert_eq!(scanner.scans_started(), 0);
     }
 
     #[test]
