@@ -855,7 +855,7 @@ fn run_overlay(
         let trace_hover = affix_trace.as_mut().and_then(|trace| {
             trace.observe_pointer(cursor, (target.width, target.height), scanning_cards, now)
         });
-        let card_update = card_task.run(&mut jobs.cards, &frame, (x,y), new_frame, trace_hover, &mut capture_pace, now);
+        let card_update = card_task.run(&mut jobs.cards, &frame, (x, y), new_frame, trace_hover, &mut capture_pace, now);
         if card_update.recovered {
             if let (Some(trace), Some(hover)) = (&mut affix_trace, trace_hover) {
                 trace.write(serde_json::json!({
@@ -883,35 +883,8 @@ fn run_overlay(
                 trace.completion(completion);
             }
         }
-        let readings = if scanning_cards { jobs.cards.readings() } else { Default::default() };
-        let cards = readings.status;
-        let affix_views = readings.views;
-        if !scanning_affixes || cards != [affix::CardStatus::Absent; 2] {
-            page.affix_help_until = None;
-        } else if matches!(event, OverlayEvent::AffixHelp) {
-            page.affix_help_until = Some(Instant::now() + Duration::from_secs(4));
-        }
-        let affix_issue = jobs.cards.issue().or_else(|| {
-            page.affix_help_until
-                .filter(|&until| Instant::now() < until)
-                .map(|_| affix::AffixIssue::NoTooltip)
-        }).filter(|_| scanning_affixes);
-        let feedback = if scanning_affixes {
-            feedback::Feedback {
-                cards,
-                bounds: jobs.cards.card_bounds(),
-                hover_x: Some(card_update.hover_x),
-                body_edges: jobs.cards.body_edges,
-                issue: affix_issue,
-                ..Default::default()
-            }
-        } else {
-            feedback::Feedback {
-                cards,
-                issue: if scanning_cards { jobs.cards.issue() } else { None },
-                ..page.panels
-            }
-        };
+        let (readings, feedback, affix_issue) = page.feedback(&jobs.cards, scanning_cards,
+            card_update.hover_x, matches!(event, OverlayEvent::AffixHelp), Instant::now());
         let mut solved_frame = None;
         if let Some(matcher) = jobs.matcher.as_mut().filter(|_| usable && page.mode == WorkMode::SkillCandidate) {
             if new_frame {
@@ -983,7 +956,7 @@ fn run_overlay(
         }
         let draw_start = (affix_trace.is_some() || jobs.warplan_trace.is_some()).then(Instant::now);
         let publication = runtime::Publication::compose(&page, &plans, scene_tracker,
-            visible && usable, wrong_class, feedback, affix_views);
+            visible && usable, wrong_class, feedback, readings.views);
         let (show, guidance) = (publication.show, publication.guidance);
         let runtime::Display { pose: display, affixes: affix_views, feedback, .. } = publication.content;
         need_redraw |= overlay.sync_affix_details(scanning_affixes && affix_views[0].is_some());

@@ -1,8 +1,10 @@
+use super::schedule::Observations;
 use super::*;
+use crate::capture::CaptureStatus;
 use crate::character_class::ClassFrame;
 use crate::matcher::ViewKind;
 use crate::paragon::{Field, Frame};
-use crate::scene::{Scene, SceneTracker};
+use crate::scene::Scene;
 use std::sync::OnceLock;
 
 // Frozen reference from a2afcc5. The live path must not call this function.
@@ -123,9 +125,8 @@ enum Tick {
 /// 这里每轮都做，select 为纯函数，结果应相同。
 struct Replay {
     reference: bool,
-    tracker: SceneTracker,
+    observations: Observations,
     mode: WorkMode,
-    frame_ready: bool,
     visible: bool,
     wrong_class: bool,
     selection_error: bool,
@@ -138,9 +139,8 @@ impl Replay {
     fn new(reference: bool) -> Self {
         Self {
             reference,
-            tracker: SceneTracker::default(),
+            observations: Observations::default(),
             mode: WorkMode::Idle,
-            frame_ready: false,
             visible: true,
             wrong_class: false,
             selection_error: false,
@@ -150,30 +150,25 @@ impl Replay {
     }
 
     fn step(&mut self, tick: Tick) -> WorkMode {
-        let usable = match tick {
-            Tick::Fresh(scene) => {
-                self.frame_ready = true;
-                self.tracker.observe_frame(scene, None);
-                true
-            }
-            Tick::Cached => self.frame_ready,
-            Tick::Lost => {
-                self.frame_ready = false;
-                false
-            }
+        let status = match tick {
+            Tick::Fresh(_) => CaptureStatus::NewFrame,
+            Tick::Cached => CaptureStatus::Unchanged,
+            Tick::Lost => CaptureStatus::Error,
         };
-        if !usable {
-            self.tracker = SceneTracker::default();
+        let (_, usable) = self.observations.capture(status, true);
+        if let Tick::Fresh(scene) = tick {
+            self.observations.scenes.observe_frame(scene, None);
         }
         let active = usable && self.visible && !self.wrong_class && !self.selection_error;
-        let actionable = self.tracker.actionable();
-        let changing = self.tracker.changing_board_view();
-        let obscured = self.tracker.obscured();
+        let actionable = self.observations.scenes.actionable();
+        let changing = self.observations.scenes.changing_board_view();
+        let obscured = self.observations.scenes.obscured();
         let keep = self.mode == WorkMode::Paragon && (changing || (obscured && self.fading));
         let next = if self.reference {
             legacy_select(actionable, active, keep)
         } else {
-            self.mode.next(&self.tracker, active, || self.fading)
+            self.mode
+                .next(&self.observations.scenes, active, || self.fading)
         };
 
         // 不变式：断线、选角不处于任何过渡；不可执行时必为 Idle；
@@ -218,8 +213,8 @@ impl Default for Replay {
 fn confirmed(scene: Scene) -> Replay {
     let mut replay = Replay::default();
     replay.run(&[Tick::Fresh(scene), Tick::Fresh(scene)]);
-    assert_eq!(replay.tracker.actionable(), scene);
-    assert!(!replay.tracker.needs_confirmation());
+    assert_eq!(replay.observations.scenes.actionable(), scene);
+    assert!(!replay.observations.scenes.needs_confirmation());
     replay
 }
 
@@ -300,9 +295,9 @@ fn the_first_contradictory_frame_revokes_and_waiting_does_not_restore() {
     assert_eq!(replay.step(Tick::Fresh(skill)), WorkMode::Idle);
     for _ in 0..20 {
         assert_eq!(replay.step(Tick::Cached), WorkMode::Idle);
-        assert!(replay.tracker.needs_confirmation());
+        assert!(replay.observations.scenes.needs_confirmation());
         assert_eq!(
-            replay.tracker.stable(),
+            replay.observations.scenes.stable(),
             Scene::Equipment,
             "历史页面仍在，但不授权"
         );
@@ -328,7 +323,7 @@ fn returning_to_the_old_page_cancels_the_pending_switch_through_idle() {
             [WorkMode::Idle, WorkMode::Idle, WorkMode::Equipment],
             "{next:?}"
         );
-        assert!(!replay.tracker.needs_confirmation());
+        assert!(!replay.observations.scenes.needs_confirmation());
         // 两次换模式意味着主循环已清空卡片与搜索，旧卡不能凭历史直接上屏。
         assert_eq!(replay.switches - before, 2, "{next:?}");
     }
@@ -366,15 +361,15 @@ fn disconnect_and_character_selection_exit_at_once_and_cancel_any_transition() {
             replay.fading = true;
             if let Some(scene) = pending {
                 replay.step(Tick::Fresh(scene));
-                assert!(replay.tracker.needs_confirmation());
+                assert!(replay.observations.scenes.needs_confirmation());
             }
             assert_eq!(
                 replay.step(Tick::Fresh(exit)),
                 WorkMode::Idle,
                 "{exit:?} after {pending:?}"
             );
-            assert_eq!(replay.tracker.stable(), exit);
-            assert!(!replay.tracker.needs_confirmation());
+            assert_eq!(replay.observations.scenes.stable(), exit);
+            assert!(!replay.observations.scenes.needs_confirmation());
             for _ in 0..5 {
                 assert_eq!(replay.step(Tick::Cached), WorkMode::Idle);
             }
@@ -394,7 +389,9 @@ fn a_definite_idle_exit_is_not_a_paragon_transition() {
     let mut replay = confirmed(Scene::Paragon(a));
     replay.fading = true;
     assert_eq!(replay.step(Tick::Fresh(Scene::Idle)), WorkMode::Idle);
-    assert!(!replay.tracker.obscured() && !replay.tracker.changing_board_view());
+    assert!(
+        !replay.observations.scenes.obscured() && !replay.observations.scenes.changing_board_view()
+    );
 }
 
 #[test]
@@ -410,7 +407,7 @@ fn capture_loss_drops_confirmation_and_the_paragon_carry() {
             );
         }
         assert_eq!(replay.step(Tick::Lost), WorkMode::Idle, "{page:?}");
-        assert_eq!(replay.tracker.stable(), Scene::Unknown);
+        assert_eq!(replay.observations.scenes.stable(), Scene::Unknown);
         // 恢复后的旧像素不算确认；obscured 为真也不能重新接上巅峰。
         assert_eq!(replay.step(Tick::Cached), WorkMode::Idle, "{page:?}");
         assert_eq!(replay.step(Tick::Fresh(page)), WorkMode::Idle, "{page:?}");
@@ -431,18 +428,18 @@ fn a_board_view_change_carries_paragon_without_authorizing_either_board() {
         replay.step(Tick::Fresh(Scene::Paragon(b))),
         WorkMode::Paragon
     );
-    assert!(replay.tracker.changing_board_view());
+    assert!(replay.observations.scenes.changing_board_view());
     // 模式保留只为接门意图；新旧两盘都不能被授权绘制或收结果。
-    assert_eq!(replay.tracker.actionable(), Scene::Idle);
+    assert_eq!(replay.observations.scenes.actionable(), Scene::Idle);
     for _ in 0..10 {
         assert_eq!(replay.step(Tick::Cached), WorkMode::Paragon);
-        assert_eq!(replay.tracker.actionable(), Scene::Idle);
+        assert_eq!(replay.observations.scenes.actionable(), Scene::Idle);
     }
     assert_eq!(
         replay.step(Tick::Fresh(Scene::Paragon(b))),
         WorkMode::Paragon
     );
-    assert_eq!(replay.tracker.actionable(), Scene::Paragon(b));
+    assert_eq!(replay.observations.scenes.actionable(), Scene::Paragon(b));
     assert_eq!(replay.switches, switches, "换盘过渡不能触发模式清理");
 }
 
@@ -467,8 +464,8 @@ fn an_obscured_board_is_carried_only_while_the_preview_control_fades() {
             carried,
             "stable, fading={fading}"
         );
-        assert_eq!(replay.tracker.actionable(), Scene::Unknown);
-        assert!(replay.tracker.obscured());
+        assert_eq!(replay.observations.scenes.actionable(), Scene::Unknown);
+        assert!(replay.observations.scenes.obscured());
         replay.fading = false;
         assert_eq!(replay.step(Tick::Cached), WorkMode::Idle);
         // 一旦离开 Paragon，过渡条件不能把模式拉回来。
@@ -536,7 +533,11 @@ fn inactive_gates_force_idle_but_keep_the_page_confirmation() {
                 WorkMode::Idle,
                 "gate {which} {page:?}"
             );
-            assert_eq!(replay.tracker.actionable(), page, "开关不改写页面确认");
+            assert_eq!(
+                replay.observations.scenes.actionable(),
+                page,
+                "开关不改写页面确认"
+            );
             gate(&mut replay, which, false);
             // 现状：页面已确认时，解除门控无需新帧即恢复。改变须单独决策。
             assert_eq!(

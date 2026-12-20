@@ -35,9 +35,7 @@ impl WorkMode {
             }
         }
     }
-}
 
-impl WorkMode {
     /// The fade probe starts a timer. Only evaluate it after a fresh observation
     /// or an explicit re-evaluation, and only when a board has become obscured.
     pub(crate) fn next(

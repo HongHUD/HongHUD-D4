@@ -255,3 +255,63 @@ mod tests {
         );
     }
 }
+
+impl Page {
+    /// Only the post-update selection is shared with feedback, presentation
+    /// and optional readers. A disabled reader cannot start a scan.
+    pub(crate) fn feedback<'a>(
+        &mut self,
+        scanner: &'a crate::affix::AffixScanner,
+        scanning_cards: bool,
+        hover_x: i32,
+        request_help: bool,
+        now: std::time::Instant,
+    ) -> (
+        crate::affix::CardReadings<'a>,
+        Feedback,
+        Option<crate::affix::AffixIssue>,
+    ) {
+        use std::time::Duration;
+        let scanning_affixes = scanning_cards && self.mode == WorkMode::Equipment;
+        let readings = if scanning_cards {
+            scanner.readings()
+        } else {
+            Default::default()
+        };
+        let cards = readings.status;
+        if !scanning_affixes || cards != [crate::affix::CardStatus::Absent; 2] {
+            self.affix_help_until = None;
+        } else if request_help {
+            self.affix_help_until = Some(now + Duration::from_secs(4));
+        }
+        let affix_issue = scanner
+            .issue()
+            .or_else(|| {
+                self.affix_help_until
+                    .filter(|&until| now < until)
+                    .map(|_| crate::affix::AffixIssue::NoTooltip)
+            })
+            .filter(|_| scanning_affixes);
+        let feedback = if scanning_affixes {
+            feedback::Feedback {
+                cards,
+                bounds: scanner.card_bounds(),
+                hover_x: Some(hover_x),
+                body_edges: scanner.body_edges,
+                issue: affix_issue,
+                ..Default::default()
+            }
+        } else {
+            feedback::Feedback {
+                cards,
+                issue: if scanning_cards {
+                    scanner.issue()
+                } else {
+                    None
+                },
+                ..self.panels
+            }
+        };
+        (readings, feedback, affix_issue)
+    }
+}
