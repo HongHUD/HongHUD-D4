@@ -38,6 +38,17 @@ test('guide directory links open externally without submitting the import form',
   assert.equal(elements.entry.value,'25BM');
 });
 
+test('ambiguous charm keeps its own affix but adds no icon or inferred set', () => {
+  const {context:c}=panel();
+  const src={type:'Charm',name:'Shared title',mods:[{name:'speed'}]};
+  const guide={charmCatalog:{affixes:{charm:[{key:'speed'}]}}};
+  const model=c.talismanModel({source:{charms:[null,src]}},guide);
+  assert.equal(model.slots[1].name,src.name);
+  assert.equal(model.slots[1].info,undefined);
+  assert.equal(model.slots[1].affixes[0].key,src.mods[0].name);
+  assert.equal(model.sets.size,0);
+});
+
 test('malformed seal and equipment modifiers do not break the gear page', () => {
   const {context:c} = panel();
   const seal = {key:'seal',icon:1,mods:{}};

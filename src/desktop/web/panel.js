@@ -103,10 +103,11 @@ function skillText(base,mod) {
   if(text.desc && !text.rankedDesc)delete view.rankedDesc;
   return view;
 }
-function localizedRoll(entry,key,kind='affix') {
+function localizedRoll(entry,key,kind='affix',unranked=false) {
   const row=localized(kind,key,entry);
   if(row===entry || !row?.descTpl)return entry;
-  const label=readable(row.descTpl).replace(/\[[^\]\n]*\{VALUE\d*\}[^\]\n]*\]|\{VALUE\d*\}/gi,'')
+  const template=unranked?row.descTpl.replace(/\[\{VALUE\d*\}\]/gi,'—'):row.descTpl;
+  const label=readable(template).replace(/\[[^\]\n]*\{VALUE\d*\}[^\]\n]*\]|\{VALUE\d*\}/gi,'')
     .replace(/^[ +%x×\t-]+|[ +%x×\t-]+$/g,'');
   return {...row,label:label||entry.label};
 }
@@ -327,6 +328,11 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail,makeArt=art)
   }
   for(const m of gearList(src.mods)){
     if(!m?.label||m.name||!Array.isArray(m.candidates))continue;
+    if(m.tempered && m.labelKey){
+      const label=localizedRoll({label:m.label},m.labelKey,'affix',true).label;
+      body.append(node('div',label+(gameText?' · Temper tier unspecified':' · 回火等级未配置'),'item-base'));
+      continue;
+    }
     const labels=new Set(m.candidates.map(k=>localizedRoll({label:m.label},k).label));
     const label=labels.size===1?[...labels][0]:m.label;
     body.append(node('div',label+(gameText?' · Affix family only':' · 仅确认词缀族'),'item-base'));
@@ -469,7 +475,8 @@ function gearCard(row,button,item,index) {
 // Slot zero is the seal. Preserve empty sockets and source order around it.
 function talismanModel(v,guide) {
   const catalog=guide.charmCatalog,raw=v.source?.charms;
-  if(!Array.isArray(raw)||!raw.some(s=>s?.key||s?.type==='HoradricSeal'))return null;
+  const namedCharm=s=>s?.type==='Charm' && typeof s.name==='string' && !!s.name.trim();
+  if(!Array.isArray(raw)||!raw.some(s=>s?.key||s?.type==='HoradricSeal'||namedCharm(s)))return null;
   const sets=new Map();
   function add(key,extra=false){
     const set=catalog?.itemSets?.[key];
@@ -482,6 +489,11 @@ function talismanModel(v,guide) {
     if(!i && !src?.key && src?.type==='HoradricSeal'){
       return {name:gameText?'Unspecified seal':'封印型号未知',src,
         grade:src.itemQuality==='Legendary'?'legendary':'common',affixes:catalog?.affixes?.seal||[]};
+    }
+    if(i && !src?.key && namedCharm(src)){
+      const quality=String(src.itemQuality||'').toLowerCase();
+      return {name:src.name,src,grade:Object.hasOwn(gradeNames,quality)?quality:'common',
+        affixes:catalog?.affixes?.charm||[]};
     }
     if(!src?.key)return null;
     const info=localized('talisman',src.key,catalog?.[kind]?.find(x=>x.key===src.key&&x.icon===src.icon));
@@ -556,7 +568,8 @@ function talismanCard(model,i,pinned){
     body.append(line);
   }
   if(!info){
-    body.append(node('p',(gameText?'Equipped charms · ':'已装备神符 · ')+model.slots.slice(1).filter(Boolean).length));
+    body.append(node('p',i ? (gameText?'Base item not uniquely identified':'同名神符，具体物品未确认') :
+      (gameText?'Equipped charms · ':'已装备神符 · ')+model.slots.slice(1).filter(Boolean).length));
     return;
   }
   for(const text of [...(info.affixesDesc||[]),power?.descTpl].filter(Boolean)){
@@ -709,9 +722,9 @@ function guideFields(b,v){
     }
   }
   for(const [i,c] of Object.entries(src.charms||{})){
-    if(!c?.key)continue;
+    if(!c?.key && !(c?.type==='Charm' && typeof c.name==='string'))continue;
     const def=[...b.charmCatalog?.charm||[],...b.charmCatalog?.seal||[]].find(x=>x.key===c.key);
-    put('装备','charm'+i,'护身符 · '+(+i+1),[def?.name||c.key,...gearList(c.mods).map(m=>m?.name&&[(b.gearMods?.[m.name]?.label||m.name),m.value].join(' '))].filter(Boolean).join(' · '));
+    put('装备','charm'+i,'护身符 · '+(+i+1),[def?.name||c.key||c.name,...gearList(c.mods).map(m=>m?.name&&[(b.gearMods?.[m.name]?.label||m.name),m.value].join(' '))].filter(Boolean).join(' · '));
   }
   for(const [i,key] of Object.entries(src.expertise||{})){
     const match=b.classCatalog?.expertise?.find?.(x=>x.key===key);

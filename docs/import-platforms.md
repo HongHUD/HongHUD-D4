@@ -7,13 +7,13 @@
 | Mobalytics 字段 | 修复前 | 修复后 |
 | --- | ---: | ---: |
 | 装备类型 | 378/440 | 402/440 |
-| 普通及回火词缀 | 1903/2061 | 2050/2061 |
+| 普通及回火词缀 | 1903/2061 | 2059/2061 |
 | 赫拉迪姆属性 | 76/148 | 148/148 |
 | 嬗变词缀 | 0/47 | 47/47 |
 | 嬗变威能 | 18/23 | 23/23 |
-| 神符及封印词缀 | 62/292 | 262/292 |
+| 神符及封印词缀 | 62/292 | 269/292 |
 
-普通及回火中 1 条仅能确定词缀族，保留候选，不选具体数值范围。武器只在原始字段有可验证类型时确定子类。15 个灵魂碎片只有家族，未指定四个等级中的哪一级。来源未写的字段不生成目标。来源给了值但与职业、槽位冲突或对应多个记录时，保留原值和未确认提示。
+普通及回火中 2051 条精确匹配，5 条仅确认词缀族，3 条仅确认回火效果。后两类不指定数值区间。详见 [Mobalytics 79 条原始字段和 74542 证据](mobalytics-s16-audit.md)。武器只在原始字段有可验证类型时确定子类。15 个灵魂碎片只有家族，未指定四个等级中的哪一级。来源未写的字段不生成目标。来源给了值但与职业、槽位冲突或对应多个记录时，保留原值和未确认提示。
 
 InfinityBuilds 421 条装备记录中折叠了 10 条双手武器的副手镜像。核对同一物品、同一首孔和其余字段一致后，保留 411 件装备及 2178 条有效词缀。风暴利角之击和伊菲的恐狼图腾按 Item 的 snoItemType 分别识别为 FocusBookOffHand 和 OffHandTotem。
 
@@ -135,7 +135,7 @@ WebView2 与悬浮层回放覆盖八个职业。114 个变体中有 112 套含�
 
 1. 从 [74542 对应的 CoreTOC](https://raw.githubusercontent.com/DiabloTools/d4data/889e094f9/json/CoreTOC_flat.json) 保存 CoreTOC_flat.json。核对 data/game-items.json 的版本及补充 Item 的 snoItemType。
 2. dirs.json 使用暗黑核回放目录的键值对象。每个 zhCN_目录名 对应原始中文 JSON，paragon 使用该 JSON 的完整 URL 为键。目录名依次为 gem、mercenary、aspect、paragon、uniqueItem、affix、expertise、rune、talisman、warplan、skilltree、skills、horadricPower。目录地址格式为 `https://cloudstorage.d2core.com/data/d4/74415/{目录名}_{语言}.json?env=prod&v=2026120301`。英文使用 enUS，保存为 en-目录名.json，跳过 horadricPower。
-3. 将固定提交 json/ 下使用的记录放入输入目录的 verify74542/，把相对路径的斜线改成短横线，例如 base-meta-Aspect-Asp_Legendary_Druid_049.asp.json。按 CoreTOC 取 98、128 组全部有效记录，排除 Axe Bad Data，另取 SoJ_FakeGem 系列和生成脚本引用的 Item、Affix、Power、ItemRequirement、Reputation 和英文 StringList。运行 `node scripts/assets/build-import-catalog.mjs .local/输入目录`，默认校验引用并输出长度和 SHA-256。核对后加 `--write` 更新正式资源。
+3. 将固定提交 json/ 下使用的记录放入输入目录的 verify74542/，把相对路径的斜线改成短横线，例如 base-meta-Aspect-Asp_Legendary_Druid_049.asp.json。按 CoreTOC 取 98、128 组全部有效记录，排除 Axe Bad Data，另取 SoJ_FakeGem 系列和生成脚本引用的 Item、Affix、Power、ItemRequirement、Recipe、Reputation 和英文 StringList。运行 `node scripts/assets/build-import-catalog.mjs .local/输入目录`，默认校验引用并输出长度和 SHA-256。核对后加 `--write` 更新正式资源。
 4. 按 [回归测试入口](../test/README.md) 运行。在线桌面测试使用 D4_LIVE_LINKS（每行一个链接）和 D4_LIVE_EXPORT（已有的绝对目录），运行 `cargo test --locked --manifest-path src/desktop/Cargo.toml live_platform_imports -- --ignored --nocapture`。D4_LIVE_VERIFY=1 时显示站点验证窗口。
 5. D4_PLATFORM_CAPTURE 指向上表导出的两份旋风斩样本，运行 `node --test test/integration/platform-replay.test.cjs`。D4_PLATFORM_REPLAY 指向五份构筑快照，D4_PLATFORM_ASSETS 指向发行目录 data/assets，运行 `cargo test --locked --manifest-path src/overlay/Cargo.toml five_platform_desktop_builds_reach_overlay -- --ignored --nocapture`。快照回放不能验证游戏实际画面、鼠标悬停和当前客户端的识别率。
 6. D4_CLIENT_74542 指向含 CoreTOC 和 verify74542 的输入目录。补齐快照引用的物品、词缀及威能英文 StringList 后运行 `node --test test/integration/client-74542.test.cjs`。用 `cargo test --locked --manifest-path src/desktop/Cargo.toml platform_panels_offline -- --ignored` 验证缓存、佣兵绑定和桌面显示。

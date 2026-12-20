@@ -343,7 +343,10 @@
             const sets = new Set();
             function slice(kind, type) {
                 const targets = entries.filter(item => item.type === type);
-                const identified=targets.filter(item=>!(external&&item.type==="HoradricSeal"&&!item.key));
+                // An ambiguous base can still have independently verified rolls.
+                // Keep those rolls in the catalog without requesting an invented item.
+                const identified=targets.filter(item=>!(external && !item.key &&
+                    (type==="HoradricSeal" || (type==="Charm" && validText(item.name)))));
                 const keys = new Set(identified.map(item => item.key));
                 const source = t?.[kind];
                 const items = projectRows(source, keys, row => {
@@ -695,6 +698,17 @@
             let unresolved = 0;
             for(const m of item.mods||[]){
                 if(typeof m?.name==="string")continue;
+                if(external && m?.tempered && Array.isArray(m.candidates)){
+                    const effect=external.data.temperEffects?.find(e=>e.candidates.length===m.candidates.length &&
+                        e.candidates.every(k=>m.candidates.includes(k)));
+                    const template=effect && entries.get(effect.template)?.descTpl;
+                    const label=template && affixLabel({descTpl:template.replace(/\[\{VALUE\d*\}\]/gi,"—")});
+                    if(label){
+                        m.label=label;
+                        m.labelKey=effect.template;
+                        continue;
+                    }
+                }
                 const rows=external&&uint(m?.family)&&Array.isArray(m.candidates)
                     ? [...new Set(m.candidates)].map(k=>entries.get(k)) : [];
                 if(rows.length>1 && affixLabel(rows[0]) && rows.every(r=>r?.family===m.family&&r.descTpl===rows[0].descTpl)){

@@ -115,10 +115,17 @@
         ["mana-when-a-mastery-skill-is-triggered","Talisman_SealAffix_Set_Sorcerer_04_PlusManaWhenCastingMasterySkill"]
     ]);
     function talisman(title,seal,m,generic) {
-        const item=generic?{type:"HoradricSeal",itemQuality:generic,mods:[]}:charm(title,seal);
+        let item=generic?{type:"HoradricSeal",itemQuality:generic,mods:[]}:charm(title,seal);
+        // Two 74542 set items can share the full English name. Preserve
+        // their common modifier without inventing a base item, icon or set.
+        if(!item&&!seal&&text(title)) {
+            const matches=list(data.talisman?.charm).filter(c=>norm(c.engName)===norm(title));
+            if(matches.length>1&&matches.every(c=>c.type==="Charm"&&c.quality==="Set"&&list(c.char).includes(char)))
+                item={type:"Charm",name:title,itemQuality:"Set",mods:[]};
+        }
         if(!item) return null;
         const kind=seal?"seal":"charm";
-        if(!generic)item.itemQuality=list(data.talisman?.[kind]).find(x=>x.key===item.key)?.quality;
+        if(item.key)item.itemQuality=list(data.talisman?.[kind]).find(x=>x.key===item.key)?.quality;
         for(const a of list(seal?m.sealStats:m.charmStats).filter(Boolean)) {
             const eligible=x=>!list(x.charType).length||x.charType.includes(char)||x.charType.includes("Generic");
             let key=(seal?sealStats:charmStats).get(a.id);
@@ -131,11 +138,11 @@
                 key=bonus?.key.startsWith("HellfireTorch_")?bonus.key.replace(/_IQM$/,""):undefined;
             }
             if(key&&!seal&&item.itemQuality==="Magic") key+="_MagicOnly";
-            const row=key&&list(data.talisman.affixes?.[kind]).find(x=>x.key===key&&eligible(x));
+            const row=key&&unique(list(data.talisman.affixes?.[kind]).filter(x=>x.key===key&&eligible(x)&&list(x.itemType).includes(item.type)));
             if(row) item.mods.push({name:row.key});
             else warn("护身符词缀仅保留原始标识");
         }
-        return item;
+        return !item.key&&!seal&&!item.mods.length?null:item;
     }
     const bodies=data.barbarianBodySlots;
     const weaponTypes=char==="Barbarian"?{5:bodies[11],6:bodies[14],13:bodies[15],12:bodies[12]}:
@@ -205,12 +212,27 @@
             types=[...weaponAffixTypes];
             if(slot===12) types.push("Shield","Amazon_Shield","ShieldHTH");
         }
+        // Each recipe has three distinct Affix records, with no shared
+        // gbidAffixFamily. These two S16 slugs carry no tier or roll.
+        const tiers=tempered && (
+            id==="aura-innovation-arbiter-duration"?[2485221,2485224,2485227]:
+            id==="elemental-surge-night-lucky-hit-up-to-a-40-chance-to-deal-x-poison-damage"?[1938955,1940099,1936580]:
+            null);
+        if(tiers) {
+            const candidates=tiers.map(n=>data.sno[n]);
+            const allowed=data.affix.some(r=>r.id===tiers[2] && r.key===candidates[2] &&
+                r.tempered && r.charType?.includes(char) && types?.some(t=>r.itemType?.includes(t)));
+            if(allowed && tiers.every((n,i)=>data.group[n]===104 && candidates[i]?.endsWith("_Tier"+(i+1))))
+                return {tempered:true,candidates};
+            return;
+        }
         const matches=rows.filter(r=>(tempered||r.key==="X2_Evade_Attack_Reset"||r.key==="X2_LifePerHit_2H"||
+            (r.id===2517794 && r.key==="S11_BarrierGeneration" && r.attributes?.[0]?.id===1229)||
             /^(?:S04_|X2_(?:DamageType_|SkillRankBonus_|(?:Fast_|Slow_|VeryFast_)?Weapon_Damage_|(?!Transfiguration_).+_Greater$))/.test(r.key))&&
             (!types||!list(r.itemType).length||types.some(t=>r.itemType.includes(t))));
         // A shared attribute template does not imply a shared numeric range.
         const first=matches[0];
-        if(item.itemTypes&&matches.length>1&&Number.isInteger(first.family)&&first.descTpl&&
+        if(!item.itemType&&types&&matches.length>1&&Number.isInteger(first.family)&&first.descTpl&&
             matches.every(x=>x.family===first.family&&x.descTpl===first.descTpl))
             return {family:first.family,candidates:matches.map(x=>x.key)};
         return unique(matches);

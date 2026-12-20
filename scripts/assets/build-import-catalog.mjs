@@ -34,6 +34,24 @@ const def=(type,name,ext,group)=>client('base-meta-'+type+'-'+name+'.'+ext,group
 const strings=name=>Object.fromEntries(client('enUS_Text-meta-StringList-'+name+'.stl',42,name).arStrings.map(s=>[s.szLabel,s.szText]));
 const item=name=>def('Item',name,'itm',73);
 const affix=name=>def('Affix',name,'aff',104);
+// These recipes identify the effect but do not supply a shared gbidAffixFamily.
+data.temperEffects=[];
+for(const [manual,effect,attribute,param] of [
+    ['Generic_Weapon_FlatDamageNight','Generic_LuckyHit_FlatDamage_ElementalSurge_Poison',-2147483355,4],
+    ['Paladin_Utility_Aura','Duration_Paladin_Arbiter',995,2360526]
+]){
+    const candidates=[1,2,3].map(tier=>{
+        const recipe=def('Recipe','Tempering_'+manual+'_Tier'+tier,'rcp',49);
+        const key='Tempered_'+effect+'_Tier'+tier,row=affix(key);
+        const attr=row.ptItemAffixAttributes[0].tAttribute;
+        verify(row.bIsTemperedAffix===1 && attr.eAttribute===attribute && attr.nParam===param &&
+            recipe.temperingData.arTemperedAffixes.some(a=>a.snoAffix.__raw__===row.__snoID__),key);
+        return key;
+    });
+    const template=data.affix.find(a=>candidates.includes(a.key)&&a.descTpl);
+    verify(template&&template.id===affix(template.key).__snoID__,effect);
+    data.temperEffects.push({candidates,template:template.key});
+}
 const whirlwind=def('Power','Barbarian_Whirlwind','pow',29);
 const arsenal=def('ItemRequirement','AnyBarbArsenal','irq',116);
 verify(whirlwind.snoSkillRequirement.__raw__===arsenal.__snoID__&&arsenal.bAnyWeapon===1&&
@@ -222,23 +240,25 @@ locale.talisman=Object.fromEntries([...tal.seal,...tal.charm].map(({key,name,aff
 locale.talismanAffix=Object.fromEntries([...tal.affixes.charm,...tal.affixes.seal,...tal.horadric.affixes].map(({key,desc,descTpl})=>[key,{desc,descTpl}]));
 // Hellfire Torch is a Charm even when its forced affix also occurs on seals.
 const torch='S15_Charm_Unique_HellfireTorch',forced=item(torch).arForcedAffixes.map(ref=>ref.__raw__);
-function torchClasses(record){
+function torchClasses(record,key){
     const classes=data.talisman.charm.find(c=>c.key===torch).char.filter(c=>c!=='Generic');
     const mask=record.fAllowedForPlayerClass;
     verify(mask.length===classes.length,torch);
     if(mask.every(v=>v===1))return classes;
-    const ref=affix('HellfireTorch_Sorc_04_IQM');
+    const ref=affix(key+'_IQM');
     verify(JSON.stringify(ref.fAllowedForPlayerClass)===JSON.stringify(mask),torch);
     return data.talisman.horadric.affixes.find(a=>a.id===ref.__snoID__).classes;
 }
 const stats=data.talisman.affixes.seal.find(a=>a.key==='HellfireTorch_All_Stats_20pct');
 verify(forced.includes(stats.id)&&stats.id===affix(stats.key).__snoID__,stats.key);
-data.talisman.affixes.charm.push({...stats,itemType:['Charm'],charType:torchClasses(affix(stats.key))});
+data.talisman.affixes.charm.push({...stats,itemType:['Charm'],charType:torchClasses(affix(stats.key),stats.key)});
 const torchText=(t,index)=>t.charm.find(c=>c.key===torch).affixesDesc[index];
 for(const [key,expected] of [
     ['HellfireTorch_All_Skills_4',[[1160,-1,'FloatRandomRangeWithInterval(3,1,4)']]],
     ['HellfireTorch_ExtraUnique',[[833,-1,'1']]],
-    ['HellfireTorch_Sorc_04',[[829,2248932,'1'],[833,-1,'1']]]
+    ['HellfireTorch_Sorc_04',[[829,2248932,'1'],[833,-1,'1']]],
+    ['HellfireTorch_Rogue_03',[[829,2296520,'1'],[833,-1,'1']]],
+    ['HellfireTorch_Rogue_05',[[829,2296524,'1'],[833,-1,'1']]]
 ]){
     const record=affix(key),attrs=record.ptItemAffixAttributes.map(a=>a.tAttribute);
     verify(JSON.stringify(attrs.map(a=>[a.eAttribute,a.nParam,a.szAttributeFormula.value]))===JSON.stringify(expected),key);
@@ -253,7 +273,7 @@ for(const [key,expected] of [
         return bonus.descTpl+' '+desc;
     };
     const tpl=desc=>skill?desc.replace('[1 - 4]','{VALUE}'):desc;
-    data.talisman.affixes.charm.push({key,id:record.__snoID__,itemType:['Charm'],charType:torchClasses(record),desc:text(data.talisman),
+    data.talisman.affixes.charm.push({key,id:record.__snoID__,itemType:['Charm'],charType:torchClasses(record,key),desc:text(data.talisman),
         descTpl:tpl(text(data.talisman)),attributes:attrs.map(a=>({id:a.eAttribute,param:a.nParam,value:a.szAttributeFormula.value}))});
     locale.talismanAffix[key]={desc:text(tal),descTpl:tpl(text(tal))};
 }

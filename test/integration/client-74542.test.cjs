@@ -49,6 +49,15 @@ function verifySnapshots(folder,verifySeasonal=false) {
                 }
                 for(const [i,t] of (source.charms||[]).entries()){
                     for(const m of t?.mods||[])check(m.name,catalog.talisman.affixes[i?'charm':'seal']);
+                    if(b.source.platform==='Mobalytics' && t?.mods?.length){
+                        totals.talismanRolls=(totals.talismanRolls||0)+t.mods.length;
+                        if(i && !t.key){
+                            assert.equal(t.icon,undefined);
+                            assert.deepEqual(t.mods.map(m=>m.name),['Talisman_Charm_Movement_Speed']);
+                            assert.ok(b.charmCatalog.affixes.charm.some(a=>a.key===t.mods[0].name));
+                            totals.ambiguousCharms=(totals.ambiguousCharms||0)+1;
+                        }
+                    }
                 }
             }
         }
@@ -69,6 +78,14 @@ function verifySnapshots(folder,verifySeasonal=false) {
             for(const m of g.mods){
                 if(!m.name){
                     assert.ok(m.candidates.length>1);
+                    if(m.tempered){
+                        const effect=catalog.temperEffects.find(e=>e.template===m.labelKey);
+                        assert.ok(m.label && effect);
+                        assert.deepEqual([...m.candidates].sort(),[...effect.candidates].sort());
+                        for(const key of m.candidates)assert.equal(affix(key).bIsTemperedAffix,1);
+                        totals.unranked=(totals.unranked||0)+1;
+                        continue;
+                    }
                     for(const key of m.candidates)assert.equal(affix(key).gbidAffixFamily.__raw__,m.family);
                     totals.families++;
                     continue;
@@ -94,7 +111,7 @@ const articles=process.env.D4_S16_ARTICLE_REPLAY;
 test('S16 25 article builds retain 74542 affix IDs, weapon types and tempered flags',
     {skip:!records||!articles},()=>{
     assert.deepEqual(verifySnapshots(articles,true),{
-        Mobalytics:{aspects:362,rolls:2096,families:1,uniques:101},
+        Mobalytics:{aspects:362,rolls:2098,families:5,unranked:3,uniques:101,talismanRolls:269,ambiguousCharms:4},
         InfinityBuilds:{aspects:290,rolls:2178,families:0,uniques:152}
     });
 });

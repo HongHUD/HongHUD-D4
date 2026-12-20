@@ -48,8 +48,21 @@ test("S16 rejects cross-class seals and ambiguous charm identities",async()=>{
         ["Mlor of Kwatli's Grace","physical-resistance","all-stats"]
     ]);
     assert.deepEqual(seal.mods,[{name:"Talisman_SealAffix_Set_Spiritborn_04_EagleDamage"}]);
-    assert.deepEqual([fer,mlor,phoba],[null,null,null]);
+    assert.deepEqual([fer,mlor],[null,null]);
+    assert.deepEqual(phoba,{type:"Charm",name:"Phoba of Practiced Technique",itemQuality:"Set",
+        mods:[{name:"Talisman_Charm_Movement_Speed"}]});
     assert.deepEqual(known.mods.map(x=>x.name),["Talisman_Charm_Resistance_Single_Physical","Talisman_Charm_CoreStats_All"]);
+});
+
+test("S16 Rogue Hellfire Torch retains the charm-specific set count and never borrows a gear IQM",async()=>{
+    const [,legacy,alchemy,spellbound]=await talismans("Rogue",[
+        ["Seal"],["Hellfire Torch","1-set-count-to-legacy-of-the-sightless"],
+        ["Hellfire Torch","1-set-count-to-applied-alchemy"],
+        ["Fer of Spellbound Steel","imbuements-skill-damage","poison-resistance"]
+    ]);
+    assert.deepEqual(legacy.mods,[{name:"HellfireTorch_Rogue_05"}]);
+    assert.deepEqual(alchemy.mods,[{name:"HellfireTorch_Rogue_03"}]);
+    assert.deepEqual(spellbound.mods,[{name:"Talisman_Charm_Resistance_Single_Poison"}]);
 });
 
 // Reduced S16 genericBuilder records. A variant can carry just one item.
@@ -66,6 +79,23 @@ async function gear(char,rows) {
     const b=await adapter(ctx);
     return JSON.parse(JSON.stringify(b.variants.map(v=>Object.values(v.gear)[0])));
 }
+
+test("S16 unranked manuals and untyped weapons expose candidates without selecting a roll",async()=>{
+    const aura="aura-innovation-arbiter-duration";
+    const poison="elemental-surge-night-lucky-hit-up-to-a-40-chance-to-deal-x-poison-damage";
+    const [boots,wrongSlot]=await gear("Paladin",[["boots",[],[],[aura]],["ring-1",[],[],[aura]]]);
+    const [axe]=await gear("Druid",[["weapon",["2h-axe-100-damage-over-time"],[],[poison]]]);
+    const [legs,weapon]=await gear("Rogue",[["pants",[],["barrier-generation"],[aura]],["ranged-weapon",[],["barrier-generation"]]]);
+    assert.deepEqual(boots.mods,[{tempered:true,candidates:[2485221,2485224,2485227].map(id=>data.sno[id])}]);
+    assert.deepEqual(axe.mods,[{tempered:true,candidates:[1938955,1940099,1936580].map(id=>data.sno[id])}]);
+    assert.deepEqual(wrongSlot.mods,[]);
+    assert.deepEqual(legs.mods,[{name:"S11_BarrierGeneration"}]);
+    assert.deepEqual(weapon.mods,[]);
+    const [focus]=await gear("Warlock",[["offhand",[],["weapon-damage"]]]);
+    assert.equal(focus.mods[0].family,2736495953);
+    assert.equal(focus.mods[0].name,undefined);
+    assert.ok(focus.mods[0].candidates.includes("X2_VeryFast_Weapon_Damage_1HFocus"));
+});
 
 test("S16 weapon names and client Weapon_Damage_Min identify the correct row",async()=>{
     assert.equal(data.build,74542);
@@ -95,7 +125,10 @@ test("74542 labels distinguish gear, duplicate manuals, set effects and missing 
     assert.equal(staff.horadric.key,"Talisman_SealAffix_Set_Sorcerer_01_LifeOnHit");
     assert.equal(wand.mods[0].name,"X2_LifePerHit_Greater");
     assert.ok(!unknown.itemType);
-    assert.deepEqual(unknown.mods,[{name:"X2_CoreStat_Intelligence_Greater"}]);
+    assert.equal(unknown.mods[0].family,3124192855);
+    assert.deepEqual(unknown.mods[0].candidates,["X2_LifePerHit_Greater","X2_LifePerHit_2H"]);
+    assert.equal(unknown.mods[0].name,undefined);
+    assert.deepEqual(unknown.mods[1],{name:"X2_CoreStat_Intelligence_Greater"});
     const [helm,boots,gloves]=await gear("Rogue",[
         ["helm",[],["ranks-to-imbuements-skills"],[],"legacy-of-the-sightless-maximum-life"],
         ["boots",[],["attacks-reduce-evades-cooldown","primary-core-stat"]],
