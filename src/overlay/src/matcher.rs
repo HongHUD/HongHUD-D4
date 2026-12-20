@@ -1573,7 +1573,8 @@ mod tests {
         search.submit(&matcher, &pixels, 2560, 1440, cursor, false, true, later);
         assert!(!search.pending());
         matcher.set_skill_view(Some(ViewKind::Fullscreen), true);
-        search.reset();
+        // The matcher itself must release the class gate even on an unchanged
+        // frame. The main loop additionally resets the backoff on class change.
         search.submit(&matcher, &pixels, 2560, 1440, cursor, false, true, later);
         while search.poll(&mut matcher, later).is_none() {
             assert!(search.pending() && now.elapsed() < Duration::from_secs(60));

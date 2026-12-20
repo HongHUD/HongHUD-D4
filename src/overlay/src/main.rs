@@ -481,7 +481,7 @@ fn run_overlay(
             let selected = session.poll().ok_or("无法读取桌面端选择的配装")?;
             selected.build.validate_selection(selected.variant)?;
             (selected.build, selected.build_key, selected.revision, selected.variant,
-             selected.visible, selected.affix_style)
+             selected.visible.unwrap_or(true), selected.affix_style)
         } else {
             let path = args.windows(2).find(|pair| pair[0] == "--build")
                 .ok_or("请从桌面端选择攻略，或通过 --build 指定配装文件")?;
@@ -577,7 +577,7 @@ fn run_overlay(
             if selection_error.is_none() && variant < build.variants.len() {
                 reset_context |= overlay.variant_idx != variant;
                 overlay.variant_idx = variant;
-                overlay.visibility.request(visible);
+                overlay.visibility.apply_selection(visible);
                 jobs.cards.set_build(&build, core);
                 overlay.affix_style = affix_style;
                 overlay.affix_details = false;
@@ -670,6 +670,7 @@ fn run_overlay(
                     bd: build.bd.clone(),
                     variant: overlay.variant_idx,
                     visible,
+                    visibility_requested: overlay.visibility.requested(),
                     state: OverlayState::WaitingGame,
                     error: selection_error.clone(),
                     game_class: class_tracker.confirmed().map(|class| class.id()),
@@ -1077,6 +1078,7 @@ fn run_overlay(
                 bd: build.bd.clone(),
                 variant: overlay.variant_idx,
                 visible,
+                visibility_requested: overlay.visibility.requested(),
                 state,
                 error: selection_error.clone(),
                 game_class: game_class.map(|class| class.id()),

@@ -120,7 +120,7 @@ enum Tick {
     Lost,
 }
 
-/// 镜像 main.rs 826–913 中与页面和模式相关的部分。
+/// 对照基线页面判定和当前主循环中的页面确认、业务切换与撤销。
 /// 主循环只在 new_frame || need_redraw || !usable 等条件下做决定；
 /// 这里每轮都做，select 为纯函数，结果应相同。
 struct Replay {

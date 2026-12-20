@@ -56,7 +56,9 @@ pub struct Selection {
     pub build_key: String,
     pub build: BuildData,
     pub variant: usize,
-    pub visible: bool,
+    // Older snapshots always include an explicit choice. An omitted field on
+    // a running session means keep the most recent F9 or tray choice.
+    pub visible: Option<bool>,
     #[serde(default)]
     pub affix_style: AffixStyle,
 }
@@ -67,6 +69,7 @@ pub struct DesktopStatus {
     pub bd: String,
     pub variant: usize,
     pub visible: bool,
+    pub visibility_requested: bool,
     pub state: OverlayState,
     pub game_class: Option<&'static str>,
     // Part of internal change detection even when class and state are
@@ -343,8 +346,38 @@ mod tests {
     }
 
     fn status(state: OverlayState) -> DesktopStatus {
-        DesktopStatus { revision: 1, bd: "25BM".into(), variant: 1, visible: true,
+        DesktopStatus { revision: 1, bd: "25BM".into(), variant: 1, visible: true, visibility_requested: true,
             state, game_class: None, reset_character: false, error: None, affix_issue: None }
+    }
+
+    #[test]
+    fn desktop_refresh_preserves_f9_but_explicit_visibility_still_wins() {
+        let mut selection = serde_json::json!({
+            "revision":1,"build_key":"a","variant":0,
+            "build":{"bd":"test","title":"test","variants":[{"name":"a","totalPoints":0,"nodes":[]}]}
+        });
+        let mut mode = crate::runtime::Visibility::new(true);
+        mode.toggle();
+        for (command, requested) in [(None, false), (Some(true), true), (None, true), (Some(false), false)] {
+            if let Some(command) = command {
+                selection["visible"] = serde_json::json!(command);
+            } else {
+                selection.as_object_mut().unwrap().remove("visible");
+            }
+            let update: Selection = serde_json::from_value(selection.clone()).unwrap();
+            mode.apply_selection(update.visible);
+            assert_eq!(mode.requested(), requested);
+            mode.update(true, false);
+            let snapshot = Snapshot::next(DesktopStatus {
+                visible: mode.enabled(), visibility_requested: mode.requested(),
+                ..status(OverlayState::Idle)
+            }, None);
+            let wire = serde_json::to_value(snapshot).unwrap();
+            assert_eq!(wire["visible"], false);
+            assert_eq!(wire["visibility_requested"], requested);
+            mode.update(true, true);
+            assert_eq!(mode.enabled(), requested);
+        }
     }
 
     #[test]

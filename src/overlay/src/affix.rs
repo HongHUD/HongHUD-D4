@@ -528,6 +528,9 @@ impl AffixScanner {
     }
 
     pub fn set_build(&mut self, build: &BuildData, core: Vec<String>) {
+        // Core terms affect OCR matching on both sides, even within the same
+        // build and variant. Style-only updates must leave the cards intact.
+        if self.core != core { self.clear(); }
         self.bag_hover.repeats = repeat::History::default();
         self.vocabulary = Arc::new(AffixVocabulary::new(
             build.affix_vocabulary.iter()
@@ -3334,6 +3337,33 @@ mod tests {
         let hit = scan(partial, &[], &["+100 生命上限", "需要等级 60"]);
         assert_eq!(hit.status(), CardStatus::Matched { hits: 1, total: 2, uncertain: true });
         assert!(!hit.missing_is_known());
+    }
+
+    #[test]
+    fn core_edits_retire_both_cards_but_identical_refreshes_keep_them() {
+        let build: BuildData = serde_json::from_value(serde_json::json!({
+            "bd":"test","title":"test","variants":[{"name":"a","totalPoints":0,"nodes":[]}]
+        })).unwrap();
+        let mut scanner = AffixScanner::new(Path::new("."), false);
+        let size = (1024, 576);
+        let frame = vec![32; size.0 * size.1 * 4];
+        let now = Instant::now();
+        for (i, track) in scanner.cards.iter_mut().enumerate() {
+            let bounds = RectI { x: 30 + i as i32 * 410, y: 20, w: 350, h: 210 };
+            track.observe(&frame, size, Some(bounds), false, now);
+        }
+        let generation = scanner.cards.each_ref().map(|track| track.generation);
+        scanner.in_flight = Some((0, generation[0]));
+        scanner.queued_equipped = Some(generation[1]);
+        scanner.publish_generations();
+        scanner.set_build(&build, vec![]);
+        assert_eq!(scanner.card_status(), [CardStatus::Reading; 2]);
+        scanner.set_build(&build, vec!["力量".into()]);
+        assert_eq!(scanner.card_status(), [CardStatus::Absent; 2]);
+        for (i, old) in generation.into_iter().enumerate() {
+            assert_ne!(scanner.generations[i].load(Ordering::Relaxed), old);
+        }
+        assert_eq!(scanner.scans_started(), 0);
     }
 
     #[test]

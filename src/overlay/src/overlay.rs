@@ -11,7 +11,7 @@ use crate::character_class::CharacterClass;
 use crate::capture::WindowTarget;
 use crate::icon_rim::{IconRim, RimFrame, RimShape};
 use crate::matcher::{MatchResult, ViewKind};
-use crate::paragon::{Mark, MarkKind, ParagonView};
+use crate::paragon::{Mark, MarkKind};
 use windows::core::{w, Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -1149,7 +1149,7 @@ impl Direct2DOverlay {
     #[cfg(test)]
     pub fn render(
         &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
-        paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
+        paragon: Option<&crate::paragon::ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
         expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
     ) -> bool {

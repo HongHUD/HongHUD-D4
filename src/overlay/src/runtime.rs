@@ -91,6 +91,11 @@ impl Visibility {
     pub(crate) fn request(&mut self, requested: bool) {
         self.requested = requested;
     }
+    pub(crate) fn apply_selection(&mut self, requested: Option<bool>) {
+        if let Some(requested) = requested {
+            self.request(requested);
+        }
+    }
     pub(crate) fn requested(self) -> bool {
         self.requested
     }
