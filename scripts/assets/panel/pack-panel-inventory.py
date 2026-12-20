@@ -33,8 +33,41 @@ assets = {k: (pack[p:p+n], origin) for k, (p,n,origin) in index.items()}
 
 def put(key, frame):
     dest = io.BytesIO()
-    crop(frame).save(dest, "WEBP", lossless=True)
+    art = crop(frame)
+    if key == "card-base":
+        art = art.convert("RGB").point([min(255, c + d) for d in (13, 11, 10) for c in range(256)])
+    elif key in ("card-tl", "card-tr", "card-bl", "card-br", "card-left", "card-right",
+                 "card-top", "card-bottom", "tooltip-titlebar"):
+        gain = 1.07 if key == "tooltip-titlebar" else 1.29
+        art = art.convert("RGBA").point([min(255, round(c * gain)) for c in range(256)] * 3
+                                         + list(range(256)))
+    art.save(dest, "WEBP", lossless=True)
     assets[key] = (dest.getvalue(), f"client/{build}/{icons[frame][0]}/{frame}")
+
+
+# Bake the tooltip's linear-light blend for both sRGB source-over renderers.
+# Preserve base texture detail through the transparent parts of each tile.
+# The neutral level and midtone gain are measured on 1440p client captures.
+def tooltip_layer(tiles):
+    from math import sqrt
+    from functools import lru_cache
+
+    @lru_cache(None)
+    def channel(c, a, base):
+        alpha = a / 255
+        opacity = sqrt(alpha)
+        gain = 1 + 0.14 * (1 - (c / 255) ** 2)
+        value = ((gain * c) ** 2.2 * alpha + base ** 2.2 * (1 - alpha)) ** (1 / 2.2)
+        return min(255, max(0, round(base + (value - base) / opacity)))
+
+    def convert(pixel):
+        r, g, b, a = pixel
+        if not a:
+            return pixel
+        return channel(r, a, 33), channel(g, a, 31), channel(b, a, 28), round(sqrt(a * 255))
+
+    pixels = tiles.get_flattened_data() if hasattr(tiles, "get_flattened_data") else tiles.getdata()
+    tiles.putdata([convert(p) for p in pixels])
 
 
 # Compact inventory frames. The padded variants in the same atlas have different UVs.
@@ -45,6 +78,8 @@ for name, frame in dict(common=3351808818, magic=1362789514, rare=2981962611,
     put("inventory-" + name, frame)
 put("inventory-socket", 376327111)
 put("inventory-stone", 2378938754)
+assert icons[199549110][0] == 456381
+put("tooltip-titlebar", 199549110)
 # Repack the nine UVs into CSS border-image order without resampling.
 for grade, texture in dict(common=602969, magic=602965, rare=602273, legendary=602944,
                            unique=602967, mythic=2004595, set=602968).items():
@@ -55,6 +90,7 @@ for grade, texture in dict(common=602969, magic=602965, rare=602273, legendary=6
         for col, x in enumerate((1,131,261) if row == 1 else (131,1,261)):
             tiles.paste(sheet.crop((x,y,x+128,y+128)), (128*col,128*row))
     dest = io.BytesIO()
+    tooltip_layer(tiles)
     tiles.save(dest,"WEBP",lossless=True)
     assets["tooltip-"+grade] = (dest.getvalue(), f"client/{build}/{texture}")
 for part, frame in dict(tl=4146987251,tr=3713853190,bl=1477700437,br=1526734248,

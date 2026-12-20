@@ -45,7 +45,8 @@ pub(super) fn save(engine: &Engine, build: &Value, cmd: &Value) {
     }
     let bytes = serde_json::json!({
         "revision":engine.revision, "variant":variant, "index":index,
-        "grade":cmd["grade"], "art":cmd["art"], "rows":cmd["rows"]
+        "grade":cmd["grade"], "art":cmd["art"], "rows":cmd["rows"],
+        "slot":build["variants"][variant]["gearAffixes"][index as usize]["slot"]
     })
     .to_string();
     if let Err(error) = atomic_bytes(

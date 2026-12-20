@@ -28,6 +28,8 @@ struct Spec {
     variant: usize,
     index: usize,
     grade: String,
+    #[serde(default)]
+    slot: Option<String>,
     art: String,
     rows: Vec<RawRow>,
 }
@@ -47,6 +49,7 @@ impl Row {
         let base = match row.kind.as_str() {
             _ if row.seal => 0xa0d687,
             _ if row.core => 0xffdf8d,
+            "title" | "item-type" if quality == 0xe4a6ff => 0xe7bc82,
             "title" | "item-affect" | "item-type" => quality,
             "item-power" | "interval" => 0xb7a996,
             "item-quality" => 0xa3aaff,
@@ -98,7 +101,8 @@ impl Row {
         }
     }
 }
-const FRAME: [&str; 10] = [
+const FRAME: [&str; 11] = [
+    "tooltip-titlebar",
     "card-base",
     "card-divider",
     "card-tl",
@@ -113,6 +117,8 @@ const FRAME: [&str; 10] = [
 #[derive(Default)]
 pub(super) struct Atlas(HashMap<String, Weak<image::RgbaImage>>);
 pub(super) struct Item {
+    ring: bool,
+    amulet: bool,
     rows: Vec<Row>,
     skin: String,
     art: String,
@@ -173,7 +179,7 @@ impl Atlas {
             "unique" => 0xffcca0,
             "mythic" => 0xe4a6ff,
             "set" => 0x8feb79,
-            "rare" => 0xffe46f,
+            "rare" => 0xfff000,
             "magic" => 0x92a3ff,
             _ => 0xe0d5c5,
         };
@@ -183,6 +189,9 @@ impl Atlas {
             .map(|r| Row::prepare(r, quality))
             .collect();
         Some(Item {
+            amulet: spec.art == "item-Amulet" || spec.slot.as_deref() == Some("护符"),
+            ring: spec.art == "item-Ring"
+                || matches!(spec.slot.as_deref(), Some("戒指一" | "戒指二")),
             rows,
             skin,
             art: spec.art,
@@ -198,7 +207,80 @@ pub(super) struct Line {
     width: f32,
     text: Option<IDWriteTextLayout>,
 }
+pub(super) const WIDTH: u32 = 536;
+const HEADER: f32 = 55.;
+const CROSSBAR: f32 = 54.;
+const FRAME_SIZE: f32 = 89.;
+const CORNER: f32 = 107.;
+pub(super) const BODY_RAIL_Y: i32 = CROSSBAR as i32 + 7;
+
+// Share the same private client subsets as the desktop panel. No installed
+// fonts or temporary files are required. Older DirectWrite can use system fonts.
+use windows::Win32::Graphics::DirectWrite::{
+    IDWriteFactory5, IDWriteFontCollection, IDWriteInMemoryFontFileLoader,
+    DWRITE_CONTAINER_TYPE_WOFF2, DWRITE_FONT_WEIGHT_BLACK,
+};
+struct Fonts {
+    factory: IDWriteFactory5,
+    loader: IDWriteInMemoryFontFileLoader,
+    collection: Option<IDWriteFontCollection>,
+}
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.factory.UnregisterFontFileLoader(&self.loader);
+        }
+    }
+}
+impl Fonts {
+    unsafe fn load(f: &IDWriteFactory) -> Option<Self> {
+        let factory: IDWriteFactory5 = f.cast().ok()?;
+        let loader = factory.CreateInMemoryFontFileLoader().ok()?;
+        factory.RegisterFontFileLoader(&loader).ok()?;
+        let mut fonts = Self {
+            factory,
+            loader,
+            collection: None,
+        };
+        let builder = fonts.factory.CreateFontSetBuilder().ok()?;
+        for key in ["font-title", "font-body"] {
+            let data = crate::panel_assets::get(key)?;
+            let stream = fonts
+                .factory
+                .UnpackFontFile(
+                    DWRITE_CONTAINER_TYPE_WOFF2,
+                    data.as_ptr().cast(),
+                    data.len() as u32,
+                )
+                .ok()?;
+            let size = u32::try_from(stream.GetFileSize().ok()?).ok()?;
+            let (mut bytes, mut ctx) = (std::ptr::null_mut(), std::ptr::null_mut());
+            stream
+                .ReadFileFragment(&mut bytes, 0, size as u64, &mut ctx)
+                .ok()?;
+            let file = fonts
+                .loader
+                .CreateInMemoryFontFileReference(f, bytes, size, None);
+            stream.ReleaseFileFragment(ctx);
+            builder.AddFontFile(&file.ok()?).ok()?;
+        }
+        fonts.collection = Some(
+            fonts
+                .factory
+                .CreateFontCollectionFromFontSet(&builder.CreateFontSet().ok()?)
+                .ok()?
+                .cast()
+                .ok()?,
+        );
+        Some(fonts)
+    }
+}
+thread_local! {
+    static FONTS: std::cell::OnceCell<Option<Fonts>> = const { std::cell::OnceCell::new() };
+}
+
 pub(super) struct Layout {
+    banner: IDWriteTextFormat,
     pub height: u32,
     pub lines: Vec<Line>,
 }
@@ -224,59 +306,71 @@ impl Item {
         &self.rows
     }
     pub unsafe fn layout(&self, f: &IDWriteFactory) -> Option<Layout> {
-        let font = |title: bool| {
+        let collection = FONTS.with(|cache| {
+            cache
+                .get_or_init(|| Fonts::load(f))
+                .as_ref()?
+                .collection
+                .clone()
+        });
+        let font = |title: bool, size: f32| {
+            let family = match (collection.is_some(), title) {
+                (true, true) => w!("AR ShuYuanSongH32GBK"),
+                (true, false) => w!("AR UDJingXiHeiGBK"),
+                (false, true) => w!("SimSun"),
+                _ => w!("Microsoft YaHei UI"),
+            };
             f.CreateTextFormat(
+                family,
+                collection.as_ref(),
                 if title {
-                    w!("SimSun")
-                } else {
-                    w!("Microsoft YaHei UI")
-                },
-                None,
-                if title {
-                    DWRITE_FONT_WEIGHT_BOLD
+                    DWRITE_FONT_WEIGHT_BLACK
                 } else {
                     DWRITE_FONT_WEIGHT_NORMAL
                 },
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                if title { 23. } else { 18. },
+                size,
                 w!("zh-CN"),
             )
             .ok()
         };
-        let title = font(true)?;
-        let normal = font(false)?;
+        let title = font(true, 35.)?;
+        let normal = font(false, 26.)?;
+        let banner = font(true, 31.)?;
+        banner.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER).ok()?;
+        banner
+            .SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)
+            .ok()?;
         let mut lines = Vec::with_capacity(self.rows.len());
-        let mut y: f32 = 33.;
+        let mut y: f32 = HEADER + 38.;
         let mut head = true;
         for row in self.rows() {
             if row.kind == "item-rule" {
-                y = y.max(140.);
+                y = y.max(HEADER + 149.);
                 lines.push(Line {
                     y,
-                    h: 24.,
-                    x: 35.,
+                    h: 20.,
+                    x: 44.,
                     width: 0.,
                     text: None,
                 });
-                y += 24.;
+                y += 20.;
                 head = false;
                 continue;
             }
             let heading = row.kind == "title";
             let x = if row.icon.is_empty() || heading {
-                35.
+                44.
             } else {
-                60.
+                77.
             };
-            let right = if head {
-                if heading && !row.icon.is_empty() {
-                    278.
-                } else {
-                    305.
-                }
+            let right = if !head {
+                496.
+            } else if heading && !row.icon.is_empty() {
+                338.
             } else {
-                401.
+                370.
             };
             let text = f
                 .CreateTextLayout(
@@ -286,15 +380,19 @@ impl Item {
                     4096.,
                 )
                 .ok()?;
+            let (spacing, baseline) = if heading { (49., 36.) } else { (35., 28.) };
+            text.SetLineSpacing(
+                windows::Win32::Graphics::DirectWrite::DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                spacing,
+                baseline,
+            )
+            .ok()?;
             if row.core && !row.wide.is_empty() {
                 text.SetUnderline(true, row.range()).ok()?;
             }
             let mut m = DWRITE_TEXT_METRICS::default();
             text.GetMetrics(&mut m).ok()?;
-            let h = m.height.ceil().max(if heading { 33. } else { 25. });
-            if row.kind == "item-affect" {
-                y += 3.;
-            }
+            let h = m.height.ceil();
             lines.push(Line {
                 y,
                 h,
@@ -304,10 +402,13 @@ impl Item {
             });
             y += h;
         }
-        let height = y.ceil() as u32 + 37;
-        (height <= 1600).then_some(Layout { height, lines })
+        let height = y.ceil() as u32 + 42;
+        (height <= 2304).then_some(Layout {
+            height,
+            lines,
+            banner,
+        })
     }
-
     pub(super) fn asset_sizes(&self) -> impl Iterator<Item = (&str, usize)> {
         self.assets
             .iter()
@@ -404,12 +505,18 @@ impl Item {
             brushes.insert(hex, created.clone());
             Some(created)
         };
-        rt.FillRectangle(&rect(0., 0., 436., h), &brush(0x141215)?);
-        draw("card-base", rect(3., 3., 430., h - 6.), None);
+        let width = WIDTH as f32;
+        rt.FillRectangle(&rect(6., 6., width - 12., h - 12.), &brush(0x141215)?);
+        draw(
+            "card-base",
+            rect(6., HEADER, width - 12., h - HEADER - 6.),
+            None,
+        );
+        draw("tooltip-titlebar", rect(10., 11., width - 20., 54.), None);
         let skin = self.skin.as_str();
         if let Some(img) = self.assets.get(skin) {
-            let dx = [14., 88., 348., 422.];
-            let dy = [14., 88., h - 88., h - 14.];
+            let dx = [12., 12. + CORNER, width - 12. - CORNER, width - 12.];
+            let dy = [HEADER + 12., HEADER + 12. + CORNER, h - 12. - CORNER, h - 12.];
             let cuts = |size: u32| [0., 128., size as f32 - 128., size as f32];
             let sx = cuts(img.width());
             let sy = cuts(img.height());
@@ -423,42 +530,102 @@ impl Item {
                 }
             }
         }
+        // The metal surround is a single continuous frame with a crossbar.
+        let f = FRAME_SIZE;
+        // The outside two pixels of the UV are transparent shadow bleed.
+        let left = -2.;
+        let right = width + 2. - f;
+        let mid = left + f;
+        let span = right - mid;
         for (id, x, y, w, l) in [
-            ("card-top", 61., 0., 314., 62.),
-            ("card-bottom", 61., h - 62., 314., 62.),
-            ("card-left", 0., 61., 62., h - 122.),
-            ("card-right", 374., 61., 62., h - 122.),
-            ("card-tl", 0., 0., 62., 62.),
-            ("card-tr", 374., 0., 62., 62.),
-            ("card-bl", 0., h - 62., 62., 62.),
-            ("card-br", 374., h - 62., 62., 62.),
+            ("card-top", mid, 0., span, f),
+            ("card-bottom", mid, h - f, span, f),
+            ("card-left", left, f, f, h - 2. * f),
+            ("card-right", right, f, f, h - 2. * f),
+            ("card-tl", left, 0., f, f),
+            ("card-tr", right, 0., f, f),
+            ("card-bl", left, h - f, f, f),
+            ("card-br", right, h - f, f, f),
+            ("card-top", mid, CROSSBAR, span, f),
+            ("card-tl", left, CROSSBAR, f, f),
+            ("card-tr", right, CROSSBAR, f, f),
         ] {
             draw(id, rect(x, y, w, l), None);
         }
-        icon(&self.art, 312., 43., 86.);
+        for x in [51., width - 51.] {
+            for (radius, ink) in [(6, 0x211f1d), (4, 0x44433e), (2, 0x666259)] {
+                for dy in -radius..radius {
+                    let dx = (radius - i32::abs(dy)) as f32;
+                    rt.FillRectangle(&rect(x - dx, 40. + dy as f32, 2. * dx, 1.), &brush(ink)?);
+                }
+            }
+        }
+        rt.DrawText(
+            &"HongHUD 攻略目标".encode_utf16().collect::<Vec<_>>(),
+            &layout.banner,
+            &rect(0., 12.5, width, 55.),
+            &brush(0x100f0f)?,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+        if let Some(img) = self.assets.get(&self.art) {
+            // Inventory art has its own transparent margins, including the
+            // empty top/bottom of jewelry. Fit by cell width, not long side.
+            let (cell, limit, cx, cy) = if self.ring {
+                (132., 198., 444., 148.)
+            } else if self.amulet {
+                (114., 171., 442., 157.5)
+            } else {
+                (128., 136., 442., 146.)
+            };
+            let k = (cell / img.width() as f32).min(limit / img.height() as f32);
+            let (w, l) = (img.width() as f32 * k, img.height() as f32 * k);
+            draw(&self.art, rect(cx - w / 2., cy - l / 2., w, l), None);
+        }
         for (row, line) in self.rows().iter().zip(&layout.lines) {
             let Some(text) = &line.text else {
                 if let Some(i) = self.assets.get("card-divider") {
                     draw(
                         "card-divider",
-                        rect(35., line.y + 6., 198., 11.),
+                        rect(40., line.y + 2., 238., 14.),
                         Some(&rect(0., 0., i.width() as f32 * 0.54, i.height() as f32)),
                     );
                 }
                 continue;
             };
             if row.kind == "title" {
-                icon(&row.icon, 36. + line.width, line.y + 3., 20.)
+                let (mut x, mut y) = (line.width, 0.);
+                if !row.icon.is_empty() && !row.wide.is_empty() {
+                    let mut metrics =
+                        windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS::default();
+                    let _ = text.HitTestTextPosition(
+                        row.wide.len() as u32 - 1,
+                        true,
+                        &mut x,
+                        &mut y,
+                        &mut metrics,
+                    );
+                }
+                icon(&row.icon, 46. + x, line.y + y + 7., 29.)
             } else {
                 icon(
                     &row.icon,
-                    34.,
-                    line.y + 1.,
-                    if row.icon == "card-bullet" { 16. } else { 22. },
+                    if row.icon == "card-bullet" { 46. } else { 42. },
+                    line.y + if row.icon == "card-bullet" { 8. } else { 4. },
+                    if row.icon == "card-bullet" { 19. } else { 27. },
                 )
             }
 
             let painted = (|| {
+                rt.DrawTextLayout(
+                    D2D_POINT_2F {
+                        x: line.x + 1.5,
+                        y: line.y + 1.5,
+                    },
+                    text,
+                    &brush(0x090807)?,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
                 for &(ink, range) in &row.effects {
                     text.SetDrawingEffect(&brush(ink)?, range).ok()?;
                 }
@@ -486,6 +653,126 @@ impl Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "D4_CARD_EXPORT points to local desktop .card files"]
+    fn render_native_cards_offline() {
+        let dir = std::path::PathBuf::from(std::env::var_os("D4_CARD_EXPORT").unwrap());
+        let mut screen = None;
+        if let Some(source) = std::env::var_os("D4_CARD_SCREEN") {
+            let mut image = image::open(source).unwrap().into_rgba8();
+            for p in image.pixels_mut() {
+                p.0.swap(0, 2);
+            }
+            let mut locator = crate::affix_card::CardLocator::default();
+            let found = locator.find::<false>(
+                image.as_raw(),
+                (image.width() as usize, image.height() as usize),
+                image.width() as i32 * 9 / 10,
+            );
+            let cards = found.expect("equipment tooltip");
+            let bounds = [Some(cards.hovered), cards.equipped];
+            let edges = crate::affix_card::body_edges(
+                &image,
+                (image.width() as usize, image.height() as usize),
+                bounds,
+            );
+            println!("located {bounds:?}, edges {edges:?}");
+            assert!(edges.is_some());
+            screen = Some((
+                Feedback {
+                    bounds,
+                    body_edges: edges,
+                    ..Default::default()
+                },
+                image.width() as i32,
+                image.height() as i32,
+            ));
+        }
+        let mut layer = Direct2DOverlay::layer(WIDTH as i32, 2304, vec![]).unwrap();
+        let mut atlas = Atlas::default();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "card") {
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            let spec: Spec = serde_json::from_slice(&bytes).unwrap();
+            let item = atlas
+                .read(&bytes, (spec.revision, spec.variant, spec.index))
+                .unwrap();
+            unsafe {
+                let layout = item.layout(&layer.dwrite_factory).unwrap();
+                if let Some((feedback, width, height)) = screen {
+                    let placed = super::super::target_card::target_bounds(
+                        feedback,
+                        width,
+                        height,
+                        layout.height,
+                    );
+                    if let Some(panel) = placed {
+                        let edges = feedback.body_edges.unwrap();
+                        println!("slot {} panel {panel:?}", spec.index);
+                        assert!(panel.x + panel.w <= edges.left || panel.x >= edges.right);
+                        assert!(!feedback.overlaps(panel));
+                        let anchor = if panel.x < edges.left { edges.left_top } else { edges.right_top };
+                        let rail = panel.y + (BODY_RAIL_Y * panel.w + WIDTH as i32 / 2) / WIDTH as i32;
+                        println!("position check: delta={}", rail - anchor);
+                    } else {
+                        println!("position check: no room");
+                    }
+                }
+                assert!(FONTS.with(|v| v.get().unwrap().is_some()));
+                layer
+                    .resize_surface(WIDTH as i32, layout.height as i32)
+                    .unwrap();
+                let bounds = RECT {
+                    left: 0,
+                    top: 0,
+                    right: WIDTH as i32,
+                    bottom: layout.height as i32,
+                };
+                layer.dc_target.BindDC(layer.mem_dc, &bounds).unwrap();
+                let rt = &layer.d2d_rt;
+                rt.BeginDraw();
+                rt.Clear(None);
+                item.paint(rt, &layout, &mut None).unwrap();
+                rt.EndDraw(None, None).unwrap();
+                use windows::Win32::Graphics::Gdi::{GetObjectW, BITMAP};
+                let mut bitmap = BITMAP::default();
+                assert_ne!(
+                    GetObjectW(
+                        layer.bitmap,
+                        std::mem::size_of::<BITMAP>() as i32,
+                        Some((&mut bitmap as *mut BITMAP).cast())
+                    ),
+                    0
+                );
+                let data = std::slice::from_raw_parts(
+                    bitmap.bmBits as *const u8,
+                    (WIDTH * layout.height * 4) as usize,
+                );
+                let mut img =
+                    image::RgbaImage::from_raw(WIDTH, layout.height, data.to_vec()).unwrap();
+                for p in img.pixels_mut() {
+                    p.0.swap(0, 2);
+                }
+                if item.skin == "tooltip-legendary" {
+                    // Sample rendered pixels, independently of layout constants.
+                    let green = |y| {
+                        let mut band: Vec<_> = (128..208).map(|x| img.get_pixel(x, y)[1]).collect();
+                        band.sort_unstable();
+                        band[40]
+                    };
+                    assert!(green(61) > 45 && green(70) < 25);
+                    assert!(green(76) > 150);
+                    let end = layout.height - 12;
+                    assert!(green(end - 16) > 55 && green(end - 12) > 55);
+                    assert!(green(end - 14) < 45);
+                }
+                img.save(path.with_extension("png")).unwrap();
+            }
+        }
+    }
     #[test]
     fn ink_ranges_use_utf16_offsets_and_skip_default_ink() {
         let raw = serde_json::from_value(serde_json::json!({

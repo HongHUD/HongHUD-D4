@@ -437,6 +437,23 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
   }, JSON.parse(fs.readFileSync(path.join(dir,'25BM-5.json'))));
   assert.equal(await page.locator('.slot .equipment-mark').count(),12);
   assert.equal(await page.locator('.piece .core-affix').count(),60);
+  await page.setViewportSize({width:2560,height:1440});
+  await page.locator('.piece .slot').nth(8).hover({position:{x:12,y:17}});
+  await page.evaluate(()=>document.fonts.ready);
+  const geometry=await page.locator('#target-detail').evaluate(card=>{
+    const body=card.querySelector('.card-body');
+    const icon=body.querySelector('.equipment-mark').getBoundingClientRect();
+    const box=card.getBoundingClientRect();
+    return [card.offsetWidth,body.dataset.heading,getComputedStyle(body).fontSize,
+      getComputedStyle(body.querySelector('h3')).fontSize,
+      Math.round(icon.x+icon.width/2-box.x),Math.round(icon.y+icon.height/2-box.y)];
+  });
+  assert.deepEqual(geometry,[536,'HongHUD 攻略目标','26px','35px',444,148]);
+  assert.deepEqual(await page.locator('#target-detail').evaluate(card=>{
+    const skin=getComputedStyle(card,'::before'), frame=getComputedStyle(card,'::after');
+    return [skin.top,skin.borderImageWidth,frame.backgroundSize].map(v=>Math.round(parseFloat(v)));
+  }),[67,107,89]);
+  await page.setViewportSize({width:1240,height:790});
   assert.ok(await page.locator('.gear-grid').evaluate(grid=>grid.scrollHeight<=grid.clientHeight));
   await page.locator('.emblem .class-mark').evaluate(el=>el.decode());
   assert.ok(await page.locator('.piece .inventory').evaluateAll(frames=>frames.every(el=>{

@@ -328,6 +328,7 @@ pub struct AffixScanner {
     crop_buffer: Vec<u8>,
     vocabulary: Arc<AffixVocabulary>,
     locator: CardLocator,
+    pub(crate) body_edges: Option<crate::affix_card::BodyEdges>,
     runes: Option<Arc<rune_item::Plan>>,
     focus: rune_item::Focus,
     inventory_y: Option<i32>,
@@ -494,6 +495,7 @@ impl AffixScanner {
             crop_buffer: Vec::new(),
             vocabulary: Arc::default(),
             locator: CardLocator::default(),
+            body_edges: None,
             runes: None,
             focus: rune_item::Focus::Equipment,
             inventory_y: None,
@@ -577,6 +579,7 @@ impl AffixScanner {
     }
 
     fn clear_cards(&mut self) -> (bool, Option<CachedCard>) {
+        self.body_edges = None;
         let [hovered, equipped] = &mut self.cards;
         let (changed, cached) = hovered.clear_with_cache();
         let changed = changed | equipped.clear();
@@ -1009,6 +1012,7 @@ impl AffixScanner {
             timing.locate_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
             [timing.located, timing.equipped] = bounds.map(|rect| rect.map(|r| [r.x, r.y, r.w, r.h]));
         }
+        self.body_edges = crate::affix_card::body_edges(frame, size, bounds);
         let mut changed = false;
         for ((track, bounds), verified) in self.cards.iter_mut().zip(bounds).zip(verified) {
             changed |= track.observe(frame, size, bounds, verified, now);

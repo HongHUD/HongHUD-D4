@@ -523,7 +523,7 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 #reader[aria-labelledby=tab-gear] .section-heading {flex-wrap:wrap;gap:6px;margin-bottom:9px}
 [data-grade=common] {--quality:#e3d9c8}
 [data-grade=magic] {--quality:#9fb5ff}
-[data-grade=rare] {--quality:#ffe46f}
+[data-grade=rare] {--quality:#fff000}
 [data-grade=legendary] {--quality:#ffa746}
 [data-grade=unique] {--quality:#ffcca0}
 [data-grade=mythic] {--quality:#e4a6ff}
@@ -734,6 +734,66 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 .item-lore{margin:.75em 0 .3em;font:.93em/1.37 ItemLore,ItemBody,serif;color:#aaa19a;white-space:pre-line}
 .item-level{margin-top:.5em;text-align:right}
 @media(max-height:730px){.card-body{padding:13px 16px}}
+
+/* 536 px game card at 1440p. One em is 26 client pixels. Match native_item.rs. */
+:is(#reader #target-detail,#import-dialog .preview-item)[data-grade]:has(.item-head) {
+  font-size:min(clamp(16px,1.80556vh,26px),calc((100vw - 16px)/20.6154));
+  line-height:1.346154;font-kerning:none;text-rendering:geometricPrecision;
+  width:20.6154em;padding:2.5em .46em .46em;
+  --frame:3.42308em;
+  --span:calc(100% - 2 * var(--frame));
+  background:url(http://hudart.localhost/card-base) center/100% 100%,#141215;
+  text-shadow:1.5px 1.5px 0 #090807;
+}
+:is(#reader #target-detail,#import-dialog .preview-item)[data-grade]:has(.item-head)::before{
+  inset:2.57692em .46154em .46154em;
+  border-image:var(--tooltip) 128 fill / 4.11538em;
+}
+:is(#target-detail,.preview-item)[data-grade]:has(.item-head)::after{
+  inset:0 -.07692em;
+  background:
+    url(http://hudart.localhost/card-tl) left top 2.07692em/var(--frame) var(--frame) no-repeat,
+    url(http://hudart.localhost/card-tr) right top 2.07692em/var(--frame) var(--frame) no-repeat,
+    url(http://hudart.localhost/card-top) center top 2.07692em/var(--span) var(--frame) no-repeat,
+    url(http://hudart.localhost/card-tl) left top/var(--frame) var(--frame) no-repeat,
+    url(http://hudart.localhost/card-tr) right top/var(--frame) var(--frame) no-repeat,
+    url(http://hudart.localhost/card-bl) left bottom/var(--frame) var(--frame) no-repeat,
+    url(http://hudart.localhost/card-br) right bottom/var(--frame) var(--frame) no-repeat,
+    url(http://hudart.localhost/card-top) center top/var(--span) var(--frame) no-repeat,
+    url(http://hudart.localhost/card-bottom) center bottom/var(--span) var(--frame) no-repeat,
+    url(http://hudart.localhost/card-left) left center/var(--frame) var(--span) no-repeat,
+    url(http://hudart.localhost/card-right) right center/var(--frame) var(--span) no-repeat;
+}
+.card-body:has(.item-head){
+  max-height:calc(100dvh - 16px - 2.96em);
+  padding:1.07692em 1.07692em 1.15385em 1.23077em;
+}
+.card-body[data-heading]::before {
+  content:attr(data-heading);position:absolute;top:.35484em;left:.32258em;right:.32258em;
+  color:#100f0f;text-shadow:none;text-align:center;height:1.74194em;
+  background:url(http://hudart.localhost/tooltip-titlebar) center/100% 100% no-repeat;
+  font:900 1.19231em/1.80645 ItemTitle,var(--display);
+}
+.card-body[data-heading]::after{
+  content:"";position:absolute;top:1.38462em;left:1.80769em;width:.30769em;height:.30769em;
+  transform:rotate(45deg);background:#47453f;outline:1px solid #211f1d;
+  box-shadow:11.803em -11.803em #47453f,11.803em -11.803em 0 1px #211f1d;
+}
+.item-head{min-height:4.57692em;position:relative;padding-right:4.84615em}
+.item-head .equipment-mark{position:absolute;right:-.38462em;top:-.57692em;width:4.92308em;height:5.23077em;margin:0;filter:none;pointer-events:none}
+.item-head .equipment-mark[data-cell=Amulet]{top:-.80769em;right:-.11538em;width:4.38462em;height:6.57692em}
+.item-head .equipment-mark[data-cell=Ring]{top:-1.69231em;right:-.53846em;width:5.07692em;height:7.61538em}
+:is(#reader #target-detail,#import-dialog .preview-item) .item-head h3,
+:is(#reader #target-detail,#import-dialog .preview-item) .item-head h3:has(.star-end){
+  font:900 1.346154em/1.4 ItemTitle,var(--display);margin:0;text-wrap:wrap;
+}
+.item-head .greater-star{width:.82857em;margin-left:.05714em}
+.item-head~.item-rule{height:.76923em;margin:0 0 0 -.15385em;background-size:100% 70%;clip-path:inset(0 48% 0 0)}
+:is(#reader #target-detail,#import-dialog .preview-item)[data-grade] .item-head~:is(.core-affix,.item-affect){padding-left:1.26923em;margin:0}
+:is(#target-detail,.preview-item) .item-head~.socket{margin-top:0;gap:.23em}
+:is(#target-detail,.preview-item) .item-head~.socket .socket-art{width:1.03846em;height:1.34615em}
+.item-head~.item-affect::before{width:1.03846em;height:1.03846em;top:.15385em;left:-.07692em}
+.item-head~.item-base{font-size:inherit}
 
 /* Guide import uses the same stone, borders, typography and inventory slots as the reader. */
 #import-dialog {

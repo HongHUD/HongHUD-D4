@@ -179,7 +179,7 @@ fn offscreen_smith_feedback() {
         assert!(layer.render(&build, &MatchResult::idle(0.0), window, None, None, None, None, views, scaled, None));
         let panel = layer.detail_panel.unwrap();
         assert!(!scaled.overlaps(panel));
-        assert_eq!(panel.w, 436);
+        assert_eq!(panel.w, 428);
         let pixels = image::RgbImage::from_fn(panel.w as u32, panel.h as u32, |x,y| {
             let color = unsafe { GetPixel(layer.mem_dc, panel.x+x as i32, panel.y+y as i32) }.0;
             image::Rgb([color as u8, (color>>8) as u8, (color>>16) as u8])
@@ -187,9 +187,9 @@ fn offscreen_smith_feedback() {
         pixels.save(dir.join("target-replay.png")).unwrap();
         // The first row is below the requested +4. Life is missing.
         // Armor is present, but its duplicate temper prevents a value comparison.
-        let first = pixels.get_pixel(26, 207).0;
-        let life = pixels.get_pixel(26, 232).0;
-        let armor = pixels.get_pixel(26, 283).0;
+        let first = pixels.get_pixel(25, 224).0;
+        let life = pixels.get_pixel(25, 252).0;
+        let armor = pixels.get_pixel(25, 308).0;
         assert!(first[0] > first[2] && first[1] > 140, "{first:?}");
         assert!(life[0] > 180 && life[1] < 100, "{life:?}");
         assert!(armor[1] > armor[0] && armor[1] > 150, "{armor:?}");
@@ -200,8 +200,8 @@ fn offscreen_smith_feedback() {
             let game = WindowTarget { hwnd: overlay.hwnd, ..window };
             assert!(layer.render(&build, &MatchResult::idle(0.0), game, None, None, None, None, views, scaled, None));
             assert!(layer.card_plane && !layer.card_gpu_active() && !layer.card_layer_active());
-            assert_eq!(layer.detail_panel.unwrap().w, 436);
-            assert_eq!(unsafe { GetPixel(layer.mem_dc, panel.x+26, panel.y+232) }.0 & 255, life[0] as u32);
+            assert_eq!(layer.detail_panel.unwrap().w, 428);
+            assert_eq!(unsafe { GetPixel(layer.mem_dc, panel.x+25, panel.y+252) }.0 & 255, life[0] as u32);
         }
         assert!(layer.update_target_card(Some(dir), 2, views[0]));
         if let Some(all) = std::env::var_os("D4_NATIVE_CARD_STRESS") {

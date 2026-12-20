@@ -25,6 +25,7 @@ fn status_survives_empty_pages_without_enabling_marks() {
 pub(crate) struct Feedback {
     pub cards: [CardStatus; 2],
     pub bounds: [Option<RectI>; 2],
+    pub body_edges: Option<crate::affix_card::BodyEdges>,
     pub issue: Option<AffixIssue>,
     pub temper: Option<crate::temper::View>,
     pub mercenary: Option<crate::mercenary_panel::View>,
@@ -186,6 +187,11 @@ impl Feedback {
             right = right.max(other.x + other.w);
             top = top.min(other.y);
             bottom = bottom.max(other.y + other.h);
+        }
+        if let Some(edges) = self.body_edges {
+            left = left.min(edges.left);
+            right = right.max(edges.right);
+            top = top.min(edges.left_top.min(edges.right_top) - focus.w / 8);
         }
         Some((left, right, top, bottom))
     }

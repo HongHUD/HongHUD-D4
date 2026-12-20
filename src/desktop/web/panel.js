@@ -205,9 +205,14 @@ function socketEntries(item,v=variant(),guide=build) {
   }
   return list;
 }
+function targetBody(cls='card-body') {
+  const body=node('div','',cls);
+  body.dataset.heading=gameText?'HongHUD Build Target':'HongHUD 攻略目标';
+  return body;
+}
 function socketCard(entry,item,pinned) {
   const {info,rune,grade,icon}=entry;
-  const body=node('div','','card-body');
+  const body=targetBody();
   const head=node('div','','item-head');
   const type=gameText?(rune?(info.type==='ConditionRune'?'Rune of Ritual':'Rune of Invocation'):'Gem'):
     rune?(info.type==='ConditionRune'?'仪式符文':'祈告符文'):'宝石';
@@ -288,10 +293,11 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail,makeArt=art)
   const effects=guide.gearEffects||{};
   const unique=src.type==='uniqueItem'&&effects.uniqueItem?.[src.key];
   const base=unique?.name===item.name&&typeof src.itemType==='string'&&clientType(unique.equipType)===clientType(src.itemType)?unique:null;
-  const body=node('div','','card-body');
+  const body=targetBody();
   const hero=node('div','','item-head');
   const icon=src.type==='uniqueItem' && artMeta.unique?.[src.key];
   const image=makeArt(icon?'uniqueItem-'+icon:'item-'+gearTypes[item.slot],'equipment-mark');
+  image.dataset.cell=gearTypes[item.slot]||'';
   image.alt=icon?displayName:item.slot+'部位图标';
   hero.append(image);
   const title=node('h3',displayName);
@@ -545,7 +551,7 @@ function talismanPanel(){
 }
 function talismanCard(model,i,pinned){
   const {name,src,info,grade,affixes,power}=model.slots[i];
-  const body=node('div','','card-body relic-body'),head=node('div','','item-head');
+  const body=targetBody('card-body relic-body'),head=node('div','','item-head');
   detail.dataset.grade=grade;
   detail.dataset.pinned=String(pinned);
   detail.replaceChildren(body);
