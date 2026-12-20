@@ -2408,14 +2408,15 @@ fn match_core_rows(
         view.has_affix_body |= line.number_x.is_some();
         // Ordinary and tempered targets can share a name but occupy separate rows.
         let index = view.traits.pick(job, left, line, name, &target.labels, &target_labels, &found);
-        let is_core = core_labels.iter().any(|core| core == name);
         if let Some(index) = index {
             found[index] = true;
         }
-        let marked = (index.is_some() || is_core) && line.number_x.is_some();
+        let marked = index.is_some() && line.number_x.is_some();
         let next = lines.get(i + 1).filter(|l| l.rect.y + l.rect.h <= stop);
         view.observe_roll(raw, name, marked, job, line, next);
-        if index.is_some() || is_core {
+        // Core is a style on a matched slot target, never an independent match.
+        if index.is_some() {
+            let is_core = core_labels.iter().any(|core| core == name);
             view.stats.push((view.rows.len(), name.to_owned(), is_core));
             view.rows.push(mark_row(left, line.rect, height));
         }
@@ -3037,6 +3038,106 @@ mod tests {
         finish_scan(&job, Some(OcrResponse { lines, timing: None })).unwrap().unwrap()
     }
 
+    fn fury_scan(targets: Vec<GearAffixes>, slot: &str, card: usize) -> Vec<AffixView> {
+        let crop = RectI { x: 0, y: 0, w: 470, h: 320 };
+        let job = ScanJob {
+            card, crop, pixels: vec![32; (crop.w * crop.h * 4) as usize],
+            core: vec!["怒气回复".into()], targets,
+            ..empty_job(1440)
+        };
+        let lines = [format!("测试{slot}"), format!("先祖传奇{slot}"), "900 物品强度".into(),
+            "+3 怒气回复".into(), "+123 生命上限".into(), "需要等级 60".into()]
+            .into_iter().enumerate().map(|(i, text)| OcrLine {
+                text, x: 32, y: 20 + i as i32 * 32, w: 180, h: 24,
+            }).collect();
+        finish_scan(&job, Some(OcrResponse { lines, timing: None })).unwrap().unwrap().views
+    }
+
+    #[test]
+    fn core_requires_current_slot_target_on_both_cards() {
+        let gear = vec![
+            target("裤子", "任意", &["怒气回复"]),
+            target("靴子", "任意", &["怒气回复"]),
+            target("胸甲", "任意", &["生命上限"]),
+            target("头盔", "任意", &[]),
+            target("戒指一", "任意", &["生命上限"]),
+            target("戒指二", "任意", &["怒气回复"]),
+        ];
+        for card in 0..=1 {
+            for slot in ["裤子", "靴子", "胸甲", "头盔", "戒指"] {
+                let views = fury_scan(gear.clone(), slot, card);
+                assert_eq!(views.len(), if slot == "戒指" { 2 } else { 1 });
+                for view in views {
+                    let expected = match gear[view.target_index].slot.as_str() {
+                        "裤子" | "靴子" | "戒指二" => vec![(0, "怒气回复".into(), true)],
+                        "胸甲" | "戒指一" => vec![(0, "生命上限".into(), false)],
+                        "头盔" => vec![],
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(view.stats, expected, "{slot} card {card}");
+                    assert_eq!(view.rows.len(), expected.len());
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the six variants in D4_IMPORT_EXPORT/25BM-5.json"]
+    fn fury_core_follows_exported_variant() {
+        let root = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let selection: crate::desktop_session::Selection =
+            serde_json::from_slice(&std::fs::read(root.join("25BM-5.json")).unwrap()).unwrap();
+        assert_eq!(selection.build.variants.len(), 6);
+        for (i, variant) in selection.build.variants.iter().enumerate() {
+            for slot in ["头盔", "胸甲", "手套", "裤子", "靴子", "护符"] {
+                let expected = match slot {
+                    "裤子" => true,
+                    "靴子" => i != 3,
+                    "胸甲" => matches!(i, 1 | 2 | 4),
+                    _ => false,
+                };
+                for card in 0..=1 {
+                    let views = fury_scan(variant.gear_affixes.clone(), slot, card);
+                    assert_eq!(views.len(), 1, "{i} {slot}");
+                    let stats = &views[0].stats;
+                    assert_eq!(stats.iter().any(|(_, n, _)| n == "怒气回复"), expected, "{i} {slot}");
+                    assert_eq!(stats.iter().filter(|(_, _, c)| *c).count(), usize::from(expected));
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires packaged ORT and D4_IMPORT_EXPORT/25BM-5.json"]
+    fn fury_core_on_real_chest_pair_changes_with_variant() {
+        let root = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let selection: crate::desktop_session::Selection =
+            serde_json::from_slice(&std::fs::read(root.join("25BM-5.json")).unwrap()).unwrap();
+        let mut image = image::open("../../test/fixtures/equipment/chest-leg.png").unwrap().into_rgba8();
+        for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+        let (w, h) = (image.width() as usize, image.height() as usize);
+        let cards = CardLocator::default().find::<false>(&image, (w, h), 1945).unwrap();
+        let mut ocr = OcrWorker::start(Path::new("../../data/assets/ocr")).unwrap();
+        for (card, crop) in [cards.hovered, cards.equipped.unwrap()].into_iter().enumerate() {
+            let mut job = ScanJob { card, crop, core: vec!["怒气回复".into()], ..empty_job(h) };
+            for y in crop.y..crop.y + crop.h {
+                let start = (y as usize * w + crop.x as usize) * 4;
+                job.pixels.extend_from_slice(&image.as_raw()[start..start + crop.w as usize * 4]);
+            }
+            let raw = ocr.read_crop(crop, h, &job.pixels, true).unwrap().unwrap();
+            for (i, variant) in selection.build.variants.iter().enumerate() {
+                job.targets = variant.gear_affixes.clone();
+                let response = OcrResponse { lines: raw.lines.clone(), timing: None };
+                let result = finish_scan(&job, Some(response)).unwrap().unwrap();
+                let view = &result.views[0];
+                assert_eq!(job.targets[view.target_index].slot, "胸甲");
+                let fury = view.stats.iter().find(|(_, name, _)| name == "怒气回复");
+                assert_eq!(fury.map(|(_, _, core)| *core), matches!(i, 1 | 2 | 4).then_some(true),
+                    "card={card} variant={i} stats={:?}", view.stats);
+            }
+        }
+    }
+
     #[test]
     fn item_power_needs_its_own_label_and_is_never_an_affix_or_threshold() {
         assert_eq!(read_item_power(" 850 物品强度 "), Some(850));
@@ -3118,7 +3219,8 @@ mod tests {
         assert!(no_match.missing_is_known());
         assert_eq!(no_match.status(), CardStatus::NoMatch);
         let core = scan(gear.clone(), &["力量"], &body);
-        assert_eq!(core.status(), CardStatus::MarkedOnly);
+        assert_eq!(core.status(), CardStatus::NoMatch);
+        assert!(core.rows.is_empty() && core.stats.is_empty());
         assert_eq!(core.missing, ["生命上限"]);
         let empty = scan(target("胸甲", "任意", &[]), &[], &body);
         assert_eq!(empty.status(), CardStatus::NoTarget);
@@ -4079,7 +4181,10 @@ mod tests {
         let vocabulary = AffixVocabulary::new(other_slot.labels.iter().chain(&core_names).map(String::as_str));
         let job = ScanJob { core: core_names.into(), ..empty_job(1152) };
         let core = match_core_rows(view.clone(), &other_slot, &vocabulary, &lines, &job);
-        assert_eq!(core.stats, vec![(0,"点意力".into(),false),(1,"愤怒回复".into(),true)]);
+        assert_eq!(core.stats, [(0, "点意力".into(), false)]);
+        assert_eq!(core.rows.len(), 1);
+        let same_slot = match_core_rows(view.clone(), &targets[0], &vocabulary, &lines, &job);
+        assert_eq!(same_slot.stats, [(0, "点意力".into(), false), (1, "愤怒回复".into(), true)]);
         assert_eq!(core.missing, ["生命上限", "护甲值"]);
         let result = match_rows(view, &targets[0], &lines, 1152);
         assert_eq!(result.rows.len(), 2);
