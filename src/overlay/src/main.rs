@@ -31,6 +31,8 @@ mod paragon_surface;
 mod prism_icons;
 mod rim_dump;
 mod scene;
+mod runtime;
+use runtime::WorkMode;
 mod skill_search;
 mod skill_progress;
 #[path = "../../shared/diagnostics/log.rs"]
@@ -70,34 +72,6 @@ use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_SINGLETHREADED};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum WorkMode {
-    #[default]
-    Idle,
-    Temper,
-    Equipment,
-    SkillCandidate,
-    Paragon,
-    Warplan,
-    Expertise,
-    SoulShards,
-    Mercenary,
-    Talisman,
-    Assignment,
-}
-
-impl WorkMode {
-    fn capture_scene(self) -> CaptureScene {
-        match self {
-            Self::Idle => CaptureScene::Idle,
-            Self::Temper | Self::Assignment => CaptureScene::Warplan,
-            Self::Equipment | Self::Talisman => CaptureScene::Equipment,
-            Self::SkillCandidate | Self::Paragon => CaptureScene::Tree,
-            Self::Warplan | Self::Expertise | Self::SoulShards | Self::Mercenary => CaptureScene::Warplan,
-        }
-    }
-}
 
 // Retrying every event-loop tick on device loss can starve the game. Hide
 // immediately and only clear the error after a successful presentation.
@@ -688,11 +662,9 @@ fn run_overlay(
             mercenary_plan = mercenary_panel::Plan::new(&build, overlay.variant_idx);
             overlay.talisman_plan = talisman::Plan::new(&build, overlay.variant_idx).map(Arc::new);
         }
-        if !has_guidance && shard_plan.is_none() && mercenary_plan.is_none() && overlay.talisman_plan.is_none()
-            && !skill_progress::assignment::available(variant)
-        {
-            overlay.visible = false;
-        }
+        let has_targets = has_guidance || shard_plan.is_some() || mercenary_plan.is_some()
+            || overlay.talisman_plan.is_some() || skill_progress::assignment::available(variant);
+        overlay.visible = runtime::effective_visibility(overlay.visible, selection_error.is_none(), has_targets);
 
         let foreground = get_foreground_diablo();
         let reattach = std::mem::take(&mut presentation.reattach);
@@ -894,23 +866,11 @@ fn run_overlay(
                 skill_search.reset();
                 need_redraw = true;
             }
-            let next_mode = match scene {
-                Scene::Temper => WorkMode::Temper,
-                Scene::Equipment => WorkMode::Equipment,
-                Scene::Warplan => WorkMode::Warplan,
-                Scene::Expertise => WorkMode::Expertise,
-                Scene::SoulShards => WorkMode::SoulShards,
-                Scene::Mercenary => WorkMode::Mercenary,
-                Scene::Talisman => WorkMode::Talisman,
-                Scene::Assignment => WorkMode::Assignment,
-                Scene::SkillTree(_) => WorkMode::SkillCandidate,
-                Scene::Paragon(_) => WorkMode::Paragon,
-                // Carry the selected gate across the board -> picker animation,
-                // but never draw the old board or accept its background reply.
-                _ if active && mode == WorkMode::Paragon && (scene_tracker.changing_board_view()
-                    || (scene_tracker.obscured() && paragon_guide.fading(cursor))) => WorkMode::Paragon,
-                Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => WorkMode::Idle,
-            };
+            // Retain the chosen gate across a board transition, never the old board's marks.
+            let keep_paragon = active && mode == WorkMode::Paragon
+                && (scene_tracker.changing_board_view()
+                    || (scene_tracker.obscured() && paragon_guide.fading(cursor)));
+            let next_mode = WorkMode::select(scene, active, keep_paragon);
             if mode != next_mode {
                 if mode == WorkMode::Assignment { assignment_reader = Default::default(); }
                 if let Some(matcher) = &mut matcher { matcher.reset(); }
