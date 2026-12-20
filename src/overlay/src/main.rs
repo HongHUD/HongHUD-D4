@@ -1085,6 +1085,7 @@ fn run_overlay(
             feedback::Feedback {
                 cards,
                 bounds: affix_scanner.card_bounds(),
+                hover_x: Some(cursor.0 as i32),
                 body_edges: affix_scanner.body_edges,
                 issue: affix_issue,
                 ..Default::default()
@@ -1186,7 +1187,8 @@ fn run_overlay(
         });
         let dirty = show && (need_redraw || changed || hud_due || paragon_redraw || affix_changed
             || presented_feedback.cards != feedback.cards || presented_feedback.issue != feedback.issue
-            || (overlay.affix_details && presented_feedback.body_edges != feedback.body_edges)
+            || (overlay.affix_details && (presented_feedback.body_edges != feedback.body_edges
+                || presented_feedback.expansion_right() != feedback.expansion_right()))
             || (overlay.affix_details && overlay.detail_panel.is_some_and(|p| feedback.overlaps(p))));
         if !show {
             overlay.set_window_active(false);

@@ -378,6 +378,39 @@ impl Direct2DOverlay {
 mod tests {
     use super::*;
     #[test]
+    fn extend_outward_from_stash_or_inventory_without_covering_the_source() {
+        // 2560x1440 stash, column seven. Both sides fit a full-width card.
+        let mut f = Feedback {
+            bounds: [
+                Some(RectI { x: 645, y: 0, w: 540, h: 1387 }),
+                Some(RectI { x: 1185, y: 0, w: 536, h: 1316 }),
+            ],
+            body_edges: Some(crate::affix_card::BodyEdges {
+                left: 647, right: 1721, left_top: 94, right_top: 95,
+            }),
+            hover_x: Some(590),
+            ..Default::default()
+        };
+        let place = |f| target_bounds(f, 2560, 1440, 1023).unwrap();
+        let right = place(f);
+        assert_eq!((right.x, right.y + 61), (1733, 95));
+        f.bounds.swap(0, 1);
+        f.hover_x = Some(1770);
+        let left = place(f);
+        assert!(left.x + left.w < 645);
+        f.bounds[1] = None;
+        f.body_edges = None;
+        f.hover_x = Some(1100);
+        assert!(place(f).x > 1721);
+        f.hover_x = Some(1770);
+        assert!(place(f).x + 536 < 1185);
+        // The full-size card fits only on the source side. Shrink instead.
+        f.hover_x = Some(1100);
+        let small = target_bounds(f, 2180, 1440, 900).unwrap();
+        assert!(small.x > 1721 && small.w < 536);
+    }
+
+    #[test]
     fn align_to_comparison_not_padded_ocr_crop() {
         let mut f = Feedback {
             bounds: [
@@ -406,7 +439,9 @@ mod tests {
         assert_eq!((placed.w, placed.y), (536, 445));
         assert!(placed.x + placed.w <= 660);
         f.bounds.swap(0, 1);
-        assert_eq!(target_bounds(f, 2560, 1440, 655).unwrap(), placed);
+        let reversed = target_bounds(f, 2560, 1440, 655).unwrap();
+        assert!(reversed.x > 1755);
+        assert_eq!(reversed.y, placed.y);
         let tall = target_bounds(f, 2560, 1440, 1500).unwrap();
         assert!(tall.y >= 52 && tall.y + tall.h <= 1260);
     }
