@@ -125,7 +125,7 @@ impl Direct2DOverlay {
         for &(x, y) in &probes {
             assert!(visible(&hud, x, y), "missing marker at {x},{y}");
         }
-        hud.visible = false;
+        hud.visibility.request(false);
         draw(&mut hud);
         for (x, y) in probes {
             assert!(!visible(&hud, x, y), "hidden marker at {x},{y}");

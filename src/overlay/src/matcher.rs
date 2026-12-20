@@ -60,6 +60,10 @@ pub struct MatchResult {
     pub clip_rect: Option<RectI>,
 }
 
+impl Default for MatchResult {
+    fn default() -> Self { Self::idle(0.0) }
+}
+
 impl MatchResult {
     pub fn idle(elapsed_ms: f32) -> Self {
         Self {

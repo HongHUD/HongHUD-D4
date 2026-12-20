@@ -133,7 +133,7 @@ fn offscreen_smith_feedback() {
     draw(&mut overlay);
     assert_eq!(unsafe { GetPixel(overlay.mem_dc, x, y) }.0, before);
     hotkey(&mut overlay, HK_TOGGLE);
-    assert!(!feedback.visible_in(crate::Scene::Equipment, overlay.visible, false));
+    assert!(!feedback.visible_in(crate::Scene::Equipment, overlay.visibility.enabled(), false));
     overlay.set_window_active(false);
     assert!(!overlay.window_shown);
     hotkey(&mut overlay, HK_TOGGLE);
