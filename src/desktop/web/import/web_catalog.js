@@ -50,7 +50,7 @@
         const item=lookup(data.uniqueItem,itemKey,data.en?.items);
         const aspect=lookup(data.aspect,aspectKey,data.en?.aspects);
         const itemType=item?.equipType||type||["Helm","ChestArmor","Gloves","Legs","Boots",null,null,null,"Amulet","Ring","Ring"][slot];
-        if(!itemType) warn("武器类型待确认");
+        if(!itemType && (itemKey || !aspectKey)) warn("武器类型待确认");
         if(!item&&!aspect) warn("部分装备或威能仅保留原始标识");
         return {
             type:item?"uniqueItem":"legendary",key:item?.key||aspect?.key||String(slot),
@@ -147,9 +147,9 @@
         }
         if(Object.values(spentMap).some(Boolean)) for(const n of nodes)
             if(n.mercenary===primary&&n.no_interact&&n.active_rank) spentMap[n.key]=n.active_rank;
-        if(!primary||(!Array.isArray(choices)&&!Array.isArray(hiredNodes))||(supportId&&!skill))
+        if((primaryId&&!primary)||(supportId&&!reinforcement)||(action&&!skill))
             warn("佣兵分支编号或触发条件需核对");
-        if(supportId&&!opportunity) warn(trigger||triggerSkill?"援兵触发条件未确认":"原站未指定援兵触发条件");
+        if(supportId&&!opportunity&&(trigger||triggerSkill)) warn("援兵触发条件未确认");
         return {primary,reinforcement,skill,opportunity,spentMap};
     }
     const classOf=id=>classes.find(c=>norm(c)===norm(id));

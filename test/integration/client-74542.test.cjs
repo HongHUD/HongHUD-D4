@@ -24,7 +24,7 @@ test('3.3.1.74542 cross-group references preserve identity, including exceptions
     for(const row of catalog.gem)assert.equal('Item_'+catalog.sno[row.id],row.key);
 });
 
-test('public builds vs 74542 raw Affix, Item, ItemType and English name records',{skip:!records||!snapshots},()=>{
+function verifySnapshots(folder,verifySeasonal=false) {
     const toc=JSON.parse(readFileSync(join(records,'CoreTOC_flat.json')));
     function read(kind,key,ext,group){
         const prefix=kind==='StringList'?'enUS_Text':'base';
@@ -34,9 +34,24 @@ test('public builds vs 74542 raw Affix, Item, ItemType and English name records'
     }
     const affix=key=>read('Affix',key,'aff',104);
     const counts={};
-    for(const file of readdirSync(snapshots).filter(f=>/^(mo|ib|mr|db)_\w+\.json$/.test(f))){
-        const b=JSON.parse(readFileSync(join(snapshots,file)));
-        const totals={aspects:0,rolls:0,families:0,uniques:0};
+    for(const file of readdirSync(folder).filter(f=>/^(mo|ib|mr|db)_\w+\.json$/.test(f))){
+        const b=JSON.parse(readFileSync(join(folder,file)));
+        const totals=counts[b.source.platform]??={aspects:0,rolls:0,families:0,uniques:0};
+        if(verifySeasonal){
+            assert.equal(b.source.clientBuild,74542);
+            assert.equal(b.source.season,16);
+            function check(key,rows){
+                assert.equal(rows.find(r=>r.key===key)?.id,affix(key).__snoID__,key);
+            }
+            for(const {source} of b.variants){
+                for(const g of Object.values(source.gear)){
+                    if(g.horadric?.key)check(g.horadric.key,catalog.talisman.horadric.affixes);
+                }
+                for(const [i,t] of (source.charms||[]).entries()){
+                    for(const m of t?.mods||[])check(m.name,catalog.talisman.affixes[i?'charm':'seal']);
+                }
+            }
+        }
         for(const v of b.variants)for(const g of Object.values(v.source.gear)){
             for(const key of [g.key,g.transfiguredAspect].filter(k=>k?.startsWith('Affix_'))){
                 const a=affix(key.slice(6));
@@ -64,9 +79,22 @@ test('public builds vs 74542 raw Affix, Item, ItemType and English name records'
                 totals.rolls++;
             }
         }
-        counts[b.source.platform]=totals;
     }
+    return counts;
+}
+
+test('public builds vs 74542 raw Affix, Item, ItemType and English name records',{skip:!records||!snapshots},()=>{
+    const counts=verifySnapshots(snapshots);
     assert.equal(Object.keys(counts).length,4);
     assert.deepEqual(counts.Mobalytics,{aspects:36,rolls:239,families:1,uniques:16});
     console.log(counts);
+});
+
+const articles=process.env.D4_S16_ARTICLE_REPLAY;
+test('S16 25 article builds retain 74542 affix IDs, weapon types and tempered flags',
+    {skip:!records||!articles},()=>{
+    assert.deepEqual(verifySnapshots(articles,true),{
+        Mobalytics:{aspects:362,rolls:2096,families:1,uniques:101},
+        InfinityBuilds:{aspects:290,rolls:2178,families:0,uniques:152}
+    });
 });

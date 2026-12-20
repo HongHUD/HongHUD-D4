@@ -282,8 +282,6 @@
         }
         async function socketCatalog() {
             const items = rawVariants.flatMap(v => Object.values(v.gear ?? {}));
-            if(external&&items.some(g=>g?.gemTypes?.some(Boolean)))
-                issues.add("部分宝石仅有种类，未指定等级");
             const sockets = items.flatMap(item => {
                 if (item?.sockets == null) return [];
                 if (!Array.isArray(item.sockets)) {
@@ -604,7 +602,7 @@
         const paragonCatalogComplete = boards.size > 0 && boards.size === boardEntries.length;
         if (needsBoards && !paragonCatalogComplete) issues.add("巅峰盘目录缺失或布局异常");
         function route(raw, warn) {
-            let complete=true;
+            let complete=true,partial=false;
             const placed=[];
             for (const [id,b] of Object.entries(raw ?? {}).filter(([,b])=>b && !b.deleted && Object.keys(b).length)
                     .sort((a,b)=>(a[1].index ?? 0)-(b[1].index ?? 0))) {
@@ -638,7 +636,7 @@
                     }
                 }
                 const x=b.x ?? 0, y=b.y ?? 0;
-                let connection=null;
+                let connection=null,connections;
                 if(placed.length || b.parent) {
                     const candidates=[];
                     for(const p of placed) {
@@ -650,13 +648,25 @@
                     // Some builds retain a stale parent after replacing a board.
                     // Infer a connection only for one unique pair of selected gates.
                     // The original parent remains available on source.paragon.
-                    connection=candidates.find(c=>c.parent===b.parent) ?? (candidates.length===1 ? candidates[0] : null);
-                    if(!connection) complete=false;
+                    if(external && Array.isArray(b.connections) && candidates.length>1 &&
+                        candidates.length===b.connections.length && candidates.every(({parent,direction})=>
+                            b.connections.some(link=>link?.parent===parent &&
+                                direction.every((v,i)=>link.direction?.[i]===v)))) {
+                        connections=candidates;
+                    } else {
+                        connection=candidates.find(c=>c.parent===b.parent) ?? (candidates.length===1 ? candidates[0] : null);
+                        if(!connection) {
+                            if(external && b.freePlacement===true && !candidates.length) partial=true;
+                            else complete=false;
+                        }
+                    }
                 }
-                placed.push({x,y,gates,board:{id,rotation,selected,glyphs,connection}});
+                placed.push({x,y,gates,board:{id,rotation,selected,glyphs,connection,...(connections?{connections}:{})}});
             }
             if (!complete && paragonCatalogComplete) warn("巅峰盘节点或连接未确认");
-            return {paragon:placed.map(p=>p.board),paragonTopologyComplete:complete && placed.length>0};
+            if(external && placed.length && !definitions[placed[0].board.id].cells.includes(7)) partial=true;
+            return {paragon:placed.map(p=>p.board),paragonTopologyComplete:complete && placed.length>0 && !partial,
+                ...(partial && complete?{paragonPartial:true}:{})};
         }
         const affixes = Array.isArray(affix) ? affix : Array.isArray(affix?.affix) ? affix.affix : [];
         const entries=new Map(affixes.filter(e=>typeof e?.key === "string").map(e=>[e.key,e]));
@@ -715,7 +725,7 @@
             if (unresolved && entries.size) warn("装备词缀键未解析 · " + slot);
             // Keep the exact modifier descriptions for the desktop, never target an unknown weapon in OCR.
             if (untypedWeapon) {
-                warn("武器子类型待确认 · " + slot);
+                if(item.itemType!==null) warn("武器子类型待确认 · " + slot);
                 return [];
             }
             return weapon || labels.size || unresolved || item.name.endsWith("威能") ? [{slot:part,name:item.name,labels:[...labels],unresolved}] : [];

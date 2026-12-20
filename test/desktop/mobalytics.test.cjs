@@ -53,6 +53,25 @@ test("Mobalytics retains variant identities and maps skills, paragon, equipment 
     assert.equal(b.variantId,"v-2");
     assert.ok(!JSON.stringify(r).includes("do not copy"));
 });
+test("S16 Rogue uses the verified Earthstriker affix and leaves splinter ranks unspecified",async()=>{
+    const modifiers={kulleanTransfiguredStats:[{id:"earthstrikers-aspect-rogue"}],
+        transfiguredStats:[{id:"all-skills"}],
+        socketStats:[{type:"gems",slug:"splinter-of-the-black-soulstone"}]};
+    const slots=[{gameSlotSlug:"amulet",gameEntity:{type:"aspects",title:"Accelerating Aspect",modifiers}}];
+    const build=await replay([{id:"1",genericBuilder:{slots}}],"Rogue");
+    const item=build.variants[0].gear[8];
+    assert.equal(item.transfiguredAspect,"Affix_legendary_barb_014_x2");
+    assert.deepEqual(item.mods,[{name:"X2_Transfiguration_SkillRankBonus_AllSkills"}]);
+    assert.deepEqual(item.gemTypes,["splinter-of-the-black-soulstone"]);
+    assert.deepEqual(item.sockets,[]);
+    const other=await replay([{id:"1",genericBuilder:{slots}}],"Sorcerer");
+    assert.equal(other.variants[0].gear[8].transfiguredAspect,undefined);
+    slots[0].gameSlotSlug="gloves";
+    modifiers.transfiguredStats.push({id:"shadow-shadow-damage"},{id:"shocking-lightning-damage"});
+    const gloves=await replay([{id:"1",genericBuilder:{slots}}],"Rogue");
+    assert.deepEqual(gloves.variants[0].gear[2].mods,[{name:"X2_Transfiguration_DamageTypePercent_Shadow"}]);
+});
+
 test("Mobalytics honors REFUND and suppresses inconsistent paths",async()=>{
     const add={actionType:"ACTIVATE",skill:{slug:"leap-earthshatter"}};
     const refund={...add,actionType:"REFUND"};
@@ -78,7 +97,52 @@ test("Mobalytics pairs only two confirmed interior endpoints across rotated boar
     assert.equal(p.Paragon_Barb_02.x,1);
     assert.equal(p.Paragon_Barb_02.y,-1);
     assert.deepEqual(Object.values(p.Paragon_Barb_07.glyph),["ParagonGlyph_030"]);
-    assert.equal(r.variants[1].paragon.Paragon_Barb_02.parent,undefined);
+    assert.equal(r.variants[1].paragon.Paragon_Barb_02,undefined);
+    assert.equal(r.variants[1].raw.paragon.boards.length,3);
+});
+test("S16 Minion Leveling ignores a default empty starter but keeps a partially selected board",async()=>{
+    const boards=[
+        {board:{slug:"necromancer-starter-board"},x:0,y:0,rotation:0,glyph:null,glyphLevel:100},
+        {board:{slug:"necromancer-flesh-eater"},x:-2,y:-1,rotation:270}
+    ];
+    const nodes=[{slug:"necromancer-flesh-eater-x2-y11"}];
+    const {variants}=await replay([{id:"1",paragon:{boards,nodes}},{id:"2",paragon:{boards,nodes:[]}}],"Necromancer");
+    assert.deepEqual(Object.keys(variants[0].paragon),["Paragon_Necro_03"]);
+    assert.equal(variants[0].paragon.Paragon_Necro_03.data.length,1);
+    assert.equal(variants[0].paragon.Paragon_Necro_03.parent,undefined);
+    assert.deepEqual(variants[1].paragon,{});
+});
+
+const firewallLinks=[{parent:"Paragon_Sorc_08",direction:[0,-1]},{parent:"Paragon_Sorc_03",direction:[-1,0]}];
+test("S16 Firewall retains both required entrances only for separate paths with verified nodes",async()=>{
+    const boards=[["starter-board",0,0,0],["enchantment-master",-1,0,0],["fundamental-release",-1,1,90],
+        ["static-surge",-2,1,0],["burning-instinct",-2,0,180]]
+        .map(([slug,x,y,rotation])=>({board:{slug:"sorcerer-"+slug},x,y,rotation}));
+    const nodes=boards.flatMap(({board},i)=>[[[11,2]],[[11,20],[20,11],[11,2]],[[11,20],[2,11]],
+        [[11,20],[2,11]],[[11,2],[2,11]]][i].map(([x,y])=>({slug:board.slug+"-x"+x+"-y"+y})));
+    const {variants}=await replay([{id:"1",paragon:{boards,nodes}},
+        {id:"2",paragon:{boards,nodes:[...nodes,{slug:"sorcerer-burning-instinct-x999-y11"}]}}],"Sorcerer");
+    assert.deepEqual(variants[0].paragon.Paragon_Sorc_05.connections,firewallLinks);
+    assert.equal(variants[1].paragon.Paragon_Sorc_05.connections,undefined);
+});
+
+const captures=join(__dirname,"../../.local/articles/all20");
+const firewall=join(captures,"mo_f7cfdb8d34008912238083857e7f.json");
+const minion=join(captures,"mo_e95625f6d665efd455abd840d597.json");
+test("74542 replay of Firewall and Minion Leveling board paths",{skip:!existsSync(firewall)||!existsSync(minion)},async()=>{
+    assert.equal(data.build,74542);
+    const records=file=>JSON.parse(readFileSync(file,"utf8")).variants.map(v=>v.source.raw);
+    const {variants}=await replay(records(firewall),"Sorcerer");
+    assert.equal(variants[0].paragon.Paragon_Sorc_05.parent,"Paragon_Sorc_03");
+    for(const v of variants.slice(1)) {
+        const last=v.paragon.Paragon_Sorc_05;
+        assert.deepEqual(last.connections,firewallLinks);
+        assert.equal(last.parent,undefined);
+        assert.deepEqual(last.data.filter(k=>k.endsWith("Generic_Gate")),["0_10_Generic_Gate","10_0_Generic_Gate"]);
+    }
+    const [v]=(await replay(records(minion),"Necromancer")).variants;
+    assert.deepEqual(Object.keys(v.paragon),["Paragon_Necro_03"]);
+    assert.equal(v.paragon.Paragon_Necro_03.data.length,16);
 });
 test("Mobalytics does not execute embedded script or import suggested guides",async()=>{
     const ctx={url,data,doc:{querySelectorAll:()=>[{textContent:'window.__PRELOADED_STATE__=alert(1);'}]}};

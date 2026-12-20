@@ -75,17 +75,25 @@ fn live_platform_imports() -> Result<()> {
             println!("{}: {} variants, {} points, {} items, {} boards, issues: {}",
                 site.label,b["variants"].as_array().unwrap().len(),v["totalPoints"],
                 v["source"]["gear"].as_object().map_or(0,|g|g.len()),v["paragon"].as_array().map_or(0,|p|p.len()),b["source"]["issues"]);
-            // Early leveling stages can supply only skills and seasonal charms.
-            // Check the actual inputs before requiring equipment and boards.
+            // Require each supplied module, independently of the guide slug.
             let raw=&v["source"]["raw"];
-            let leveling=site.label=="Mobalytics" && site.page.path().contains("leveling");
-            let charms_only=leveling && raw["genericBuilder"]["slots"].as_array().is_some_and(|slots|
-                !slots.is_empty() && slots.iter().all(|s|s["gameSlotSlug"].as_str().is_some_and(|key|
-                    key=="season-12-seal" || key.starts_with("season-12-charm-"))));
-            if v["totalPoints"].as_u64().unwrap_or(0)==0 ||
-                (charms_only && v["source"]["charms"].as_array().is_none_or(Vec::is_empty)) ||
-                (!charms_only && v["source"]["gear"].as_object().is_none_or(|g|g.is_empty())) ||
-                (!(leveling && raw.get("paragon").is_some_and(Value::is_null)) && v["paragon"].as_array().is_none_or(Vec::is_empty))
+            let populated=|x:&Value| x.as_array().is_some_and(|a|a.iter().any(|e|!e.is_null()))
+                || x.as_object().is_some_and(|m|!m.is_empty());
+            let (skills,gear,boards)=match site.label {
+                "Mobalytics" => {
+                    let slots=raw["genericBuilder"]["slots"].as_array().map(Vec::as_slice).unwrap_or_default();
+                    let has=|types:&[&str]| slots.iter().any(|s|
+                        s["gameEntity"]["type"].as_str().is_some_and(|t|types.contains(&t)));
+                    if has(&["seals","charms"]) && !populated(&v["source"]["charms"]) {
+                        return Err("Missing seasonal equipment".into());
+                    }
+                    (populated(&raw["skillTree"]["skills"]),has(&["uniqueItems","aspects"]),populated(&raw["paragon"]["nodes"]))
+                }
+                "InfinityBuilds" => (populated(&raw["skills"]["skills"]),populated(&raw["gear"]),populated(&raw["paragon"]["activeNodes"])),
+                _ => (true,true,true),
+            };
+            if (skills && v["totalPoints"].as_u64().unwrap_or(0)==0) ||
+                (gear && !populated(&v["source"]["gear"])) || (boards && !populated(&v["paragon"]))
                 {return Err("Missing core modules".into());}
             build_cache::remember(&home.0,&b,i)?;
             let (saved,index)=shelf::open(&home.0,&site.id).ok_or("cache read failed")?;
@@ -194,21 +202,46 @@ fn platform_panels_offline() -> Result<()> {
                             }
                             const rows=document.querySelectorAll('.piece');
                             if(rows.length!==Object.keys(v.source.gear).length)throw Error('slots '+rows.length);
+                            if(!rows.length && talismanModel(v,b) && ($('talisman').hidden ||
+                                $('reader').dataset.mode!=='overview' || $('slots').parentElement.hidden))
+                                throw Error('missing standalone talisman');
                             for(const r of rows)r.querySelector('button').click();
                             browse('skills');
                             if(!document.querySelector('.talent.chosen'))throw Error('skill');
                             browse('boards');
                             const gates=document.querySelectorAll('.gate-link').length;
                             if(window.multiSeasonSample && v.paragon.length && !v.paragonTopologyComplete){
+                                const partial=v.paragonPartial && $('context-hint').textContent.includes('未配置');
                                 if(gates || document.querySelectorAll('#slots .slot').length!==v.paragon.length ||
-                                    !b.source.issues.some(s=>s.includes('巅峰盘')&&s.includes('连接')))
+                                    (!partial && !b.source.issues.some(s=>s.includes('巅峰盘')&&s.includes('连接'))))
                                     throw Error('unconfirmed board fallback');
-                            }else if(gates!==(window.multiSeasonSample?Math.max(0,v.paragon.length-1):4))throw Error('gates');
+                            }else if(gates!==(window.multiSeasonSample?Math.max(0,v.paragon.length-1)+
+                                v.paragon.reduce((n,p)=>n+Math.max(0,(p.connections?.length||0)-1),0):4))throw Error('gates');
                             browse('merc');
                             browse('warplan');
                             count++;
                         }
                         if(rendered.size<5)throw Error('Missing target previews '+rendered.size);
+                        if(window.multiSeasonSample) {
+                            const [sample]=window.samples.find(([b])=>b.variants.some(v=>
+                                v.paragonTopologyComplete && v.paragon.length>=2 && v.gearAffixes.length>=2));
+                            const original=sample.variants.find(v=>v.paragonTopologyComplete &&
+                                v.paragon.length>=2 && v.gearAffixes.length>=2);
+                            const variants=[2,1,0].map(n=>({...original,source:{gear:{},paragon:{}},
+                                gearAffixes:original.gearAffixes.slice(0,n),paragon:original.paragon.slice(0,n),
+                                paragonTopologyComplete:n>0}));
+                            show({...sample,variants},0,1,true,null);
+                            for(const i of [0,1,2,0]){
+                                selected(i);
+                                browse('gear');
+                                if(document.querySelectorAll('.piece').length!==2-i)throw Error('partial gear');
+                                browse('boards');
+                                if(document.querySelectorAll('.board-plate').length!==2-i ||
+                                    document.querySelectorAll('.gate-link').length!==(i===0?1:0) ||
+                                    (i===2 && ($('empty').hidden || !$('empty').textContent.includes('未配置'))))
+                                    throw Error('partial boards');
+                            }
+                        }
                         if(window.smithFixture){
                             gameText=null;
                             show(window.smithFixture,0,1,true,null);

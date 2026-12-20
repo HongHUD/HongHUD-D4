@@ -63,7 +63,19 @@
     const roll=(name,value)=>percentages.has(name)?value/100:value;
     function gear(source) {
         const out={};
+        // InfinityBuilds can mirror the same two-handed weapon into offhand
+        // with only the first socket. Keep both source records for inspection.
+        const main=list(source).find(g=>g?.slot==="weapon");
+        function mirror(g) {
+            if(g?.slot!=="offhand" || !main?.itemId || main.itemId!==g.itemId ||
+                !["Polearm","Quarterstaff","Scythe2H","Sword2H"].includes(data.itemTypes?.[itemId(main.itemId)])) return false;
+            if(main.sockets?.length!==2 || g.sockets?.length!==1 || !g.sockets[0] ||
+                main.sockets[0]!==g.sockets[0]) return false;
+            return Object.keys({...main,...g}).every(k=>k==="slot" || k==="sockets" ||
+                JSON.stringify(main[k])===JSON.stringify(g[k]));
+        }
         for(const g of list(source)) {
+            if(mirror(g)) continue;
             const slot=slots.get(g?.slot);
             if(slot==null || out[slot]) {warn("装备部位未匹配或重复");continue;}
             const base=itemId(g.itemId);
@@ -148,7 +160,7 @@
         const root=Object.keys(c.boards).find(b=>/_0+$/.test(b));
         if(!root||!list(p?.activeNodes).length) return out;
         const add=(id,x,y,rotate,parent)=>out[id]={data:[],glyph:{},glyphRank:{},x,y,rotate,parent,index:Object.keys(out).length};
-        add(root,0,0,0);
+        if(p.activeNodes.some(n=>board(n)===root)) add(root,0,0,0);
         // Gate IDs in slots and activeNodes are already in world orientation.
         // Other active nodes, including the socket, use native board coordinates.
         const gates=new Set([10,210,230,430]);
@@ -158,7 +170,19 @@
             for(let t=0;t<rot;t++) [x,y]=[y,20-x];
             return y*21+x;
         }
-        const pending=list(p.slots).filter(s=>s&&board(s.boardId)!==root);
+        const pending=[];
+        for(const s of list(p.slots)) {
+            const id=board(s?.boardId);
+            if(!s || id===root) continue;
+            // Free placements carry a cell origin, not an implicit attachment.
+            // Keep the board and let projection check the actually selected gates.
+            if(id && !out[id] && s.parentGateId==null && s.selfGateId==null &&
+                [0,1,2,3].includes(s.rotation) &&
+                [s.originX,s.originY].every(n=>Number.isSafeInteger(n)&&n%21===0) &&
+                p.activeNodes.some(n=>board(n)===id)) {
+                add(id,s.originX/21,s.originY/21,s.rotation).freePlacement=true;
+            } else pending.push(s);
+        }
         for(let pass=0;pending.length&&pass<=list(p.slots).length;pass++) {
             const s=pending.find(s=>out[board(s.parentGateId)]);
             if(!s) break;

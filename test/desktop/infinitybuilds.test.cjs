@@ -101,6 +101,40 @@ test("InfinityBuilds maps S16 class powers only within the active class",async()
     assert.equal(unknown.raw.mechanic.specId,"Druid_Passive_Wolf_04.pow");
 });
 const latest=join(__dirname,"../../.local/s16-latest");
+test("S16 PhhP0H-FeO keeps free boards, not a duplicate offhand for the same two-handed weapon",async()=>{
+    const weapon={slot:"weapon",itemId:"item-x1-2hquarterstaff-legendary-spiritborn-03-itm",
+        aspectId:"aspect-asp-legendary-spiritborn-052-asp",sockets:["item-gem-diamond-09-itm","item-gem-skull-09-itm"],
+        affixes:[{affixId:"affix-s04-resource-cost-reduction-allclasses",value:7}]};
+    const offhand={...weapon,slot:"offhand",sockets:weapon.sockets.slice(0,1)};
+    const path="paragon-board::paragon-spirit-";
+    const paragon={slots:[{boardId:path+"06",originX:-21,originY:-21,rotation:0},
+        {boardId:path+"07",parentGateId:path+"06::10",selfGateId:path+"07::430",rotation:3}],
+        activeNodes:[path+"06::10",path+"06::262",path+"07::430"],
+        glyphs:{[path+"06::262"]:"glyph::rare-033-intelligence-side"}};
+    const [v,conflict]=(await replay([{gear:[offhand,weapon],paragon},
+        {gear:[weapon,{...offhand,affixes:[]}]}],undefined,"Spiritborn")).variants;
+    assert.equal(v.gear[5].itemType,"Quarterstaff");
+    assert.equal(v.gear[5].mods[0].value,0.07);
+    assert.equal(v.gear[5].sockets.length,2);
+    assert.equal(v.gear[12],undefined);
+    assert.equal(v.raw.gear.length,2);
+    assert.ok(conflict.gear[12]);
+    assert.equal(v.paragon.Paragon_Spirit_0,undefined);
+    assert.equal(v.paragon.Paragon_Spirit_06.parent,undefined);
+    assert.equal(v.paragon.Paragon_Spirit_07.parent,"Paragon_Spirit_06");
+    assert.equal(Object.keys(v.paragon.Paragon_Spirit_06.glyph).length,1);
+});
+test("74542 Torch affixes retain their own identities and the legacy Crown keeps its item ID",async()=>{
+    const ids=["affix-hellfiretorch-all-stats-20pct","affix-hellfiretorch-resistance-all-20pct",
+        "affix-hellfiretorch-all-skills-4","affix-hellfiretorch-sorc-04"];
+    const [v]=(await replay([{gear:[{slot:"helm",kind:"mythic",itemId:"item-owcsmp-crown-itm"}],
+        talisman:{charms:["S15_Charm_Unique_HellfireTorch"],charmAffixes:[ids]}}])).variants;
+    assert.equal(v.gear[0].key,"OWCSMP_Crown");
+    assert.equal(data.uniqueItem.find(a=>a.key===v.gear[0].key).id,2537754);
+    assert.deepEqual(v.charms[1].mods.map(m=>data.talisman.affixes.charm.find(r=>r.key===m.name).id),
+        [2684206,2684209,2684322,2684261]);
+    assert.ok(v.charms[1].mods.every(m=>m.value===undefined));
+});
 const samples=existsSync(latest)?readdirSync(latest).filter(f=>/^ib_\w+\.json$/.test(f)):[];
 test("InfinityBuilds preserves all selected glyphs and class mechanics from local S16 records",{skip:!samples.length},async()=>{
     for(const file of samples) {

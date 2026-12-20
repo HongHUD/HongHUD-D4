@@ -101,11 +101,23 @@ for(const key of [
     '1HMace_Magic_Generic_001',
     '2HMace_Rare_Barb_Crafted_15',
     'X1_2HPolearm_Legendary_Spiritborn_09',
-    '1HMace_Rare_Barb_Crafted_21'
+    '1HMace_Rare_Barb_Crafted_21',
+    'X1_2HPolearm_Legendary_Spiritborn_05',
+    'X1_2HQuarterstaff_Legendary_Spiritborn_03',
+    'X2_1HFocus_Legendary_Generic_uniq20'
 ]){
     const ref=item(key).snoItemType;
     verify(toc[ref.__raw__]?.[0]===ref.name&&toc[ref.__raw__]?.[1]===98,key);
     data.itemTypes[key]=ref.name;
+}
+// Keep the exact client type in both the item and its effect definition.
+// The display directory groups book focuses and totems under broader labels.
+for(const key of ['1HFocus_Unique_Sorc_100','1HTotem_Unique_Druid_01_x2']){
+    const base=item(key),row=data.uniqueItem.find(u=>u.key===key);
+    const type=def('ItemType',base.snoItemType.name,'itt',98);
+    verify(row.id===base.__snoID__ && base.snoItemType.__raw__===type.__snoID__ &&
+        data.itemTypes[key]===base.snoItemType.name,key);
+    row.equipType=base.snoItemType.name;
 }
 // Further Item → snoItemType references from build 74542, outside game-items.json.
 Object.assign(data.itemTypes,{
@@ -158,6 +170,7 @@ locale.boards=data.en.boards;
 // Share only the localized attribute text, never another roll's ranges, recipe or eligibility.
 const descriptions=strings('AttributeDescriptions');
 for(const [key,other] of [['CritChance','S04_CritChance'],
+    ['S04_Resource_Cost_Reduction_AllClasses','S04_Resource_Cost_Reduction_AllClasses_Lesser'],
     ['Tempered_Damage_Generic_Type_Physical_Tier2','Tempered_Damage_Generic_Type_Physical_Tier3']]){
     const record=affix(key),reference=affix(other);
     const spec=record.ptItemAffixAttributes[0].tAttribute,ref=reference.ptItemAffixAttributes[0].tAttribute;
@@ -181,6 +194,18 @@ const legacyText=row=>({name:row.name,affixesDesc:row.affixesDesc.filter(x=>x.st
 data.legacyUnique={key:old,id:item(old).__snoID__,isMythic:true,equipType:current.equipType,...legacyText(current)};
 locale.uniqueItem[old]=legacyText(locale.uniqueItem[modern]);
 verify(data.legacyUnique.affixesDesc.length===1&&locale.uniqueItem[old].affixesDesc.length===1,old);
+// The two Crowns have distinct Item and Affix IDs. Share only verified text.
+const crown='OWCSMP_Crown',crownPower='X2_Helm_Unique_Generic_100';
+const crownText=prefix=>{
+    const base=item(prefix+crown),power=affix(prefix+crownPower);
+    verify(base.snoItemType.name==='Helm' && base.arForcedAffixes.length===1 &&
+        base.arForcedAffixes[0].__raw__===power.__snoID__&&!power.ptItemAffixAttributes.length,prefix+crown);
+    return strings('Affix_'+prefix+crownPower).Desc.replace(/\{[^}]+\}/g,'');
+};
+verify(crownText('')===crownText('S14_') && strings('Item_'+crown).Name===locale.uniqueItem['S14_'+crown].name,crown);
+const crownRow=data.uniqueItem.find(row=>row.key==='S14_'+crown);
+data.uniqueItem.push({key:crown,id:item(crown).__snoID__,equipType:'Helm',name:crownRow.name,affixesDesc:crownRow.affixesDesc});
+locale.uniqueItem[crown]={name:locale.uniqueItem['S14_'+crown].name,affixesDesc:locale.uniqueItem['S14_'+crown].affixesDesc};
 locale.glyphs=data.en.glyphs;
 locale.glyphsByClass=data.en.glyphsByClass;
 locale.skillIds=Object.fromEntries(enSkills.map(s=>[s.id,s.key]));
@@ -195,6 +220,43 @@ locale.branches=Object.fromEntries(en('warplan').map(b=>[b.key,b.name]));
 const tal=en('talisman'),merc=data.en.mercenary;
 locale.talisman=Object.fromEntries([...tal.seal,...tal.charm].map(({key,name,affixesDesc})=>[key,{name,affixesDesc}]));
 locale.talismanAffix=Object.fromEntries([...tal.affixes.charm,...tal.affixes.seal,...tal.horadric.affixes].map(({key,desc,descTpl})=>[key,{desc,descTpl}]));
+// Hellfire Torch is a Charm even when its forced affix also occurs on seals.
+const torch='S15_Charm_Unique_HellfireTorch',forced=item(torch).arForcedAffixes.map(ref=>ref.__raw__);
+function torchClasses(record){
+    const classes=data.talisman.charm.find(c=>c.key===torch).char.filter(c=>c!=='Generic');
+    const mask=record.fAllowedForPlayerClass;
+    verify(mask.length===classes.length,torch);
+    if(mask.every(v=>v===1))return classes;
+    const ref=affix('HellfireTorch_Sorc_04_IQM');
+    verify(JSON.stringify(ref.fAllowedForPlayerClass)===JSON.stringify(mask),torch);
+    return data.talisman.horadric.affixes.find(a=>a.id===ref.__snoID__).classes;
+}
+const stats=data.talisman.affixes.seal.find(a=>a.key==='HellfireTorch_All_Stats_20pct');
+verify(forced.includes(stats.id)&&stats.id===affix(stats.key).__snoID__,stats.key);
+data.talisman.affixes.charm.push({...stats,itemType:['Charm'],charType:torchClasses(affix(stats.key))});
+const torchText=(t,index)=>t.charm.find(c=>c.key===torch).affixesDesc[index];
+for(const [key,expected] of [
+    ['HellfireTorch_All_Skills_4',[[1160,-1,'FloatRandomRangeWithInterval(3,1,4)']]],
+    ['HellfireTorch_ExtraUnique',[[833,-1,'1']]],
+    ['HellfireTorch_Sorc_04',[[829,2248932,'1'],[833,-1,'1']]]
+]){
+    const record=affix(key),attrs=record.ptItemAffixAttributes.map(a=>a.tAttribute);
+    verify(JSON.stringify(attrs.map(a=>[a.eAttribute,a.nParam,a.szAttributeFormula.value]))===JSON.stringify(expected),key);
+    const skill=attrs[0].eAttribute===1160;
+    if(skill)verify(forced.includes(record.__snoID__),key);
+    const text=t=>{
+        const desc=torchText(t,skill?2:3);
+        if(attrs.length===1)return desc;
+        const bonus=t.horadric.affixes.find(a=>a.key===key+'_IQM');
+        verify(bonus.attributes[0].param===attrs[0].nParam&&bonus.attributes[0].value===1&&
+            bonus.attributes[0].id===829&&toc[attrs[0].nParam][0]===bonus.setKey,key);
+        return bonus.descTpl+' '+desc;
+    };
+    const tpl=desc=>skill?desc.replace('[1 - 4]','{VALUE}'):desc;
+    data.talisman.affixes.charm.push({key,id:record.__snoID__,itemType:['Charm'],charType:torchClasses(record),desc:text(data.talisman),
+        descTpl:tpl(text(data.talisman)),attributes:attrs.map(a=>({id:a.eAttribute,param:a.nParam,value:a.szAttributeFormula.value}))});
+    locale.talismanAffix[key]={desc:text(tal),descTpl:tpl(text(tal))};
+}
 locale.mercenary=Object.fromEntries([...merc.mecenaries,...merc.skills,...merc.opportunity].map(({key,name,desc})=>[key,{name,desc}]));
 for(const skill of enSkills)if(skill.active&&data.group[skill.id]===29&&locale.skills[skill.key])
     locale.mercenary[data.sno[skill.id]]={desc:skill.name};

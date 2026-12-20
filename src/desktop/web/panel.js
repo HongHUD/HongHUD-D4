@@ -20,11 +20,11 @@ let guidanceStatus = '';
 let choices = {};
 const tabs = [...document.querySelectorAll('[role=tab]')];
 const pages = {
-  gear: {key:'gearAffixes', title:'目标装备', unit:'件', empty:'此方案没有列出目标装备。'},
-  skills: {key:'nodes', title:'技能节点', unit:'个节点', empty:'此方案没有可显示的技能节点。'},
-  boards: {key:'paragon', title:'巅峰盘顺序', unit:'块', empty:'此方案没有可显示的巅峰盘。'},
-  merc: {title:'佣兵',unit:'人',empty:'此方案没有提供佣兵配置。'},
-  warplan: {title:'战争计划分支',unit:'个分支',empty:'这份攻略未提供战争计划加点。'}
+  gear: {key:'gearAffixes', title:'目标装备', unit:'件', empty:'此方案未配置目标装备。'},
+  skills: {key:'nodes', title:'技能节点', unit:'个节点', empty:'此方案未配置技能加点。'},
+  boards: {key:'paragon', title:'巅峰盘顺序', unit:'块', empty:'此方案未配置巅峰盘。'},
+  merc: {title:'佣兵',unit:'人',empty:'此方案未配置佣兵。'},
+  warplan: {title:'战争计划分支',unit:'个分支',empty:'此方案未配置战争计划。'}
 };
 const detail = document.createElement('section');
 detail.className = 'gear-detail';
@@ -316,12 +316,14 @@ function itemCard(item,pinned,guide=build,v=variant(),target=detail,makeArt=art)
   if(!src.itemType && Array.isArray(src.itemTypes)){
     const types=[...new Set(src.itemTypes.map(t=>t==='DaggerOffHand'?'匕首':weaponLabels.get(t)).filter(Boolean).map(slotName))];
     if(types.length)body.append(node('div',(gameText?'Type unspecified · ':'来源未指定类型 · ')+types.join(' / '),'item-base'));
-  }
+  }else if(src.itemType===null)body.append(node('div',gameText?'Weapon type not set':'武器类型未配置','item-base'));
   const gemNames={Ruby:'红宝石',Topaz:'黄宝石',Sapphire:'蓝宝石',Emerald:'绿宝石',Amethyst:'紫宝石',Diamond:'钻石',Skull:'头骨宝石'};
   for(const [i,type] of gearList(src.gemTypes).entries()){
-    if(!Object.hasOwn(gemNames,type))continue;
-    body.append(node('div',gameText?'Socket '+(i+1)+' · '+type+' · Rank unknown':
-      '插孔 '+(i+1)+' · '+gemNames[type]+' · 等级未知','item-base'));
+    const splinter=typeof type==='string' && /^splinter-of-[a-z-]{1,40}$/.test(type);
+    if(!Object.hasOwn(gemNames,type)&&!splinter)continue;
+    const label=splinter?type.replaceAll('-',' '):gameText?type:gemNames[type];
+    body.append(node('div',gameText?'Socket '+(i+1)+' · '+label+' · Rank not set':
+      '插孔 '+(i+1)+' · '+label+' · 等级未配置','item-base'));
   }
   for(const m of gearList(src.mods)){
     if(!m?.label||m.name||!Array.isArray(m.candidates))continue;
@@ -724,7 +726,7 @@ function guideFields(b,v){
   }
   for(const [i,p] of (v.paragon||[]).entries()){
     const title=b.paragonBoards?.[p.id]?.name||p.id;
-    put('巅峰盘',p.id,title,['第 '+(i+1)+' 盘','旋转 '+p.rotation+' 次',p.connection?.parent,p.connection?.direction?.join(','),...(p.glyphs||[]).map(x=>x.name+' '+x.rank+' 级')].filter(Boolean).join(' · '));
+    put('巅峰盘',p.id,title,['第 '+(i+1)+' 盘','旋转 '+p.rotation+' 次',...boardLinks(p).flatMap(l=>[l.parent,l.direction.join(',')]),...(p.glyphs||[]).map(x=>x.name+' '+x.rank+' 级')].filter(Boolean).join(' · '));
     for(const cell of p.selected||[])put('巅峰盘',p.id+'/'+cell,title+' ('+cell.join(',')+')','已点亮');
   }
   const m=src.mercenary||{},cat=b.mercenaryCatalog||artMeta.mercenaryCatalog||{};
@@ -919,6 +921,7 @@ function updateGuidance() {
   const item = items(category)[choices[category]];
   let next = guidanceStatus;
   if (!next && !item && !items(category).length) next = emptyText(category);
+  if (!next && category==='boards' && variant().paragonPartial) next = partialBoardText();
   if (!next && !item) next = '在游戏中打开对应面板，助手会自动识别。';
   if (!next && category === 'gear') next = '切回游戏，悬停' + item.slot + '，对照装备卡上的青色词条长条。';
   if (!next && category === 'skills') {
@@ -1263,9 +1266,14 @@ function planName(name,index) {
   return name === '方案 ' + (index + 1) ? name : '第 ' + (index + 1) + ' 套 · ' + name;
 }
 function emptyText(page) {
-  if (page==='warplan' && (Object.keys(variant().source?.warplan || {}).length || build.warplanCatalog?.length) && !warBranches.length)
+  const v=variant(),src=v.source;
+  if (page==='warplan' && Object.keys(src?.warplan || {}).length && !warBranches.length)
     return '战争计划目录未能读取，请刷新配装。';
-  if (!build.source || build.source.issues?.length) return '本次未读到可展示的' + pages[page].title + '，请核对攻略或刷新配装。';
+  if (page==='gear' && talismanModel(v,build)) return '此方案仅配置了护身符栏。';
+  // A warning in a different variant or module says nothing about this tab.
+  const key={gear:'gear',skills:'skill',boards:'paragon',merc:'mercenary',warplan:'warplan'}[page];
+  const supplied=Object.values(src?.[key]??{}).some(x=>x && !x.deleted);
+  if (!src || supplied || (page==='skills' && v.unmatched)) return '本次未读到可展示的' + pages[page].title + '，请核对攻略或刷新配装。';
   return pages[page].empty;
 }
 // Match the nine game tabs by key even if the imported catalog is shuffled.
@@ -1481,6 +1489,14 @@ function coreUpdated(bd, keys) {
     label.firstElementChild.checked = keys.includes(label.textContent.replace(/（回火）$/, ''));
   }
 }
+function boardLinks(board) {
+  return board.connections ?? (board.connection ? [board.connection] : []);
+}
+function partialBoardText() {
+  const first=variant().paragon?.[0];
+  return build.paragonBoards?.[first?.id]?.cells?.includes(7)
+    ? '部分巅峰盘未配置接门，按单盘展示。' : '起始盘未配置，仅展示已配置的巅峰盘。';
+}
 function boardDetail(board, index) {
   const boards = items('boards');
   const links = [];
@@ -1489,16 +1505,17 @@ function boardDetail(board, index) {
     const opposite = dir.map(n=>-n);
     links.push(boardName(from) + ' ' + gates[dir.join(',')] + ' → ' + boardName(to) + ' ' + gates[opposite.join(',')]);
   };
-  if (board.connection) line(board.connection.parent,board.id,board.connection.direction);
+  for (const link of boardLinks(board)) line(link.parent,board.id,link.direction);
   for (const child of boards) {
-    if (child.connection?.parent === board.id) line(board.id,child.id,child.connection.direction);
+    for (const link of boardLinks(child)) if (link.parent === board.id) line(board.id,child.id,link.direction);
   }
   const glyphs = (board.glyphs || []).map(g=>glyphName(g) + (g.rank == null ? '' : ' · 等级 ' + g.rank));
   detail.append(node('p',(board.selected?.length || 0) + ' 个已选节点' + (index === 0 && variant().paragonTopologyComplete ? ' · 起始盘' : '')));
   boardMap(board);
   addFacts('雕文',glyphs.length ? glyphs : ['攻略未标注雕文']);
   addFacts('接门',links.length ? links : ['暂无已确认的连接']);
-  if (variant().paragonTopologyComplete === false) detail.append(node('p','部分盘面连接尚未确认。'));
+  if (variant().paragonPartial) detail.append(node('p',partialBoardText()));
+  else if (variant().paragonTopologyComplete === false) detail.append(node('p','部分盘面连接尚未确认。'));
 }
 function renderDetail(hoverIndex,inlay=Number.isInteger(hoverIndex)?undefined:choices.inlay) {
   updateGuidance();
@@ -1833,9 +1850,16 @@ function boardAtlas(boards) {
   if(!boards.length||!variant().paragonTopologyComplete||!artMeta.boards)return false;
   const centers=new Map();
   for(const board of boards){
-    const link=board.connection,origin=link?centers.get(link.parent):[0,0];
-    if(!origin||!build.paragonBoards?.[board.id]?.cells)return false;
-    centers.set(board.id,origin.map((x,i)=>x+460*(link?.direction[i]||0)));
+    if(!build.paragonBoards?.[board.id]?.cells)return false;
+    let center;
+    for(const link of boardLinks(board)){
+      const origin=centers.get(link.parent);
+      if(!origin)return false;
+      const point=origin.map((x,i)=>x+460*link.direction[i]);
+      if(center && center.some((x,i)=>x!==point[i]))return false;
+      center=point;
+    }
+    centers.set(board.id,center||[0,0]);
   }
   const map=viewport(pointBounds([...centers.values()],246),'巅峰盘完整连接路线');
   map.frame.classList.add('board-field');
@@ -1854,11 +1878,11 @@ function boardAtlas(boards) {
     info.replaceChildren(node('h4',boardName(board.id)+' · '+board.selected.length+' 个目标节点'));
   }
   boards.forEach((board,i)=>{
-    const center=centers.get(board.id),[x,y]=center,link=board.connection;
+    const center=centers.get(board.id),[x,y]=center;
     const cells=build.paragonBoards[board.id].cells,def=artMeta.boards[board.id];
     const pos=k=>coords(center,Math.floor(k/21),k%21,board.rotation);
     const selected=new Set(board.selected.map(([r,c])=>r*21+c));
-    if(link){
+    for(const link of boardLinks(board)){
       const [dx,dy]=link.direction;
       edge([x-260*dx,y-260*dy],[x-200*dx,y-200*dy],'gate-link');
     }
@@ -1925,7 +1949,9 @@ function mercenaryAtlas() {
   $('context-hint').textContent='';
   if(!hired?.nodes?.length){
     $('empty').hidden=false;
-    $('empty').textContent=plan?.primary?'当前佣兵未匹配到技能目录，请刷新攻略。':pages.merc.empty;
+    const support=member(plan?.reinforcement);
+    $('empty').textContent=plan?.primary?'当前佣兵未匹配到技能目录，请刷新攻略。':
+      support?'未配置雇佣兵，已配置援军「'+support.name+'」。':emptyText('merc');
     updateGuidance();
     return;
   }
@@ -2019,7 +2045,7 @@ function browse(page) {
   if(page!=='gear'&&$('talisman'))$('talisman').hidden=true;
   const entries = items(page);
   $('gear-modes').hidden = page!=='gear' || !entries.length;
-  gearMode(comparing);
+  gearMode(page==='gear' && !entries.length ? false : comparing);
   for (const tab of tabs) {
     const active = tab.dataset.page === page;
     tab.setAttribute('aria-selected',String(active));
@@ -2032,12 +2058,14 @@ function browse(page) {
   $('class-hint').textContent = hint ? '攻略目标 · ' + hint : '';
   $('context-hint').textContent = {gear:gearHint(),skills:'金框 · 技能　青色或绿色轮廓 · 分支',boards:'金色 · 节点　紫色 · 雕文　青色 · 接门',warplan:'与游戏右侧页签顺序一致 · 图中为最终目标点数'}[page];
   $('empty').hidden = entries.length > 0;
-  $('empty').textContent = emptyText(page);
+  $('empty').textContent = entries.length ? '' : emptyText(page);
+  if (!entries.length) $('context-hint').textContent='';
+  if (page==='boards' && variant().paragonPartial) $('context-hint').textContent=partialBoardText();
   if (page === 'skills' && variant().unmatched) $('context-hint').textContent += ' · ' + variant().unmatched + ' 个节点未匹配';
   treeResize?.disconnect();
   $('atlas').hidden=true;
   $('atlas').replaceChildren();
-  if ($('slots').parentElement) $('slots').parentElement.hidden=false;
+  if ($('slots').parentElement) $('slots').parentElement.hidden=!entries.length && !(page==='gear' && talismanModel(variant(),build));
   if(page==='merc')return mercenaryAtlas();
   if(page==='boards'&&boardAtlas(entries)){
     $('list-title').textContent='巅峰盘';
@@ -2103,8 +2131,11 @@ function selected(i) {
   $('variants').value = String(i);
   for (const tab of tabs) {
     const page = tab.dataset.page;
-    tab.querySelector('small').textContent = page==='warplan' && warBranches.length ?
-      warBranches.filter(b=>warPlan(b)).length+' / '+warBranches.length : items(page).length+' '+pages[page].unit;
+    const count=page==='warplan'?warBranches.filter(b=>warPlan(b)).length:items(page).length;
+    const empty=count===0 && emptyText(page)===pages[page].empty;
+    tab.querySelector('small').textContent = empty ? '未配置' :
+      page==='gear' && !count && talismanModel(variant(),build) ? '护身符栏' :
+      page==='warplan' && warBranches.length ? count+' / '+warBranches.length : count+' '+pages[page].unit;
   }
   browse(category);
 }
@@ -2224,7 +2255,7 @@ function diagnosticsSettings({enabled, maxMb, path, error, alwaysShowDetails = f
   miniMapCheck.checked = hellwyrmMinimap;
   worldMapCheck.checked = hellwyrmWorld;
   detailsCheck.checked = alwaysShowDetails;
-  if (category === 'gear') $('context-hint').textContent = gearHint();
+  if (category === 'gear') $('context-hint').textContent = !build || items('gear').length ? gearHint() : '';
   const feedback = $('settings-feedback');
   diagnosticsCheck.checked = enabled;
   diagnosticsLimit.value = String(maxMb);

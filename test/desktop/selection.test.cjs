@@ -74,6 +74,32 @@ test('item cards match client types and only project verified gem effects', () =
 
 const legacy = {bd:'25BM', class:'Barbarian', variants:[{name:'开荒', nodes:[]}]};
 
+test('unconfigured modules are independent of other variants and unresolved targets', () => {
+  const {context:c,elements:e}=panel();
+  e.slots.parentElement={};
+  const b={...legacy,source:{revision:'s16',issues:['方案 2 · 技能节点未匹配']},variants:[
+    {name:'开荒',nodes:[],paragon:[],source:{gear:{},skill:{},paragon:{}}},
+    {name:'进阶',nodes:[],unmatched:1,source:{skill:{unknown:1},gear:{0:{name:'头盔'}}}}
+  ]};
+  c.show(b,0,9,true,null);
+  for(const page of ['gear','skills','boards','merc','warplan']){
+    c.browse(page);
+    assert.equal(e.empty.hidden,false);
+    assert.match(e.empty.textContent,/未配置/);
+    assert.equal(e.slots.children.length,0);
+  }
+  c.selected(1);
+  c.browse('skills');
+  assert.match(e.empty.textContent,/未读到/);
+  c.browse('gear');
+  assert.equal(e.slots.children.length,1);
+  assert.equal(e.empty.hidden,true);
+  c.selected(0);
+  assert.equal(e.slots.children.length,0);
+  assert.equal(e.empty.hidden,false);
+  assert.equal(b.variants[1].gearAffixes,undefined);
+});
+
 test('world boss settings, preview and schedule stay independent of guide selection', () => {
   const {context, elements:e, messages} = panel();
   context.bossSettings(5,false,false);
