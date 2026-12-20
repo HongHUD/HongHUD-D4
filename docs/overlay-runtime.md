@@ -1,12 +1,24 @@
-# 悬浮层运行架构与改造决策
+# 悬浮层运行架构与失效规则
 
-> 主工程 HongHUD-D4 · 2026-12-20 · `origin/main@a2afcc5`。行号按该提交标注，其他版本按函数名定位。以下先还原现状，再列建设方案。仅讨论已有识别、业务与显示如何配合。
+> 适用于主工程。先看当前接入方式与[五阶段验收记录](overlay-runtime-validation.md)。下文保留改造前的路径和决策依据，历史行号都指向基线 `a2afcc5`。
 
 玩家比较两件装备，鼠标已经移到下一件，又切了一套攻略。此时最重要的三件事依次是撤掉不再适用的建议、尽快给出当前装备的结果、在有余力时补齐对照和详情。旧任务即使做完，也不能把旧建议画回来。以后新增评分，原则上只需读取已有的装备信息。
 
-**保留共用抓屏、单个主循环、后台识别和提交前复查。优先明确谁能启动任务、结果何时作废、谁能上屏。** 现在新增业务需要同时记得改入口、退出、重绘、状态回传和等待节奏，漏掉任何一处都可能影响其他功能。
+## 当前接入方式
 
-## 一个已验证的故障路径
+共用一次抓屏，由[主循环](../src/overlay/src/main.rs)依次处理输入、失效、页面判断、识别、展示和回报。各环节的依赖如下。
+
+| 需要改什么 | 入口 | 约束 |
+|---|---|---|
+| 显隐或方案能力 | [Visibility、Plans](../src/overlay/src/runtime.rs) | 首次启动默认开启。运行期间省略 `Selection.visible` 表示保留意愿，明确的布尔值仍有效。状态文件中的 `visible` 是有效开关，`visibility_requested` 是用户意愿。两者都不能证明绘制已成功。 |
+| 新页面或页面切换 | [SceneTracker](../src/overlay/src/scene.rs)、[WorkMode](../src/overlay/src/runtime.rs)、[Observations](../src/overlay/src/runtime/schedule.rs) | 先看画面能否确认，再判定是否允许执行。冲突先撤销，缓存帧不增加确认次数。只换攻略时可以保留有效的同窗口页面观察，不能保留旧攻略结论。 |
+| 新的页面结果 | [Page、Jobs、Boundary](../src/overlay/src/runtime/page.rs)、[页面读取](../src/overlay/src/runtime/panels.rs) | 页面级短期结果放进 Page。后台执行器可复用，工作模式或会话变化时作废在途任务。同步页面只执行当前分支。技能、巅峰等持续跟踪仍由各自的识别器处理。 |
+| 共享卡片内容 | [CardTask、CaptureHints](../src/overlay/src/runtime/schedule.rs)、[CardReadings](../src/overlay/src/affix.rs) | 每轮最多选择一种卡片业务。需要同一读数的功能只借用结果，不持有扫描器。核心词条改变要作废双侧旧结论，样式变化保留已读结果。等待时长和下一次抓屏期限分开处理。 |
+| 增加标记、详情或状态 | [Publication、Display](../src/overlay/src/runtime/display.rs)、[渲染](../src/overlay/src/overlay.rs) | 对失去权限的页面只允许必要的状态提示。渲染及其降级重试使用同一份内容，提交前重查窗口。涉及覆盖层时，同时检查节点、标题和原有界面控件。 |
+
+**新增功能的验证顺序**。先用一组真实正例、相邻负例和进出序列证明它只在目标页面工作。然后测试切方案、失焦、过期回包和提交失败。最后固定输入，分别关闭、开启、再关闭新功能，比较扫描次数、双侧结果、标记位置及等待时间。可从[共享读数回放](../src/overlay/src/equipment_replay/baseline/runtime_replay.rs)开始。当前读数支持命中数和已匹配行，未来若要读完整词条和数值，需要在原有读取路径保留更多证据。
+
+## 改造前的故障示例（已修复）
 
 隔离副本中构造两个合法方案，A 没有可用指引，B 有装备目标。初始允许显示。模拟快捷键只改变方案序号，调用现有方案校验、各项能力计算和原样提取的显示判断。
 
@@ -22,7 +34,7 @@
 
 依据见 [桌面端](../src/desktop/src/main.rs) 的 `selection.json`、`remember` 与 `runtime`，[方案校验和能力](../src/shared/build_data/mod.rs) 的 `validate_selection` 与 `has_guidance`，[热键和托盘](../src/overlay/src/overlay.rs) 的 `poll_events`、`show_tray_menu`，以及 [主循环](../src/overlay/src/main.rs) 第 591–695 行。
 
-## 一、运行全景 · 现状
+## 一、运行全景 · 改造前基线
 
 ```mermaid
 flowchart TD
@@ -99,7 +111,7 @@ flowchart TD
 
 **历史参照。** [12 月 19 日卡片合成记录](card-composition.md) 中，D 版常速 12 次的均值为首次采到稳定亮帧约 216 毫秒、焦点 OCR 约 55 毫秒、焦点提交约 278 毫秒、双卡约 327 毫秒。稳定时间包含游戏画面变化和观察时机，不能全算成软件可压缩的耗时。这不是当前提交的新跑分，也没有证明重构能省下多少时间。
 
-## 三、底层建设 · 建议决策
+## 三、底层建设 · 设计依据
 
 ### 1. 用户是否允许、功能是否可用、当前能否显示分别判断
 
@@ -111,7 +123,7 @@ flowchart TD
 
 ### 2. 先定义撤销范围，再整理代码
 
-现在主循环 706–736 与 914–936 各维护一组清理动作。前者处理攻略或窗口上下文，后者处理模式。两组不同有合理原因，也存在隐式依赖。例如淬炼视图靠后续读取分支重算，不能仅凭某一处没有清空就认定已发生残影。
+基线主循环 706–736 与 914–936 各维护一组清理动作。前者处理攻略或窗口上下文，后者处理模式。两组不同有合理原因，也存在隐式依赖。例如淬炼视图靠后续读取分支重算，不能仅凭某一处没有清空就认定已发生残影。
 
 下表是**建议验收契约**，不声称每项已实现。统一处理变更原因，具体清理由状态所属模块负责。一次循环发生多种变化时取各自需要撤销的并集，先撤销再收结果，禁止早返回遗漏清理。
 
@@ -174,7 +186,7 @@ flowchart TD
 
 | 操作序列 | 要看到什么 | 已有局部覆盖或缺口 |
 |---|---|---|
-| B→A→B；F9 关→A→B；A 上切换 F9 再回 B | 分别按用户最后一次选择恢复 | 本次只验证了旧逻辑中初始允许显示的路径，需补生产函数测试 |
+| B→A→B；F9 关→A→B；A 上切换 F9 再回 B | 分别按用户最后一次选择恢复 | `legal_empty_variant_suspends_guidance_without_erasing_the_choice`、`desktop_refresh_preserves_f9_but_explicit_visibility_still_wins` |
 | 正常选择→文件暂不可读→新选择；同名不同来源或仅大小写不同 | 旧指引消失，不能沿用其他攻略的数据 | `unreadable_replacement_suspends_the_old_selection_until_a_valid_snapshot`，需补跨端序列 |
 | 装备→冲突一帧→连续无新帧→迟到 OCR；背包→仓库 | 冲突即停，同名页面换面板也要重新确认 | `contradictory_evidence_revokes_publication_without_waiting_for_a_second_frame`、`a_new_equipment_context_must_be_confirmed_even_with_the_same_column` |
 | 快速滑过 A→B→A，旧 A 最后返回；两侧同时完成；仅替换焦点 | 不串卡，另一侧独立保留，两侧均就绪可同轮处理 | `a_replaced_tooltip_drops_its_reply_and_keeps_the_other_cards_identity`、`one_tick_applies_both_ready_cards_and_preserves_trace_order` |
@@ -192,14 +204,6 @@ flowchart TD
 
 ## 五、复核范围
 
-与 Claude 进行了两轮主工程审查。第一轮指出显示开关混用和两组手写清理；第二轮结合状态快照和玩家说明复核，放弃直接改变回传字段的建议。保留分业务过期校验，暂不整体引入消息总线或全局任务版本。地图无指引时的显示策略保留为产品问题。
-
-| 版本 | 验证 | 通过 | 失败 | 默认忽略 |
-|---|---|---:|---:|---:|
-| `a2afcc5` 隔离主线 | 悬浮层二进制单测 | 367 | 0 | 103 |
-| `a2afcc5` 隔离主线 | 桌面端二进制单测 | 65 | 0 | 13 |
-| `03d8a10` 当前工作分支 | 悬浮层二进制单测 | 362 | 0 | 102 |
-
-在对应源码根目录运行 `cargo test --locked --manifest-path src/overlay/Cargo.toml --bins` 和 `cargo test --locked --manifest-path src/desktop/Cargo.toml --bins`。需要 [Windows 构建环境](development.md)。显示判断的临时验证单独运行，不计入上表。默认忽略项未执行。没有进行真实游戏联调、帧率测量或发布打包。本文不改变产品行为。
+参见[五阶段验收与实测数据](overlay-runtime-validation.md)。该记录分别列出两端默认测试、额外离线回放、真实游戏观察与尚待实测的部分。
 
 延伸阅读见[页面识别](highlight-scenes.md)、[装备性能](highlight-equipment-performance.md)、[卡片合成与实机计时](card-composition.md)、[游戏数据建模](game-data.md)和[测试与回放](../test/README.md)。
