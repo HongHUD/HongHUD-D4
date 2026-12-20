@@ -526,7 +526,6 @@ fn run_overlay(
     let mut selection_error = None;
     let warplan_trace = warplan_trace::Trace::open();
     let mut plans = runtime::Plans::new(&build, initial_variant);
-    overlay.talisman_plan = plans.talisman.clone();
     let mut class_tracker = ClassTracker::default();
     let mut scene_tracker = SceneTracker::default();
     let mut last_state = None;
@@ -639,7 +638,6 @@ fn run_overlay(
         let has_affix_targets = !variant.gear_affixes.is_empty();
         if reset_context {
             plans = runtime::Plans::new(&build, overlay.variant_idx);
-            overlay.talisman_plan = plans.talisman.clone();
         }
         overlay.visibility.update(selection_error.is_none(), plans.has_targets);
         let visible = overlay.visibility.enabled();
@@ -829,74 +827,9 @@ fn run_overlay(
                 page.reset(runtime::Boundary::Mode(next_mode, now), &mut jobs, &mut overlay, &mut capture_pace);
                 need_redraw = true;
             }
-            if page.mode == WorkMode::Expertise {
-                let _probe = telemetry::span("expertise_probe");
-                let next = expertise::read(&frame, &build, overlay.variant_idx, game_class);
-                if next != page.expertise_view {
-                    page.expertise_view = next;
-                    need_redraw = true;
-                    capture_pace.activity(now, page.mode.capture_scene());
-                }
-            }
-            if page.mode == WorkMode::Warplan {
-                let _probe = telemetry::span("warplan_probe");
-                let next = warplan::read(&frame, &build, variant);
-                let transitioning = page.warplan_departure.as_ref().is_some_and(|(old, until)| {
-                    now < *until && (next.branch.is_none() || *old == next.branch)
-                });
-                if !transitioning {
-                    page.warplan_departure = None;
-                    if page.warplan_view.as_ref().is_none_or(|last| !last.same_display(&next)) {
-                        page.warplan_view = Some(next);
-                        need_redraw = true;
-                        capture_pace.activity(now, CaptureScene::Warplan);
-                    }
-                }
-            }
-            let views = if page.mode == WorkMode::Assignment {
-                let _probe = telemetry::span("assignment_probe");
-                page.assignment_reader.views(&frame, &build, overlay.variant_idx, game_class.map(|class| class.id()))
-            } else { (None, None) };
-            if (page.panels.assignment, page.panels.arsenal) != views {
-                (page.panels.assignment, page.panels.arsenal) = views;
-                need_redraw = true;
-                if page.panels.assignment.is_some() || page.panels.arsenal.is_some() {
-                    capture_pace.activity(now, page.mode.capture_scene());
-                }
-            }
-            let wheel = if page.mode == WorkMode::Talisman {
-                let _probe = telemetry::span("talisman_probe");
-                overlay.talisman_plan.as_ref().and_then(|plan| plan.read(&frame))
-            } else { None };
-            if page.panels.talisman != wheel {
-                page.panels.talisman = wheel;
-                need_redraw = true;
-                if page.panels.talisman.is_some() { capture_pace.activity(now, page.mode.capture_scene()); }
-            }
-            let shard_view = if page.mode == WorkMode::SoulShards {
-                let _probe = telemetry::span("soul_shards_probe");
-                plans.shards.and_then(|plan| plan.read(&frame, game_class))
-            } else { None };
-            if page.panels.shards != shard_view {
-                page.panels.shards = shard_view;
-                need_redraw = true;
-                capture_pace.activity(now, page.mode.capture_scene());
-            }
-            let roster = if page.mode == WorkMode::Mercenary {
-                let _probe = telemetry::span("mercenary_probe");
-                plans.mercenary.as_ref().and_then(|plan| plan.read(&frame))
-            } else { None };
-            if page.panels.mercenary != roster {
-                page.panels.mercenary = roster;
-                need_redraw = true;
-                if page.panels.mercenary.is_some() { capture_pace.activity(now, page.mode.capture_scene()); }
-            }
-            let rows = if page.mode == WorkMode::Temper { plans.recipes.read(&frame) } else { None };
-            if rows != page.panels.temper {
-                page.panels.temper = rows;
-                need_redraw = true;
-                if page.panels.temper.is_some() { capture_pace.activity(now, page.mode.capture_scene()); }
-            }
+            let panel = page.read_panel(&frame, &build, overlay.variant_idx, &plans, game_class, now);
+            need_redraw |= panel.redraw;
+            if panel.activity { capture_pace.activity(now, page.mode.capture_scene()); }
             if page.mode == WorkMode::Paragon {
                 jobs.paragon.set_composited(overlay.composited_board());
                 let next = match scene {
@@ -1052,14 +985,10 @@ fn run_overlay(
             paragon_redraw |= jobs.paragon.refresh_display(view, latest, down);
         }
         let draw_start = (affix_trace.is_some() || jobs.warplan_trace.is_some()).then(Instant::now);
-        let show = feedback::status_visible(scene_tracker.stable(), visible && usable);
-        let guidance = page.warplan_departure.is_none()
-            && (page.mode != WorkMode::Expertise || page.expertise_view.is_some())
-            && feedback.visible_in(scene_tracker.actionable(), show, wrong_class);
-        // A persistent status must never keep a previous scene's marks alive.
-        let display = if guidance { page.current } else { MatchResult::idle(0.0) };
-        let feedback = if guidance { feedback } else { feedback::Feedback::default() };
-        let affix_views = if guidance { affix_views } else { [None, None] };
+        let publication = runtime::Publication::compose(&page, &plans, &scene_tracker,
+            visible && usable, wrong_class, feedback, affix_views);
+        let (show, guidance) = (publication.show, publication.guidance);
+        let runtime::Display { pose: display, affixes: affix_views, feedback, .. } = publication.content;
         need_redraw |= overlay.sync_affix_details(scanning_affixes && affix_views[0].is_some());
         need_redraw |= overlay.update_target_card(desktop_dir.as_deref(), revision, affix_views[0]);
         let testing = card_bench.is_some() && overlay.affix_details && affix_views[0].is_some();
@@ -1084,9 +1013,7 @@ fn run_overlay(
             let _render = telemetry::span("render");
             let bench_started = testing.then(Instant::now);
             let submitted = overlay.render_if(
-                &build, &display, target, overlay_frame,
-                page.paragon_view.as_ref().filter(|_| guidance), page.warplan_view.as_ref().filter(|_| guidance),
-                page.expertise_view.filter(|_| guidance), affix_views, feedback, game_class,
+                &build, target, overlay_frame, &publication.content, game_class,
                 || presentation.authorize(target, get_foreground_diablo()),
             );
             if std::mem::take(&mut presentation.cancelled) {
@@ -1160,47 +1087,8 @@ fn run_overlay(
                 );
             }
         }
-        let state = if presentation.retry_at.is_some() {
-            OverlayState::RenderError
-        } else if wrong_class && show {
-            OverlayState::ClassMismatch
-        } else if let Some(view) = &page.paragon_view {
-            if view.needs_class_confirmation {
-                OverlayState::WaitingParagonClass
-            } else if view.visible_marks(target.width as i32, target.height as i32).next().is_none() {
-                OverlayState::WaitingParagon
-            } else {
-                OverlayState::ParagonLocked
-            }
-        } else if scanning_affixes {
-            feedback.state()
-        } else if page.current.locked {
-            OverlayState::Locked
-        } else if matches!(status, CaptureStatus::Error) {
-            OverlayState::CaptureError
-        } else {
-            match page.mode {
-                WorkMode::Idle => OverlayState::Idle,
-                WorkMode::Temper if page.panels.temper.is_some() => OverlayState::TemperCandidates,
-                WorkMode::Temper => OverlayState::WaitingTemper,
-                WorkMode::Equipment => OverlayState::WaitingEquipment,
-                WorkMode::SkillCandidate if jobs.matcher.is_none() => OverlayState::TreeUnavailable,
-                WorkMode::SkillCandidate => OverlayState::WaitingTree,
-                WorkMode::Paragon => OverlayState::WaitingParagon,
-                WorkMode::Expertise if page.expertise_view.is_some() => OverlayState::ExpertiseTarget,
-                WorkMode::Expertise => OverlayState::WaitingExpertise,
-                WorkMode::SoulShards if page.panels.shards.is_some() => OverlayState::SoulShardTarget,
-                WorkMode::SoulShards => OverlayState::WaitingSoulShards,
-                WorkMode::Mercenary if page.panels.mercenary.is_some() => OverlayState::MercenaryTargets,
-                WorkMode::Mercenary => OverlayState::WaitingMercenary,
-                WorkMode::Talisman if page.panels.talisman.is_some() => OverlayState::TalismanTargets,
-                WorkMode::Talisman => OverlayState::WaitingTalisman,
-                WorkMode::Assignment if page.panels.arsenal.is_some() => OverlayState::ArsenalTarget,
-                WorkMode::Assignment if page.panels.assignment.is_some() => OverlayState::AssignmentTargets,
-                WorkMode::Assignment => OverlayState::WaitingAssignment,
-                WorkMode::Warplan => page.warplan_view.as_ref().map_or(OverlayState::WaitingWarplan, warplan::WarplanView::state),
-            }
-        };
+        let state = publication.status(&page, presentation.retry_at.is_some(), wrong_class,
+            scanning_affixes, status, jobs.matcher.is_some(), (target.width, target.height));
         note_state(&mut last_state, state);
         if let Some(desktop) = &mut desktop {
             desktop.publish(DesktopStatus {

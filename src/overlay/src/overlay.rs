@@ -209,7 +209,6 @@ pub struct Direct2DOverlay {
     target_card: target_card::Cache,
     always_show_details: bool,
     pub boss_notice: Option<BossBadge>,
-    pub(crate) talisman_plan: Option<std::sync::Arc<crate::talisman::Plan>>,
     pub detail_panel: Option<crate::matcher::RectI>,
     listening_for_alt: bool,
     listening_for_zoom: bool,
@@ -821,7 +820,6 @@ impl Direct2DOverlay {
                 target_card: target_card::Cache::default(),
                 always_show_details: false,
                 boss_notice: None,
-                talisman_plan: None,
                 detail_panel: None,
                 listening_for_alt: false,
                 listening_for_zoom: false,
@@ -1155,13 +1153,16 @@ impl Direct2DOverlay {
         expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
     ) -> bool {
-        self.render_if(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class, || true)
+        let plan = feedback.talisman.and_then(|_| crate::talisman::Plan::new(build, self.variant_idx));
+        let content = crate::runtime::Display {
+            pose: *m, paragon, warplan, expertise, affixes, feedback, talisman_plan: plan.as_ref(),
+        };
+        self.render_if(build, target, frame, &content, game_class, || true)
     }
 
     pub fn render_if(
-        &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
-        paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
-        expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
+        &mut self, build: &BuildData, target: WindowTarget, frame: Option<&[u8]>,
+        content: &crate::runtime::Display<'_>,
         game_class: Option<CharacterClass>,
         mut authorize: impl FnMut() -> bool,
     ) -> bool {
@@ -1169,7 +1170,7 @@ impl Direct2DOverlay {
         self.height = target.height as i32;
         // Self-targeted pixel replays and explicit A benchmarks need the DC.
         let live = self.visibility.enabled() && target.hwnd != self.hwnd && crate::card_mode() != crate::CardMode::Layered;
-        self.card_plane = live && self.affix_details && affixes[0].is_some();
+        self.card_plane = live && self.affix_details && content.affixes[0].is_some();
         self.select_board_target(live, target);
         // At most one redraw without the card visual, then one DC submission.
         for pass in 0..3 {
@@ -1179,7 +1180,7 @@ impl Direct2DOverlay {
                 return false;
             }
             self.retry_card = false;
-            if self.draw(build, m, target, frame, paragon, warplan, expertise, affixes, feedback, game_class, &mut authorize) {
+            if self.draw(build, target, frame, content, game_class, &mut authorize) {
                 return true;
             }
             if self.board_target_active && self.board_unavailable {
@@ -1192,12 +1193,13 @@ impl Direct2DOverlay {
     }
 
     fn draw(
-        &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
-        paragon: Option<&ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
-        expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
+        &mut self, build: &BuildData, target: WindowTarget, frame: Option<&[u8]>,
+        content: &crate::runtime::Display<'_>,
         game_class: Option<CharacterClass>,
         authorize: &mut impl FnMut() -> bool,
     ) -> bool {
+        let crate::runtime::Display { pose, paragon, warplan, expertise, affixes, feedback, talisman_plan } = *content;
+        let m = &pose;
         self.rim_records.clear();
         let captions = paragon.filter(|_| self.visibility.enabled())
             .map(|view| view.captions(self.width, self.height)).unwrap_or_default();
@@ -1498,7 +1500,7 @@ impl Direct2DOverlay {
                 format!("{}  |  {} · {}", view.summary, guide, variant.name)
             } else if let Some(summary) = feedback.assignment.and_then(|v| v.summary(variant)) {
                 format!("{summary}  |  {} · {}", guide, variant.name)
-            } else if let Some((view, plan)) = feedback.talisman.zip(self.talisman_plan.as_ref()) {
+            } else if let Some((view, plan)) = feedback.talisman.zip(talisman_plan) {
                 let cards = affixes.map(|v| v.and_then(|card| card.talisman_summary.as_deref()));
                 let status = plan.card_summary(view, cards, feedback.cards, feedback.issue);
                 format!("{status}  |  {} · {}", guide, variant.name)
