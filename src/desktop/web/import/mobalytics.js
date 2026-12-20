@@ -326,11 +326,20 @@
     // The document's no-variant-id can be a blank scaffold (Ball Lightning)
     // or contain a separate war plan (Dread Claws). Never infer inheritance.
     const plans=[],supplement=[];
+    function emptyAssignments(assigned) {
+        return !assigned || Object.entries(assigned).every(([key,value])=>value==null ||
+            (key==="boons" && Array.isArray(value) && value.every(b=>b?.value===null)));
+    }
     for(const v of variants) {
-        if(v.id==="no-variant-id"&&variants.length>1&&!v.skillTree&&!v.assignedSkills&&!v.paragon&&!v.mercenary&&
+        // Named links such as ENDGAME PLANNER can also be empty shells.
+        const scaffold=v.id==="no-variant-id" || (v.genericBuilder?.slots===null && Array.isArray(v.assignedSkills?.boons));
+        if(scaffold&&variants.length>1&&!v.skillTree&&emptyAssignments(v.assignedSkills)&&!v.paragon&&!v.mercenary&&
            !list(v.genericBuilder?.slots).length&&!list(v.customTrees?.values).length&&!list(v.customBuilders?.values).length&&
            !list(v.equipmentPriorityList).length&&!list(v.talismansPriorityList).length) {
-            if(list(v.warPlan?.warplanTrees).length) supplement.push(v);
+            if(list(v.warPlan?.warplanTrees).length) {
+                if(v.id==="no-variant-id") supplement.push(v);
+                else plans.push(v);
+            }
         } else plans.push(v);
     }
     const converted=plans.map(convert);

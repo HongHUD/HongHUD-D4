@@ -75,8 +75,18 @@ fn live_platform_imports() -> Result<()> {
             println!("{}: {} variants, {} points, {} items, {} boards, issues: {}",
                 site.label,b["variants"].as_array().unwrap().len(),v["totalPoints"],
                 v["source"]["gear"].as_object().map_or(0,|g|g.len()),v["paragon"].as_array().map_or(0,|p|p.len()),b["source"]["issues"]);
-            if v["totalPoints"].as_u64().unwrap_or(0)==0 || v["source"]["gear"].as_object().is_none_or(|g|g.is_empty())
-                || v["paragon"].as_array().is_none_or(Vec::is_empty) {return Err("Missing core modules".into());}
+            // Early leveling stages can supply only skills and seasonal charms.
+            // Check the actual inputs before requiring equipment and boards.
+            let raw=&v["source"]["raw"];
+            let leveling=site.label=="Mobalytics" && site.page.path().contains("leveling");
+            let charms_only=leveling && raw["genericBuilder"]["slots"].as_array().is_some_and(|slots|
+                !slots.is_empty() && slots.iter().all(|s|s["gameSlotSlug"].as_str().is_some_and(|key|
+                    key=="season-12-seal" || key.starts_with("season-12-charm-"))));
+            if v["totalPoints"].as_u64().unwrap_or(0)==0 ||
+                (charms_only && v["source"]["charms"].as_array().is_none_or(Vec::is_empty)) ||
+                (!charms_only && v["source"]["gear"].as_object().is_none_or(|g|g.is_empty())) ||
+                (!(leveling && raw.get("paragon").is_some_and(Value::is_null)) && v["paragon"].as_array().is_none_or(Vec::is_empty))
+                {return Err("Missing core modules".into());}
             build_cache::remember(&home.0,&b,i)?;
             let (saved,index)=shelf::open(&home.0,&site.id).ok_or("cache read failed")?;
             assert_eq!(index,i);
@@ -188,7 +198,12 @@ fn platform_panels_offline() -> Result<()> {
                             browse('skills');
                             if(!document.querySelector('.talent.chosen'))throw Error('skill');
                             browse('boards');
-                            if(document.querySelectorAll('.gate-link').length!==(window.multiSeasonSample?Math.max(0,v.paragon.length-1):4))throw Error('gates');
+                            const gates=document.querySelectorAll('.gate-link').length;
+                            if(window.multiSeasonSample && v.paragon.length && !v.paragonTopologyComplete){
+                                if(gates || document.querySelectorAll('#slots .slot').length!==v.paragon.length ||
+                                    !b.source.issues.some(s=>s.includes('巅峰盘')&&s.includes('连接')))
+                                    throw Error('unconfirmed board fallback');
+                            }else if(gates!==(window.multiSeasonSample?Math.max(0,v.paragon.length-1):4))throw Error('gates');
                             browse('merc');
                             browse('warplan');
                             count++;

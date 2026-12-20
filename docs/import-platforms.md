@@ -1,5 +1,20 @@
 # 五平台构筑导入
 
+## 2026-12-20 两站第 16 赛季原文复测
+
+桌面端 WebView2 重新读取了上批触发验证的全部 9 条原始链接。Mobalytics 术士、游侠、野蛮人共 13 套，InfinityBuilds 法师、游侠、死灵法师、德鲁伊、野蛮人、圣骑士共 27 套。网站验证在可见窗口中完成。
+
+| 新增原文 | 实测结果 |
+| --- | --- |
+| [Mobalytics 全职业 1–70 级练级攻略](https://mobalytics.gg/diablo-4/news/best-season-16-leveling-builds) | 从正文按顺序提取 8 个职业，逐条导入共 25 套 |
+| [InfinityBuilds 高塔 150 层五职业攻略](https://infinitybuilds.gg/zh/news/five-diablo-4-classes-have-already-cleared-tier-150-in-season-16) | 中文原文指向 5 份英文配装，共 20 套 |
+| [Mobalytics 终局榜](https://mobalytics.gg/diablo-4/tier-list) | 另测 [死亡陷阱](https://mobalytics.gg/diablo-4/builds/rogue-death-trap)、[灵巫](https://mobalytics.gg/diablo-4/builds/spiritborn-sunbirds-gorget-endgame)、[火墙](https://mobalytics.gg/diablo-4/builds/sorcerer-firewall-endgame-build-guide) |
+| [InfinityBuilds S16 配装榜](https://infinitybuilds.gg/zh/builds) | 另测 [术士末日](https://infinitybuilds.gg/zh/builds/doom-warlock-Hv5kS5FEuw)、[法师陨石](https://infinitybuilds.gg/zh/builds/meteor-mekunas-meteorkuna-sorcerer-xrQwTDNA21)、[灵巫凤凰涅槃](https://infinitybuilds.gg/zh/builds/30-spiritborn-krV8hctyMv) |
+
+按平台构筑标识去重，德鲁伊践踏、游侠刀舞、法师陨石的中英文链接各计一次。共 25 份构筑、89 套方案，其中 88 套含技能，另有术士独立战争计划。原文候选不保存正文，选中后保留原文和构筑地址。
+
+Mobalytics 野蛮人练级的 ENDGAME PLANNER 是空占位。术士 1–14 和圣骑士 1–24 只给了赛季封印、护身符和技能等数据，不补用后期装备。火墙的 Unique、Mythic 有多个接门候选，死灵练级的两盘位置不相邻，保留单盘展示与未确认提示。
+
 ## 2026-12-19 第 16 赛季原文导入复测
 
 从 [Maxroll 终局榜](https://maxroll.gg/d4/tierlists/endgame-tier-list) 按梯度与职业选样，未按阅读量排序。桌面端 WebView2 从左列原文开始，自动读取文章返回的模拟器地址，导入后检查方案选择、缓存重开和原文地址。10 篇覆盖 8 个职业，共 44 套可见方案。
@@ -64,7 +79,7 @@ WebView2 与悬浮层回放覆盖八个职业。114 个变体中有 112 套含�
 
 ## 文章和变体
 
-支持 Maxroll 的 /d4/build-guides/、Mobalytics 的 /diablo-4/guides/ 和 InfinityBuilds 带语言前缀的 /guides/ 路径。扫描正文内可识别的公开链接、嵌入框及模拟器标识，过滤导航和推荐区域，最多提供 32 个候选。选择后保留原文地址和构筑地址，不保存攻略正文。单个构筑的变体一起导入。Mobalytics 构筑正文中的其他链接在预览里选择。仅有图片、登录后内容、站点未公开或通过其他交互加载的构筑可能无法发现。
+支持 Maxroll 的 /d4/build-guides/、Mobalytics 的 /diablo-4/guides/ 和 /diablo-4/news/、InfinityBuilds 带语言前缀的 /guides/ 和 /news/ 路径。扫描正文内可识别的公开链接、嵌入框及模拟器标识，过滤导航和推荐区域，最多提供 32 个候选。选择后保留原文地址和构筑地址，不保存攻略正文。单个构筑的变体一起导入。Mobalytics 构筑正文中的其他链接在预览里选择。仅有图片、登录后内容、站点未公开或通过其他交互加载的构筑可能无法发现。
 
 ## 客户端 3.3.1.74542 核对记录
 

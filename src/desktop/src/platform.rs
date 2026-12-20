@@ -105,13 +105,17 @@ impl Source {
                 });
                 ("Mobalytics", "mo", path.join("/"))
             }
-            ("mobalytics.gg", ["diablo-4", "guides", _]) => {
+            ("mobalytics.gg", ["diablo-4", "guides" | "news", _]) => {
                 article = true;
                 ("Mobalytics", "mg", path.join("/"))
             }
             ("infinitybuilds.gg", [lang, "builds", key]) if lang.len() <= 5 => {
                 variant = query("variant");
                 ("InfinityBuilds", "ib", key.to_string())
+            }
+            ("infinitybuilds.gg", [lang, "news", _]) if lang.len() <= 5 => {
+                article = true;
+                ("InfinityBuilds", "ig", path.join("/"))
             }
             ("infinitybuilds.gg", [lang, "guides", key]) if lang.len() <= 5 => {
                 article = true;
@@ -253,6 +257,16 @@ mod tests {
         assert_eq!(crate::guide_import::match_plan(&old, 0, &new), None);
         assert!(Source::article_url(&json!("https://evil.example/d4/build-guides/test")).is_none());
         assert!(Source::article_url(&json!("https://maxroll.gg/d4/planner/test")).is_none());
+    }
+    #[test]
+    fn season_roundups_are_articles() {
+        let ib = "https://infinitybuilds.gg/zh/news/five-diablo-4-classes-have-already-cleared-tier-150-in-season-16";
+        assert_eq!(Source::article_url(&json!(ib)).unwrap().as_str(), ib);
+        assert!(Source::parse("https://infinitybuilds.gg/zh/news").is_err());
+        let url = "https://mobalytics.gg/diablo-4/news/best-season-16-leveling-builds";
+        assert_eq!(Source::article_url(&json!(url)).unwrap().as_str(), url);
+        assert!(Source::parse("https://mobalytics.gg/diablo-4/news").is_err());
+        assert!(Source::parse("https://mobalytics.gg/diablo-4/news/foo/bar").is_err());
     }
     #[test]
     fn maxroll_visible_numbers_and_legacy_cache() {

@@ -137,6 +137,14 @@ test("Mobalytics keeps a generic seal unbound even with six occupied sockets",as
     assert.equal(ambiguous.charms[0].key,undefined);
     assert.equal(ambiguous.raw.genericBuilder.slots.at(-1).gameEntity.slug,"new-seal");
 });
+test("S16 Whirlwind skips a named empty link but keeps real class choices",async()=>{
+    const shell={id:"6bf750da-8032-401d-b0a7-4d0cf223918d",name:"ENDGAME PLANNER",genericBuilder:{slots:null},
+        assignedSkills:{skills:null,boons:["DEER","EAGLE","WOLF","SNAKE"].map(type=>({type,value:null}))}};
+    const chosen={id:"main",assignedSkills:{expertise:[{slug:"polearm"}]}};
+    const result=await replay([chosen,shell],"Barbarian");
+    assert.deepEqual(result.variants.map(v=>v.variantId),["main"]);
+});
+
 test("S16 no-variant-id distinguishes a blank scaffold from an independent war plan",async()=>{
     const empty={id:"no-variant-id",genericBuilder:{slots:null},skillTree:null,warPlan:null};
     const selected={id:"6",assignedSkills:{skills:[{position:1,skill:{slug:"ball-lightning"}}]}};
