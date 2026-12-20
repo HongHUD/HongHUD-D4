@@ -265,11 +265,15 @@ function itemEnhancement(src,mods) {
   const master=selected.length===1 && selected[0].critLevel===1 ? selected[0] : null;
   const bonus=mods.filter(m=>['X2_Transfiguration_AddQuality','X2_Transfiguration_AddQuality_Lesser'].includes(m.name));
   const quality=Number.isInteger(src.quality)&&src.quality>=0 ? src.quality : null;
-  // Live ring, helm and pants respectively. Require the recorded total and
-  // bonus to agree. Never add to a source quality or infer the first threshold.
-  const boosted=!!master && bonus.length===1 && master!==bonus[0] &&
-    [29,30,31].includes(quality) && bonus[0].value===quality-25;
-  const standard=quality===25 && !bonus.length;
+  // 74542 attribute 435. The two transfiguration rolls have different
+  // RandomInt ranges in AttributeFormulas. Never infer a bonus from a total.
+  const cap=25;
+  const extra=bonus.length===1 ? bonus[0] : null;
+  const range=extra && artMeta.rolls?.[extra.name]?.ranges?.[0];
+  const boosted=!!master && !!extra && master!==extra && !!range &&
+    Number.isInteger(extra.value) && extra.value>=range[1] && extra.value<=range[2] &&
+    quality===cap+extra.value;
+  const standard=quality===cap && !bonus.length;
   return {master,quality,standard,boosted,ambiguous:selected.length>0&&!master};
 }
 function affixDisplay(state,mod,tempered) {
@@ -2513,8 +2517,8 @@ function openGearLegend() {
       ['#e1dfda','灰白 · 基础或未确认','Off-white · base or unknown'],
       ['#8b8bf6','蓝紫 · 品质 25','Blue-violet · quality 25'],
       ['#f98f0a','橙色 · 品质 25 的精造词缀','Orange · quality 25, masterworked'],
-      ['#edef13','黄色 · 嬗变加品质的普通数值','Yellow · quality bonus','金色 品质 29 30 31 25 嬗变 quality transfigured'],
-      ['#e0a8f0','浅紫 · 嬗变加品质的精造目标','Lilac · quality bonus, masterworked','紫色 精造 品质 29 30 31 25 嬗变 quality transfigured'],
+      ['#edef13','黄色 · 嬗变加品质的普通数值','Yellow · quality bonus','金色 品质 25 嬗变 quality transfigured'],
+      ['#e0a8f0','浅紫 · 嬗变加品质的精造目标','Lilac · quality bonus, masterworked','紫色 精造 品质 25 嬗变 quality transfigured'],
     ]],
   ];
   const search=$('legend-search'), results=$('legend-results');
@@ -2523,8 +2527,8 @@ function openGearLegend() {
   search.placeholder=text('搜索名称、颜色或形状，如「太古」「盾牌」「紫色」','Search in English or Chinese, e.g. greater, temper, orange');
   search.setAttribute('aria-label',text('查询装备标记','Search item markings'));
   $('legend-note').textContent=text(
-    '图标取自游戏客户端。强效与强效回火的星形图标相似，需结合回火信息判断。黄色与浅紫仅按实测组合显示。品质 25 经嬗变加 4、5、6 后分别为 29、30、31。最低触发品质未确认，资料不全时保留中性色。',
-    'Icons come from the game client. Greater and tempered greater stars look alike. Check tempering details. Yellow and lilac are shown only for verified totals of 29, 30 or 31 (25 plus 4, 5 or 6 from transfiguration). The minimum threshold is unknown. Missing data stays neutral.');
+    '图标取自游戏客户端。强效与强效回火的星形图标相似，需结合回火信息判断。总品质与精造 25 加嬗变品质相符，且精造目标明确时，目标数值显示浅紫，其余强化数值显示黄色。仅凭品质无法确认，资料不全时保留中性色。',
+    'Icons come from the game client. Greater and tempered greater stars look alike. Check tempering details. When total quality matches 25 plus a valid transfiguration bonus, the identified masterworked roll is lilac and other enhanced rolls are yellow. Total quality alone is insufficient. Missing data stays neutral.');
   function render() {
     const terms=search.value.toLowerCase().replace(/([红黄蓝紫白橙])色/g,'$1').trim().split(/[\s＋+]+/);
     results.replaceChildren();

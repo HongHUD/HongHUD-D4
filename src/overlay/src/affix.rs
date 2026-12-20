@@ -1011,11 +1011,26 @@ impl AffixScanner {
             timing.locate_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
             [timing.located, timing.equipped] = bounds.map(|rect| rect.map(|r| [r.x, r.y, r.w, r.h]));
         }
-        self.body_edges = crate::affix_card::body_edges(frame, size, bounds);
+        let previous = self.card_bounds();
         let mut changed = false;
         for ((track, bounds), verified) in self.cards.iter_mut().zip(bounds).zip(verified) {
             changed |= track.observe(frame, size, bounds, verified, now);
         }
+        // Use the same tracked rectangles for clearance and rail sampling.
+        // A flickering border must not move a tooltip with stationary text.
+        let tracked = self.card_bounds();
+        let mut edges = crate::affix_card::body_edges(frame, size, tracked);
+        if previous == tracked && verified[0] {
+            if let (Some(old), Some(new)) = (self.body_edges, edges.as_mut()) {
+                if old.left == new.left && old.right == new.right
+                    && (old.left_top - new.left_top).abs() <= 2
+                    && (old.right_top - new.right_top).abs() <= 2
+                {
+                    *new = old;
+                }
+            }
+        }
+        self.body_edges = edges;
         self.next_locate = now + if self.cards.iter().all(|track| {
             track.opening.is_none() && (track.cached.is_none() || track.missed_frames == 0)
         }) && self.cards.iter().any(|track| track.cached.is_some()) {
@@ -1036,6 +1051,20 @@ struct CardTrack {
     issue: Option<AffixIssue>,
     views: Vec<AffixView>,
     selected: usize,
+}
+
+// Two edges of a metal rail can alternate as the scene behind it changes.
+// Only suppress horizontal jitter while the same text still occupies the
+// same pixels. Preserve vertical changes for scrolling and partial cards.
+fn steady_rails(old: RectI, mut next: RectI, stationary: bool, height: usize) -> RectI {
+    let tolerance = (height as i32 / 40).max(2);
+    if stationary && (old.x - next.x).abs() <= tolerance
+        && (old.x + old.w - next.x - next.w).abs() <= tolerance
+    {
+        next.x = old.x;
+        next.w = old.w;
+    }
+    next
 }
 
 impl CardTrack {
@@ -1096,7 +1125,8 @@ impl CardTrack {
             if let Some(offset) = offset {
                 self.opening = None;
                 if cached.complete || bounds.y + bounds.h <= cached.bounds.y + cached.bounds.h + 40 {
-                    cached.bounds = bounds;
+                    cached.bounds = steady_rails(cached.bounds, bounds,
+                        offset == cached.offset, size.1);
                 } else {
                     return self.clear();
                 }
@@ -3514,6 +3544,16 @@ mod tests {
         assert!(card.can_scan(stable));
         card.attempts = 2;
         assert!(!card.can_scan(stable + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn stationary_rails_ignore_stash_jitter_but_follow_a_new_slot() {
+        let old = RectI { x: 735, y: 91, w: 536, h: 900 };
+        let jitter = RectI { x: 720, w: 579, h: 920, ..old };
+        assert_eq!(steady_rails(old, jitter, true, 1440), RectI { h: 920, ..old });
+        assert_eq!(steady_rails(old, jitter, false, 1440), jitter);
+        let other = RectI { x: 809, ..old };
+        assert_eq!(steady_rails(old, other, true, 1440), other);
     }
 
     #[test]

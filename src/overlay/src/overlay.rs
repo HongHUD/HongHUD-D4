@@ -1769,6 +1769,10 @@ impl Direct2DOverlay {
         if let Some(rect) = self.draw_target_card(view, feedback, variant) {
             return Ok(rect);
         }
+        // Avoid flashing a differently sized text panel on a cold native load.
+        if self.loading_first_card(view) {
+            return Err(0);
+        }
         let loose = view.rune_summary.as_ref().map(|_| view.slot.as_str());
         let paired = equipped.is_some() || feedback.bounds[1].is_some();
         let has_stats = !view.stats.is_empty() || equipped.is_some_and(|other| !other.stats.is_empty());

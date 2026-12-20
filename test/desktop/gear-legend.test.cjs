@@ -89,23 +89,45 @@ if (process.env.D4_IMPORT_EXPORT) test('offline equipment legend shows client ar
     const noBonus=check();
     g.mods.push({name:'X2_Transfiguration_AddQuality',value:6});
     const bonus=g.mods.at(-1);
-    const boosted=[4,5,6].map(n=>{
+    const boosted=Array.from({length:15},(_,i)=>i+1).map(n=>{
       g.quality=25+n;
       bonus.value=n;
       return check();
     });
-    const unknown=[[25,4],[26,1],[28,3],[32,7],[31,4],[29,null]].map(([q,n])=>{
+    // Upper boundary of the full client formula. Verify actual desktop CSS
+    // as well as the serialized native runs above.
+    card.replaceChildren();
+    $('import-dialog').append(card);
+    itemCard(item,false,build,v,card);
+    const desktopBoost=Array.from(card.querySelectorAll('.core-affix'),line=>
+      getComputedStyle(line.querySelector('.roll').lastElementChild).color);
+    card.remove();
+    bonus.name='X2_Transfiguration_AddQuality_Lesser';
+    for(let n=1;n<=10;n++){
+      g.quality=25+n;
+      bonus.value=n;
+      boosted.push(check());
+    }
+    const unknown=[[25,4],[25,0],[24,-1],[36,11],[41,16],[31,4],[29,null]].map(([q,n])=>{
       g.quality=q;
       bonus.value=n;
       return check();
     });
+    bonus.name='X2_Transfiguration_AddQuality';
+    g.quality=41;
+    bonus.value=16;
+    unknown.push(check());
+    g.quality=29;
     bonus.value=4;
+    g.mods.push({...bonus});
+    unknown.push(check());
+    g.mods.pop();
     g.mods[1].critLevel=1;
     unknown.push(check());
     delete g.mods[1].critLevel;
     delete g.mods[0].critLevel;
     unknown.push(check());
-    return {desktop,rows,category,absent,ambiguous,noBonus,boosted,unknown};
+    return {desktop,desktopBoost,rows,category,absent,ambiguous,noBonus,boosted,unknown};
   },session);
   assert.deepEqual(sample.rows.map(r=>r.icon),['card-enhanced','card-greater','card-bullet','card-bullet','card-temper-greater']);
   assert.deepEqual(sample.rows.map(r=>r.roll),['+20','8%','+2,800','+1,450','+2,000']);
@@ -115,6 +137,7 @@ if (process.env.D4_IMPORT_EXPORT) test('offline equipment legend shows client ar
     assert.ok(url.includes('/'+key));
     assert.equal(colour,i?'rgb(139, 139, 246)':'rgb(249, 143, 10)');
   });
+  assert.deepEqual(sample.desktopBoost,['rgb(224, 168, 240)',...Array(4).fill('rgb(237, 239, 19)')]);
   assert.equal(sample.category,'card-temper-defensive');
   assert.deepEqual(sample.absent,Array(5).fill('roll-neutral'));
   assert.deepEqual(sample.noBonus,sample.absent);

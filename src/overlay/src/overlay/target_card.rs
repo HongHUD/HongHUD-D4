@@ -82,6 +82,8 @@ pub(super) struct Cache {
     checked: Option<Instant>,
     stamp: Option<SystemTime>,
     pending: Option<mpsc::Receiver<ResultCard>>,
+    resolved: bool,
+    placement: std::cell::Cell<Option<RectI>>,
     card: Option<Entry>,
     recent: VecDeque<Entry>,
     art: std::cell::RefCell<Option<super::native_item::Art>>,
@@ -129,6 +131,8 @@ impl Cache {
     fn select(&mut self, key: Key) -> bool {
         let redraw = self.card.is_some();
         self.pending = None;
+        self.resolved = false;
+        self.placement.set(None);
         self.checked = None;
         self.stamp = None;
         if self.key.is_some_and(|old| old.0 == key.0 && old.1 == key.1) {
@@ -181,6 +185,21 @@ impl Cache {
     }
 }
 
+// The second tooltip can finish OCR after the first native paint. Keep
+// the first placement only while it still clears both measured rails.
+fn stable_panel(old: Option<RectI>, next: RectI, feedback: Feedback) -> RectI {
+    let Some(old) = old else { return next };
+    if old.w != next.w || old.h != next.h || (old.x - next.x).abs() > next.w / 24
+        || (old.y - next.y).abs() > 2 || feedback.overlaps(old)
+    {
+        return next;
+    }
+    if feedback.body_edges.is_some_and(|b| old.x < b.right && old.x + old.w > b.left) {
+        return next;
+    }
+    old
+}
+
 pub(super) fn target_bounds(
     feedback: Feedback,
     width: i32,
@@ -224,6 +243,12 @@ pub(super) fn target_bounds(
 }
 
 impl Direct2DOverlay {
+    pub(super) fn loading_first_card(&self, view: &AffixView) -> bool {
+        let cache = &self.target_card;
+        view.rune_summary.is_none() && view.talisman_summary.is_none()
+            && cache.key.is_some_and(|key| key.1 == self.variant_idx && key.2 == view.target_index)
+            && cache.card.is_none() && cache.pending.is_some() && !cache.resolved
+    }
     pub(crate) fn card_ready(&self) -> bool {
         self.target_card.card.is_some()
     }
@@ -236,6 +261,7 @@ impl Direct2DOverlay {
         let Some((dir, view)) = dir.zip(view).filter(|(_, v)| {
             self.affix_details && v.rune_summary.is_none() && v.talisman_summary.is_none()
         }) else {
+            self.target_card.placement.set(None);
             return false;
         };
         let key = (revision, self.variant_idx, view.target_index);
@@ -258,6 +284,10 @@ impl Direct2DOverlay {
                 }
                 _ => {}
             }
+            // If the first read failed, reveal the text fallback once and
+            // keep it visible during subsequent background retries.
+            redraw |= !cache.resolved && cache.card.is_none();
+            cache.resolved = true;
             cache.pending = None;
         }
         if cache.signal.is_none() {
@@ -298,6 +328,8 @@ impl Direct2DOverlay {
         variant.gear_affixes.get(view.target_index)?;
         let base = super::native_item::WIDTH as i32;
         let rect = target_bounds(feedback, self.width, self.height, card.height)?;
+        let rect = stable_panel(self.target_card.placement.get(), rect, feedback);
+        self.target_card.placement.set(Some(rect));
         let left = rect.x as f32;
         let top = rect.y as f32;
         let right = (rect.x + rect.w) as f32;
@@ -378,6 +410,18 @@ mod tests {
         let tall = target_bounds(f, 2560, 1440, 1500).unwrap();
         assert!(tall.y >= 52 && tall.y + tall.h <= 1260);
     }
+    #[test]
+    fn settling_pair_keeps_clear_panel_but_releases_on_overlap_or_slot_change() {
+        let panel = RectI { x: 1575, y: 33, w: 536, h: 939 };
+        let next = RectI { x: 1560, y: 34, ..panel };
+        let mut f = Feedback::default();
+        assert_eq!(stable_panel(Some(panel), next, f), panel);
+        let shifted = RectI { x: 1640, ..panel };
+        assert_eq!(stable_panel(Some(panel), shifted, f), shifted);
+        f.bounds[1] = Some(RectI { x: 2110, ..panel });
+        assert_eq!(stable_panel(Some(panel), next, f), next);
+    }
+
     #[test]
     fn single_and_offset_pair_use_nearest_body_edge() {
         let mut f = Feedback {
