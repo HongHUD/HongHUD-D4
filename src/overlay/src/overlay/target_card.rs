@@ -1,6 +1,6 @@
 use super::native_item::{Atlas, Item, Layout};
 use super::*;
-use crate::{affix::TargetMark, matcher::RectI};
+use crate::matcher::RectI;
 use std::{
     cell::OnceCell,
     collections::VecDeque,
@@ -85,7 +85,6 @@ pub(super) struct Cache {
     card: Option<Entry>,
     recent: VecDeque<Entry>,
     art: std::cell::RefCell<Option<super::native_item::Art>>,
-    missing_brush: OnceCell<ID2D1SolidColorBrush>,
     signal: Option<Signal>,
     worker: Option<mpsc::SyncSender<Request>>,
 }
@@ -101,7 +100,6 @@ impl Cache {
     }
     pub(super) fn target_changed(&mut self) {
         self.art.get_mut().take();
-        self.missing_brush.take();
     }
     fn trim(&mut self) {
         // Shared Arc images count once, even when all slots use one skin.
@@ -297,7 +295,7 @@ impl Direct2DOverlay {
             .layout
             .get_or_init(|| entry.item.layout(&self.dwrite_factory))
             .as_ref()?;
-        let target = variant.gear_affixes.get(view.target_index)?;
+        variant.gear_affixes.get(view.target_index)?;
         let base = super::native_item::WIDTH as i32;
         let rect = target_bounds(feedback, self.width, self.height, card.height)?;
         let left = rect.x as f32;
@@ -339,46 +337,6 @@ impl Direct2DOverlay {
                 .paint(rt, card, &mut self.target_card.art.borrow_mut());
             rt.SetTransform(&previous);
             result?;
-        }
-        let scale = (bottom - dst.top) / card.height as f32;
-        for (row, line) in entry.item.rows().iter().zip(&card.lines) {
-            if row.label.is_empty() {
-                continue;
-            }
-            let brush = match view.target_mark(&target.labels, &row.label, &row.roll) {
-                Some(TargetMark::Matched) => &self.brushes.green_ring,
-                Some(TargetMark::Below) => &self.brushes.gold_ring,
-                Some(TargetMark::Missing) => {
-                    let red = &self.target_card.missing_brush;
-                    if red.get().is_none() {
-                        red.set(
-                            rt.CreateSolidColorBrush(
-                                &D2D1_COLOR_F {
-                                    r: 1.,
-                                    g: 0.28,
-                                    b: 0.19,
-                                    a: 1.,
-                                },
-                                None,
-                            )
-                            .ok()?,
-                        )
-                        .ok()?;
-                    }
-                    red.get()?
-                }
-                None => continue,
-            };
-            let y = dst.top + line.y * scale;
-            rt.FillRectangle(
-                &D2D_RECT_F {
-                    left: left + 28. * scale,
-                    top: y + 2.,
-                    right: left + 34. * scale,
-                    bottom: y + line.h * scale - 2.,
-                },
-                brush,
-            );
         }
         Some(rect)
     }

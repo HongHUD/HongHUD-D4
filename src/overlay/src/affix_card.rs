@@ -99,7 +99,7 @@ pub(crate) fn body_edges(
         };
         let lo = (near - step).max(0);
         let hi = (near + step).min(h as i32 - scale(20));
-        (lo..hi).find(|&y| {
+        let mut rails = (lo..hi).filter(|&y| {
             let (g, r, _) = sample(y, 0);
             if g < r + 2 && {
                 let (g, r, _) = sample(y, -4);
@@ -130,7 +130,21 @@ pub(crate) fn body_edges(
                 contrast += i32::from(trim > groove + 34);
             }
             dark < 58 * 7 && inside < 122 * 7 && contrast >= 5
-        })
+        });
+        // The character panel has its own metal rail above short equipped
+        // tooltips. Prefer a verified body rail under a pale equipment banner.
+        // The anchor is still the rail itself, even for bannerless items.
+        let first = rails.next()?;
+        let equipped = |&y: &i32| {
+            y >= scale(32) && [-5,-3,3,5].into_iter().all(|p| {
+                [18,25,32].into_iter().all(|d| {
+                    let (g,r,b) = sample(y-scale(d),p);
+                    g > 90 && g.max(r).max(b) - g.min(r).min(b) < 36
+                })
+            })
+        };
+        if equipped(&first) { return Some(first); }
+        Some(rails.find(equipped).unwrap_or(first))
     };
     let center = |r: RectI| r.x + r.w / 2;
     let other = bounds[1].unwrap_or(focus);
@@ -747,6 +761,28 @@ mod tests {
             }
             assert_eq!(body_edges(&frame, size, bounds).unwrap().left_top, expected);
         }
+    }
+
+    #[test]
+    fn equipment_rail_wins_over_character_panel_trim() {
+        let size = (2048, 1152);
+        let mut frame = vec![0u8; size.0 * size.1 * 4];
+        let bounds = [Some(RectI { x: 1508, y: 116, w: 430, h: 900 }), None];
+        for top in [57, 223] {
+            for x in 1510..1935 {
+                for y in top..top + 6 {
+                    frame[4 * (y * size.0 + x) + 1] = 64;
+                }
+                frame[4 * ((top + 11) * size.0 + x) + 2] = 185;
+            }
+        }
+        for y in 190..215 {
+            for x in 1520..1925 {
+                let i = 4 * (y * size.0 + x);
+                frame[i..i+3].fill(156);
+            }
+        }
+        assert_eq!(body_edges(&frame, size, bounds).unwrap().left_top, 223);
     }
 
     #[test]

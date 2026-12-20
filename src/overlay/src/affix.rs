@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 mod comparison;
 mod repeat;
-pub(crate) use comparison::TargetMark;
 pub(crate) mod gems;
 pub(crate) mod sockets;
 mod traits;

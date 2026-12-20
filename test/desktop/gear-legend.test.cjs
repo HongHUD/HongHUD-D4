@@ -53,7 +53,7 @@ if (process.env.D4_IMPORT_EXPORT) test('offline equipment legend shows client ar
   await search.fill('盾牌');
   assert.equal(await rows.innerText(),'防御回火');
   await search.fill('浅紫色');
-  assert.match(await rows.innerText(),/条件待确认/);
+  assert.match(await rows.innerText(),/嬗变加品质的精造目标/);
   await search.fill('not-in-the-legend');
   assert.match(await legend.innerText(),/未找到/);
   await page.click('#legend-close');
@@ -88,8 +88,24 @@ if (process.env.D4_IMPORT_EXPORT) test('offline equipment legend shows client ar
     g.quality=31;
     const noBonus=check();
     g.mods.push({name:'X2_Transfiguration_AddQuality',value:6});
-    const extra=check();
-    return {desktop,rows,category,absent,ambiguous,noBonus,extra};
+    const bonus=g.mods.at(-1);
+    const boosted=[4,5,6].map(n=>{
+      g.quality=25+n;
+      bonus.value=n;
+      return check();
+    });
+    const unknown=[[25,4],[26,1],[28,3],[32,7],[31,4],[29,null]].map(([q,n])=>{
+      g.quality=q;
+      bonus.value=n;
+      return check();
+    });
+    bonus.value=4;
+    g.mods[1].critLevel=1;
+    unknown.push(check());
+    delete g.mods[1].critLevel;
+    delete g.mods[0].critLevel;
+    unknown.push(check());
+    return {desktop,rows,category,absent,ambiguous,noBonus,boosted,unknown};
   },session);
   assert.deepEqual(sample.rows.map(r=>r.icon),['card-enhanced','card-greater','card-bullet','card-bullet','card-temper-greater']);
   assert.deepEqual(sample.rows.map(r=>r.roll),['+20','8%','+2,800','+1,450','+2,000']);
@@ -103,7 +119,8 @@ if (process.env.D4_IMPORT_EXPORT) test('offline equipment legend shows client ar
   assert.deepEqual(sample.absent,Array(5).fill('roll-neutral'));
   assert.deepEqual(sample.noBonus,sample.absent);
   assert.ok(sample.ambiguous.every(row=>!['card-masterwork','card-enhanced'].includes(row.icon)));
-  assert.deepEqual(sample.extra,sample.absent);
+  for(const tones of sample.boosted)assert.deepEqual(tones,['roll-lilac',...Array(4).fill('roll-yellow')]);
+  for(const tones of sample.unknown)assert.deepEqual(tones,sample.absent);
   await page.evaluate(({build,variant})=>{show(build,variant,1,true,null);gameText={}},session);
   await page.click('#gear-key');
   assert.equal(await search.inputValue(),'');

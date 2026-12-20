@@ -240,38 +240,7 @@ fn compact_red_row(pixels: &[u8], pitch: usize, r: crate::matcher::RectI) -> boo
         && bands.iter().sum::<i32>() >= 2 * r.h
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TargetMark { Missing, Below, Matched }
-
 impl AffixView {
-    // A match concerns the affix itself. Only compare magnitudes for a
-    // single verified roll with the same unit and additive/multiplicative mode.
-    pub(crate) fn target_mark(&self, labels: &[String], key: &str, value: &str) -> Option<TargetMark> {
-        use TargetMark::*;
-        let name = affix_name(key);
-        if labels.iter().filter(|s| *s == key).count() != 1
-            || (self.traits.uncertain_temper && labels.iter().any(|s|
-                (s.ends_with("（回火）") || s.ends_with("(回火)")) && affix_name(s) == name)) {
-            return None;
-        }
-        if self.missing.iter().any(|s| s == key) {
-            return self.missing_is_known().then_some(Missing);
-        }
-        if !self.stats.iter().any(|(_, stat, _)| *stat == name) { return None; }
-        if labels.iter().filter(|s| affix_name(s) == name).count() == 1 {
-            let percent = value.ends_with('%');
-            let multiplier = value.starts_with(['x','×','X']);
-            let number = value.strip_prefix(['+', 'x', '×', 'X']).unwrap_or(value);
-            let target = amount(number.strip_suffix('%').unwrap_or(number));
-            if self.rolls.iter().any(|r| self.stats.get(r.stat).is_some_and(|(_, stat, _)| *stat == name)
-                && r.percent == percent && r.multiplier == multiplier
-                && target.is_some_and(|n| r.hundredths < n)) {
-                return Some(Below);
-            }
-        }
-        Some(Matched)
-    }
-
     pub(super) fn collect_changes(
         &mut self,
         job: &ScanJob,
@@ -659,23 +628,6 @@ mod tests {
         lines[1].text = "+1,197)".into();
         lines[1].rect.x += 30;
         assert_eq!(compare(&read(&job, &lines, &labels), &equipped), before);
-    }
-
-    #[test]
-    fn target_marks_require_verified_rows_and_comparable_units() {
-        use super::TargetMark::*;
-        let mut view = chest(&["+924 护甲值 [830-960]", "+6.25% 暴击几率 [6 - 7]%", "需要等级 58"]);
-        let mut labels = ["怒气回复","护甲值","生命上限","暴击几率"].map(String::from).to_vec();
-        assert_eq!(view.target_mark(&labels,"生命上限","+200"),Some(Missing));
-        assert_eq!(view.target_mark(&labels,"护甲值","+925"),Some(Below));
-        assert_eq!(view.target_mark(&labels,"暴击几率","6.25%"),Some(Matched));
-        assert_eq!(view.target_mark(&labels,"暴击几率","7%"),Some(Below));
-        assert_eq!(view.target_mark(&labels,"暴击几率","x7%"),Some(Matched));
-        assert_eq!(view.target_mark(&labels,"护甲值","930%"),Some(Matched));
-        labels.push("护甲值（回火）".into());
-        assert_eq!(view.target_mark(&labels,"护甲值","+925"),Some(Matched));
-        view.complete=false;
-        assert_eq!(view.target_mark(&labels,"生命上限","+200"),None);
     }
 
     #[test]

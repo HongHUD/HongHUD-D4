@@ -13,8 +13,6 @@ use windows::Win32::Graphics::{
 
 #[derive(serde::Deserialize)]
 struct RawRow {
-    pub label: String,
-    pub roll: String,
     kind: String,
     runs: Vec<(String, String)>,
     icon: String,
@@ -34,8 +32,6 @@ struct Spec {
 }
 
 pub(super) struct Row {
-    pub label: String,
-    pub roll: String,
     kind: String,
     icon: String,
     core: bool,
@@ -88,8 +84,6 @@ impl Row {
             }
         }
         Self {
-            label: row.label,
-            roll: row.roll,
             kind: row.kind,
             icon: row.icon,
             core: row.core,
@@ -206,7 +200,6 @@ impl Atlas {
 
 pub(super) struct Line {
     pub y: f32,
-    pub h: f32,
     x: f32,
     width: f32,
     text: Option<IDWriteTextLayout>,
@@ -354,7 +347,6 @@ impl Item {
                 y = y.max(HEADER + 149.);
                 lines.push(Line {
                     y,
-                    h: 20.,
                     x: 44.,
                     width: 0.,
                     text: None,
@@ -399,7 +391,6 @@ impl Item {
             let h = m.height.ceil();
             lines.push(Line {
                 y,
-                h,
                 x,
                 width: m.width,
                 text: Some(text),
@@ -788,7 +779,7 @@ mod tests {
         let row = Row::prepare(raw, 0xffa746);
         assert_eq!(row.effects.iter().map(|(c,_)| *c).collect::<Vec<_>>(),
             [0xbeb5a8, 0xf98f0a, 0x8b8bf6, 0xe1dfda, 0xedef13, 0xe0a8f0]);
-        assert_eq!(row.roll, "+20");
+        assert!(String::from_utf16_lossy(&row.wide).starts_with("+20"));
     }
 
     #[test]
