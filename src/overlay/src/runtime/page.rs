@@ -19,6 +19,7 @@ use std::time::Instant;
 pub(crate) struct Page {
     pub mode: WorkMode,
     pub current: MatchResult,
+    pub skill_drawer: Option<crate::matcher::RectI>,
     pub was_dragging: bool,
     pub drag_settle: DragSettle,
     pub equipment_pointer: Option<(i32, i32)>,

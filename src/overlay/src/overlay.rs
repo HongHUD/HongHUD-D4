@@ -1155,6 +1155,8 @@ impl Direct2DOverlay {
     ) -> bool {
         let plan = feedback.talisman.and_then(|_| crate::talisman::Plan::new(build, self.variant_idx));
         let content = crate::runtime::Display {
+            skill_drawer: frame.and_then(|pixels| crate::skill_progress::drawer::bounds(
+                &RimFrame { pixels, width: target.width, height: target.height }, m.view)),
             pose: *m, paragon, warplan, expertise, affixes, feedback, talisman_plan: plan.as_ref(),
         };
         self.render_if(build, target, frame, &content, game_class, || true)
@@ -1198,7 +1200,7 @@ impl Direct2DOverlay {
         game_class: Option<CharacterClass>,
         authorize: &mut impl FnMut() -> bool,
     ) -> bool {
-        let crate::runtime::Display { pose, paragon, warplan, expertise, affixes, feedback, talisman_plan } = *content;
+        let crate::runtime::Display { pose, skill_drawer, paragon, warplan, expertise, affixes, feedback, talisman_plan } = *content;
         let m = &pose;
         self.rim_records.clear();
         let captions = paragon.filter(|_| self.visibility.enabled())
@@ -1383,11 +1385,13 @@ impl Direct2DOverlay {
                     let mut mouse = POINT::default();
                     let cursor = GetCursorPos(&mut mouse).is_ok().then(|| target.local_pointer(mouse.x, mouse.y));
                     let mut labels = skill_captions::Captions::new(build, self.variant_idx, m, target);
+                    if let Some(drawer) = skill_drawer { labels.reserve(drawer); }
                     for node in &variant.nodes {
                         let shape = RimShape::for_node(node);
                         let (x, y) = m.canvas_to_screen(node.x, node.y);
                         let nominal = shape.nominal_rim(x, y, m.scale);
-                        let visible = node_in_view(nominal, m.clip_rect, target);
+                        let visible = node_in_view(nominal, m.clip_rect, target)
+                            && !skill_drawer.is_some_and(|rect| skill_captions::covered(nominal, rect));
                         let located = if visible {
                             frame.locate_skill(shape, x, y, m.scale).or_else(|| {
                                 progress.as_ref()?.recover_square(&frame, node, x, y, m.scale)
@@ -1439,7 +1443,9 @@ impl Direct2DOverlay {
                     ViewKind::None => &[],
                 };
                 let (width, height) = (self.width as f32, self.height as f32);
-                for &[left, top, right, bottom] in fixed_controls {
+                let drawer = skill_drawer.map(|r| [r.x as f32 / width, r.y as f32 / height,
+                    (r.x + r.w) as f32 / width, (r.y + r.h) as f32 / height]);
+                for [left, top, right, bottom] in fixed_controls.iter().copied().chain(drawer) {
                     self.d2d_rt.PushAxisAlignedClip(
                         &D2D_RECT_F {
                             left: left * width,
@@ -1543,7 +1549,7 @@ impl Direct2DOverlay {
                     class_label(class.id())
                 )
             } else {
-                format!("洪哥暗黑4助手 · {} | 等待识别游戏职业 · F9隐藏", variant.name)
+                format!("洪哥暗黑4助手 · {} | 请打开角色面板确认职业 · F9隐藏", variant.name)
             };
 
             let status = single_line(&status, self.width - 68);

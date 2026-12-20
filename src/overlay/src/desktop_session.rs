@@ -111,6 +111,8 @@ impl Snapshot {
                 OverlayState::ClassMismatch => Some("游戏职业与配装不符，请切换角色或配装"),
                 OverlayState::WaitingParagonClass => Some("尚未确认职业，打开角色面板后再回到巅峰盘"),
                 OverlayState::WaitingParagon => Some("巅峰盘定位中，可缩小视野露出盘边或接门"),
+                OverlayState::WaitingTree if current.game_class.is_none() =>
+                    Some("尚未确认职业，打开角色面板后再回到技能树"),
                 OverlayState::WaitingTree => Some("技能树正在定位"),
                 OverlayState::TreeUnavailable => Some("技能定位模板不可用"),
                 OverlayState::WaitingEquipment => Some("装备页等待悬停装备"),

@@ -821,6 +821,17 @@ fn run_overlay(
                 page.reset(runtime::Boundary::Mode(next_mode, now), &mut jobs, &mut overlay, &mut capture_pace);
                 need_redraw = true;
             }
+            if let Scene::SkillTree(view) = scene {
+                let drawer = skill_progress::drawer::bounds(&icon_rim::RimFrame {
+                    pixels: frame.pixels, width: frame.width, height: frame.height,
+                }, view);
+                if page.skill_drawer != drawer {
+                    // Do not draw a solved frame captured before the drawer moved.
+                    jobs.skills.reset();
+                    page.skill_drawer = drawer;
+                    need_redraw = true;
+                }
+            }
             let had_wheel = page.panels.talisman.is_some();
             let panel = page.read_panel(&frame, &build, overlay.variant_idx, &plans, game_class, now);
             if had_wheel && page.panels.talisman.is_none() {

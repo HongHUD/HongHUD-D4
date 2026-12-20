@@ -584,6 +584,10 @@ impl SkillTreeMatcher {
         self.lost_since = None;
     }
 
+    pub fn needs_class_evidence(&self) -> bool {
+        self.require_class_match && !self.class_confirmed
+    }
+
     pub fn set_skill_view(&mut self, view: Option<ViewKind>, confirmed: bool) -> bool {
         let changed = self.skill_view != view || (self.class_confirmed && !confirmed);
         if changed {
@@ -1543,6 +1547,39 @@ mod tests {
             pixels[i..i + 4].copy_from_slice(&[p[2], p[1], p[0], 255]);
         }
         (matcher, pixels)
+    }
+
+    #[test]
+    fn stationary_tree_waits_for_class_then_resumes_on_the_same_pixels() {
+        use std::time::Duration;
+        let (mut matcher, pixels) = cold_fixture("full", 1600, 0, ViewKind::Fullscreen);
+        // Use the imported guide policy with the existing skill-pair crop.
+        // The legacy fixture itself has no class-specific hub metadata.
+        matcher.require_class_match = true;
+        matcher.set_skill_view(Some(ViewKind::Fullscreen), false);
+        assert!(matcher.needs_class_evidence());
+        let mut search = crate::skill_search::SkillSearch::new().unwrap();
+        let cursor = (800.0, 800.0);
+        let now = Instant::now();
+        search.submit(&matcher, &pixels, 2560, 1440, cursor, false, true, now);
+        assert!(search.pending());
+        while search.pending() {
+            assert!(search.poll(&mut matcher, now).is_none());
+            assert!(now.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        let later = now + Duration::from_secs(60);
+        search.observe(&pixels, 2560, matcher.view_clip(2560, 1440));
+        search.submit(&matcher, &pixels, 2560, 1440, cursor, false, true, later);
+        assert!(!search.pending());
+        matcher.set_skill_view(Some(ViewKind::Fullscreen), true);
+        search.reset();
+        search.submit(&matcher, &pixels, 2560, 1440, cursor, false, true, later);
+        while search.poll(&mut matcher, later).is_none() {
+            assert!(search.pending() && now.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        assert!(matcher.has_reference());
     }
 
     #[test]

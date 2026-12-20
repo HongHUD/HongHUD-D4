@@ -16,6 +16,7 @@ use crate::{
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Display<'a> {
     pub pose: MatchResult,
+    pub skill_drawer: Option<crate::matcher::RectI>,
     pub paragon: Option<&'a ParagonView>,
     pub warplan: Option<&'a warplan::WarplanView>,
     pub expertise: Option<expertise::View>,
@@ -51,6 +52,7 @@ impl<'a> Publication<'a> {
         let content = if guidance {
             Display {
                 pose: page.current,
+                skill_drawer: page.skill_drawer,
                 feedback,
                 affixes,
                 paragon: page.paragon_view.as_ref(),
