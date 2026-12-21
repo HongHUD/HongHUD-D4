@@ -16,6 +16,8 @@
 | 共享卡片内容 | [CardTask、CaptureHints](../src/overlay/src/runtime/schedule.rs)、[CardReadings](../src/overlay/src/affix.rs) | 每轮最多选择一种卡片业务。需要同一读数的功能只借用结果，不持有扫描器。核心词条改变要作废双侧旧结论，样式变化保留已读结果。等待时长和下一次抓屏期限分开处理。 |
 | 增加标记、详情或状态 | [Publication、Display](../src/overlay/src/runtime/display.rs)、[渲染](../src/overlay/src/overlay.rs) | 对失去权限的页面只允许必要的状态提示。渲染及其降级重试使用同一份内容，提交前重查窗口。涉及覆盖层时，同时检查节点、标题和原有界面控件。 |
 
+**配置刷新**。启动和运行中都通过 [AffixScanner::apply_selection](../src/overlay/src/affix.rs) 更新读数与镶嵌目标。仅版本号改变时保留双侧读数、重复访问历史和已显示的详情，不重启技能与巅峰任务。[目标图卡](../src/overlay/src/overlay/target_card.rs)复用同一选择已显示的内容，拒绝旧版本迟到的文件。切换攻略或方案、从错误恢复时重新建立上下文。核心词条以当前选择为准，变化时重算双侧。
+
 **新增功能的验证顺序**。先用一组真实正例、相邻负例和进出序列证明它只在目标页面工作。然后测试切方案、失焦、过期回包和提交失败。最后固定输入，分别关闭、开启、再关闭新功能，比较扫描次数、双侧结果、标记位置及等待时间。可从[共享读数回放](../src/overlay/src/equipment_replay/baseline/runtime_replay.rs)开始。当前读数支持命中数和已匹配行，未来若要读完整词条和数值，需要在原有读取路径保留更多证据。
 
 ## 改造前的故障示例（已修复）
@@ -204,6 +206,6 @@ flowchart TD
 
 ## 五、复核范围
 
-参见[五阶段验收与实测数据](overlay-runtime-validation.md)。该记录分别列出两端默认测试、额外离线回放、真实游戏观察与尚待实测的部分。
+参见[五阶段验收与实测数据](overlay-runtime-validation.md)。该记录分别列出两端默认测试、额外离线回放、分版本实机数据与验收边界。
 
 延伸阅读见[页面识别](highlight-scenes.md)、[装备性能](highlight-equipment-performance.md)、[卡片合成与实机计时](card-composition.md)、[游戏数据建模](game-data.md)和[测试与回放](../test/README.md)。
