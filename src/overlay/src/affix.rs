@@ -527,6 +527,19 @@ impl AffixScanner {
         }
     }
 
+    /// The desktop may publish the same selection under a new transport revision.
+    /// Keep the vocabulary, socket targets, hover history and pending reads together.
+    pub(crate) fn apply_selection(
+        &mut self, build: &BuildData, variant: usize, core: Vec<String>, context_changed: bool,
+    ) -> bool {
+        if !context_changed && self.core == core {
+            return false;
+        }
+        self.set_build(build, core);
+        self.select_sockets(build, variant);
+        true
+    }
+
     pub fn set_build(&mut self, build: &BuildData, core: Vec<String>) {
         // Core terms affect OCR matching on both sides, even within the same
         // build and variant. Style-only updates must leave the cards intact.
@@ -3342,9 +3355,15 @@ mod tests {
     #[test]
     fn core_edits_retire_both_cards_but_identical_refreshes_keep_them() {
         let build: BuildData = serde_json::from_value(serde_json::json!({
-            "bd":"test","title":"test","variants":[{"name":"a","totalPoints":0,"nodes":[]}]
+            "bd":"test","title":"test","variants":[
+                {"name":"a","totalPoints":0,"nodes":[],"gearAffixes":[{"slot":"裤子","name":"任意","labels":["点力量"],"unresolved":0}]},
+                {"name":"b","totalPoints":0,"nodes":[]}
+            ]
         })).unwrap();
         let mut scanner = AffixScanner::new(Path::new("."), false);
+        assert!(scanner.apply_selection(&build, 0, vec![], true));
+        let vocabulary = scanner.vocabulary.clone();
+        assert_eq!(vocabulary.sockets.len(), 1);
         let size = (1024, 576);
         let frame = vec![32; size.0 * size.1 * 4];
         let now = Instant::now();
@@ -3356,14 +3375,24 @@ mod tests {
         scanner.in_flight = Some((0, generation[0]));
         scanner.queued_equipped = Some(generation[1]);
         scanner.publish_generations();
-        scanner.set_build(&build, vec![]);
+        assert!(!scanner.apply_selection(&build, 0, vec![], false));
+        assert!(Arc::ptr_eq(&vocabulary, &scanner.vocabulary));
         assert_eq!(scanner.card_status(), [CardStatus::Reading; 2]);
-        scanner.set_build(&build, vec!["力量".into()]);
+        assert_eq!(scanner.cards.each_ref().map(|track| track.generation), generation);
+        assert_eq!(scanner.queued_equipped, Some(generation[1]));
+        let core = vec!["点力量".to_owned()];
+        assert!(scanner.apply_selection(&build, 0, core.clone(), false));
+        assert_eq!(scanner.vocabulary.sockets.len(), 1);
+        assert!(!scanner.apply_selection(&build, 0, core.clone(), false));
         assert_eq!(scanner.card_status(), [CardStatus::Absent; 2]);
         for (i, old) in generation.into_iter().enumerate() {
             assert_ne!(scanner.generations[i].load(Ordering::Relaxed), old);
         }
         assert_eq!(scanner.scans_started(), 0);
+        assert!(scanner.apply_selection(&build, 1, core.clone(), true));
+        assert!(scanner.vocabulary.sockets.is_empty());
+        assert!(scanner.apply_selection(&build, 0, core, true));
+        assert_eq!(scanner.vocabulary.sockets.len(), 1);
     }
 
     #[test]

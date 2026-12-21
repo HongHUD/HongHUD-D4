@@ -533,8 +533,7 @@ fn run_overlay(
     let mut paragon_guide = paragon::ParagonGuide::new(data_dir);
     paragon_guide.enable_background(build.clone(), overlay.variant_idx)?;
     let mut affix_scanner = affix::AffixScanner::new(data_dir, affix_trace.is_some());
-    affix_scanner.set_build(&build, build.core_affixes.clone());
-    affix_scanner.select_sockets(&build, overlay.variant_idx);
+    affix_scanner.apply_selection(&build, overlay.variant_idx, build.core_affixes.clone(), true);
     let mut traced_scans = 0;
     let mut boss_poll = None;
 
@@ -555,11 +554,8 @@ fn run_overlay(
             affix_style,
         }) = desktop.as_mut().and_then(DesktopSession::poll)
         {
-            revision = next;
-            jobs.skills.reset();
-            jobs.paragon.invalidate_background();
-            capture_pace.wake();
-            selection_error = None;
+            let previous_revision = std::mem::replace(&mut revision, next);
+            let recovering = selection_error.take().is_some();
             let core = selected.core_affixes.clone();
             if let Err(error) = selected.validate_selection(variant) {
                 selection_error = Some(error.to_owned());
@@ -574,15 +570,24 @@ fn run_overlay(
                 selection_key = build_key.clone();
                 overlay.set_variants(build.variants.iter().map(|v| v.name.clone()).collect());
             }
-            if selection_error.is_none() && variant < build.variants.len() {
-                reset_context |= overlay.variant_idx != variant;
+            if selection_error.is_none() && variant >= build.variants.len() {
+                // A snapshot cannot add a variant to an unchanged guide identity.
+                selection_error = Some("方案序号越界".to_owned());
+                reset_context = true;
+                need_redraw = true;
+            }
+            if selection_error.is_none() {
+                reset_context |= recovering || overlay.variant_idx != variant;
                 overlay.variant_idx = variant;
                 overlay.visibility.apply_selection(visible);
-                jobs.cards.set_build(&build, core);
                 overlay.affix_style = affix_style;
-                overlay.affix_details = false;
-                jobs.cards.select_sockets(&build, variant);
-                page.affix_help_until = None;
+                if jobs.cards.apply_selection(&build, variant, core, reset_context) {
+                    overlay.affix_details = false;
+                    page.affix_help_until = None;
+                    capture_pace.wake();
+                } else {
+                    overlay.republish_target_cards(previous_revision, revision);
+                }
                 need_redraw = true;
             }
         }
