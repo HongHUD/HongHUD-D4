@@ -1468,7 +1468,6 @@ impl Direct2DOverlay {
                 _ => build.bd.as_str(),
             };
             let status = if self.visibility.enabled() && worms.visible() {
-                self.draw_hellwyrms(worms);
                 let map = if worms.mini { "小地图" } else { "大地图" };
                 if worms.arrow.is_some() {
                     format!("地狱狂潮 · {}  |  箭头指向最近的蠕虫候选点  ·  F9 隐藏", worms.zone)
@@ -1571,10 +1570,16 @@ impl Direct2DOverlay {
                 })
                 .unwrap_or_else(|| status.chars().count() as f32 * 13.0);
             let mut pill_w = (text_w + 40.0).clamp(160.0, (self.width - 28).max(160) as f32);
-            let (mut top, mut bottom) = (12.0, 40.0);
+            let bounds = feedback.status_bounds(pill_w.ceil() as i32, self.detail_panel, self.width);
+            let badge = self.place_boss(feedback.bounds, bounds);
+            if self.visibility.enabled() && worms.visible() {
+                self.draw_hellwyrms(worms, badge);
+            }
             {
-                let left = 14.0;
-                let available = feedback.status_width(pill_w.ceil() as i32);
+                let left = bounds.x as f32;
+                let top = bounds.y as f32;
+                let bottom = (bounds.y + bounds.h) as f32;
+                let available = bounds.w;
                 if pill_w > available as f32 {
                     let key = if self.always_show_details && hidden_details > 0 { format!(" 另{hidden_details}条") }
                         else if self.always_show_details { String::new() }
@@ -1585,7 +1590,6 @@ impl Direct2DOverlay {
                     let compact = if available < 120 {
                         if feedback.cards.contains(&crate::affix::CardStatus::Reading) { "读取" } else { "对照" }.to_owned()
                     } else {
-                        (top, bottom) = (4.0, 48.0);
                         feedback.comparison_status(
                             available, affixes.map(|v| v.and_then(AffixView::item_power)),
                             if available >= 176 { &key } else { "" },
@@ -1634,7 +1638,7 @@ impl Direct2DOverlay {
                 );
             }
 
-            if let Some(badge) = self.boss_notice.filter(|_| self.visibility.enabled()) {
+            if let Some(badge) = badge {
                 self.draw_boss(badge);
             }
             if self.d2d_rt.EndDraw(None, None).is_err() {
@@ -1883,9 +1887,9 @@ impl Direct2DOverlay {
         Ok(rect)
     }
 
-    unsafe fn draw_hellwyrms(&self, marks: &crate::hellwyrm::Marks) {
+    unsafe fn draw_hellwyrms(&self, marks: &crate::hellwyrm::Marks, badge: Option<boss_badge::Placement>) {
         if let Some(vertices) = marks.arrow {
-            let vertices = if marks.mini { self.minimap_arrow(vertices) } else { vertices };
+            let vertices = badge.filter(|_| marks.mini).map_or(vertices, |p| p.minimap_arrow(vertices));
             let [a, b, c] = vertices.map(|(x,y)| D2D_POINT_2F { x:x as f32, y:y as f32 });
             let stroke = (marks.radius as f32 * 0.55).max(2.0);
             for (brush, width) in [(&self.brushes.badge_bg, stroke+3.), (&self.brushes.gold_ring, stroke)] {
