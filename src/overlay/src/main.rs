@@ -77,6 +77,7 @@ use windows::Win32::UI::HiDpi::{
 #[derive(Default)]
 struct Presentation {
     retry_at: Option<Instant>,
+    failures: u8,
     cancelled: bool,
     reattach: bool,
 }
@@ -96,7 +97,16 @@ impl Presentation {
     }
 
     fn record(&mut self, submitted: bool, now: Instant) {
-        self.retry_at = (!submitted).then(|| now + Duration::from_millis(100));
+        if submitted {
+            self.retry_at = None;
+            self.failures = 0;
+        } else {
+            // Both backends failed. Keep the first retry quick, but avoid
+            // re-painting a broken full-screen layer ten times per second.
+            let delay = Duration::from_millis(100 << self.failures.min(3));
+            self.retry_at = Some(now + delay);
+            self.failures = self.failures.saturating_add(1);
+        }
     }
 }
 
@@ -232,6 +242,22 @@ mod tests {
         assert!(layer.retry_at.is_some());
         layer.record(true, now + Duration::from_millis(100));
         assert_eq!(layer.retry_at, None);
+    }
+
+    #[test]
+    fn persistent_draw_failures_back_off_and_success_restores_fast_retry() {
+        let mut layer = Presentation::default();
+        let mut now = Instant::now();
+        for ms in [100, 200, 400, 800, 800, 800] {
+            layer.record(false, now);
+            now += Duration::from_millis(ms);
+            assert!(!layer.ready(now - Duration::from_millis(1)));
+            assert!(layer.ready(now));
+        }
+        layer.record(true, now);
+        assert!(layer.ready(now));
+        layer.record(false, now);
+        assert!(layer.ready(now + Duration::from_millis(100)));
     }
 
     #[test]
@@ -656,6 +682,7 @@ fn run_overlay(
         }
         let surface_changed = update_foreground(&mut active_target, foreground) || reattach;
         if surface_changed {
+            presentation = Presentation::default();
             class_tracker.interrupt_sampling();
         }
         if reset_context || surface_changed {

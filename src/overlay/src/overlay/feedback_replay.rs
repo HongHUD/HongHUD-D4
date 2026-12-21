@@ -81,6 +81,30 @@ fn offscreen_smith_feedback() {
     };
     println!("changed={states:?} summary={}", feedback.summary());
     let views = scanner.views();
+    // A game restart changes HWND even if its position and dimensions match.
+    // Keep the same recognized rows so both targets need the very same icons.
+    if crate::card_mode() != crate::CardMode::Layered {
+        let mut hud = Direct2DOverlay::layer(1024, 576, vec![build.variants[0].name.clone()]).unwrap();
+        let second = Direct2DOverlay::layer(1024, 576, vec![]).unwrap();
+        let restarted = WindowTarget { hwnd: second.hwnd, ..window };
+        let paint = |hud: &mut Direct2DOverlay, target| {
+            assert!(hud.render(&build, &MatchResult::idle(0.0), target, None, None, None,
+                None, views, feedback, None), "equipment submission failed on {target:?}");
+            assert!(!hud.prism_bitmaps.borrow().is_empty());
+        };
+        paint(&mut hud, window);
+        assert!(hud.composited_board());
+        paint(&mut hud, restarted);
+        assert!(hud.composited_board());
+        paint(&mut hud, WindowTarget { width: 1100, ..restarted });
+        assert!(hud.composited_board());
+        hud.composition_failed("test_device_loss");
+        paint(&mut hud, restarted);
+        assert!(!hud.composited_board());
+        hud.retry_at = Some(Instant::now());
+        paint(&mut hud, restarted);
+        assert!(hud.composited_board());
+    }
     for (view, expected) in views.into_iter().zip([2, 4]) {
         let view = view.unwrap();
         assert_eq!(view.rows.len(), expected);

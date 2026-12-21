@@ -636,15 +636,22 @@ impl Direct2DOverlay {
             || (self.card_plane && self.board_surface.as_ref().is_some_and(|s| s.card_retry_due())))
     }
 
+    fn swap_render_target(&mut self) {
+        self.set_window_active(false);
+        // Direct2D bitmaps belong to the target that created them. A game
+        // restart can replace it without changing the size or item IDs.
+        self.prism_bitmaps.get_mut().clear();
+        self.target_card.target_changed();
+        let (rt, brushes) = self.other_target.as_mut().unwrap();
+        std::mem::swap(&mut self.d2d_rt, rt);
+        std::mem::swap(&mut self.brushes, brushes);
+        self.board_target_active = !self.board_target_active;
+    }
+
     fn select_board_target(&mut self, want_board: bool, target: WindowTarget) {
         let resized = self.board_surface.as_ref().is_some_and(|s| s.bounds != target);
         if self.board_target_active && (!want_board || resized || self.board_unavailable) {
-            self.set_window_active(false);
-            let (rt, brushes) = self.other_target.as_mut().unwrap();
-            self.target_card.target_changed();
-            std::mem::swap(&mut self.d2d_rt, rt);
-            std::mem::swap(&mut self.brushes, brushes);
-            self.board_target_active = false;
+            self.swap_render_target();
         }
         if resized || self.board_unavailable {
             self.board_surface = None;
@@ -665,12 +672,7 @@ impl Direct2DOverlay {
             self.board_surface = Some(surface);
             self.other_target = Some((rt, brushes));
         }
-        self.set_window_active(false);
-        let (rt, brushes) = self.other_target.as_mut().unwrap();
-        self.target_card.target_changed();
-        std::mem::swap(&mut self.d2d_rt, rt);
-        std::mem::swap(&mut self.brushes, brushes);
-        self.board_target_active = true;
+        self.swap_render_target();
     }
 
     pub fn new(
@@ -1641,7 +1643,15 @@ impl Direct2DOverlay {
             if let Some(badge) = badge {
                 self.draw_boss(badge);
             }
-            if self.d2d_rt.EndDraw(None, None).is_err() {
+            if let Err(error) = self.d2d_rt.EndDraw(None, None) {
+                #[cfg(test)]
+                eprintln!("EndDraw failed (composed={}): {error:?}", self.board_target_active);
+                if error.code() == windows::Win32::Foundation::D2DERR_WRONG_RESOURCE_DOMAIN {
+                    crate::telemetry::count("render_wrong_resource_domain");
+                    self.prism_bitmaps.get_mut().clear();
+                    self.target_card.target_changed();
+                }
+                if !self.board_target_active { crate::telemetry::count("dc_end_draw_failed"); }
                 self.equipment_dc = EquipmentDc::default();
                 if self.board_target_active { self.composition_failed("composition_end_draw_failed"); }
                 return false;
