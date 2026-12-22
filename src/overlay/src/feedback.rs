@@ -204,10 +204,12 @@ impl Feedback {
     }
 
     fn card_edges(self) -> Option<(i32, i32, i32, i32)> {
-        let focus = self.bounds[0]?;
+        // The equipped rail may be the only one still visible during a fade.
+        let mut cards = self.bounds.into_iter().flatten();
+        let first = cards.next()?;
         let (mut left, mut right, mut top, mut bottom) =
-            (focus.x, focus.x + focus.w, focus.y, focus.y + focus.h);
-        if let Some(other) = self.bounds[1] {
+            (first.x, first.x + first.w, first.y, first.y + first.h);
+        if let Some(other) = cards.next() {
             left = left.min(other.x);
             right = right.max(other.x + other.w);
             top = top.min(other.y);
@@ -216,7 +218,7 @@ impl Feedback {
         if let Some(edges) = self.body_edges {
             left = left.min(edges.left);
             right = right.max(edges.right);
-            top = top.min(edges.left_top.min(edges.right_top) - focus.w / 8);
+            top = top.min(edges.left_top.min(edges.right_top) - first.w / 8);
         }
         Some((left, right, top, bottom))
     }
@@ -256,6 +258,7 @@ impl Feedback {
     // The HUD font is fixed at 13px. Narrow the panel before losing a
     // column beside the cards, then try the spaces above and below.
     pub fn detail_space(self, screen: (i32, i32)) -> Option<(i32, i32)> {
+        self.bounds[0]?;
         let (width, height) = screen;
         let (left, right, top, bottom) = self.card_edges()?;
         let limit = height * 7 / 8;
@@ -480,6 +483,22 @@ mod tests {
         }
         let f = Feedback { bounds: [card(192, 0, 325), card(518, 0, 325)], ..Default::default() };
         assert_eq!(f.status_bounds(500, None, 1440).w, 172);
+    }
+
+    #[test]
+    fn status_avoids_the_equipped_card_after_the_focus_disappears() {
+        let worn = RectI { x: 192, y: 0, w: 325, h: 500 };
+        let feedback = Feedback {
+            bounds: [None, Some(worn)],
+            cards: [Absent, Reading],
+            ..Default::default()
+        };
+        let status = feedback.status_bounds(500, None, 1440);
+        assert!(!feedback.overlaps(status), "{status:?}");
+        assert_eq!(status.w, 172);
+        assert_eq!(feedback.comparison_status(status.w, [None; 2], "", false), "已装 读取中");
+        assert!(feedback.detail_space((1440, 810)).is_none());
+        assert!(feedback.details((1440, 810), (240, 320)).is_none());
     }
 
     #[test]

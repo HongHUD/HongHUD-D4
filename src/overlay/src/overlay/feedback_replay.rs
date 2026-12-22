@@ -39,6 +39,24 @@ fn offscreen_smith_feedback() {
         width: 1024,
         height: 576,
     };
+    // A fading focus can leave the equipped card alone at the top left.
+    // Check the actual status background, including its return to full width.
+    let worn = crate::matcher::RectI { x: 144, y: 0, w: 213, h: 450 };
+    for present in [false, true, false] {
+        let current = if present {
+            Feedback {
+                cards: [CardStatus::Absent, CardStatus::Reading],
+                bounds: [None, Some(worn)],
+                ..Default::default()
+            }
+        } else { Feedback::default() };
+        assert!(overlay.render(&build, &MatchResult::idle(0.), window, None, None, None, None,
+            [None; 2], current, None));
+        let painted = |x| unsafe { GetPixel(overlay.mem_dc, x, 22).0 != 0 };
+        assert!(painted(25));
+        assert_eq!(painted(worn.x + 2), !present);
+    }
+    overlay.set_window_active(false);
     let check = || unsafe {
         let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         for flag in [WS_EX_TRANSPARENT, WS_EX_NOACTIVATE, WS_EX_LAYERED] {

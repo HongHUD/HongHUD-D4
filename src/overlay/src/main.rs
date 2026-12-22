@@ -549,6 +549,8 @@ fn run_overlay(
     let mut capture_pace = CapturePace::default();
     let mut capture_failed = false;
     let mut selection_error = None;
+    // Report rejected revisions to the desktop without marking them applied.
+    let mut applied_revision = revision;
     let warplan_trace = warplan_trace::Trace::open();
     let mut plans = runtime::Plans::new(&build, initial_variant);
     let mut class_tracker = ClassTracker::default();
@@ -571,50 +573,36 @@ fn run_overlay(
     loop {
         let was_visible = overlay.visibility.enabled();
         let mut reset_context = false;
-        if let Some(Selection {
-            revision: next,
-            build_key,
-            build: selected,
-            variant,
-            visible,
-            affix_style,
-        }) = desktop.as_mut().and_then(DesktopSession::poll)
-        {
-            let previous_revision = std::mem::replace(&mut revision, next);
-            let recovering = selection_error.take().is_some();
-            let core = selected.core_affixes.clone();
-            if let Err(error) = selected.validate_selection(variant) {
-                selection_error = Some(error.to_owned());
-                reset_context = true;
-                need_redraw = true;
-            } else if selection_key != build_key || selected.class_name != build.class_name
-                || selected.bd != build.bd
-                || selected.source.as_ref().map(|s| &s.revision) != build.source.as_ref().map(|s| &s.revision) {
-                reset_context = true;
-                jobs.matcher = load_skill_matcher(&assets, &hub_dir, &selected);
-                build = Arc::new(selected.with_item_power().with_class_hints().with_skill_plans());
-                selection_key = build_key.clone();
-                overlay.set_variants(build.variants.iter().map(|v| v.name.clone()).collect());
-            }
-            if selection_error.is_none() && variant >= build.variants.len() {
-                // A snapshot cannot add a variant to an unchanged guide identity.
-                selection_error = Some("方案序号越界".to_owned());
-                reset_context = true;
-                need_redraw = true;
-            }
-            if selection_error.is_none() {
-                reset_context |= recovering || overlay.variant_idx != variant;
-                overlay.variant_idx = variant;
-                overlay.visibility.apply_selection(visible);
-                overlay.affix_style = affix_style;
-                if jobs.cards.apply_selection(&build, variant, core, reset_context) {
-                    overlay.affix_details = false;
-                    page.affix_help_until = None;
-                    capture_pace.wake();
-                } else {
-                    overlay.republish_target_cards(previous_revision, revision);
+        if let Some(mut update) = desktop.as_mut().and_then(DesktopSession::poll) {
+            revision = update.revision;
+            need_redraw = true;
+            match update.prepare_update(&build, &selection_key, applied_revision, overlay.variant_idx) {
+                Err(error) => {
+                    selection_error = Some(error.to_owned());
+                    reset_context = true;
                 }
-                need_redraw = true;
+                Ok(changed) => {
+                    let Selection { build: selected, build_key, variant, visible, affix_style, .. } = update;
+                    let previous_revision = std::mem::replace(&mut applied_revision, revision);
+                    reset_context = selection_error.take().is_some() || changed || overlay.variant_idx != variant;
+                    let core = selected.core_affixes.clone();
+                    if changed {
+                        jobs.matcher = load_skill_matcher(&assets, &hub_dir, &selected);
+                        build = Arc::new(selected.with_item_power().with_class_hints().with_skill_plans());
+                        selection_key = build_key;
+                        overlay.set_variants(build.variants.iter().map(|v| v.name.clone()).collect());
+                    }
+                    overlay.variant_idx = variant;
+                    overlay.visibility.apply_selection(visible);
+                    overlay.affix_style = affix_style;
+                    if jobs.cards.apply_selection(&build, variant, core, reset_context) {
+                        overlay.affix_details = false;
+                        page.affix_help_until = None;
+                        capture_pace.wake();
+                    } else {
+                        overlay.republish_target_cards(previous_revision, revision);
+                    }
+                }
             }
         }
 
