@@ -1,4 +1,13 @@
 mod panel;
+pub(crate) use panel::PanelMatch;
+#[cfg(test)]
+mod replay;
+mod state;
+use crate::{
+    scene::Scene,
+    skill_progress::identity::{BarStamp, Reader, Vote},
+};
+use state::{Evidence, State, INTERVAL};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,8 +23,16 @@ pub(crate) enum CharacterClass {
 }
 
 impl CharacterClass {
-    pub(crate) const ALL: [Self; 8] = [Self::Barbarian, Self::Druid, Self::Necromancer, Self::Rogue,
-        Self::Sorcerer, Self::Spiritborn, Self::Paladin, Self::Warlock];
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Barbarian,
+        Self::Druid,
+        Self::Necromancer,
+        Self::Rogue,
+        Self::Sorcerer,
+        Self::Spiritborn,
+        Self::Paladin,
+        Self::Warlock,
+    ];
 
     pub(crate) fn id(self) -> &'static str {
         match self {
@@ -31,126 +48,319 @@ impl CharacterClass {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct ClassTracker {
-    weapon: Option<CharacterClass>,
-    hud: Option<CharacterClass>,
-    actions: crate::skill_progress::identity::Reader,
-    equipment_visible: bool,
-    disputed: bool,
-    panel: panel::PanelReader,
-    candidate: Option<(CharacterClass, Instant)>,
-    next_sample: Option<Instant>,
+/// A change here only schedules a real read. Keep the last *read* as the
+/// reference so a gradual change cannot hide behind small per-frame deltas.
+struct Watch {
+    size: (usize, usize),
+    layout: Option<CharacterClass>,
+    emblem: Option<[u8; 64]>,
+    bar: BarStamp,
+    checked: Instant,
 }
 
-impl ClassTracker {
-    pub(crate) fn interrupt_sampling(&mut self) {
-        self.panel.clear();
-        // Never combine a partial vote from before Alt+Tab with a new frame.
-        self.candidate = None;
-        self.next_sample = None;
-        self.equipment_visible = false;
-    }
-
-    pub(crate) fn cancel_panel(&mut self) {
-        self.panel.clear();
-    }
-
-    pub(crate) fn observe_panel(&mut self, frame: &crate::paragon::Frame<'_>, scene: crate::scene::Scene) {
-        if self.confirmed().is_some() || self.disputed {
-            self.panel.clear();
-        } else if let Some(hero) = self.panel.observe(frame, scene) {
-            self.hud = Some(hero);
-            self.candidate = None;
+impl Watch {
+    fn capture(frame: ClassFrame<'_>, layout: Option<CharacterClass>, now: Instant) -> Self {
+        Self {
+            size: (frame.width, frame.height),
+            layout,
+            emblem: frame.emblem_stamp(),
+            bar: Reader::stamp(frame.pixels, frame.width, frame.height),
+            checked: now,
         }
     }
 
+    fn changed(&self, old: &Self) -> bool {
+        self.size != old.size
+            || self.layout != old.layout
+            || self.emblem != old.emblem
+            || self.bar.changed(&old.bar)
+            // Defer tiny changes such as a counter flicker. Recheck sustained
+            // differences near the matcher's threshold, never a still bar.
+            || (self.bar != old.bar && self.checked.saturating_duration_since(old.checked) >= Duration::from_secs(1))
+    }
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+pub(crate) struct ClassStatus {
+    pub(crate) class: Option<&'static str>,
+    state: &'static str,
+    candidate: Option<&'static str>,
+    remembered: Option<&'static str>,
+    event: &'static str,
+}
+
+#[derive(Default)]
+pub(crate) struct ClassTracker {
+    state: State,
+    actions: Reader,
+    panel: panel::PanelReader,
+    equipment_visible: bool,
+    class_page: Option<CharacterClass>,
+    next_sample: Option<Instant>,
+    watch: Option<Watch>,
+    paused_canvas: Option<panel::PausedCanvas>,
+    conflicting_frame: bool,
+    last_event: Option<&'static str>,
+}
+
+impl ClassTracker {
+    pub(crate) fn status(&self) -> ClassStatus {
+        ClassStatus {
+            class: self.trusted().map(CharacterClass::id),
+            state: self.state.name(),
+            candidate: self.state.candidate().map(CharacterClass::id),
+            remembered: self.state.remembered().map(CharacterClass::id),
+            event: self.last_event.unwrap_or("initial"),
+        }
+    }
+
+    pub(crate) fn remember_canvas(&mut self, frame: &crate::paragon::Frame<'_>, scene: Scene) {
+        // Only on interruption: never copy a whole frame or keep checking the
+        // canvas while the player is dragging an already identified board.
+        self.paused_canvas = match self.state {
+            State::Locked(_) => panel::PausedCanvas::capture(frame, scene),
+            _ => None,
+        };
+    }
+
+    fn resume_canvas(
+        &mut self,
+        frame: &crate::paragon::Frame<'_>,
+        observed: Scene,
+    ) -> Option<CharacterClass> {
+        // Compare only the very first fresh frame. Later opening an unrelated
+        // board cannot reactivate a character remembered before the break.
+        if let (Some(old), State::Rechecking(hero, None)) = (self.paused_canvas.take(), self.state)
+        {
+            if old.resumes(frame, observed) {
+                self.state = State::Locked(hero);
+                return Some(hero);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn interrupt_sampling(&mut self) {
+        self.panel.clear();
+        self.state.interrupt();
+        self.watch = None;
+        self.next_sample = None;
+        self.equipment_visible = false;
+        self.class_page = None;
+        self.conflicting_frame = false;
+        self.last_event = Some("interrupted");
+    }
+
+    /// Called only for a usable surface. A cached frame may receive an
+    /// independently solved tree or board, but cannot advance a two-frame vote.
+    pub(crate) fn observe(
+        &mut self,
+        frame: &crate::paragon::Frame<'_>,
+        scenes: &crate::scene::SceneTracker,
+        fresh: bool,
+        visible: bool,
+        now: Instant,
+    ) {
+        if fresh {
+            let _probe = crate::telemetry::span("class_probe");
+            if let Some(class) = ClassFrame::new(frame.pixels, frame.width, frame.height) {
+                let resumed = self.resume_canvas(frame, scenes.observed());
+                self.observe_scene(class, now, scenes.actionable());
+                // Direct evidence on this frame can still veto the resume.
+                if resumed.is_some() && resumed == self.trusted() {
+                    self.last_event = Some("same_canvas");
+                }
+            } else {
+                self.paused_canvas = None;
+                self.interrupt_sampling();
+                return;
+            }
+        }
+        if visible {
+            self.observe_panel(frame, scenes.actionable(), fresh, now);
+        } else {
+            self.panel.clear();
+        }
+    }
+
+    fn observe_panel(
+        &mut self,
+        frame: &crate::paragon::Frame<'_>,
+        scene: Scene,
+        fresh: bool,
+        now: Instant,
+    ) {
+        // An answer submitted before an icon vote or a conflict must never
+        // overwrite that newer evidence, even if the canvas hasn't moved.
+        if matches!(self.state, State::Locked(_))
+            || self.conflicting_frame
+            || self.state.has_icon_vote()
+        {
+            self.panel.clear();
+        } else if let Some(hero) = self.panel.observe(frame, scene, fresh) {
+            // The action bar may have appeared between scheduled probes or
+            // outside the canvas. A cached frame can veto but never add a vote.
+            if let Some(current) = ClassFrame::new(frame.pixels, frame.width, frame.height) {
+                self.accept_panel(current, hero, now);
+            }
+            self.panel.clear();
+        }
+    }
+
+    fn accept_panel(&mut self, frame: ClassFrame<'_>, hero: CharacterClass, now: Instant) {
+        let actions = self.actions.read(frame.pixels, frame.width, frame.height);
+        let layout = frame
+            .equipment_visible()
+            .then(|| frame.weapon_layout())
+            .flatten();
+        let evidence = Self::combine(actions, frame.class_tab(), layout, Some(hero));
+        self.conflicting_frame = evidence == Evidence::Conflict;
+        self.last_event = Some(if self.conflicting_frame {
+            "conflict"
+        } else {
+            "panel"
+        });
+        self.state.observe(evidence, now);
+        self.watch = (!self.conflicting_frame).then(|| Watch::capture(frame, layout, now));
+    }
+
+    pub(crate) fn background_class(&self) -> Option<CharacterClass> {
+        self.state.remembered().filter(|_| !self.disputed())
+    }
+
+    #[cfg(test)]
     pub(crate) fn confirmed(&self) -> Option<CharacterClass> {
-        self.weapon.or(self.hud)
+        self.state.remembered()
     }
 
-    /// Retain the last identity across covered frames, but never authorize
-    /// its guidance on conflicting artwork or while a replacement is pending.
     pub(crate) fn trusted(&self) -> Option<CharacterClass> {
-        self.confirmed().filter(|_| !self.disputed)
+        self.state.trusted()
     }
 
-    pub(crate) fn disputed(&self) -> bool {
-        self.disputed
+    fn disputed(&self) -> bool {
+        matches!(self.state, State::Disputed(..))
+    }
+
+    pub(crate) fn suspended(&self) -> bool {
+        self.disputed() || matches!(self.state, State::Rechecking(..))
+    }
+
+    pub(crate) fn confirmation_delay(&self, now: Instant) -> Option<Duration> {
+        self.state
+            .confirmation_due()
+            .filter(|due| *due > now)
+            .map(|due| due - now)
     }
 
     #[cfg(test)]
     pub(crate) fn update(&mut self, frame: ClassFrame<'_>, now: Instant, reset_character: bool) {
-        use crate::scene::Scene;
-        self.observe_scene(frame, now, if reset_character { Scene::Disconnected } else { Scene::Idle });
+        self.observe_scene(
+            frame,
+            now,
+            if reset_character {
+                Scene::Disconnected
+            } else {
+                Scene::Idle
+            },
+        );
     }
 
-    pub(crate) fn observe_scene(&mut self, frame: ClassFrame<'_>, now: Instant, scene: crate::scene::Scene) {
+    /// Called only for a fresh, size-matched frame. The return value records
+    /// whether we actually ran the template matchers on this frame.
+    pub(crate) fn observe_scene(
+        &mut self,
+        frame: ClassFrame<'_>,
+        now: Instant,
+        scene: Scene,
+    ) -> bool {
         if scene.ends_character() {
             *self = Self::default();
-            return;
+            self.last_event = Some("character_exit");
+            return false;
         }
-        let panel = crate::expertise::confirmed(None, scene);
-        // A newly opened panel may be covered by a tooltip before the next
-        // orb sample. Check its layout immediately, without voting twice on
-        // the same HUD animation within 100 ms.
+        let page = crate::expertise::confirmed(None, scene);
         let equipment = frame.equipment_visible();
-        let opened = equipment && !self.equipment_visible;
+        let opened =
+            (equipment && !self.equipment_visible) || (page.is_some() && page != self.class_page);
         self.equipment_visible = equipment;
+        self.class_page = page;
         let due = self.next_sample.is_none_or(|next| now >= next);
-        if !due && !opened && panel.is_none_or(|hero| self.trusted() == Some(hero)) {
-            return;
+        if !due && !opened {
+            self.last_event = Some("waiting");
+            return false;
         }
         if due {
-            self.next_sample = Some(now + Duration::from_millis(100));
+            self.next_sample = Some(now + INTERVAL);
         }
-        // A stable class-only page or the complete equipped weapon geometry
-        // is sufficient by itself. A simultaneous contradiction still wins.
-        use crate::skill_progress::identity::Vote;
+        self.state.expire(now);
         let layout = equipment.then(|| frame.weapon_layout()).flatten();
+        let signals =
+            matches!(self.state, State::Locked(_)).then(|| Watch::capture(frame, layout, now));
+        if !opened
+            && signals
+                .as_ref()
+                .zip(self.watch.as_ref())
+                .is_some_and(|(new, old)| !new.changed(old))
+        {
+            self.last_event = Some("unchanged");
+            return false;
+        }
+
         let actions = self.actions.read(frame.pixels, frame.width, frame.height);
-        let mut art = frame.class_tab();
-        for source in [actions, panel.map_or(Vote::NoIcon, Vote::Skill), layout.map_or(Vote::NoIcon, Vote::Skill)] {
-            match source {
-                Vote::NoIcon => {}
-                Vote::Skill(hero) if art.is_none_or(|c| c == hero) => art = Some(hero),
-                _ => {
-                    self.disputed = true;
-                    self.candidate = None;
-                    return;
-                }
+        // A generic mechanic page was identified from this exact emblem.
+        let emblem = if matches!(scene, Scene::Mechanic(_)) {
+            None
+        } else {
+            frame.class_tab()
+        };
+        let mut evidence = Self::combine(actions, emblem, layout, page);
+        if due && evidence == Evidence::Missing && self.state.accepts_color() {
+            if let Some(hero) = frame
+                .hud_center()
+                .and_then(|center| frame.resource_class(center))
+            {
+                evidence = Evidence::Orb(hero);
             }
         }
-        if layout.is_some() || panel.is_some() {
-            self.weapon = layout;
-            self.hud = panel;
-            self.disputed = false;
-            self.candidate = None;
-            return;
-        }
-        if !due {
-            return;
-        }
-        // Color animation cannot resolve a conflict or overturn slot geometry.
-        let observed = art.or_else(|| {
-            if self.weapon.is_some() || self.disputed { return None; }
-            frame.hud_center().and_then(|center| frame.resource_class(center))
+        self.conflicting_frame = evidence == Evidence::Conflict;
+        self.last_event = Some(match evidence {
+            Evidence::Conflict => "conflict",
+            Evidence::Unique(_) if page.is_some() => "class_page",
+            Evidence::Unique(_) => "weapon_layout",
+            Evidence::Icon(_) => "icon",
+            Evidence::Orb(_) => "orb",
+            Evidence::Missing => "missing",
         });
-        if let Some(class) = observed {
-            if self.confirmed() == Some(class) {
-                self.candidate = None;
-                self.disputed = false;
-            } else if self.candidate.is_some_and(|(prior, seen)| {
-                prior == class && now.duration_since(seen) <= Duration::from_secs(1)
-            }) {
-                self.weapon = None;
-                self.hud = Some(class);
-                self.candidate = None;
-                self.disputed = false;
-            } else {
-                self.disputed |= art.is_some() && self.confirmed().is_some();
-                self.candidate = Some((class, now));
+        self.state.observe(evidence, now);
+        if let Some(delay) = self.confirmation_delay(now) {
+            self.next_sample = Some(now + delay);
+        }
+        self.watch = matches!(self.state, State::Locked(_))
+            .then(|| signals.unwrap_or_else(|| Watch::capture(frame, layout, now)));
+        true
+    }
+
+    fn combine(
+        actions: Vote,
+        emblem: Option<CharacterClass>,
+        layout: Option<CharacterClass>,
+        page: Option<CharacterClass>,
+    ) -> Evidence {
+        let mut hero = match actions {
+            Vote::NoIcon => None,
+            Vote::Skill(c) => Some(c),
+            Vote::Conflict => return Evidence::Conflict,
+        };
+        for c in [emblem, layout, page].into_iter().flatten() {
+            if hero.is_some_and(|before| before != c) {
+                return Evidence::Conflict;
             }
+            hero = Some(c);
+        }
+        match hero {
+            Some(c) if layout.is_some() || page.is_some() => Evidence::Unique(c),
+            Some(c) => Evidence::Icon(c),
+            None => Evidence::Missing,
         }
     }
 }
@@ -457,9 +667,15 @@ impl<'a> ClassFrame<'a> {
             if !(458.0..=right - 457.0).contains(&center) {
                 return false;
             }
-            // The top metal rail contrasts with the row immediately below
-            // across all six action slots. Require the red life globe too.
-            let rail = (-2..=2).any(|offset| {
+            // Reject an absent life globe before the five rail sweeps. This
+            // matters when searching the 51 possible left-aligned positions.
+            let life = [-27.0, 0.0, 27.0].into_iter().any(|dx| {
+                [0.0, 28.0, 47.0].into_iter().any(|dy| {
+                    let [r, g, b] = self.rgb(center - 375.0 + dx, 1057.0 + dy);
+                    r >= 38 && r - g >= 26 && r - b >= 24
+                })
+            });
+            life && (-2..=2).any(|offset| {
                 let y = 1027.0 + offset as f32;
                 [
                     -178.0, -158.0, -128.0, -92.0, -65.0, -32.0, 3.0, 34.0, 61.0, 95.0, 126.0,
@@ -469,12 +685,6 @@ impl<'a> ClassFrame<'a> {
                 .filter(|dx| self.luma(center + dx, y) - self.luma(center + dx, y + 3.0) >= 16)
                 .count()
                     >= 8
-            });
-            rail && [-27.0, 0.0, 27.0].into_iter().any(|dx| {
-                [0.0, 28.0, 47.0].into_iter().any(|dy| {
-                    let [r, g, b] = self.rgb(center - 375.0 + dx, 1057.0 + dy);
-                    r >= 38 && r - g >= 26 && r - b >= 24
-                })
             })
         };
         let center = right / 2.0;
@@ -500,6 +710,18 @@ impl<'a> ClassFrame<'a> {
         let frame=crate::paragon::Frame{pixels:self.pixels,width:self.width,height:self.height};
         if !self.character_panel_visible() && !crate::ui_layout::shoulder_tabs(&frame) { return None; }
         crate::scene_symbols::emblem(&frame).map(|(class,_)| class)
+    }
+
+    fn emblem_stamp(self) -> Option<[u8; 64]> {
+        let frame = crate::paragon::Frame { pixels: self.pixels, width: self.width, height: self.height };
+        let shift = crate::ui_layout::tab_shift(&frame);
+        if shift == 0 && !self.character_panel_visible() {
+            return None;
+        }
+        // Same right-anchored emblem as scene_symbols::emblem, including controller tabs.
+        Some(std::array::from_fn(|i| crate::ui_layout::Anchor::Right.sample(
+            &frame, 2293 - shift - 18 + i % 8 * 5, 22 + i / 8 * 5,
+        )[1]))
     }
 
     pub(crate) fn selected_mechanic(self) -> Option<CharacterClass> {

@@ -5,7 +5,7 @@ use crate::{
     affix::AffixScanner,
     build_data::GearAffixes,
     capture::{CapturePace, CaptureStatus},
-    character_class::ClassFrame,
+    character_class::{ClassFrame, ClassTracker},
     paragon::Frame,
     talisman,
 };
@@ -20,12 +20,22 @@ use std::{
 #[derive(Default)]
 pub(crate) struct Observations {
     pub scenes: crate::scene::SceneTracker,
+    pub classes: ClassTracker,
     ready: bool,
 }
 impl Observations {
+    pub(crate) fn remember_canvas(&mut self, frame: &Frame<'_>) {
+        if self.ready {
+            self.classes
+                .remember_canvas(frame, self.scenes.actionable());
+        }
+    }
+
     pub(crate) fn reset_context(&mut self, surface_changed: bool) {
         if surface_changed {
-            *self = Self::default();
+            self.scenes = Default::default();
+            self.classes.interrupt_sampling();
+            self.ready = false;
         }
     }
 
@@ -34,8 +44,9 @@ impl Observations {
         status: CaptureStatus,
         dimensions_match: bool,
     ) -> (bool, bool) {
-        if !dimensions_match || matches!(status, CaptureStatus::Error) {
-            *self = Self::default();
+        if self.ready && (!dimensions_match || matches!(status, CaptureStatus::Error)) {
+            // Never combine a vote from before a capture fault with one after it.
+            self.reset_context(true);
         }
         let fresh = dimensions_match && matches!(status, CaptureStatus::NewFrame);
         self.ready |= fresh;
@@ -173,6 +184,7 @@ pub(crate) struct CaptureHints {
     pub card_due: bool,
     pub map_interval: Option<Duration>,
     pub confirm_scene: bool,
+    pub class_delay: Option<Duration>,
 }
 impl CaptureHints {
     pub(crate) fn apply(
@@ -191,6 +203,9 @@ impl CaptureHints {
         }
         if self.confirm_scene {
             pace.expedite_confirmation(now);
+        }
+        if let Some(delay) = self.class_delay {
+            pace.expedite(now, delay);
         }
     }
 }
@@ -231,6 +246,7 @@ mod tests {
                 card_due: comparison,
                 map_interval: map.map(Duration::from_millis),
                 confirm_scene: confirm,
+                class_delay: None,
             }
             .apply(&mut pace, now, CaptureStatus::NewFrame, mode);
             assert!(

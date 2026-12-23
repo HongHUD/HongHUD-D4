@@ -1,7 +1,7 @@
 //! User-initiated, local-only evidence. The rolling history contains decisions,
 //! never screenshots, OCR text, account names, paths or guide identifiers.
 use crate::{
-    character_class::{CharacterClass, ClassFrame},
+    character_class::{ClassFrame, ClassStatus},
     diagnostics_settings,
     matcher::RectI,
     paragon::Frame,
@@ -23,7 +23,7 @@ struct Sample {
     observed: Scene,
     stable: Scene,
     pending: bool,
-    class: Option<CharacterClass>,
+    identity: ClassStatus,
 }
 
 #[derive(Default)]
@@ -42,7 +42,7 @@ impl Reporter {
         &mut self,
         observed: Scene,
         tracker: &crate::scene::SceneTracker,
-        class: Option<CharacterClass>,
+        identity: ClassStatus,
         at: Instant,
     ) {
         if self.history.len() == 12 {
@@ -53,7 +53,7 @@ impl Reporter {
             observed,
             stable: tracker.stable(),
             pending: tracker.needs_confirmation(),
-            class,
+            identity,
         });
     }
 
@@ -81,6 +81,7 @@ impl Reporter {
         frame: &Frame<'_>,
         display: &Display<'_>,
         now: Instant,
+        identity: ClassStatus,
         drawn: Option<&crate::overlay::Direct2DOverlay>,
         variant: Option<&crate::build_data::BuildVariant>,
     ) {
@@ -360,11 +361,12 @@ impl Reporter {
                 json!({
                     "age_ms":now.saturating_duration_since(s.at).as_millis() as u64,
                     "observed":format!("{:?}",s.observed), "stable":format!("{:?}",s.stable),
-                    "pending":s.pending, "class":s.class.map(CharacterClass::id),
+                    "pending":s.pending, "class":s.identity.class, "identity":s.identity,
                 })
             })
             .collect();
         let mut meta = json!({"format":2, "capture":"WGC", "width":w, "height":h,
+            "identity":identity,
             "panel_scale_1440":h as f32/1440., "class_option_similarity_percent":scores,
             "skill_investment":feedback.investment.map(|v| json!({"node":v.id, "displayed":v.displayed, "spent":v.spent})),
             "skill_rim_quality":rim_scores,"layer_drawn":drawn.is_some(),
@@ -444,9 +446,10 @@ fn report_is_opt_in_bounded_and_keeps_the_original_separate() {
         diagnostics_settings::unix_ms()
     ));
     let mut report = Reporter::default();
+    let identity = crate::character_class::ClassTracker::default().status();
     let now = Instant::now();
     for _ in 0..20 {
-        report.observe(Scene::Idle, &Default::default(), None, now);
+        report.observe(Scene::Idle, &Default::default(), identity, now);
     }
     assert!(!dir.exists());
     let mut display = Display::default();
@@ -466,6 +469,7 @@ fn report_is_opt_in_bounded_and_keeps_the_original_separate() {
         },
         &display,
         now,
+        identity,
         None,
         None,
     );
@@ -475,6 +479,9 @@ fn report_is_opt_in_bounded_and_keeps_the_original_separate() {
     let data: serde_json::Value =
         serde_json::from_slice(&fs::read(folder.join("scene.json")).unwrap()).unwrap();
     assert_eq!(data["history"].as_array().unwrap().len(), 12);
+    assert_eq!(data["identity"]["state"], "unknown");
+    assert_eq!(data["history"][11]["identity"], data["identity"]);
+    assert!(data["history"][11]["class"].is_null());
     for (file, color) in [
         ("game.png", [3, 2, 1, 255]),
         ("locations.png", [25, 245, 240, 255]),

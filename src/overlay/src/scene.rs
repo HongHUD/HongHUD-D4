@@ -318,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn returning_to_a_board_without_class_cues_keeps_the_confirmed_class() {
+    fn returning_to_a_board_without_class_cues_remembers_but_cannot_authorize() {
         use crate::character_class::{CharacterClass, ClassTracker};
         use std::time::{Duration, Instant};
         let mut pixels = image::open("../../test/fixtures/class/window-board.png")
@@ -346,6 +346,9 @@ mod tests {
         }
         assert_eq!(cold.confirmed(), None);
         assert_eq!(tracker.confirmed(), Some(CharacterClass::Barbarian));
+        assert_eq!(tracker.trusted(), None);
+        assert!(tracker.suspended());
+        assert!(!cold.suspended());
     }
 
     #[test]

@@ -205,8 +205,10 @@ fn normal_pattern(
     field: Field,
     board: &Match<'_>,
     alignment: &Alignment,
+    marks: &mut Vec<((f32, f32), f32)>,
 ) -> Option<CharacterClass> {
     let mut observed = Vec::new();
+    let mut centers = Vec::new();
     // Probe across the whole board, not a group of adjacent copies of a stat.
     let positions: Vec<_> = shape
         .model
@@ -222,16 +224,22 @@ fn normal_pattern(
             let (x, y) = alignment.point(board.x + c as i32, board.y + r as i32);
             if let Some(id) = reader.read(frame, field, x, y) {
                 observed.push((index, id));
+                centers.push(((x, y), alignment.pitch() * 0.48));
             }
         }
         if observed.len() >= 18 {
             break;
         }
     }
-    class_from_pattern(&shape.attributes, &observed)
+    let hero = class_from_pattern(&shape.attributes, &observed)?;
+    marks.extend(centers);
+    Some(hero)
 }
 
-pub(crate) fn identify(frame: &Frame<'_>, field: Field) -> Option<CharacterClass> {
+pub(crate) fn identify(
+    frame: &Frame<'_>,
+    field: Field,
+) -> Option<crate::character_class::PanelMatch> {
     let grid = frame.grid(field)?;
     let models = SHAPES
         .iter()
@@ -255,6 +263,7 @@ pub(crate) fn identify(frame: &Frame<'_>, field: Field) -> Option<CharacterClass
     let pitch = alignment.pitch();
     let mut reader = None;
     let mut winner = None;
+    let mut marks = Vec::new();
     for board in boards.iter().filter(|b| b.score >= 1.29) {
         let index = board
             .board
@@ -282,12 +291,13 @@ pub(crate) fn identify(frame: &Frame<'_>, field: Field) -> Option<CharacterClass
             let (class, score) = scored[0];
             if score >= 0.72 && score - scored[1].1 >= 0.105 {
                 crest = Some(class);
+                marks.push(((x, y), pitch * 0.6));
             }
         }
         let pattern = reader
             .get_or_insert_with(|| AttributeReader::new(pitch))
             .as_ref()
-            .and_then(|r| normal_pattern(r, shape, frame, field, board, &alignment));
+            .and_then(|r| normal_pattern(r, shape, frame, field, board, &alignment, &mut marks));
         for class in [crest, pattern].into_iter().flatten() {
             if winner.is_some_and(|prior| prior != class) {
                 return None;
@@ -295,7 +305,9 @@ pub(crate) fn identify(frame: &Frame<'_>, field: Field) -> Option<CharacterClass
             winner = Some(class);
         }
     }
-    winner
+    Some(crate::character_class::PanelMatch::new(
+        winner?, frame, marks,
+    ))
 }
 
 #[cfg(test)]
@@ -360,6 +372,7 @@ mod tests {
             .iter()
             .find(|s| s.model.cells.contains(&START))
             .unwrap();
+        let mut previous: Option<crate::character_class::PanelMatch> = None;
         for (hero, alpha) in &shape.art {
             let glyph =
                 image::imageops::resize(alpha, 17, 17, image::imageops::FilterType::Lanczos3);
@@ -374,18 +387,16 @@ mod tests {
                     img.put_pixel(x, y, image::Rgba([value - 10, value, value + 9, 255]));
                 }
             }
-            assert_eq!(
-                identify(
-                    &Frame {
-                        pixels: img.as_raw(),
-                        width,
-                        height
-                    },
-                    field
-                ),
-                Some(*hero),
-                "{hero:?}"
-            );
+            let frame = Frame {
+                pixels: img.as_raw(),
+                width,
+                height,
+            };
+            let result = identify(&frame, field).unwrap();
+            assert_eq!(result.hero, *hero, "{hero:?}");
+            assert!(result.still_visible(&frame));
+            assert!(previous.is_none_or(|p| !p.still_visible(&frame)));
+            previous = Some(result);
         }
     }
 
@@ -408,7 +419,7 @@ mod tests {
                 panic!()
             };
             assert_eq!(
-                identify(&frame, field),
+                identify(&frame, field).map(|answer| answer.hero),
                 Some(CharacterClass::Barbarian),
                 "{name}"
             );
@@ -426,7 +437,8 @@ mod tests {
                             height
                         },
                         field
-                    ),
+                    )
+                    .map(|answer| answer.hero),
                     None
                 );
             }

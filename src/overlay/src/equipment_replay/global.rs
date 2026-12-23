@@ -307,7 +307,7 @@ fn external_scene_candidates() {
         println!(
             "REPLAY {}",
             serde_json::json!({"id":i,"scene":format!("{page:?}"),"card_pair":pair,
-            "panel_class":panel_class.map(|owner|owner.id()),"panel_us":panel_us,"page_us":page_us,
+            "panel_class":panel_class.map(|answer|answer.hero.id()),"panel_us":panel_us,"page_us":page_us,
             "pad":pad,"emblem":emblem,"wheel":wheel,"focus":focus,"merc":merc,"worn":locator.lone_equipped_banner(),"bar":format!("{vote:?}"),"us":micros})
         );
     }

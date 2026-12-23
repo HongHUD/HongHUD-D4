@@ -158,21 +158,24 @@ impl Slot {
         })
     }
 
-    fn read(
-        &mut self,
-        frame: &RimFrame<'_>,
-        x: f32,
-        scale: f32,
-    ) -> Option<(CharacterClass, u32, bool)> {
+    fn rails(frame: &RimFrame<'_>, x: f32, scale: f32) -> Option<bool> {
         let center = x.round() as usize;
         let margin = (29. * scale).ceil().max(13.) as usize;
         if center < margin || center + margin >= frame.width {
             return None;
         }
         let crisp = Self::crisp_rails(frame, x, scale).is_some();
-        if !crisp && !Self::soft_rails(frame, x, scale) {
-            return None;
-        }
+        (crisp || Self::soft_rails(frame, x, scale)).then_some(crisp)
+    }
+
+    fn read(
+        &mut self,
+        frame: &RimFrame<'_>,
+        x: f32,
+        scale: f32,
+    ) -> Option<(CharacterClass, u32, bool)> {
+        let crisp = Self::rails(frame, x, scale)?;
+        let center = x.round() as usize;
         // The cache covers all nine point offsets and the 3x3 area check.
         // The rails are checked again even when the icon itself is unchanged.
         let y = frame.height as f32 - 79.5 * scale;
@@ -222,10 +225,68 @@ impl Slot {
     }
 }
 
+/// Sparse samples only decide whether to wake the matcher. They never vote for a class.
+#[derive(PartialEq, Eq)]
+pub(crate) struct BarStamp([Option<(bool, [u8; 64])>; 6]);
+
+impl BarStamp {
+    pub(crate) fn changed(&self, old: &Self) -> bool {
+        self.0.iter().zip(&old.0).any(|(a, b)| match (a, b) {
+            (Some((sharp, next)), Some((was_sharp, before))) => {
+                // Global dimming of the same art need not wake all templates.
+                // A persistent difference still gets the delayed full check.
+                sharp != was_sharp
+                    || (next
+                        .iter()
+                        .zip(before)
+                        .filter(|(x, y)| x.abs_diff(**y) > 12)
+                        .nth(2)
+                        .is_some()
+                        && !crate::ui_layout::correlation(next, before)
+                            .is_some_and(|score| score >= 0.995))
+            }
+            _ => a.is_some() != b.is_some(),
+        })
+    }
+}
+
+fn slot_x(center: f32, i: usize, scale: f32) -> f32 {
+    center + (i as f32 - 2.5) * 67.35 * scale
+}
+
 #[derive(Default)]
 pub(crate) struct Reader([Slot; 6]);
 
 impl Reader {
+    pub(crate) fn stamp(pixels: &[u8], width: usize, height: usize) -> BarStamp {
+        if height < 540
+            || width < height
+            || width.checked_mul(height).and_then(|n| n.checked_mul(4)) != Some(pixels.len())
+        {
+            return BarStamp([None; 6]);
+        }
+        let frame = RimFrame {
+            pixels,
+            width,
+            height,
+        };
+        let scale = height as f32 / 1152.;
+        let center = super::bar_center(&frame);
+        let y = height as f32 - 79.5 * scale;
+        BarStamp(std::array::from_fn(|slot| {
+            let x = slot_x(center, slot, scale);
+            let crisp = Slot::rails(&frame, x, scale)?;
+            let offset = |i: usize| (i as f32 - 3.5) * (52. / 8.) * scale;
+            let patch = std::array::from_fn(|i| {
+                let u = (x + offset(i % 8)) as usize;
+                let v = (y + offset(i / 8)) as usize;
+                let p = &pixels[4 * (v * width + u)..];
+                ((3 * p[2] as u16 + 6 * p[1] as u16 + p[0] as u16) / 10) as u8
+            });
+            Some((crisp, patch))
+        }))
+    }
+
     pub(crate) fn read(&mut self, pixels: &[u8], width: usize, height: usize) -> Vote {
         // The bar center is independent of the current guide and is shared
         // with skill assignment. Hidden bars provide no evidence.
@@ -246,7 +307,7 @@ impl Reader {
         let mut first = None;
         let mut sufficient = false;
         for (i, slot) in self.0.iter_mut().enumerate() {
-            let x = center + (i as f32 - 2.5) * 67.35 * scale;
+            let x = slot_x(center, i, scale);
             if let Some((class, icon, crisp)) = slot.read(&f, x, scale) {
                 if vote != Vote::NoIcon && vote != Vote::Skill(class) {
                     return Vote::Conflict;
@@ -541,6 +602,7 @@ mod tests {
         let original = image("class/seasonal-assign.png");
         let mut dst = isolate(&original, 0);
         let mut reader = Reader::default();
+        let mut stamps = Vec::new();
         for t in &db.items {
             paint(&mut dst, 0, t, t);
             assert_eq!(
@@ -549,7 +611,19 @@ mod tests {
                 "icon {}",
                 t.icon
             );
+            stamps.push((db.owners[&t.icon], Reader::stamp(&dst, 2560, 1440)));
         }
+        // A single visible slot may be the only sign that selection was missed.
+        let mut pairs = 0;
+        for (i, (owner, stamp)) in stamps.iter().enumerate() {
+            for (other, next) in &stamps[..i] {
+                if owner != other {
+                    assert!(stamp.changed(next), "{owner:?} -> {other:?}");
+                    pairs += 1;
+                }
+            }
+        }
+        assert_eq!(pairs, 16_463);
         let foreign = templates("Sorcerer").unwrap().first().unwrap();
         let mut mixed = original.clone();
         paint(&mut mixed, 0, foreign, foreign);

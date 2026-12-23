@@ -7,11 +7,157 @@ use crate::{
     paragon::{self, Frame, ParagonGuide},
     scene::Scene,
 };
+use std::hash::{DefaultHasher, Hasher};
+
+struct Canvas {
+    scene: Scene,
+    size: (usize, usize),
+    clip: matcher::RectI,
+    stamp: [u8; 512],
+}
+
+impl Canvas {
+    pub(super) fn capture(frame: &Frame<'_>, scene: Scene) -> Option<Self> {
+        if !crate::ui_layout::valid(frame) {
+            return None;
+        }
+        let clip = match scene {
+            Scene::Paragon(field) => field.clip,
+            Scene::SkillTree(view) => matcher::tree_clip(frame, view)?,
+            _ => return None,
+        };
+        if clip.x < 0
+            || clip.y < 0
+            || clip.w <= 0
+            || clip.h <= 0
+            || clip.x.checked_add(clip.w)? > frame.width as i32
+            || clip.y.checked_add(clip.h)? > frame.height as i32
+        {
+            return None;
+        }
+        Some(Self {
+            scene,
+            size: (frame.width, frame.height),
+            clip,
+            stamp: frame.panel_stamp(clip),
+        })
+    }
+
+    fn same_view(&self, scene: Scene, frame: &Frame<'_>) -> bool {
+        self.scene == scene && self.size == (frame.width, frame.height)
+    }
+
+    fn changed(&self, other: &Self) -> bool {
+        self.scene != other.scene
+            || self.size != other.size
+            || self.clip != other.clip
+            || self
+                .stamp
+                .iter()
+                .zip(&other.stamp)
+                .filter(|(a, b)| a.abs_diff(**b) > 14)
+                .nth(24)
+                .is_some()
+    }
+}
+
+/// Only computed at interruption and on the first fresh frame afterwards.
+/// Two classes can share a board and differ in just one small crest between
+/// the 512 motion samples. Check every pixel of the clip for a fast resume.
+#[derive(PartialEq, Eq)]
+pub(super) struct PausedCanvas {
+    scene: Scene,
+    size: (usize, usize),
+    fingerprint: u64,
+}
+
+impl PausedCanvas {
+    pub(super) fn capture(frame: &Frame<'_>, scene: Scene) -> Option<Self> {
+        let Canvas {
+            size, clip, stamp, ..
+        } = Canvas::capture(frame, scene)?;
+        // Reject featureless or fully covered canvases, even if identical.
+        crate::ui_layout::correlation(&stamp, &stamp)?;
+        let mut hash = DefaultHasher::new();
+        for y in clip.y..clip.y + clip.h {
+            let start = (y as usize * frame.width + clip.x as usize) * 4;
+            hash.write(&frame.pixels[start..start + clip.w as usize * 4]);
+        }
+        Some(Self {
+            scene,
+            size,
+            fingerprint: hash.finish(),
+        })
+    }
+
+    pub(super) fn resumes(&self, frame: &Frame<'_>, scene: Scene) -> bool {
+        self.scene == scene
+            && self.size == (frame.width, frame.height)
+            && Self::capture(frame, scene).as_ref() == Some(self)
+    }
+}
+
+/// Keep only the patches that actually identified the class. A small crest
+/// can change between motion samples while an older search is in flight.
+struct Patch {
+    center: (f32, f32),
+    size: f32,
+    pixels: [u8; 144],
+}
+
+impl Patch {
+    fn sample(frame: &Frame<'_>, (x, y): (f32, f32), size: f32) -> [u8; 144] {
+        let offset = |i: usize| (i as f32 - 5.5) * size / 12.;
+        std::array::from_fn(|i| {
+            let u = (x + offset(i % 12)) as i32;
+            let v = (y + offset(i / 12)) as i32;
+            if u < 0 || v < 0 || u >= frame.width as i32 || v >= frame.height as i32 {
+                return 0;
+            }
+            let p = &frame.pixels[4 * (v as usize * frame.width + u as usize)..];
+            ((3 * p[2] as u16 + 6 * p[1] as u16 + p[0] as u16) / 10) as u8
+        })
+    }
+
+    fn unchanged(&self, frame: &Frame<'_>) -> bool {
+        let pixels = Self::sample(frame, self.center, self.size);
+        self.pixels == pixels
+            || crate::ui_layout::correlation(&self.pixels, &pixels)
+                .is_some_and(|score| score >= 0.94)
+    }
+}
+
+pub(crate) struct PanelMatch {
+    pub(crate) hero: CharacterClass,
+    patches: Vec<Patch>,
+}
+
+impl PanelMatch {
+    pub(crate) fn new(
+        hero: CharacterClass,
+        frame: &Frame<'_>,
+        marks: impl IntoIterator<Item = ((f32, f32), f32)>,
+    ) -> Self {
+        let patches = marks
+            .into_iter()
+            .map(|(center, size)| Patch {
+                center,
+                size,
+                pixels: Patch::sample(frame, center, size),
+            })
+            .collect();
+        Self { hero, patches }
+    }
+
+    pub(crate) fn still_visible(&self, frame: &Frame<'_>) -> bool {
+        !self.patches.is_empty() && self.patches.iter().all(|p| p.unchanged(frame))
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct PanelReader {
-    worker: Option<Background<Option<CharacterClass>>>,
-    source: Option<(Scene, [u8; 512])>,
+    worker: Option<Background<Option<PanelMatch>>>,
+    source: Option<Canvas>,
 }
 impl PanelReader {
     pub(crate) fn clear(&mut self) {
@@ -21,47 +167,56 @@ impl PanelReader {
             }
         }
     }
-    pub(crate) fn observe(&mut self, frame: &Frame<'_>, scene: Scene) -> Option<CharacterClass> {
-        let clip = match scene {
-            Scene::Paragon(field) => Some(field.clip),
-            Scene::SkillTree(view) => matcher::tree_clip(frame, view),
-            _ => None,
-        };
-        let Some(clip) = clip.filter(|c| {
-            c.x >= 0
-                && c.y >= 0
-                && c.w > 0
-                && c.h > 0
-                && c.x + c.w <= frame.width as i32
-                && c.y + c.h <= frame.height as i32
-        }) else {
+    fn poll(&mut self, frame: &Frame<'_>, scene: Scene) -> Option<CharacterClass> {
+        let result = self.worker.as_mut()?.poll()??;
+        if result.still_visible(frame)
+            && (!matches!(scene, Scene::Paragon(_)) || ParagonGuide::modal_field(frame).is_none())
+        {
+            return Some(result.hero);
+        }
+        self.clear();
+        None
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        frame: &Frame<'_>,
+        scene: Scene,
+        fresh: bool,
+    ) -> Option<CharacterClass> {
+        // Cached WGC pixels are identical. A pending job can finish while the
+        // canvas is stationary, but it must not trigger another stamp or search.
+        if !fresh
+            && self
+                .source
+                .as_ref()
+                .is_some_and(|previous| previous.same_view(scene, frame))
+        {
+            return self.poll(frame, scene);
+        }
+        let Some(canvas) = Canvas::capture(frame, scene) else {
             self.clear();
             return None;
         };
-        let stamp = frame.panel_stamp(clip);
-        if self.source.is_some_and(|(before, old)| {
-            before != scene
-                || old
-                    .into_iter()
-                    .zip(stamp)
-                    .filter(|(a, b)| a.abs_diff(*b) > 14)
-                    .count()
-                    >= 25
-        }) {
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|before| before.changed(&canvas))
+        {
             self.clear();
         }
         if self.worker.is_none() {
             self.worker = Background::new("panel-class").ok();
         }
-        let worker = self.worker.as_mut()?;
-        if let Some(answer) = worker.poll() {
-            return answer;
+        if let Some(hero) = self.poll(frame, scene) {
+            return Some(hero);
         }
+        let worker = self.worker.as_mut()?;
         if self.source.is_none()
             && worker.ready()
             && (!matches!(scene, Scene::Paragon(_)) || ParagonGuide::modal_field(frame).is_none())
         {
-            self.source = Some((scene, stamp));
+            self.source = Some(canvas);
             let (width, height, pixels) = (frame.width, frame.height, frame.pixels.to_vec());
             worker.submit(move |ticket| {
                 let frame = Frame {
@@ -104,20 +259,20 @@ mod tests {
         };
         let mut reader = PanelReader::default();
         let scene = Scene::SkillTree(ViewKind::Fullscreen);
-        assert!(reader.observe(&f, scene).is_none());
+        assert!(reader.observe(&f, scene, true).is_none());
         assert!(reader.source.is_some());
-        assert!(reader.observe(&f, Scene::Idle).is_none());
+        assert!(reader.observe(&f, Scene::Idle, true).is_none());
         assert!(reader.source.is_none());
         let limit = Instant::now() + Duration::from_secs(12);
         loop {
-            if let Some(hero) = reader.observe(&f, scene) {
+            if let Some(hero) = reader.observe(&f, scene, false) {
                 assert_eq!(hero, CharacterClass::Barbarian);
                 break;
             }
             assert!(Instant::now() < limit);
             std::thread::sleep(Duration::from_millis(4));
         }
-        assert_eq!(reader.observe(&f, scene), None);
+        assert_eq!(reader.observe(&f, scene, false), None);
         assert!(reader.worker.as_ref().unwrap().ready());
     }
 }

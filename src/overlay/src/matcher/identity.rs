@@ -2,7 +2,10 @@
 //! build, selected skill list or cached pose. A pair of different squares
 //! needs consistent geometry. A solitary square needs its own upgrades.
 use super::{AnchorHit, RectI, SkillSignature, SkillTreeMatcher, ViewKind, SKILL_ART_WIDTH};
-use crate::{character_class::CharacterClass, paragon::Frame};
+use crate::{
+    character_class::{CharacterClass, PanelMatch},
+    paragon::Frame,
+};
 use std::{collections::HashMap, sync::LazyLock};
 
 struct Art {
@@ -232,25 +235,25 @@ fn read(f: &Frame<'_>, clip: RectI, square: Rail) -> Option<(CharacterClass, Anc
 
 // At high zoom the other squares can be offscreen. Require the exact
 // icon, its bezel, connectors and four tips from at least two arms.
-fn verified_branch(f: &Frame<'_>, clip: RectI, owner: CharacterClass, hit: AnchorHit) -> bool {
+fn verified_branch(
+    f: &Frame<'_>,
+    clip: RectI,
+    owner: CharacterClass,
+    hit: AnchorHit,
+) -> Option<PanelMatch> {
     use super::{skill_arms, RimFrame, FINE_T};
     static LAYOUTS: LazyLock<HashMap<String, Vec<skill_arms::Layout>>> = LazyLock::new(|| {
         serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/skill_arms.json")))
             .unwrap_or_default()
     });
-    let Some(shape) = LAYOUTS.get(owner.id()).and_then(|rows| {
+    let shape = LAYOUTS.get(owner.id()).and_then(|rows| {
         rows.iter().find(|s| {
             (s.center[0] - hit.canvas.0).abs() < 0.11 && (s.center[1] - hit.canvas.1).abs() < 0.11
         })
-    }) else {
-        return false;
-    };
-    let Some(art) = SKILLS
+    })?;
+    let art = SKILLS
         .iter()
-        .find(|a| a.owner == owner && a.position == hit.canvas)
-    else {
-        return false;
-    };
+        .find(|a| a.owner == owner && a.position == hit.canvas)?;
     let (fine, norm) =
         SkillTreeMatcher::skill_pixels::<FINE_T, { FINE_T * FINE_T }>(&art.intensity);
     let (score, x, y, w) = SkillTreeMatcher::refine_art(
@@ -269,25 +272,40 @@ fn verified_branch(f: &Frame<'_>, clip: RectI, owner: CharacterClass, hit: Ancho
         || (scale / hit.scale - 1.).abs() > 0.15
         || !SkillTreeMatcher::has_skill_rim(f.pixels, f.width, f.height, x, y, scale)
     {
-        return false;
+        return None;
     }
     let image = RimFrame {
         pixels: f.pixels,
         width: f.width,
         height: f.height,
     };
-    let Some(fitted) = skill_arms::fit(&image, clip, (x, y), scale, &shape.arms) else {
-        return false;
-    };
-
-    (fitted / scale - 1.).abs() <= 0.075
+    let fitted = skill_arms::fit(&image, clip, (x, y), scale, &shape.arms)?;
+    if (fitted / scale - 1.).abs() > 0.075 {
+        return None;
+    }
+    // A solitary square loses its proof if the branches disappear while the
+    // worker is running, even when the square itself has not moved.
+    let tips = shape.arms.iter().flatten().filter_map(|tip| {
+        let u = x + tip.to[0] * fitted;
+        let v = y + tip.to[1] * fitted;
+        (u > clip.x as f32
+            && u < (clip.x + clip.w) as f32
+            && v > clip.y as f32
+            && v < (clip.y + clip.h) as f32)
+            .then_some(((u, v), 36. * fitted))
+    });
+    Some(PanelMatch::new(
+        owner,
+        f,
+        std::iter::once(((x, y), w)).chain(tips),
+    ))
 }
 
 pub(crate) fn identify_class(
     f: &Frame<'_>,
     view: ViewKind,
     cancelled: impl Fn() -> bool,
-) -> Option<CharacterClass> {
+) -> Option<PanelMatch> {
     if !crate::ui_layout::valid(f) {
         return None;
     }
@@ -316,12 +334,18 @@ pub(crate) fn identify_class(
         hits.push(hit);
     }
     let hero = owner?;
-    (pair
-        || (hits.len() == 1
-            && hits[0].score >= 0.90
-            && !cancelled()
-            && verified_branch(f, clip, hero, hits[0])))
-    .then_some(hero)
+    if pair {
+        Some(PanelMatch::new(
+            hero,
+            f,
+            hits.iter()
+                .map(|hit| (hit.screen, hit.scale * SKILL_ART_WIDTH)),
+        ))
+    } else if hits.len() == 1 && hits[0].score >= 0.90 && !cancelled() {
+        verified_branch(f, clip, hero, hits[0])
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -338,6 +362,7 @@ mod tests {
             view,
             || false,
         )
+        .map(|result| result.hero)
     }
 
     fn square(img: &mut image::RgbaImage, art: &Art, (cx, cy): (i32, i32)) {
@@ -432,16 +457,25 @@ mod tests {
             }
             let mut img = image::RgbaImage::new(2560, 1440);
             image::imageops::replace(&mut img, &crop, left, 0);
-            assert_eq!(
-                identify(&img, view),
-                Some(CharacterClass::Barbarian),
-                "{suffix}"
-            );
+            fn make_frame(pixels: &[u8]) -> Frame<'_> {
+                Frame {
+                    pixels,
+                    width: 2560,
+                    height: 1440,
+                }
+            }
+            let proof = identify_class(&make_frame(img.as_raw()), view, || false).unwrap();
+            assert_eq!(proof.hero, CharacterClass::Barbarian, "{suffix}");
+            assert!(proof.still_visible(&make_frame(img.as_raw())));
             // Leave the complete square intact and cover the upgrade arms.
             for row in img.as_mut().chunks_exact_mut(2560 * 4) {
                 row[..2300 * 4].fill(0);
             }
             assert_eq!(identify(&img, view), None, "obscured {suffix}");
+            assert!(
+                !proof.still_visible(&make_frame(img.as_raw())),
+                "obscured {suffix}"
+            );
         }
     }
 }

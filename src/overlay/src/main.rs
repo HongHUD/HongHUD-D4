@@ -563,7 +563,6 @@ fn run_overlay(
     let mut crafting = artisan::Reader::new(panel_ocr.clone());
     let mut investment = skill_progress::contribution::Reader::default();
     let mut options = expertise::mechanics::Reader::default();
-    let mut class_tracker = ClassTracker::default();
     let mut observations = runtime::schedule::Observations::default();
     let mut last_state = None;
     let mut affix_trace = affix_trace::AffixTrace::open();
@@ -678,6 +677,7 @@ fn run_overlay(
         if reattach {
             capturer.detach();
         }
+        let previous_target = active_target;
         let surface_changed = update_foreground(&mut active_target, foreground) || reattach;
         if !overlay.set_snapshot_key(if foreground.is_some() && map_dir.is_some() { settings.snapshot_key } else { 0 }) {
             reports.notify("诊断快捷键已被占用，请在设置中更换");
@@ -688,13 +688,18 @@ fn run_overlay(
             gameplay = false;
             if let Some(target) = foreground {
                 if game_window != Some(target.hwnd) {
-                    class_tracker = ClassTracker::default();
+                    observations.classes = ClassTracker::default();
                     mismatch_since = None;
                     game_window = Some(target.hwnd);
                 }
             }
+            if let Some(previous) = previous_target.filter(|p| foreground.is_none_or(|t| t.same_surface(*p))) {
+                let last = paragon::Frame {
+                    pixels: &frame_bgra, width: previous.width, height: previous.height,
+                };
+                observations.remember_canvas(&last);
+            }
             presentation = Presentation::default();
-            class_tracker.interrupt_sampling();
         }
         if reset_context || surface_changed {
             crafting.clear();
@@ -719,7 +724,7 @@ fn run_overlay(
                     visibility_requested: overlay.visibility.requested(),
                     state: OverlayState::WaitingGame,
                     error: selection_error.clone(),
-                    game_class: class_tracker.trusted().map(|class| class.id()),
+                    game_class: observations.classes.background_class().map(|class| class.id()),
                     reset_character: false,
                     affix_issue: jobs.cards.issue().filter(|_| has_affix_targets)
                         .map(affix::AffixIssue::message),
@@ -782,6 +787,11 @@ fn run_overlay(
             let status = capturer.grab(&mut frame_bgra);
             let failed = matches!(status, CaptureStatus::Error);
             if failed && !capture_failed {
+                // Failed WGC reads preserve the last valid buffer. Save its
+                // panel identity before Observations invalidates the scene.
+                observations.remember_canvas(&paragon::Frame {
+                    pixels: &frame_bgra, width: target.width, height: target.height,
+                });
                 telemetry::event(Level::Warn, "capture_failed", format_args!("{} capture failed", capturer.backend()));
             }
             capture_failed = failed;
@@ -797,14 +807,16 @@ fn run_overlay(
         };
         let cursor = (x as f32, y as f32);
         let dimensions_match = (target.width, target.height) == (capturer.width, capturer.height);
+        let previous_class = observations.classes.trusted();
+        let was_suspended = observations.classes.suspended();
         let (new_frame, usable) = observations.capture(status, dimensions_match);
         let scene_tracker = &mut observations.scenes;
+        let class_tracker = &mut observations.classes;
         let frame = paragon::Frame {
             pixels: &frame_bgra,
             width: target.width,
             height: target.height,
         };
-        let previous_class = class_tracker.trusted();
         if !usable || !visible {
             need_redraw |= overlay.hellwyrm.clear();
         }
@@ -825,29 +837,22 @@ fn run_overlay(
                 class_frame.map_or(Scene::Unknown, |class| scene::classify(&frame, class))
             };
             scene_tracker.observe_frame(observed, class_frame);
-            gameplay = observed == Scene::Idle && class_frame.is_some_and(|c|
-                c.hud_center().is_some() && !c.activity_panel_visible() && !c.character_panel_visible());
+            let hud = observed == Scene::Idle && class_frame.is_some_and(|c| c.hud_center().is_some());
+            gameplay = hud && class_frame.is_some_and(|c| !c.activity_panel_visible() && !c.character_panel_visible());
             if visible && overlay.hellwyrm.enabled() {
                 let _maps = telemetry::span("hellwyrm_map");
-                let hud = observed == Scene::Idle && class_frame.is_some_and(|c| c.hud_center().is_some());
                 need_redraw |= overlay.hellwyrm.observe(&frame, observed, hud, now);
             }
-            if let Some(class) = class_frame {
-                let _probe = telemetry::span("class_probe");
-                class_tracker.observe_scene(class, now, scene_tracker.actionable());
-            }
         }
-        if usable && visible {
-            class_tracker.observe_panel(&frame, scene_tracker.actionable());
-        } else {
-            class_tracker.cancel_panel();
+        if usable {
+            class_tracker.observe(&frame, scene_tracker, new_frame, visible, now);
         }
         let game_class = class_tracker.trusted();
         let class_confirmed = game_class.is_some_and(|class| class.id() == build.class_name);
         let wrong_class = game_class.is_some() && !class_confirmed;
-        let blocked = wrong_class || class_tracker.disputed();
+        let blocked = wrong_class || class_tracker.suspended();
         if new_frame {
-            reports.observe(scene_tracker.observed(), scene_tracker, game_class, now);
+            reports.observe(scene_tracker.observed(), scene_tracker, class_tracker.status(), now);
         }
         let notice = boss_notice.filter(|_| !settings.boss_gameplay_only || gameplay);
         if notice != overlay.boss_notice {
@@ -861,7 +866,7 @@ fn run_overlay(
             overlay.mismatch_notice = mismatch;
             need_redraw = true;
         }
-        if game_class != previous_class {
+        if game_class != previous_class || was_suspended != class_tracker.suspended() {
             jobs.skills.reset();
             need_redraw = true;
         }
@@ -1181,7 +1186,7 @@ fn run_overlay(
         if snapshot {
             if let Some(home) = map_dir.as_deref().filter(|_| usable && get_foreground_diablo() == Some(target)) {
                 let submitted = show && presented.is_some() && presentation.retry_at.is_none();
-                reports.request(home, &frame, &publication.content, now, submitted.then_some(&overlay), Some(variant));
+                reports.request(home, &frame, &publication.content, now, class_tracker.status(), submitted.then_some(&overlay), Some(variant));
             } else { reports.notify("没有可用的游戏画面"); }
         }
         let state = publication.status(&page, presentation.retry_at.is_some(), wrong_class,
@@ -1208,6 +1213,7 @@ fn run_overlay(
                     overlay.hellwyrm.capture_interval(pressed)
                 } else { None },
                 confirm_scene: new_frame && scene_tracker.needs_confirmation(),
+                class_delay: class_tracker.confirmation_delay(now),
             };
             hints.apply(&mut capture_pace, now, status, page.mode);
         }
