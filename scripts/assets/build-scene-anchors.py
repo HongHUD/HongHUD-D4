@@ -1,0 +1,414 @@
+"""Verify or refresh compact luma templates from the local game atlas."""
+import argparse
+import gzip
+import json
+import io
+import math
+import struct
+import sys
+from pathlib import Path
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[2]
+BUILD = "3.3.1.74542"
+# Ordered by the five bag categories. These are atlas frame IDs, not slots.
+FRAMES = (1289119587, 1076638028, 2282930203, 1425972679, 2103055712)
+
+
+def charm_members():
+    # A set can have a different localized title than its members. Use the
+    # actual member suffix and never infer one from a position or item ID.
+    data = json.loads(gzip.decompress((ROOT / "data/import-catalog.json.gz").read_bytes()))
+    members = {}
+    other = set()
+    for row in data["talisman"]["charm"]:
+        if row["quality"] != "Set":
+            other.add(row["icon"])
+            continue
+        title, sep, suffix = row["name"].rpartition("之")
+        if not title or not sep or len(suffix) != 2:
+            raise ValueError("Unverified charm member")
+        if members.setdefault(row["icon"], suffix) != suffix:
+            raise ValueError("Ambiguous set artwork")
+    if other.intersection(members):
+        raise ValueError("Set art shared with a different quality")
+    return members
+
+
+# UITexture frame IDs from the 74542 atlases. The class tab uses the
+# 128px art, distinct from character selection and party-frame variants.
+ART = {
+    "2DUI_ClassIcons": [3701249709, 770678670, 2606136205, 1847844600,
+                        3440944301, 465144194, 1197188751, 1349815433],
+    "2DUI_MercPortraits": [4012941160, 368947344, 3642488718, 2084470855],
+    "2DUI_PaladinOaths_JuggernautOathBG": [850311],
+    "2DUI_PaladinOaths_ZealotOathBG": [746137402],
+    "2DUI_PaladinOaths_JudicatorOathBG": [1487274736],
+    "2DUI_PaladinOaths_ArbiterOathBG": [3127538644],
+    "2DUI_DruidSpiritPanel_Icons": [3203525655],
+    "2DUI_Rogue_Specializations": [2097220756, 3273279926],
+    "2DUI_SpiritbornMechanic": [578057005, 3344963094],
+    "2DUI_NecromancerArmy": [1081803986, 2192941945, 3561585885, 672737879],
+    "2DUI_RadioButtons_Fancy": [1206385456, 1206787796, 596645597],
+    "2DUI_Skills": [3171812288, 2417668967, 2774582907],
+    "2DUI_Crafting_transparentElements": [3751650975],
+    "2DUI_SkillCategoryIcon": [1777188871, 3047367406, 35213322],
+}
+
+
+def paragon_catalog(write):
+    # Same projection as read_build.js. Compare against every class before
+    # using a board as evidence, even when the imported build covers only one.
+    data = json.loads(gzip.decompress((ROOT / "data/import-catalog.json.gz").read_bytes()))
+    paragon = data["paragon"]
+    panel = json.loads((ROOT / "data/panel-meta.json").read_text(encoding="utf-8"))
+    glyphs = panel["glyphs"]
+    index = json.loads((ROOT / "data/panel-index.json").read_text(encoding="utf-8"))
+    boards = {}
+    for hero in sorted(glyphs):
+        nodes = {**paragon["Generic"]["node"], **paragon[hero]["node"]}
+
+        def kind(key):
+            if not key:
+                return 0
+            if key == "Generic_Socket":
+                return 5
+            if key == "Generic_Gate":
+                return 6
+            if key.startswith("StartNode"):
+                return 7
+            rarity = nodes[key]["rarity"]
+            return rarity if rarity in (2, 3, 4) else 1
+
+        boards[hero] = {}
+        for key, board in paragon[hero]["board"].items():
+            grid = [row.split(",") for row in board["data"]]
+            if len(grid) != 21 or any(len(row) != 21 for row in grid):
+                raise ValueError(f"Invalid paragon board {key}")
+            flat = [v for row in grid for v in row]
+            cells = [kind(v) for v in flat]
+            # Some classes share a layout, and Sorcerer and Necromancer also
+            # share starter attributes. Keep each class as a separate candidate.
+            position, = [i for i, value in enumerate(cells) if value in (4, 7)]
+            frame = nodes[flat[position]]["iconMask"]
+            sprite = "cell-" + str(panel["boards"][key]["cells"][position])
+            if int(index[sprite][2].rsplit("/", 1)[-1]) != frame:
+                raise ValueError(f"Incorrect class artwork {key}")
+            attributes = []
+            for i, value in enumerate(cells):
+                if value != 1:
+                    continue
+                node = flat[i]
+                source_icon = nodes[node]["iconMask"]
+                art = panel["boards"][key]["cells"][i]
+                if not node.startswith("Generic_Normal_") or int(index[f"cell-{art}"][2].rsplit("/", 1)[-1]) != source_icon:
+                    raise ValueError(f"Incorrect normal node {key} {i} {node}")
+                attributes.append(art)
+            boards[hero][key] = {"name": board["name"], "cells": cells, "art": sprite, "attributes": attributes}
+    dest = ROOT / "data/scene-paragon.json"
+    raw = json.dumps({"boards": boards, "glyphs": glyphs}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    if write:
+        dest.write_text(raw, encoding="utf-8")
+    if dest.read_text(encoding="utf-8") != raw:
+        raise ValueError("Board layouts or glyphs differ from the catalog")
+    print(f"Verified {sum(map(len, boards.values()))} boards and {len(glyphs)} glyph catalogs")
+
+
+def mechanic_art(client, refs, frames):
+    """Resolve the UI options against the matching class definitions."""
+    def meta(group, name):
+        return client.meta(client.byname[group, name])
+
+    def number(blob, offset):
+        return struct.unpack_from("<I", blob, offset)[0]
+
+    def bind(key, frame, atlas):
+        if client.icons[frame][0] != client.byname[44, atlas] or key in refs:
+            raise ValueError(f"Invalid or duplicate mechanic {key}")
+        refs[key] = frame
+        frames.add(frame)
+
+    # Keep the UI definitions as well as the atlas as independent checks.
+    for view, ids in {
+        "DruidSpirit_Panel": (3203525655,),
+        "RogueSpecializations": (2097220756, 3273279926),
+        "SpiritbornMechanic": (578057005, 3344963094),
+        "PaladinMechanic": (850311, 746137402, 1487274736, 3127538644),
+        "NecromancerMechanic": (1081803986, 2192941945, 3561585885, 672737879,
+                                 1206385456, 1206787796, 596645597),
+        "Skills": (3171812288, 2417668967, 2774582907),
+        "Crafting_EnchantItems": (3751650975,),
+    }.items():
+        panel = meta(46, view)
+        for frame in ids:
+            if struct.pack("<I", frame) not in panel or frame not in frames:
+                raise ValueError(f"Unknown frame {frame} in {view}")
+
+    powers = {value: key for (group, key), value in client.byname.items() if group == 29}
+    warlock = meta(74, "Warlock")
+    panel = meta(46, "WarlockMechanic")
+    # The UI names Mastermind 'Manipulator'. Check both the parent and
+    # each child against the class record, independently of guide order.
+    for i, (label, start) in enumerate(zip(("Legion", "Vanguard", "Manipulator", "Ritualist"),
+                                            (2568, 2640, 2720, 2800))):
+        key = powers[number(warlock, 1860 + i * 40)]
+        base = panel.index(f"WarlockShardOption_{label}\0".encode())
+        bind(key, number(panel, base + (984 if i == 0 else 912)), "2DUI_Warlock")
+        for j, suffix in enumerate("ABC"):
+            child = powers[number(warlock, start + 24 * j)]
+            if child != key + "_" + suffix:
+                raise ValueError(f"Incorrect fragment reference for {key}")
+            pos = panel.index(f"{label}Fragment{j}\0".encode())
+            bind(child, number(panel, pos + (824 if i == 0 else 832)), "2DUI_Warlock")
+
+    paladin = meta(74, "Paladin")
+    panel = meta(46, "PaladinMechanic")
+    for i, frame in enumerate((3284321678, 1657518779, 270599908, 689114888)):
+        key = powers[number(paladin, 1740 + 20 * i)]
+        if struct.pack("<I", frame) not in panel:
+            raise ValueError(f"Missing oath option {key}")
+        bind(key, frame, "2DUI_PaladinOaths_Icons")
+
+    panel = meta(46, "SpiritbornMechanic")
+    for animal, frame in (("jaguar", 2032617212), ("eagle", 576266656),
+                          ("gorilla", 3632943212), ("centipede", 4251441363)):
+        if struct.pack("<I", frame) not in panel:
+            raise ValueError(f"Missing choice {animal}")
+        for role in ("sun", "moon"):
+            bind(animal + "_" + role, frame, "2DUI_SpiritbornMechanic")
+
+    # The three upgrades of a spec share its labelled artwork. The upgrade
+    # button, sacrifice button and group name still need separate evidence.
+    necro = meta(74, "Necromancer")
+    loc = client.loc("NecromancerArmy")
+    for i, family in enumerate(("Warrior", "Mage", "Golem")):
+        for j in range(3):
+            slot = f"{family}Spec{j + 1}"
+            token = "NecroArmy_" + slot + "_Icon"
+            if not loc[slot + "_LabelIcon"].startswith("{icon:" + token + ","):
+                raise ValueError(f"Unexpected artwork for {slot}")
+            frame = 0
+            for c in token.encode("ascii"):
+                frame = (frame * 33 + c) & 0xFFFFFFFF
+            anchor = powers[number(necro, 248 + 328 * i + 104 * j)]
+            prefix, suffix = anchor.rsplit("_", 1)
+            if suffix != "Sacrifice":
+                raise ValueError(f"Unexpected sacrifice {anchor}")
+            for kind in ("UpgradeA", "UpgradeB", "Sacrifice"):
+                key = prefix + "_" + kind
+                if struct.pack("<I", client.byname[29, key]) not in necro:
+                    raise ValueError(f"Unknown unit choice {key}")
+                bind(key, frame, "2DUI_NecromancerArmy_02")
+
+
+def scene_art(client, write):
+    frames = set()
+    for name, ids in ART.items():
+        atlas = client.byname[44, name]
+        for frame in ids:
+            if client.icons.get(frame, (None,))[0] != atlas:
+                raise ValueError(f"Unknown frame {frame} for {name}")
+            frames.add(frame)
+    # Power definitions have primary and alternate frame references. Only
+    # use verified fields on this build, keyed by the original source id.
+    refs = {}
+    mechanic_art(client, refs, frames)
+    catalog = json.loads(gzip.decompress((ROOT / "data/import-catalog.json.gz").read_bytes()))
+    # A plan imported first at runtime cannot define or replace the root
+    # artwork used to disambiguate centered controller focus.
+    roots = {branch["key"]: branch["rootIcon"] for branch in catalog["warplan"]}
+    index = json.loads((ROOT / "data/panel-index.json").read_text(encoding="utf-8"))
+    if len(roots) != len(catalog["warplan"]) or any(
+            key not in client.icons or f"war-{key}" not in index for key in roots.values()):
+        raise ValueError("Unverified War Plan root art")
+    root_table = ROOT / "data/scene-war-roots.json"
+    raw = json.dumps(roots, sort_keys=True, separators=(",", ":"))
+    if write:
+        root_table.write_text(raw, encoding="utf-8")
+    if root_table.read_text(encoding="utf-8") != raw:
+        raise ValueError("War Plan root art differs from client catalog")
+    for choice in catalog["expertise"]:
+        if choice["char"] not in ("Barbarian", "Rogue", "Druid"):
+            continue
+        key = choice["key"]
+        sno = client.byname[29, key.removeprefix("Power_")]
+        definition = client.meta(sno)
+        frame = struct.unpack_from("<I", definition, 2880)[0]
+        if frame not in client.icons:
+            raise ValueError(f"Missing icon for {key}")
+        refs[key] = frame
+        frames.add(frame)
+        if choice["char"] == "Rogue":
+            alt = struct.unpack_from("<I", definition, 2892)[0]
+            if alt not in client.icons:
+                raise ValueError(f"Missing inactive frame for {key}")
+            frames.add(alt)
+    data = bytearray()
+    for frame in sorted(frames):
+        image = client.crop(frame)
+        if not image.getbbox():
+            raise ValueError(f"Empty frame {frame}")
+        # These crops are used at small sizes in the overlay. Preserve alpha.
+        image.thumbnail((128, 128), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        image.save(buf, format="WEBP", lossless=True, method=6)
+        encoded = buf.getvalue()
+        data.extend(struct.pack("<II", frame, len(encoded)))
+        data.extend(encoded)
+    output = ROOT / "data/scene-art.pack"
+    table = ROOT / "data/scene-powers.json"
+    raw = json.dumps(refs, sort_keys=True, separators=(",", ":"))
+    if write:
+        output.write_bytes(data)
+        table.write_text(raw, encoding="utf-8")
+    if output.read_bytes() != data or table.read_text(encoding="utf-8") != raw:
+        raise ValueError("Scene artwork differs from client")
+    print(f"Verified {len(frames)} scene icons, {len(refs)} power definitions")
+
+
+def rank_glyphs(client, write):
+    # Both SkillRank widgets reference the localized SansSerif font. Store
+    # normalized masks for these ranks and the tooltip. No font file is distributed.
+    from PIL import ImageDraw, ImageFont
+    for name, size in (("SkillTree", 20), ("GenericSkillTree", 30)):
+        panel = client.meta(client.byname[46, name])
+        widget = panel.index(b"SkillRank\0")
+        if struct.unpack_from("<II", panel, widget + 588) != (1300, size):
+            raise ValueError(f"Unexpected rank typeface in {name}")
+    bundle = client.files(client.files("vfs-root")["zhCN_Text"])
+    font = ImageFont.truetype(io.BytesIO(client.get(bundle["payload/1300"])[32:]), 80)
+    masks = bytearray()
+    for char in "0123456789/":
+        image = Image.new("L", (64, 96))
+        ImageDraw.Draw(image).text((0, 0), char, fill=255, font=font)
+        width = round(font.getlength(char))
+        glyph = image.crop((0, 7, width, 74)).resize((10, 16), Image.Resampling.LANCZOS)
+        masks.extend(glyph.tobytes())
+    path = ROOT / "data/scene-digits.bin"
+    if write:
+        path.write_bytes(masks)
+    if path.read_bytes() != masks:
+        raise ValueError("Rank glyphs differ from client")
+    # The tooltip may be anywhere on screen. The short item-power label
+    # separates equipment from most identically framed non-equipment cards.
+    label = Image.new("L", (320, 80))
+    ImageDraw.Draw(label).text((0, 0), "物品强度", fill=255, font=font)
+    sample = label.resize((56, 14), Image.Resampling.BOX).tobytes()
+    path = ROOT / "data/scene-power-label.bin"
+    if write:
+        path.write_bytes(sample)
+    if path.read_bytes() != sample:
+        raise ValueError("Item power label differs from client")
+    # Before the Paragon unlock the tab label widens and changes colour.
+    # Keep the literal words independent of the season's level requirement.
+    tabs = bytearray()
+    for text in ("技能树", "巅峰", "级"):
+        image = Image.new("L", (80 * len(text), 80))
+        ImageDraw.Draw(image).text((0, 0), text, fill=255, font=font)
+        tabs.extend(image.resize((12 * len(text), 12), Image.Resampling.BOX).tobytes())
+    path = ROOT / "data/scene-tree-labels.bin"
+    if write:
+        path.write_bytes(tabs)
+    if path.read_bytes() != tabs:
+        raise ValueError("Skill tab labels differ from client")
+    print("Verified rank digits, slash, tree tabs and item power label")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--client", type=Path, required=True)
+    parser.add_argument("--write", action="store_true")
+    args = parser.parse_args()
+    header, *rows = (args.client / ".build.info").read_text().splitlines()
+    fields = [column.split("!")[0] for column in header.split("|")]
+    active = next(row.split("|") for row in rows if row.split("|")[1] == "1")
+    if active[fields.index("Version")] != BUILD:
+        raise ValueError(f"Expected game client {BUILD}")
+    sys.path.insert(0, str(ROOT / "experiments/build-planner"))
+    sys.argv = [sys.argv[0], str(args.client)]
+    import client_archive as client
+
+    rank_glyphs(client, args.write)
+    paragon_catalog(args.write)
+    scene_art(client, args.write)
+    atlas = client.byname[44, "2DUI_InventoryTabIcons"]
+    templates = bytearray()
+    for frame in FRAMES:
+        if client.icons[frame][0] != atlas:
+            raise ValueError(f"Unexpected atlas for {frame}")
+        icon = client.crop(frame)
+        if not icon.getbbox() or icon.size != (102, 102):
+            raise ValueError(f"Invalid icon {frame}")
+        image = Image.alpha_composite(Image.new("RGBA", icon.size, (55, 55, 55, 255)), icon)
+        templates.extend(image.convert("L").resize((17, 17), Image.Resampling.BOX).tobytes())
+    # Small tabs are stretched by the UI, with dynamic text on top. Keep
+    # the centre-band colour of each material, independent of the label.
+    for frame in (1709858275, 693534691):
+        if client.icons[frame][0] != client.byname[44, "2DUI_SmallTabs"]:
+            raise ValueError(f"Unexpected tab atlas for {frame}")
+        tab = client.crop(frame)
+        w, h = tab.size
+        centre = tab.crop((w // 8, h // 3, w * 7 // 8, h * 2 // 3))
+        templates.extend(centre.convert("RGB").resize((1, 1), Image.Resampling.BOX).tobytes())
+    # The stone rings are partly covered by equipped charms. Keep only
+    # two separate pieces of the bronze wheel and the central lock glyph.
+    extra = bytearray()
+    for key, atlas, size, boxes in (
+        (3261546786, "2DUI_Talisman_NonAlpha", (864, 802),
+         [(355, 79, 475, 119), (695, 267, 759, 331)]),
+        (2243541645, "2DUI_Talisman", (192, 235), [(79, 95, 115, 143)]),
+    ):
+        if client.icons[key][0] != client.byname[44, atlas]:
+            raise ValueError(f"Unexpected talisman atlas for {key}")
+        art = client.crop(key).getchannel("G").resize(size, Image.Resampling.LANCZOS)
+        for box in boxes:
+            extra.extend(art.crop(box).resize((20, 16), Image.Resampling.BOX).tobytes())
+    # The input focus is a near-white outline. Neighboring green set auras
+    # and gold comparison corners must not activate a wheel tooltip.
+    for key, cy in ((2720020057, 124.5), (1924455772, 127.5)):
+        if client.icons[key][0] != client.byname[44, "2DUI_Talisman"]:
+            raise ValueError(f"Incorrect focus atlas for {key}")
+        image = client.crop(key)
+        if image.size != (168, 256):
+            raise ValueError(f"Unexpected socket border {key}")
+        opaque = []
+        for y in range(256):
+            for x in range(168):
+                r, g, b, a = image.getpixel((x, y))
+                if a:
+                    opaque.append((x - 83.5, y - cy, a * min(r, g, b), x, y))
+        for i in range(48):
+            angle = (i + 0.5) * math.pi / 24
+            co, si = math.cos(angle), math.sin(angle)
+            _, neg_y, neg_x = max((light - abs(u * si - v * co) * 90, -y, -x)
+                          for u, v, light, x, y in opaque
+                          if abs(u * si - v * co) < 2 and u * co + v * si > 40)
+            extra.extend((-neg_x, -neg_y))
+    wheel = ROOT / "data/scene-wheel.bin"
+    if args.write:
+        wheel.write_bytes(extra)
+    if wheel.read_bytes() != extra:
+        raise ValueError("Wheel ornament and lock templates differ from client")
+    # Packed panel artwork is the client crop. Verify every referenced ID
+    # exists in the installed build before recording the association.
+    charms = charm_members()
+    index = json.loads((ROOT / "data/panel-index.json").read_text(encoding="utf-8"))
+    for frame in charms:
+        if frame not in client.icons or f"talisman-{frame}" not in index:
+            raise ValueError(f"Missing set artwork {frame}")
+    members = ROOT / "data/scene-charms.json"
+    raw = json.dumps(charms, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    if args.write:
+        members.write_text(raw, encoding="utf-8")
+    if members.read_text(encoding="utf-8") != raw:
+        raise ValueError("Charm members differ from catalog")
+    output = ROOT / "data/scene-anchors.bin"
+    if args.write:
+        output.write_bytes(templates)
+    if output.read_bytes() != templates:
+        raise ValueError("Scene anchors differ from client")
+    print(f"{BUILD}: verified {len(FRAMES)} inventory tabs, wheel and focus, {len(charms)} set icons")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,75 +1,126 @@
-//! zhCN 2560×1440 talisman wheel. The public list describes intended
-//! items, never a projection from source indices onto screen sockets.
-use crate::{build_data::BuildData, paragon::Frame};
+//! Guide positions match the desktop wheel. Keep holes, including a missing
+//! central seal. A check is bound to the physical socket that supplied it.
+use crate::{build_data::BuildData, paragon::Frame, ui_layout::Anchor};
+mod insignia;
+
+pub(crate) const SLOTS: [(i32, i32); 7] = [
+    (2087, 512),
+    (2087, 317),
+    (2265, 415),
+    (2265, 615),
+    (2087, 712),
+    (1909, 615),
+    (1909, 415),
+];
+// Icon centers. The text is below each icon and outside the game sockets.
+pub(crate) const LABELS: [(i32, i32); 7] = [
+    (2161, 429),
+    (2087, 160),
+    (2425, 411),
+    (2425, 616),
+    (2087, 833),
+    (1784, 616),
+    (1784, 411),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Goal {
+    pub name: String,
+    pub icon: u32,
+    pub quality: Option<String>,
+    pub verified: bool,
+}
+impl Goal {
+    pub fn matches(&self, index: usize, name: &str, quality: Option<&str>, role: &str) -> bool {
+        if !self.verified {
+            return false;
+        }
+        if index == 0 {
+            return role.ends_with("赫拉迪姆封印") && (role == self.name || name == self.name);
+        }
+        if quality.is_none() || quality != self.quality.as_deref() {
+            return false;
+        }
+        if name == self.name {
+            return true;
+        }
+        if quality != Some("Set") {
+            return false;
+        }
+        let Some(member) = self.member() else {
+            return false;
+        };
+        name.rsplit_once('之')
+            .is_some_and(|(group, suffix)| !group.is_empty() && suffix == member)
+    }
+    fn member(&self) -> Option<&str> {
+        let (set, suffix) = self.name.rsplit_once('之')?;
+        (self.verified
+            && self.quality.as_deref() == Some("Set")
+            && !set.is_empty()
+            && suffix.chars().count() == 2)
+            .then_some(suffix)
+    }
+}
 
 pub(crate) struct Plan {
-    pub(crate) seal: Option<String>,
-    // Keep the catalog quality next to the name. A shared icon or title
-    // cannot establish that a different quality is the requested charm.
-    pub(crate) charms: Vec<(String, Option<String>)>,
-    groups: String,
-    pub(crate) partial: bool,
+    pub slots: [Option<Goal>; 7],
 }
 
 impl Plan {
     pub(crate) fn new(build: &BuildData, variant: usize) -> Option<Self> {
-        let source = build.variants.get(variant)?.source.as_ref()?;
-        let items = source.fields.get("charms")?.as_array()?;
+        let items = build
+            .variants
+            .get(variant)?
+            .source
+            .as_ref()?
+            .fields
+            .get("charms")?
+            .as_array()?;
         if items.len() > 7 {
             return None;
         }
-        let mut plan = Self {
-            seal: None,
-            charms: vec![],
-            groups: String::new(),
-            partial: false,
-        };
-        let mut groups = Vec::<(&str, &str, usize)>::new();
-        for (index, raw) in items.iter().enumerate() {
-            if raw.is_null() || raw.as_object().is_some_and(|m| m.is_empty()) {
-                continue;
-            }
-            let Some(item) = build.charm_target(variant, index) else {
-                plan.partial = true;
-                continue;
-            };
+        let slots = std::array::from_fn(|index| {
+            let item = build.charm_target(variant, index)?;
             let name = item.definition["name"].as_str()?.trim();
-            plan.partial |= item.unresolved != 0;
-            if index == 0 {
-                plan.seal = Some(name.to_owned());
-                continue;
+            let icon = u32::try_from(item.definition["icon"].as_u64()?).ok()?;
+            if name.is_empty() || name.len() > 192 || name.chars().any(char::is_control) {
+                return None;
             }
-            let quality = item.definition["quality"].as_str();
-            plan.partial |= quality.is_none();
-            plan.charms.push((name.to_owned(), quality.map(str::to_owned)));
-            // Group by the catalog key, including duplicate requests for
-            // one set. Keep distinct shared-icon uniques under their names.
-            let (key, label) = if let Some(set) = item.item_set {
-                (item.definition["set"].as_str()?, set["name"].as_str()?)
-            } else {
-                (item.definition["key"].as_str()?, name)
-            };
-            if let Some(group) = groups.iter_mut().find(|(k, _, _)| *k == key) {
-                group.2 += 1;
-            } else {
-                groups.push((key, label, 1));
-            }
-        }
-        if plan.seal.is_none() && plan.charms.is_empty() {
+            Some(Goal {
+                name: name.to_owned(),
+                icon,
+                quality: item.definition["quality"].as_str().map(str::to_owned),
+                verified: item.unresolved == 0,
+            })
+        });
+        slots.iter().any(Option::is_some).then_some(Self { slots })
+    }
+    pub(crate) fn hover(&self, size: (usize, usize), (x, y): (i32, i32)) -> Option<usize> {
+        let (w, h) = (size.0 as i32, size.1 as i32);
+        let radius = (h as f32 / 1440. * 59.).round() as i32;
+        if x < 0 || y < 0 || x >= w || y >= h {
             return None;
         }
-        plan.groups = groups
-            .into_iter()
-            .map(|(_, title, count)| {
-                if count == 1 {
-                    title.to_owned()
-                } else {
-                    format!("{title} ×{count}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("、");
-        Some(plan)
+        SLOTS.iter().enumerate().position(|(i, &(u, v))| {
+            let (cx, cy) = Anchor::Right.xy(w, h, u, v);
+            self.slots[i].is_some() && (x - cx).abs() <= radius && (y - cy).abs() <= radius
+        })
+    }
+    pub(crate) fn focus(&self, frame: &Frame<'_>, pointer: (i32, i32)) -> Option<usize> {
+        if !crate::ui_layout::valid(frame) {
+            return None;
+        }
+        let index = if crate::ui_layout::shoulder_tabs(frame) {
+            // A resting Windows pointer must never authorize a bag tooltip
+            // on controller. Two outlined slots are not a unique selection.
+            controller_focus(frame)?
+        } else {
+            self.hover((frame.width, frame.height), pointer)?
+        };
+        self.slots[index].as_ref()?;
+        let (x, y) = SLOTS[index];
+        (index == 0 || !locked(frame, x, y)).then_some(index)
     }
 
     pub(crate) fn read(&self, frame: &Frame<'_>) -> Option<View> {
@@ -77,228 +128,206 @@ impl Plan {
             return None;
         }
         let mut locks = 0;
-        for (i, &(x, y, top, bottom)) in LOCKS.iter().enumerate() {
-            if mask(frame, (x - 15, y - 22), (2, 3), gold, &top, 5)
-                && mask(frame, (x - 15, y + 2), (2, 3), gold, &bottom, 5)
-            {
-                locks |= 1 << i;
+        for (index, &(x, y)) in SLOTS.iter().enumerate().skip(1) {
+            if locked(frame, x, y) {
+                locks |= 1 << index;
             }
         }
-        Some(View { locks })
-    }
-
-    pub(crate) fn summary(&self, view: View) -> String {
-        let mut text = String::new();
-        if let Some(name) = &self.seal {
-            text.push_str(&format!("攻略封印 {name}"));
-        }
-        if !self.charms.is_empty() {
-            if !text.is_empty() {
-                text.push_str("  |  ");
+        let mut view = View { locks, matched: 0 };
+        for (index, goal) in self.slots.iter().enumerate().skip(1) {
+            if view.locked(index) {
+                continue;
             }
-            text.push_str(&format!(
-                "攻略神符 {} 枚 · {}",
-                self.charms.len(),
-                self.groups
-            ));
-        }
-        if self.partial {
-            text.push_str(" · 部分目标待核");
-        }
-        text.push_str("  |  ");
-        text.push_str(view.status());
-        text
-    }
-
-    pub(crate) fn card_summary(
-        &self,
-        view: View,
-        readings: [Option<&str>; 2],
-        states: [crate::affix::CardStatus; 2],
-        issue: Option<crate::affix::AffixIssue>,
-    ) -> String {
-        use crate::affix::{AffixIssue, CardStatus};
-        if issue == Some(AffixIssue::OcrUnavailable) {
-            return format!("识别模型不可用  |  {}", self.summary(view));
-        }
-        if states == [CardStatus::Absent; 2] && readings == [None; 2] {
-            return self.summary(view);
-        }
-        let mut parts = Vec::new();
-        for (i, (reading, state)) in readings.into_iter().zip(states).enumerate() {
-            if let Some(text) = reading {
-                parts.push(text);
-            } else if state != CardStatus::Absent {
-                parts.push(match (i, state) {
-                    (0, CardStatus::Reading) => "读取护身符中",
-                    (_, CardStatus::Reading) => "读取对照卡中",
-                    (0, _) => "护身符卡面待核",
-                    _ => "对照卡待核",
-                });
+            if let Some(member) = goal.as_ref().and_then(Goal::member) {
+                if insignia::read(frame, index, member) {
+                    view.matched |= 1 << index;
+                }
             }
         }
-        // A readable equipped card does not prove the entire wheel.
-        // Keep the lock count separate from both the set and unlock counts.
-        parts.push(match view.locks.count_ones() {
-            2 => "可见 2 处锁定",
-            1 => "可见 1 处锁定",
-            _ => "锁定待核",
-        });
-        parts.join("  |  ")
+        Some(view)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct View {
-    // Local evidence bits only. Never use as planner slot indices.
     pub(crate) locks: u8,
+    pub(crate) matched: u8,
 }
-
 impl View {
-    pub(crate) fn status(self) -> &'static str {
-        match self.locks.count_ones() {
-            2 => "可见 2 处锁定 · 已装待核",
-            1 => "可见 1 处锁定 · 已装待核",
-            _ => "锁定与已装待核",
-        }
+    pub fn locked(self, index: usize) -> bool {
+        index < SLOTS.len() && self.locks & (1 << index) != 0
     }
-
-    pub(crate) fn lock_centers(self) -> impl Iterator<Item = (i32, i32)> {
-        LOCKS
-            .iter()
-            .enumerate()
-            .filter_map(move |(i, &(x, y, ..))| {
-                (self.locks & (1 << i) != 0).then_some((x as i32, y as i32))
-            })
-    }
-}
-
-// Only the two observed fixtures have a complete padlock at these
-// positions. Test both the shackle and body. A hidden lock is unknown.
-const LOCKS: [(usize, usize, [u64; 2], [u64; 2]); 2] = [
-    (
-        2266,
-        415,
-        [0xfefe0a0e0c0c38f0, 0x3f0f18083200100f],
-        [0x00f40ea6deee7706, 0x002e0021366e2e00],
-    ),
-    (
-        2088,
-        712,
-        [0xfefecf0c0c0c38f0, 0x3f7f1f083800180f],
-        [0x00fc06bedeee7706, 0x001f003b362e1600],
-    ),
-];
-
-fn pixel(frame: &Frame<'_>, x: usize, y: usize) -> [u8; 3] {
-    let i = (y * frame.width + x) * 4;
-    [frame.pixels[i + 2], frame.pixels[i + 1], frame.pixels[i]]
-}
-
-fn pale([r, g, b]: [u8; 3]) -> bool {
-    r >= 143 && g >= 133 && b >= 113
-}
-
-fn gold([r, g, b]: [u8; 3]) -> bool {
-    r >= 95 && g >= 70 && g < r && u16::from(b) * 13 <= u16::from(g) * 10
-}
-
-// Fixed 8×8 bit masks in left-to-right blocks. No template search.
-fn mask(
-    frame: &Frame<'_>,
-    (x, y): (usize, usize),
-    (dx, dy): (usize, usize),
-    ink: impl Fn([u8; 3]) -> bool,
-    expected: &[u64],
-    tolerance: u32,
-) -> bool {
-    let mut diff = 0;
-    for (block, bits) in expected.iter().enumerate() {
-        let mut sample = 0;
-        for i in 0..64 {
-            let p = pixel(frame, x + dx * (block * 8 + i % 8), y + dy * (i / 8));
-            sample |= u64::from(ink(p)) << i;
-        }
-        diff += (sample ^ bits).count_ones();
-        if diff > tolerance {
+    pub fn confirmed(self, index: usize, reading: Option<&crate::affix::AffixView>) -> bool {
+        if index >= SLOTS.len() || self.locked(index) {
             return false;
         }
+        if let Some(card) = reading.filter(|v| v.talisman_slot == Some(index)) {
+            return !card.rows.is_empty();
+        }
+        self.matched & (1 << index) != 0
     }
-    true
+    #[cfg(test)]
+    fn lock_centers(self) -> impl Iterator<Item = (i32, i32)> {
+        SLOTS
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, &(x, y))| self.locked(i).then_some((x + 1, y)))
+    }
 }
 
-fn native(frame: &Frame<'_>) -> bool {
-    frame.width == 2560 && frame.height == 1440 && frame.pixels.len() == 2560 * 1440 * 4
+// Two disjoint samples from the native wheel texture and the lock embedded
+// in a closed socket. Match the artwork, never the color of the item inside.
+const ART: &[u8; 3 * 320 + 2 * 48 * 2] = include_bytes!("../../../data/scene-wheel.bin");
+// White outlines use distinct client frames for seal and charm. Require a
+// bright rim in every quadrant and darker pixels beyond it. Set auras, item
+// art, and the four gold comparison corners cannot count as selection.
+pub(crate) fn controller_focus(f: &Frame<'_>) -> Option<usize> {
+    if !crate::ui_layout::valid(f) {
+        return None;
+    }
+    let (s, left) = Anchor::Right.mapping(f.width as i32, f.height as i32);
+    let bright = |x: i32, y: i32| {
+        if x < 0 || y < 0 || x >= f.width as i32 || y >= f.height as i32 {
+            return false;
+        }
+        let i = 4 * (y as usize * f.width + x as usize);
+        let [b, g, r] = [f.pixels[i], f.pixels[i + 1], f.pixels[i + 2]];
+        r.min(g).min(b) >= 146 && r.max(g).max(b) - r.min(g).min(b) < 76
+    };
+    let mut result = None;
+    for (index, &(cx, cy)) in SLOTS.iter().enumerate() {
+        let center = index == 0;
+        let offset = 960 + usize::from(center) * 96;
+        let outline = &ART[offset..offset + 96];
+        let x = left + cx as f32 * s;
+        let y = (cy as f32 + if center { 3. } else { 3.5 }) * s;
+        let matches = |scale: f32| {
+            outline.chunks_exact(24).all(|quadrant| {
+                quadrant
+                    .chunks_exact(2)
+                    .filter(|xy| {
+                        let u = (xy[0] as f32 - 83.5) * s * scale;
+                        let v = (xy[1] as f32 - if center { 127.5 } else { 124.5 })
+                            * s
+                            * if center { scale } else { 0.65 };
+                        let (px, py) = ((x + u).floor() as i32, (y + v).floor() as i32);
+                        !bright((x + u * 1.13) as i32, (y + v * 1.13) as i32)
+                            && (-1..=1).any(|dy| (-1..=1).any(|dx| bright(px + dx, py + dy)))
+                    })
+                    .count()
+                    >= 8
+            })
+        };
+        let selected = if center {
+            [0.67, 0.75, 0.82, 0.90, 1.0].into_iter().any(matches)
+        } else {
+            matches(0.67)
+        };
+        if selected && result.replace(index).is_some() {
+            return None;
+        }
+    }
+    result
+}
+
+// The smith's side drawer moves the whole wheel by three UI pixels.
+// The shackle is small enough that the unshifted sample can miss a lock.
+fn locked(frame: &Frame<'_>, x: i32, y: i32) -> bool {
+    [0, -3]
+        .into_iter()
+        .any(|dx| artwork(frame, 2, [x - 17 + dx, y - 22, 36, 48]) >= 0.79)
+}
+
+fn artwork(f: &Frame<'_>, piece: usize, [x, y, w, h]: [i32; 4]) -> f32 {
+    let (scale, offset) = Anchor::Right.mapping(f.width as i32, f.height as i32);
+    let mut patches = [[0; 320]; 9];
+    for i in 0..320 {
+        let u = (offset + (x as f32 + (i % 20) as f32 * w as f32 / 20. + w as f32 / 40.) * scale)
+            .floor() as i32;
+        let v =
+            ((y as f32 + (i / 20) as f32 * h as f32 / 16. + h as f32 / 32.) * scale).floor() as i32;
+        if u < 1 || v < 1 || u + 1 >= f.width as i32 || v + 1 >= f.height as i32 {
+            return 0.;
+        }
+        for (j, patch) in patches.iter_mut().enumerate() {
+            patch[i] =
+                f.pixels[((v as usize + j / 3 - 1) * f.width + u as usize + j % 3 - 1) * 4 + 1];
+        }
+    }
+    let mask = &ART[piece * 320..][..320];
+    patches
+        .iter()
+        .filter_map(|p| crate::ui_layout::correlation(mask, p))
+        .fold(0., f32::max)
 }
 
 pub(crate) fn tab(frame: &Frame<'_>) -> bool {
-    native(frame)
-        && [(2303, 902), (2303, 943), (2268, 902)]
+    if !crate::ui_layout::valid(frame) {
+        return false;
+    }
+    // The upper shoulder buttons can be hidden by the equipped tooltip.
+    // Verify the actual bag emblem at either RT or mouse position instead.
+    [0, 47].into_iter().any(|shift| {
+        [(2303, 902), (2303, 943), (2268, 902)]
             .into_iter()
             .all(|(x, y)| {
-                let [r, g, b] = pixel(frame, x, y);
-                r >= 90 && r.saturating_sub(g.max(b)) >= 64
+                let [r, g, b] = Anchor::Right.sample(frame, x - shift, y);
+                r >= 78 && r.saturating_sub(g.max(b)) >= 54
             })
-        && mask(
-            frame,
-            (2265, 908),
-            (2, 5),
-            pale,
-            &[0x300c3ee0eaf5e8c0, 0x061c1e050b270d01],
-            4,
-        )
+            && crate::ui_layout::bag_scores_at(frame, shift as f32)[1].is_some_and(|s| s >= 0.60)
+    })
 }
 
-fn bronze([r, g, b]: [u8; 3]) -> bool {
-    r >= 62 && g >= 42 && g < r && 100 * u16::from(b) <= 74 * u16::from(g)
+fn lower_fin(f: &Frame<'_>) -> bool {
+    // This ornament is on the tab strip, underneath the larger background
+    // sprite. It is deliberately independent of the upper wheel probes.
+    let mut reference = [0; 128];
+    let mut actual = [0; 128];
+    for i in 0..128 {
+        let bits = [0xc5ee010000000000u64, 0x030f1e3040000000][i / 64];
+        reference[i] = if bits >> (i % 64) & 1 != 0 { 255 } else { 0 };
+        let [r, g, b] =
+            Anchor::Right.sample(f, 2278 + 5 * (8 * (i / 64) + i % 8), 838 + 6 * (i % 64 / 8));
+        actual[i] = if r >= 62 && g >= 42 && g < r && 100 * u16::from(b) <= 74 * u16::from(g) {
+            255
+        } else {
+            0
+        };
+    }
+    crate::ui_layout::correlation(&reference, &actual).is_some_and(|s| s >= 0.68)
 }
 
 pub(crate) fn page(frame: &Frame<'_>, selected: bool) -> bool {
-    if !native(frame) {
+    if !crate::ui_layout::valid(frame) {
         return false;
     }
-    let title = mask(
-        frame,
-        (1686, 26),
-        (3, 3),
-        pale,
-        &[0x9292969697de7c0c, 0xf80808282c48f810],
-        4,
-    );
-    let fin = || mask(
-        frame,
-        (2350, 381),
-        (4, 8),
-        bronze,
-        &[0x080cfff7720c0100, 0x207c3f0300400000],
-        4,
-    );
+    let crown = artwork(frame, 0, [2010, 193, 120, 40]) >= 0.79;
+    if !selected && !crown {
+        return false;
+    }
+    let title = {
+        let mut actual = [0; 128];
+        let mut expected = [0; 128];
+        for i in 0..128 {
+            let bits = [0x9292969697de7c0cu64, 0xf80808282c48f810][i / 64];
+            expected[i] = if bits >> (i % 64) & 1 != 0 { 255 } else { 0 };
+            actual[i] = Anchor::Right.sample(
+                frame,
+                1686 + 3 * (8 * (i / 64) + i % 8),
+                26 + 3 * (i % 64 / 8),
+            )[1];
+        }
+        actual
+            .chunks_exact(64)
+            .all(|block| block.iter().filter(|&&p| p >= 120).count() >= 14)
+            && crate::ui_layout::correlation(&expected, &actual).is_some_and(|s| s >= 0.70)
+    };
+    let fin = || artwork(frame, 1, [2350, 381, 64, 64]) >= 0.81;
     if !title {
-        // A full-height equipped card covers both 角色 and the crown.
-        // Require the selected tab and two separate bronze ornaments,
-        // independent of the items, glow and locks on the wheel.
-        return selected && fin() && mask(
-            frame,
-            (2278, 838),
-            (5, 6),
-            bronze,
-            &[0xc5ee010000000000, 0x030f1e3040000000],
-            4,
-        );
+        // A full-height equipped card can cover both the title and crown.
+        return selected && fin() && (crown || lower_fin(frame));
     }
-    // With 角色 visible a bag comparison can cover either tab or crown.
-    let crown = mask(
-        frame,
-        (2010, 193),
-        (5, 5),
-        gold,
-        &[0xfefcf8f0c0000000, 0x00070ffffdf71208, 0x8000200e07050801],
-        5,
-    );
-    if selected == crown {
-        return selected;
-    }
-    fin()
+    (selected && crown) || fin()
 }
 
 #[cfg(test)]

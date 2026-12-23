@@ -5,6 +5,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 
 #[cfg(test)]
+#[path = "readback/bench.rs"]
 mod bench;
 
 // Always map this grab's copy. Reading a previous staging buffer would add an

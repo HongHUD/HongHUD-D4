@@ -1,3 +1,4 @@
+mod panel;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +14,9 @@ pub(crate) enum CharacterClass {
 }
 
 impl CharacterClass {
+    pub(crate) const ALL: [Self; 8] = [Self::Barbarian, Self::Druid, Self::Necromancer, Self::Rogue,
+        Self::Sorcerer, Self::Spiritborn, Self::Paladin, Self::Warlock];
+
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Barbarian => "Barbarian",
@@ -33,21 +37,31 @@ pub(crate) struct ClassTracker {
     hud: Option<CharacterClass>,
     actions: crate::skill_progress::identity::Reader,
     equipment_visible: bool,
+    disputed: bool,
+    panel: panel::PanelReader,
     candidate: Option<(CharacterClass, Instant)>,
     next_sample: Option<Instant>,
 }
 
 impl ClassTracker {
     pub(crate) fn interrupt_sampling(&mut self) {
+        self.panel.clear();
         // Never combine a partial vote from before Alt+Tab with a new frame.
         self.candidate = None;
         self.next_sample = None;
         self.equipment_visible = false;
     }
 
-    pub(crate) fn remember_panel(&mut self, scene: crate::scene::Scene) {
-        if self.confirmed().is_none() {
-            self.hud = crate::expertise::confirmed(None, scene);
+    pub(crate) fn cancel_panel(&mut self) {
+        self.panel.clear();
+    }
+
+    pub(crate) fn observe_panel(&mut self, frame: &crate::paragon::Frame<'_>, scene: crate::scene::Scene) {
+        if self.confirmed().is_some() || self.disputed {
+            self.panel.clear();
+        } else if let Some(hero) = self.panel.observe(frame, scene) {
+            self.hud = Some(hero);
+            self.candidate = None;
         }
     }
 
@@ -55,11 +69,28 @@ impl ClassTracker {
         self.weapon.or(self.hud)
     }
 
+    /// Retain the last identity across covered frames, but never authorize
+    /// its guidance on conflicting artwork or while a replacement is pending.
+    pub(crate) fn trusted(&self) -> Option<CharacterClass> {
+        self.confirmed().filter(|_| !self.disputed)
+    }
+
+    pub(crate) fn disputed(&self) -> bool {
+        self.disputed
+    }
+
+    #[cfg(test)]
     pub(crate) fn update(&mut self, frame: ClassFrame<'_>, now: Instant, reset_character: bool) {
-        if reset_character {
+        use crate::scene::Scene;
+        self.observe_scene(frame, now, if reset_character { Scene::Disconnected } else { Scene::Idle });
+    }
+
+    pub(crate) fn observe_scene(&mut self, frame: ClassFrame<'_>, now: Instant, scene: crate::scene::Scene) {
+        if scene.ends_character() {
             *self = Self::default();
             return;
         }
+        let panel = crate::expertise::confirmed(None, scene);
         // A newly opened panel may be covered by a tooltip before the next
         // orb sample. Check its layout immediately, without voting twice on
         // the same HUD animation within 100 ms.
@@ -67,52 +98,57 @@ impl ClassTracker {
         let opened = equipment && !self.equipment_visible;
         self.equipment_visible = equipment;
         let due = self.next_sample.is_none_or(|next| now >= next);
-        if !due && !opened {
+        if !due && !opened && panel.is_none_or(|hero| self.trusted() == Some(hero)) {
             return;
         }
         if due {
             self.next_sample = Some(now + Duration::from_millis(100));
         }
-        if equipment {
-            if let Some(class) = frame.weapon_layout() {
-                self.weapon = Some(class);
-                self.hud = None;
-                self.candidate = None;
-                return;
+        // A stable class-only page or the complete equipped weapon geometry
+        // is sufficient by itself. A simultaneous contradiction still wins.
+        use crate::skill_progress::identity::Vote;
+        let layout = equipment.then(|| frame.weapon_layout()).flatten();
+        let actions = self.actions.read(frame.pixels, frame.width, frame.height);
+        let mut art = frame.class_tab();
+        for source in [actions, panel.map_or(Vote::NoIcon, Vote::Skill), layout.map_or(Vote::NoIcon, Vote::Skill)] {
+            match source {
+                Vote::NoIcon => {}
+                Vote::Skill(hero) if art.is_none_or(|c| c == hero) => art = Some(hero),
+                _ => {
+                    self.disputed = true;
+                    self.candidate = None;
+                    return;
+                }
             }
         }
-        // The same game window can load another character between samples.
-        // Recheck class-specific artwork even after a definitive slot layout.
+        if layout.is_some() || panel.is_some() {
+            self.weapon = layout;
+            self.hud = panel;
+            self.disputed = false;
+            self.candidate = None;
+            return;
+        }
         if !due {
             return;
         }
-        // A specific class skill is stronger evidence than an animated
-        // resource globe. Both still require two independent HUD samples.
-        use crate::skill_progress::identity::Vote;
-        let observed = match self.actions.read(frame.pixels, frame.width, frame.height) {
-            Vote::Skill(class) => Some(class),
-            Vote::NoIcon => frame.class_tab().or_else(|| {
-                // Orb animation alone must never overturn slot geometry.
-                if self.weapon.is_some() { return None; }
-                frame.hud_center().and_then(|center| frame.resource_class(center))
-            }),
-            Vote::Conflict => {
-                self.candidate = None;
-                return;
-            }
-        };
+        // Color animation cannot resolve a conflict or overturn slot geometry.
+        let observed = art.or_else(|| {
+            if self.weapon.is_some() || self.disputed { return None; }
+            frame.hud_center().and_then(|center| frame.resource_class(center))
+        });
         if let Some(class) = observed {
-            // Two recent agreeing readings can span a briefly obscured orb.
-            // An isolated color change must not clear the last confirmed class.
             if self.confirmed() == Some(class) {
                 self.candidate = None;
+                self.disputed = false;
             } else if self.candidate.is_some_and(|(prior, seen)| {
                 prior == class && now.duration_since(seen) <= Duration::from_secs(1)
             }) {
                 self.weapon = None;
                 self.hud = Some(class);
                 self.candidate = None;
+                self.disputed = false;
             } else {
+                self.disputed |= art.is_some() && self.confirmed().is_some();
                 self.candidate = Some((class, now));
             }
         }
@@ -129,7 +165,7 @@ pub(crate) struct ClassFrame<'a> {
 
 impl<'a> ClassFrame<'a> {
     pub(crate) fn new(pixels: &'a [u8], width: usize, height: usize) -> Option<Self> {
-        if width < 320 || height < 240 || pixels.len() != width * height * 4 {
+        if width < 320 || height < 240 || width.checked_mul(height).and_then(|n|n.checked_mul(4)) != Some(pixels.len()) {
             return None;
         }
         Some(Self {
@@ -159,38 +195,51 @@ impl<'a> ClassFrame<'a> {
         (3 * r + 6 * g + b) / 10
     }
 
-    // Simplified Chinese, 2560×1440. The game behind the modal may still
-    // show equipment or a board. Never use its brightness as exit evidence.
+    // The modal is centered in client coordinates. The gear or board
+    // behind it may still be visible, even when the connection is gone.
     pub(crate) fn disconnected(self) -> bool {
-        if (self.width, self.height) != (2560, 1440) {
-            return false;
-        }
-        let green = |x: usize, y: usize| self.pixels[(y * self.width + x) * 4 + 1];
-        // Pale banner between dark rails, two diamonds, red Accept button.
-        // Reject normal pages before reading any text. The pointer may cover
-        // one side of the button.
+        use crate::ui_layout::{correlation, Anchor};
+        let f = crate::paragon::Frame { pixels:self.pixels, width:self.width, height:self.height };
+        let rgb = |x,y| Anchor::Center.sample(&f,x,y);
+        let green = |x,y| rgb(x,y)[1];
+        // Pale strip, two dark diamonds, and the red accept button. A
+        // literal title and body must also match before ending the session.
         if ![1050, 1500].into_iter().all(|x| {
             green(x, 560) >= 130 && green(x, 520) < 85 && green(x, 600) < 85
         }) || ![875, 1682].into_iter().all(|x| green(x, 559) < 110)
             || ![1218, 1341].into_iter().any(|x| {
-                let i = (872 * self.width + x) * 4;
-                self.pixels[i + 2].saturating_sub(self.pixels[i].max(self.pixels[i + 1])) >= 40
+                let [r,g,b] = rgb(x,872);
+                r.saturating_sub(g.max(b)) >= 40
             })
         {
             return false;
         }
-        // 8×8 samples per glyph. Require all seven title characters
-        // 网络连接已中断 and independent light strokes across the body
-        // 游戏连接已断开…客户端已失去服务器连接. A generic modal is insufficient.
-        let glyph = |x: usize, y: usize, step: usize, light: bool, expected: u64| {
-            let mut bits = 0_u64;
-            for i in 0..64 {
-                let g = green(x + i % 8 * step, y + i / 8 * step);
-                let ink = if light { g >= 128 } else { g < 85 };
-                bits |= (ink as u64) << i;
+        // Fractional title and body advances round separately at each
+        // display size. Measure each glyph locally, including the last one.
+        let (scale, left) = Anchor::Center.mapping(self.width as i32,self.height as i32);
+        let glyph = |x: usize, y: usize, step: usize, light: bool, mask: u64| {
+            let expected: [u8;64] = std::array::from_fn(|i| if (mask >> i) & 1 == 1 {255} else {0});
+            let xs: [i32;8] = std::array::from_fn(|j| (left + (0.5 + (x+j*step) as f32)*scale).floor() as i32);
+            let ys: [i32;8] = std::array::from_fn(|j| ((0.5 + (y+j*step) as f32)*scale).floor() as i32);
+            let radius = (scale.ceil() as i32 + 1).clamp(2,3);
+            if xs[0]<radius || ys[0]<radius || xs[7]+radius>=self.width as i32 || ys[7]+radius>=self.height as i32 {
+                return 0.;
             }
-            (bits ^ expected).count_ones() <= 4
+            let mut best=0f32;
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    let sample:[u8;64]=std::array::from_fn(|i| {
+                        let u=(xs[i%8]+dx) as usize;
+                        let v=(ys[i/8]+dy) as usize;
+                        let p=self.pixels[4*(v*self.width+u)+1];
+                        if light {p} else {255-p}
+                    });
+                    best=best.max(correlation(&expected,&sample).unwrap_or_default());
+                }
+            }
+            best
         };
+        // 网络连接已中断, followed by four independent body glyphs.
         const TITLE: [u64; 7] = [
             0x4149615555654141, 0x484b484b72364912, 0x78131252121a0a13, 0x49322aff12320212,
             0x7e4202023e202020, 0x0808084949494808, 0x4155555f55971f45,
@@ -199,8 +248,15 @@ impl<'a> ClassFrame<'a> {
             (1106, 0x8d220aff12024202), (1223, 0x02023e6619240100),
             (1380, 0x1a2c4d5f7d6f4d7f), (1483, 0x8d220aff12024202),
         ];
-        TITLE.into_iter().enumerate().all(|(i, ink)| glyph(1134 + 43 * i, 545, 4, false, ink))
-            && BODY.into_iter().all(|(x, ink)| glyph(x, 714, 3, true, ink))
+        let mut total=0.;
+        for (i, mask) in TITLE.into_iter().enumerate() {
+            let score=glyph(1134+43*i,545,4,false,mask);
+            if score < 0.57 { return false; }
+            total+=score;
+        }
+        if total < 0.73*TITLE.len() as f32 { return false; }
+        let body=BODY.map(|(x,mask)|glyph(x,714,3,true,mask));
+        body.iter().all(|&score|score>=0.39) && body.iter().sum::<f32>()>=0.55*BODY.len() as f32
     }
 
     pub(crate) fn character_selection(self) -> bool {
@@ -215,7 +271,8 @@ impl<'a> ClassFrame<'a> {
                 >= required
         };
         red_panel(right / 2.0 - 104.0, 18.0, 19.0, 4)
-            && red_panel(310.0, 454.0, 75.0, 3)
+            && (red_panel(310.0, 454.0, 75.0, 3)
+                || [449., 455., 457.].into_iter().filter(|&y| red_panel(310., y, 75., 3)).count() >= 2)
             && red_panel(right - 257.0, 1010.0, 64.0, 4)
     }
 
@@ -237,11 +294,16 @@ impl<'a> ClassFrame<'a> {
         })
     }
 
+    pub(crate) fn has_bag_art(self) -> bool {
+        crate::ui_layout::bag_confirmed(&crate::paragon::Frame {pixels:self.pixels,width:self.width,height:self.height})
+    }
+
     pub(crate) fn socketables_visible(self) -> bool {
         // The selected socketables tab has two red rails and a light
         // diamond. A tooltip can obscure the bag sort button and the
         // character tabs above it, so require both sides of this control.
-        let cx = self.width as f32 / self.scale - 172.0;
+        let f=crate::paragon::Frame{pixels:self.pixels,width:self.width,height:self.height};
+        let cx = self.width as f32 / self.scale - 172.0 - if crate::ui_layout::shoulder_tabs(&f){37.6}else{0.};
         let red = |x, y| {
             let [r, g, b] = self.rgb(x, y);
             r >= 70 && r - g >= 52 && r - b >= 52
@@ -434,48 +496,20 @@ impl<'a> ClassFrame<'a> {
     // Mouse panels are anchored to the right client edge. With an
     // empty bar, opening these panels hides the resource globe but leaves
     // the class emblem visible, even on an inactive tab.
-    fn class_tab(self) -> Option<CharacterClass> {
-        use CharacterClass::*;
-        if self.height < 900 || !self.character_panel_visible() {
-            return None;
-        }
-        // 13 by 14 samples, three pixels apart. Selected and inactive variants
-        // differ by at most five strokes. The closest two classes differ by 40+.
-        const EMBLEMS: [(CharacterClass, [u16; 14]); 3] = [
-            (Paladin, [0x040, 0x040, 0x44c, 0x442, 0xc44, 0x444, 0x464,
-                       0xa4e, 0x7dd, 0x2d8, 0x040, 0x040, 0x040, 0x040]),
-            (Barbarian, [0x000, 0x100, 0x208, 0x60c, 0xc46, 0xce6, 0xffe,
-                         0x7fc, 0x1f0, 0x050, 0x170, 0x190, 0x090, 0x080]),
-            (Warlock, [0x000, 0x100, 0x008, 0x468, 0x7d0, 0x644, 0x454,
-                       0x5fe, 0x102, 0x100, 0x510, 0x0a4, 0x028, 0x000]),
-        ];
-        // Map the centers of the reference pixels from the right edge.
-        // Contrast survives filtering of thin strokes better than counting
-        // pixels crossing a fixed threshold. No resized frame or allocation.
-        let scale = self.height as f32 / 1440.0;
-        let mut ink = [0i32; 3];
-        let mut total = 0;
-        for y in 0..14 {
-            let row = ((18.5 + 3.0 * y as f32) * scale) as usize * self.width;
-            for x in 0..13 {
-                let inset = ((284.5 - 3.0 * x as f32) * scale).ceil() as usize;
-                let col = self.width.checked_sub(inset)?;
-                let green = i32::from(self.pixels[(row + col) * 4 + 1]);
-                total += green;
-                for (sum, (_, mask)) in ink.iter_mut().zip(&EMBLEMS) {
-                    if mask[y] & (1 << x) != 0 { *sum += green; }
-                }
-            }
-        }
-        let mut scores = [0, 1, 2].map(|i| {
-            let (class, mask) = EMBLEMS[i];
-            let sum = ink[i];
-            let count = mask.iter().map(|row| row.count_ones() as i32).sum::<i32>();
-            (sum / count - (total - sum) / (13 * 14 - count), class)
-        });
-        scores.sort_unstable_by_key(|s| -s.0);
-        let [(best, class), (second, _), _] = scores;
-        (best >= 49 && best - second >= 20).then_some(class)
+    pub(crate) fn class_tab(self) -> Option<CharacterClass> {
+        let frame=crate::paragon::Frame{pixels:self.pixels,width:self.width,height:self.height};
+        if !self.character_panel_visible() && !crate::ui_layout::shoulder_tabs(&frame) { return None; }
+        crate::scene_symbols::emblem(&frame).map(|(class,_)| class)
+    }
+
+    pub(crate) fn selected_mechanic(self) -> Option<CharacterClass> {
+        let frame=crate::paragon::Frame{pixels:self.pixels,width:self.width,height:self.height};
+        let right=self.width as f32/self.scale-crate::ui_layout::tab_shift(&frame) as f32*0.8;
+        if ![14.,28.,44.].into_iter().all(|y|[-17.,17.].into_iter().all(|dx| {
+            let [r,g,b]=self.rgb(right-213.6+dx,y);
+            r>=76 && r-g.max(b)>=55
+        })) {return None;}
+        self.class_tab()
     }
 
     pub(crate) fn character_panel_visible(self) -> bool {
@@ -680,7 +714,7 @@ mod tests {
         for &(ms, pixels, expected) in frames {
             let frame = ClassFrame::new(pixels, 2048, 1152).unwrap();
             tracker.update(frame, start + Duration::from_millis(ms), frame.character_selection());
-            assert_eq!(tracker.confirmed(), expected, "at {ms} ms");
+            assert_eq!(tracker.trusted(), expected, "at {ms} ms");
         }
     }
 
@@ -721,9 +755,11 @@ mod tests {
     fn confirmed_panel_and_equipment_survive_a_capture_restart() {
         use crate::scene::Scene;
         let mut tracker = ClassTracker::default();
-        tracker.remember_panel(Scene::SoulShards);
+        let blank = vec![0; 2048 * 1152 * 4];
+        let empty = ClassFrame::new(&blank, 2048, 1152).unwrap();
+        tracker.observe_scene(empty, Instant::now(), Scene::SoulShards);
         tracker.interrupt_sampling();
-        tracker.remember_panel(Scene::Unknown);
+        tracker.observe_scene(empty, Instant::now(), Scene::Unknown);
         assert_eq!(tracker.confirmed(), Some(Warlock));
         let mut img = image::open("../../test/fixtures/realms/realm-eternal-weapons.png").unwrap().into_rgba8();
         for pixel in img.pixels_mut() { pixel.0.swap(0, 2); }
@@ -806,6 +842,8 @@ mod tests {
                 ] {
                     tracker.update(frame, now + Duration::from_millis(ms), false);
                     assert_eq!(tracker.confirmed(), expected, "windowed bar at {ms}");
+                    assert_eq!(tracker.disputed(), matches!(ms, 220 | 440));
+                    assert_eq!(tracker.trusted(), expected.filter(|_| !matches!(ms, 220 | 440)));
                 }
             }
             let mut tracker = ClassTracker::default();
@@ -819,8 +857,39 @@ mod tests {
             ] {
                 tracker.update(frame, now + Duration::from_millis(ms), false);
                 assert_eq!(tracker.confirmed(), Some(expected), "{file} at {ms}");
+                assert_eq!(tracker.trusted(), (!matches!(ms, 2000 | 2500)).then_some(expected));
             }
         }
+    }
+
+    #[test]
+    fn conflicting_page_and_bar_stop_guidance_until_reliable_art_is_visible() {
+        use crate::scene::Scene;
+        let mut img = image::open("../../test/fixtures/class/window-warlock.png").unwrap().into_rgba8();
+        for p in img.pixels_mut() { p.0.swap(0, 2); }
+        let frame = ClassFrame::new(img.as_raw(), 2560, 1351).unwrap();
+        let now = Instant::now();
+        let mut tracker = ClassTracker::default();
+        tracker.observe_scene(frame, now, Scene::Expertise);
+        assert!(tracker.disputed());
+        assert_eq!(tracker.trusted(), None);
+        tracker.interrupt_sampling();
+        let flash = hud_with_orb([150, 62, 9]);
+        let orb = ClassFrame::new(&flash, 2048, 1152).unwrap();
+        for ms in [110, 250] {
+            tracker.update(orb, now + Duration::from_millis(ms), false);
+            assert!(tracker.disputed());
+            assert_eq!(tracker.trusted(), None);
+        }
+        tracker.observe_scene(frame, now + Duration::from_millis(300), Scene::SoulShards);
+        assert_eq!(tracker.trusted(), Some(Warlock));
+        assert!(!tracker.disputed());
+        tracker.observe_scene(frame, now + Duration::from_millis(420), Scene::Expertise);
+        assert!(tracker.disputed());
+        assert_eq!(tracker.trusted(), None);
+        tracker.update(frame, now + Duration::from_millis(550), true);
+        assert!(!tracker.disputed());
+        assert_eq!(tracker.trusted(), None);
     }
 
     #[test]
@@ -943,7 +1012,7 @@ mod tests {
             crate::RoInitialize(crate::RO_INIT_SINGLETHREADED).unwrap();
         }
         let deadline = Instant::now() + Duration::from_secs(20);
-        let mut capture = ScreenCapturer::new(false);
+        let mut capture = ScreenCapturer::default();
         let mut buf = Vec::new();
         let mut tracker = ClassTracker::default();
         let mut hits = 0;

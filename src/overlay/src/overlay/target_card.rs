@@ -222,39 +222,23 @@ pub(super) fn target_bounds(
     card_height: u32,
 ) -> Option<RectI> {
     let base = super::native_item::WIDTH as i32;
-    // Small client captures need the same proportional width as the game.
-    // A fixed 276 px minimum pushes the card into the top of a 576p view.
-    let preferred = ((base * height + 720) / 1440).clamp(160, 1072);
-    let minimum = (preferred * 65 / 100).clamp(144, 276);
-    let mut fallback = None;
-    (0..=7)
-        .find_map(|step| {
-            let w = preferred * (100 - step * 5) / 100;
-            if w < minimum {
-                return None;
-            }
-            let h = (w * card_height as i32 + base - 1) / base;
-            let mut rect = feedback.details((width, height), (w, h))?;
-            if let Some(edges) = feedback.body_edges {
-                let edge = if rect.x + w <= edges.left {
-                    edges.left_top
-                } else if rect.x >= edges.right {
-                    edges.right_top
-                } else {
-                    return None;
-                };
-                // The first solid row of the metal crossbar is at y=61 in the
-                // native texture. Keep it level even without a title on the item.
-                let y = edge - (super::native_item::BODY_RAIL_Y * w + base / 2) / base;
-                rect.y = y.clamp(0, height * 7 / 8 - h);
-                if rect.y != y {
-                    fallback.get_or_insert(rect);
-                    return None;
-                }
-            }
-            Some(rect)
-        })
-        .or(fallback)
+    if width <= 0 || height <= 0 || card_height == 0 { return None; }
+    let w = ((base * height + 720) / 1440).max(1);
+    let h = i32::try_from((i64::from(w) * i64::from(card_height) + i64::from(base - 1)) / i64::from(base)).ok()?;
+    let (_, _, top, _) = feedback.card_edges()?;
+    let align = feedback.body_edges.map_or(top, |edges| {
+        // Ignore a speculative second rail above a single item's header.
+        let y = if feedback.bounds.iter().flatten().count() == 1 {
+            let focus = feedback.bounds.into_iter().flatten().next().unwrap();
+            if (focus.x - edges.left).abs() < (focus.x + focus.w - edges.right).abs() {
+                edges.left_top
+            } else if (focus.x - edges.left).abs() > (focus.x + focus.w - edges.right).abs() {
+                edges.right_top
+            } else { edges.left_top.min(edges.right_top) }
+        } else { edges.left_top.min(edges.right_top) };
+        y - (super::native_item::BODY_RAIL_Y * w + base / 2) / base
+    });
+    feedback.beside_cards((width,height),(w,h),align)
 }
 
 impl Direct2DOverlay {
@@ -264,7 +248,7 @@ impl Direct2DOverlay {
 
     pub(super) fn loading_first_card(&self, view: &AffixView) -> bool {
         let cache = &self.target_card;
-        view.rune_summary.is_none() && view.talisman_summary.is_none()
+        view.talisman_slot.is_none()
             && cache.key.is_some_and(|key| key.1 == self.variant_idx && key.2 == view.target_index)
             && cache.card.is_none() && cache.pending.is_some() && !cache.resolved
     }
@@ -278,7 +262,7 @@ impl Direct2DOverlay {
         view: Option<&AffixView>,
     ) -> bool {
         let Some((dir, view)) = dir.zip(view).filter(|(_, v)| {
-            self.affix_details && v.rune_summary.is_none() && v.talisman_summary.is_none()
+            self.affix_details && v.talisman_slot.is_none()
         }) else {
             self.target_card.placement.set(None);
             return false;
@@ -333,7 +317,7 @@ impl Direct2DOverlay {
         feedback: Feedback,
         variant: &crate::build_data::BuildVariant,
     ) -> Option<RectI> {
-        if view.rune_summary.is_some() || view.talisman_summary.is_some() {
+        if view.talisman_slot.is_some() {
             return None;
         }
         let entry = self.target_card.card.as_ref()?;
@@ -398,21 +382,14 @@ mod tests {
     use super::*;
     #[test]
     fn controller_single_item_expands_away_from_the_character_panel() {
-        let mut image = image::load_from_memory(include_bytes!(
-            "../../../../test/fixtures/controller-inventory.jpg"
-        )).unwrap().into_rgba8();
-        for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
-        let (w, h) = (image.width() as usize, image.height() as usize);
-        let class = crate::ClassFrame::new(&image, w, h).unwrap();
-        // The character header can resemble a second rail above the equipped item.
-        for cursor in [(0, 0), (w as i32 - 1, h as i32 - 1)] {
-            let (x, _) = class.equipment_pointer(cursor);
+        // The character header resembles a second rail above the item.
+        {
             let f = Feedback {
                 bounds: [Some(RectI { x: 1068, y: 412, w: 537, h: 840 }), None],
                 body_edges: Some(crate::affix_card::BodyEdges {
                     left: 1068, right: 2144, left_top: 526, right_top: 71,
                 }),
-                hover_x: Some(x * 1440 / h as i32),
+
                 ..Default::default()
             };
             let panel = target_bounds(f, 2560, 1440, 740).unwrap();
@@ -421,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn extend_outward_from_stash_or_inventory_without_covering_the_source() {
+    fn guide_follows_the_pair_even_when_the_opposite_side_is_wider() {
         // 2560x1440 stash, column seven. Both sides fit a full-width card.
         let mut f = Feedback {
             bounds: [
@@ -431,26 +408,38 @@ mod tests {
             body_edges: Some(crate::affix_card::BodyEdges {
                 left: 647, right: 1721, left_top: 94, right_top: 95,
             }),
-            hover_x: Some(590),
+
             ..Default::default()
         };
         let place = |f| target_bounds(f, 2560, 1440, 1023).unwrap();
         let right = place(f);
-        assert_eq!((right.x, right.y + 61), (1733, 95));
+        assert_eq!((right.x, right.y + 61), (1733, 94));
         f.bounds.swap(0, 1);
-        f.hover_x = Some(1770);
-        let left = place(f);
-        assert!(left.x + left.w < 645);
+
+        assert_eq!(place(f).x + right.w + 12, 645);
         f.bounds[1] = None;
         f.body_edges = None;
-        f.hover_x = Some(1100);
-        assert!(place(f).x > 1721);
-        f.hover_x = Some(1770);
-        assert!(place(f).x + 536 < 1185);
-        // The full-size card fits only on the source side. Shrink instead.
-        f.hover_x = Some(1100);
-        let small = target_bounds(f, 2180, 1440, 900).unwrap();
-        assert!(small.x > 1721 && small.w < 536);
+
+        let single = place(f);
+        assert!(single.x + single.w < 1185);
+
+        assert_eq!(place(f), single);
+        let full = target_bounds(f, 2180, 1440, 900).unwrap();
+        assert!(full.x + full.w < 1185 && full.w == 536);
+    }
+
+    #[test]
+    fn single_card_expands_from_its_source_even_at_the_same_coordinates() {
+        let mut f = Feedback {
+            bounds: [Some(RectI { x: 900, y: 240, w: 540, h: 750 }), None],
+            ..Default::default()
+        };
+        assert_eq!(target_bounds(f, 2560, 1440, 590).unwrap().x, 352);
+        f.opens_right = true;
+        for width in [2000, 2560, 3440] {
+            assert_eq!(target_bounds(f, width, 1440, 590).unwrap().x, 1452);
+            assert_eq!(f.details((width, 1440), (256, 320)).unwrap().x, 1452);
+        }
     }
 
     #[test]
@@ -480,13 +469,15 @@ mod tests {
         };
         let placed = target_bounds(f, 2560, 1440, 655).unwrap();
         assert_eq!((placed.w, placed.y), (536, 445));
-        assert!(placed.x + placed.w <= 660);
+        assert!(placed.x + placed.w < 660);
         f.bounds.swap(0, 1);
         let reversed = target_bounds(f, 2560, 1440, 655).unwrap();
         assert!(reversed.x > 1755);
         assert_eq!(reversed.y, placed.y);
         let tall = target_bounds(f, 2560, 1440, 1500).unwrap();
-        assert!(tall.y >= 52 && tall.y + tall.h <= 1260);
+        assert_eq!((tall.y, tall.h, tall.w), (0, 1500, 536));
+        let lifted = target_bounds(f, 2560, 1440, 1290).unwrap();
+        assert_eq!((lifted.y, lifted.h), (150, 1290));
     }
     #[test]
     fn settling_pair_keeps_clear_panel_but_releases_on_overlap_or_slot_change() {
@@ -501,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn single_and_offset_pair_use_nearest_body_edge() {
+    fn align_to_highest_confirmed_card_and_ignore_speculative_header() {
         let mut f = Feedback {
             bounds: [
                 Some(RectI {
@@ -523,6 +514,7 @@ mod tests {
         f.body_edges = Some(rails);
         let single = target_bounds(f, 2560, 1440, 655).unwrap();
         assert_eq!(single.y + 61, 419);
+        f.bounds[1] = Some(RectI {x:1254, y:204, w:536, h:900});
         rails.left = 1254;
         rails.left_top = 265;
         f.body_edges = Some(rails);
@@ -532,21 +524,92 @@ mod tests {
         assert_ne!(pair.x, single.x);
 
         f.bounds[0].as_mut().unwrap().x = 570;
+        f.bounds[1].as_mut().unwrap().x = 30;
         rails.left = 30;
         rails.right = 1106;
         f.body_edges = Some(rails);
+        assert!(target_bounds(f, 2560, 1440, 655).is_none());
+        f.bounds.swap(0, 1);
         let right = target_bounds(f, 2560, 1440, 655).unwrap();
         assert!(right.x >= rails.right);
-        assert_eq!(right.y + 61, 419);
+        assert_eq!(right.y + 61, 265);
 
         f.bounds = [Some(RectI { x: 673, y: 159, w: 228, h: 321 }), None];
         f.body_edges = Some(crate::affix_card::BodyEdges {
             left: 474, right: 894, left_top: 202, right_top: 202,
         });
         let small = target_bounds(f, 1024, 576, 984).unwrap();
-        assert_eq!(small.y + (61 * small.w + 268) / 536, 202);
-        assert!(small.y + small.h <= 504);
+        assert_eq!((small.w, small.h, small.y), (214, 393, 178));
     }
+    #[test]
+    #[ignore = "external stash, glowing equipped item and mythic pair screenshots"]
+    fn external_native_expansion() {
+        for (source, cursor, top, edge, mask) in [
+            ("D4_MYTHIC_FRAME", 104, 94, 1233, (1236, 30, 543, 740)),
+            ("D4_PAIR_FRAME", 1800, 317, 674, (1756, 254, 540, 735)),
+            ("D4_GLOW_FRAME", 1990, 242, 1400, (834, 34, 547, 595)),
+        ] {
+            let mut image = image::open(std::env::var_os(source).unwrap()).unwrap().into_rgba8();
+            for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
+            let size = (image.width() as usize, image.height() as usize);
+            // These desktop captures include the old overlay. WGC captures
+            // only the game HWND. Mask the old guide, not the native cards.
+            let (x, y, w, h) = mask;
+            for row in y..y+h {
+                image.as_mut()[4*(row*size.0+x)..4*(row*size.0+x+w)].fill(0);
+            }
+            if source == "D4_MYTHIC_FRAME" {
+                // Move particles across the name and rarity, leaving the
+                // structural rail, item power and affix values untouched.
+                let mut first = None;
+                for phase in 0..8 {
+                    let mut animated = image.clone();
+                    for dot in 0..24 {
+                        let x = 185 + (dot * 37 + phase * 17) % 470;
+                        let y = 113 + (dot * 31 + phase * 7) % 88;
+                        for dy in 0..7 {
+                            for dx in 0..7 {
+                                if (dx as i32 - 3).pow(2) + (dy as i32 - 3).pow(2) <= 9 {
+                                    animated.put_pixel(x + dx, y + dy, image::Rgba([249, 143, 238, 255]));
+                                }
+                            }
+                        }
+                    }
+                    let cards = crate::affix_card::CardLocator::default()
+                        .find_inventory(&animated, size, cursor).unwrap();
+                    let bounds = [Some(cards.hovered), cards.equipped];
+                    assert!(cards.equipped.unwrap().x > cards.hovered.x);
+                    let body_edges = crate::affix_card::body_edges(&animated, size, bounds);
+                    let f = Feedback { bounds, body_edges, ..Default::default() };
+                    let panel = target_bounds(f, 2560, 1440, 590).unwrap();
+                    assert_eq!(*first.get_or_insert(panel), panel);
+                }
+            }
+            for height in [1440, 1080, 720, 900, 1152, 1600, 2160] {
+                let width = height * 16 / 9;
+                let scale = |n: i32| (n * height + 720) / 1440;
+                let resized;
+                let frame = if height == 1440 { &image } else {
+                    resized = image::imageops::resize(&image, width as u32, height as u32, image::imageops::FilterType::Triangle);
+                    &resized
+                };
+                let size = (width as usize, height as usize);
+                let cards = crate::affix_card::CardLocator::default()
+                    .find_inventory(frame, size, scale(cursor)).expect("missing native tooltip");
+                let bounds = [Some(cards.hovered), cards.equipped];
+                let body_edges = crate::affix_card::body_edges(frame, size, bounds);
+                let f = Feedback { bounds, body_edges, ..Default::default() };
+                let panel = target_bounds(f, width, height, 590);
+                println!("{source} {height} {bounds:?} {body_edges:?} {panel:?}");
+                assert_eq!(bounds[1].is_some(), source != "D4_GLOW_FRAME");
+                let panel = panel.unwrap();
+                assert!((panel.y + scale(61) - scale(top)).abs() <= scale(5).max(3));
+                let border = if source == "D4_MYTHIC_FRAME" { panel.x - 12 } else { panel.x + panel.w + 12 };
+                assert!((border - scale(edge)).abs() <= scale(28));
+            }
+        }
+    }
+
     fn spec(i: usize) -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({
         "revision":8,"variant":2,"index":i,"grade":"legendary","art":"item-Ring",

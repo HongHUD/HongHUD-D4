@@ -1,5 +1,6 @@
 mod boss_badge;
 mod native_item;
+mod artwork;
 mod target_card;
 #[cfg(test)]
 mod window_replay;
@@ -57,7 +58,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
-    RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD,
+    RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT,
 };
 use windows::Win32::UI::WindowsAndMessaging::WM_INPUT;
 
@@ -84,6 +85,7 @@ mod assignment_replay;
 const HK_TOGGLE: i32 = 1;
 const HK_QUIT: i32 = 2;
 const HK_AFFIX_DETAILS: i32 = 3;
+const HK_SNAPSHOT: i32 = 4;
 const HK_VAR_BASE: i32 = 10;
 const WM_TRAYICON: u32 = WM_APP + 1;
 const TRAY_ID: u32 = 1001;
@@ -96,7 +98,6 @@ pub enum OverlayEvent {
     Quit,
     Changed,
     AffixHelp,
-    CycleComparison,
 }
 
 /// Per-node result of the bezel search, kept for the `--rim-dump` pixel audit.
@@ -115,12 +116,13 @@ pub struct RimRecord {
 
 struct CachedBrushes {
     boss: ID2D1SolidColorBrush,
+    white_ring: ID2D1SolidColorBrush,
+    blue_ring: ID2D1SolidColorBrush,
     gold_ring: ID2D1SolidColorBrush,
     badge_bg: ID2D1SolidColorBrush,
     text_gold: ID2D1SolidColorBrush,
     cyan_ring: ID2D1SolidColorBrush,
     green_ring: ID2D1SolidColorBrush,
-    violet_ring: ID2D1SolidColorBrush,
     hud_bg: ID2D1SolidColorBrush,
     hud_border: ID2D1SolidColorBrush,
     hud_locked: ID2D1SolidColorBrush,
@@ -166,11 +168,13 @@ fn a_short_equipment_frame_clears_lower_marks_before_reusing_the_top() {
     assert_eq!(dc.binding(576, small), Some(576));
 }
 
-fn card_markers<'a>(
-    view: &'a AffixView, build: &BuildData, variant: &crate::build_data::BuildVariant, scale: f32,
-) -> impl Iterator<Item = crate::matcher::RectI> + 'a {
+fn card_markers(
+    view: &AffixView, build: &BuildData, variant: &crate::build_data::BuildVariant, scale: f32,
+) -> impl Iterator<Item = crate::matcher::RectI> {
+    // Socket lines help delimit the affixes, but only the guide card shows
+    // its contents. Rune markers belong to the inventory grid.
     [view.power_marker(scale), view.implicit_marker(build, variant, scale)]
-        .into_iter().flatten().chain(view.sockets.marks.iter().map(|(r, _)| *r))
+        .into_iter().flatten()
 }
 
 pub struct Direct2DOverlay {
@@ -204,19 +208,23 @@ pub struct Direct2DOverlay {
     pub variant_idx: usize,
     pub num_variants: usize,
     pub(crate) hellwyrm: crate::hellwyrm::Layer,
+    pub(crate) boss_bounds: Option<crate::matcher::RectI>,
+    pub(crate) map_arrow: Option<[(i32,i32);3]>,
     pub affix_style: AffixStyle,
     pub affix_details: bool,
     target_card: target_card::Cache,
     always_show_details: bool,
+    snapshot_key: u8,
+    pub snapshot_requested: bool,
+    pub report_notice: Option<&'static str>,
+    pub mismatch_notice: bool,
     pub boss_notice: Option<BossBadge>,
     pub detail_panel: Option<crate::matcher::RectI>,
-    listening_for_alt: bool,
     listening_for_zoom: bool,
     pub(crate) map_wheel: bool,
-    alt_down: bool,
-    alt_tap: bool,
     pub rim_records: Vec<RimRecord>,
     // Lazily-created Direct2D bitmaps for tuning-prism badge icons.
+    art_bitmaps: std::cell::RefCell<std::collections::HashMap<String, (ID2D1Bitmap, f32)>>,
     prism_bitmaps: std::cell::RefCell<std::collections::HashMap<u32, (ID2D1Bitmap, f32)>>,
 }
 
@@ -255,14 +263,12 @@ struct DetailPanel {
     blocks: Vec<DetailBlock>,
 }
 
-fn detail_heading(loose_slot: Option<&str>, paired: bool, has_stats: bool) -> &'static str {
-    match (loose_slot, paired, has_stats) {
-        (Some("宝石"), _, _) => "宝石对照",
-        (Some(_), _, _) => "符文对照",
-        (None, true, true) => "焦点对照 · 双线核心 单线推荐",
-        (None, false, true) => "装备对照 · 双线核心 单线推荐",
-        (None, true, false) => "焦点对照",
-        (None, false, false) => "装备对照",
+fn detail_heading(paired: bool, has_stats: bool) -> &'static str {
+    match (paired, has_stats) {
+        (true, true) => "焦点对照 · 双线核心 单线推荐",
+        (false, true) => "装备对照 · 双线核心 单线推荐",
+        (true, false) => "焦点对照",
+        (false, false) => "装备对照",
     }
 }
 
@@ -329,43 +335,10 @@ unsafe fn detail_layout(
 
 
 #[test]
-fn loose_f8_uses_the_item_kind_and_keeps_quantity_grade_and_pairing_together() {
-    use crate::matcher::RectI;
-    use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
-    assert_eq!(detail_heading(None, false, false), "装备对照");
-    assert_eq!(detail_heading(None, true, false), "焦点对照");
-    assert!(detail_heading(None, true, true).contains("双线核心"));
-    unsafe {
-        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
-        let font = hud_text_format(&factory).unwrap();
-        for (slot, expected, lines) in [
-            ("宝石", "宝石对照", vec!["背包 · 无瑕的紫宝石 × 2 · 需要等级 20".into(),
-                "品阶不同 · 攻略赫拉迪姆紫宝石".into(), "仅核对背包卡 · 镶嵌状态未知".into()]),
-            ("仪祭符文", "符文对照", vec!["背包 · 莫尼 × 2 · 仪祭符文".into(), "获得 100 份供品".into(),
-                "方案 · 双手剑 · 搭配夸".into(), "仅确认背包单枚 · 镶嵌状态未知".into()]),
-            ("祈告符文", "符文对照", vec!["背包 · 兹克 × 4 · 祈告符文".into(),
-                "需要 200 份供品".into(), "本方案未指定该符文".into()]),
-        ] {
-            let heading = detail_heading(Some(slot), false, false);
-            assert_eq!(heading, expected);
-            let groups = std::slice::from_ref(&lines);
-            let feedback = Feedback {
-                bounds: [Some(RectI { x: 216, y: 100, w: 608, h: 368 }), None],
-                ..Default::default()
-            };
-            let panel = detail_layout(&factory, &font, feedback, (1024, 576), heading, groups).unwrap();
-            assert!(!feedback.overlaps(panel.rect));
-            assert_eq!(panel.blocks.len(), 2);
-            let body = &panel.blocks[1];
-            assert_eq!(body.count, lines.len());
-            let mut metrics = [DWRITE_LINE_METRICS::default(); 12];
-            let mut count = 0;
-            body.layout.GetLineMetrics(Some(&mut metrics), &mut count).unwrap();
-            let rows = &metrics[..count as usize];
-            assert!(rows.iter().all(|r| !r.isTrimmed.as_bool()));
-            assert_eq!(rows.iter().map(|r| r.length).sum::<u32>() as usize, lines.join("\n").encode_utf16().count());
-        }
-    }
+fn only_equipment_has_a_comparison_heading() {
+    assert_eq!(detail_heading(false, false), "装备对照");
+    assert_eq!(detail_heading(true, false), "焦点对照");
+    assert!(detail_heading(true, true).contains("双线核心"));
 }
 
 #[test]
@@ -394,7 +367,7 @@ fn eternal_flail_f8_both_effects_and_changes() {
     }
     for mythic in [false, true, false] {
         let [Some(focus), Some(worn)] = scanner.views() else { panic!("pair lost") };
-        let groups = Direct2DOverlay::equipment_details(focus, Some(worn), "焦点", &build, variant);
+        let groups = Direct2DOverlay::equipment_details(focus, Some(worn), &build, variant);
         let mut changes = vec!["词条变化 · 焦点相比已装", "减少 65  点力量", "减少 13 个百分点  暴击伤害增倍"];
         if mythic {
             let actual = "拉玛兰迪的杰作 0.65%  卡面 [0.46-0.65]%  目录 0.35–0.50%";
@@ -408,15 +381,17 @@ fn eternal_flail_f8_both_effects_and_changes() {
         }
         changes.push("减少 63 个百分点  暴击伤害");
         assert_eq!(groups[2], changes);
-        assert!(groups[3].is_empty());
-        assert_eq!(groups[4], [
-            "已装 · 攻略宝石 · 赫拉迪姆头骨宝石 x28%物理伤害增倍", "宝石效果不同 · x20%物理伤害增倍",
-        ]);
+        assert!(!worn.sockets.group("已装").is_empty());
+        assert!(groups.iter().flatten().all(|line| !line.contains("宝石") && !line.contains("符文")));
+        for v in [focus, worn] {
+            assert!(card_markers(v, &build, variant, 1.25)
+                .all(|r| v.sockets.marks.iter().all(|(socket, _)| *socket != r)));
+        }
         let feedback = Feedback { bounds: scanner.card_bounds(), ..Default::default() };
         unsafe {
             let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
             let font = hud_text_format(&factory).unwrap();
-            let heading = detail_heading(None, true, true);
+            let heading = detail_heading(true, true);
             let panel = detail_layout(&factory, &font, feedback, (2560, 1440), heading, &groups).unwrap();
             assert!(!feedback.overlaps(panel.rect));
             let visible = groups.iter().filter(|g| !g.is_empty());
@@ -444,7 +419,7 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
     unsafe {
         let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
         let font = hud_text_format(&factory).unwrap();
-        let heading = detail_heading(None, true, true);
+        let heading = detail_heading(true, true);
         let groups = vec![
             vec!["物品强度 850   目标 900".into(), "头盔   目标词条 2/5".into()],
             vec!["主宰的威能 100%  目录 100–150%".into(), "目录代价 闪避的冷却时间增加 100%".into(),
@@ -463,7 +438,9 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
             let panel = detail_layout(&factory, &font, feedback, screen, heading, &groups).unwrap();
             let rect = panel.rect;
             assert!(!feedback.overlaps(rect));
-            assert!(rect.y >= 52 && rect.y + rect.h <= screen.1 * 7 / 8);
+            // A game tooltip at the client top has no reserved HUD margin.
+            assert_eq!(rect.y, 0);
+            assert!(rect.y + rect.h <= screen.1);
             assert_eq!(panel.blocks.len(), groups.len() + 1);
             for (block, group) in panel.blocks[1..].iter().zip(&groups) {
                 let mut rows = [DWRITE_LINE_METRICS::default(); 32];
@@ -519,7 +496,7 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
             let brief = detail_layout(&factory, &font, feedback, screen, heading, &overflow).unwrap();
             let (footer, shown) = brief.blocks.split_last().unwrap();
             assert_eq!(footer.count, 94 - shown.iter().map(|b| b.count).sum::<usize>());
-            assert!(brief.rect.y + brief.rect.h <= screen.1 * 7 / 8);
+            assert!(brief.rect.y + brief.rect.h <= screen.1);
         }
         let blocked = Feedback {
             bounds: [rail(5, 510, 576), rail(520, 500, 576)], ..Default::default()
@@ -534,6 +511,8 @@ impl Direct2DOverlay {
         // Pre-cache all brushes ONCE (0 COM allocations per frame!)
         let brushes = CachedBrushes {
             boss: rt.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?,
+            white_ring: rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1., g: 1., b: 1., a: 0.97 }, None)?,
+            blue_ring: rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.2, g: 0.57, b: 1., a: 1. }, None)?,
             gold_ring: rt.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
                     r: 1.0,
@@ -577,10 +556,6 @@ impl Direct2DOverlay {
                     b: 0.68,
                     a: 0.92,
                 },
-                None,
-            )?,
-            violet_ring: rt.CreateSolidColorBrush(
-                &D2D1_COLOR_F { r: 0.78, g: 0.58, b: 1.0, a: 0.96 },
                 None,
             )?,
             hud_bg: rt.CreateSolidColorBrush(
@@ -641,6 +616,7 @@ impl Direct2DOverlay {
         // Direct2D bitmaps belong to the target that created them. A game
         // restart can replace it without changing the size or item IDs.
         self.prism_bitmaps.get_mut().clear();
+        self.art_bitmaps.get_mut().clear();
         self.target_card.target_changed();
         let (rt, brushes) = self.other_target.as_mut().unwrap();
         std::mem::swap(&mut self.d2d_rt, rt);
@@ -815,19 +791,23 @@ impl Direct2DOverlay {
                 variant_idx: 0,
                 num_variants,
                 rim_records: Vec::new(),
+                art_bitmaps: Default::default(),
                 prism_bitmaps: std::cell::RefCell::new(std::collections::HashMap::new()),
                 hellwyrm: Default::default(),
+                boss_bounds: None,
+                map_arrow: None,
                 affix_style: AffixStyle::default(),
                 affix_details: false,
                 target_card: target_card::Cache::default(),
                 always_show_details: false,
+                snapshot_key: 0,
+                snapshot_requested: false,
+                report_notice: None,
+                mismatch_notice: false,
                 boss_notice: None,
                 detail_panel: None,
-                listening_for_alt: false,
                 listening_for_zoom: false,
                 map_wheel: false,
-                alt_down: false,
-                alt_tap: false,
             })
         }
     }
@@ -849,20 +829,6 @@ impl Direct2DOverlay {
         self.variant_idx = 0;
     }
 
-    fn listen_for_alt(&mut self, enable: bool) {
-        if self.listening_for_alt == enable { return; }
-        let device = RAWINPUTDEVICE {
-            usUsagePage: 1, usUsage: 6,
-            dwFlags: if enable { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
-            hwndTarget: if enable { self.hwnd } else { HWND::default() },
-        };
-        if unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) }.is_ok() {
-            self.listening_for_alt = enable;
-        }
-        self.alt_down = false;
-        self.alt_tap = false;
-    }
-
     fn listen_for_zoom(&mut self, enable: bool) {
         if self.listening_for_zoom == enable { return; }
         let device = RAWINPUTDEVICE {
@@ -875,28 +841,29 @@ impl Direct2DOverlay {
         }
     }
 
-    unsafe fn input_event(&mut self, data: LPARAM) -> bool {
+    unsafe fn input_event(&mut self, data: LPARAM) {
         let mut input = RAWINPUT::default();
         let mut size = size_of::<RAWINPUT>() as u32;
         if GetRawInputData(HRAWINPUT(data.0 as _), RID_INPUT, Some((&mut input as *mut RAWINPUT).cast()),
             &mut size, size_of::<RAWINPUTHEADER>() as u32) == u32::MAX
-            { return false; }
+            { return; }
         if self.listening_for_zoom && input.header.dwType == windows::Win32::UI::Input::RIM_TYPEMOUSE.0 {
             // RI_MOUSE_WHEEL only. Do not consume or retain pointer movement.
             self.map_wheel |= input.data.mouse.Anonymous.Anonymous.usButtonFlags & 0x0400 != 0;
-            return false;
         }
-        if !self.listening_for_alt || input.header.dwType != RIM_TYPEKEYBOARD.0 { return false; }
-        let key = input.data.keyboard;
-        let down = key.Flags & 1 == 0;
-        if matches!(key.VKey, 0x12 | 0xa4 | 0xa5) {
-            if down && !self.alt_down { self.alt_tap = true; }
-            self.alt_down = down;
-            if !down { return std::mem::take(&mut self.alt_tap); }
-        } else if down {
-            self.alt_tap = false;
+    }
+
+    // Register only while the game owns the foreground. Never intercept
+    // diagnostic keys in another program or capture the desktop.
+    pub fn set_snapshot_key(&mut self, key: u8) -> bool {
+        if key == self.snapshot_key { return true; }
+        self.snapshot_requested = false;
+        unsafe {
+            if self.snapshot_key != 0 { let _ = UnregisterHotKey(self.hwnd, HK_SNAPSHOT); }
+            self.snapshot_key = key;
+            key == 0 || RegisterHotKey(self.hwnd, HK_SNAPSHOT, MOD_NOREPEAT,
+                windows::Win32::UI::Input::KeyboardAndMouse::VK_F1.0 as u32 + u32::from(key) - 1).is_ok()
         }
-        false
     }
 
     pub fn set_always_show_details(&mut self, always: bool) -> bool {
@@ -922,15 +889,13 @@ impl Direct2DOverlay {
         changed
     }
 
-    pub fn poll_events(&mut self, has_affix_tooltip: bool, can_cycle: bool) -> OverlayEvent {
+    pub fn poll_events(&mut self, has_affix_tooltip: bool, _can_cycle: bool) -> OverlayEvent {
         self.map_wheel = false;
         self.listen_for_zoom(self.visibility.enabled() && self.hellwyrm.world_active());
-        self.listen_for_alt(can_cycle && self.visibility.enabled() && self.window_shown);
         unsafe {
             let mut msg = MSG::default();
             let mut changed = false;
             let mut affix_help = false;
-            let mut cycle = false;
             // The DirectComposition HWND is a top-level sibling, not a child
             // of the tray window. Filtering by self.hwnd starves its queue.
             while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
@@ -942,12 +907,14 @@ impl Direct2DOverlay {
                     DispatchMessageW(&msg);
                     continue;
                 }
-                if msg.message == WM_INPUT && (self.listening_for_alt || self.listening_for_zoom) {
-                    cycle ^= self.input_event(msg.lParam);
+                if msg.message == WM_INPUT && self.listening_for_zoom {
+                    self.input_event(msg.lParam);
                 } else if msg.message == WM_HOTKEY {
                     let id = msg.wParam.0 as i32;
                     if id == HK_QUIT {
                         return OverlayEvent::Quit;
+                    } else if id == HK_SNAPSHOT && self.snapshot_key != 0 {
+                        self.snapshot_requested = true;
                     } else if id == HK_AFFIX_DETAILS && self.visibility.enabled() && !self.always_show_details {
                         if has_affix_tooltip {
                             self.affix_details = !self.affix_details;
@@ -966,15 +933,13 @@ impl Direct2DOverlay {
                     match self.show_tray_menu() {
                         OverlayEvent::Quit => return OverlayEvent::Quit,
                         OverlayEvent::Changed => changed = true,
-                        OverlayEvent::None | OverlayEvent::AffixHelp | OverlayEvent::CycleComparison => {}
+                        OverlayEvent::None | OverlayEvent::AffixHelp => {}
                     }
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            if cycle && crate::capture::get_foreground_diablo().is_some() {
-                OverlayEvent::CycleComparison
-            } else if affix_help {
+            if affix_help {
                 OverlayEvent::AffixHelp
             } else if changed {
                 OverlayEvent::Changed
@@ -1053,6 +1018,28 @@ impl Direct2DOverlay {
         }
     }
 
+    // Use the exact transform used to sample the panel. OCR, the skill
+    // canvas, and the board have their own client-pixel coordinates.
+    unsafe fn with_panel(&self, anchor: crate::ui_layout::Anchor, draw: impl FnOnce()) {
+        let (scale, left) = anchor.mapping(self.width, self.height);
+        self.d2d_rt.SetTransform(&Matrix3x2 { M11: scale, M22: scale, M31: left, ..Default::default() });
+        draw();
+        self.d2d_rt.SetTransform(&Matrix3x2 { M11: 1., M22: 1., ..Default::default() });
+    }
+
+    fn goal_brush(&self, met: bool) -> &ID2D1SolidColorBrush {
+        if met { &self.brushes.gold_ring } else { &self.brushes.white_ring }
+    }
+
+    fn rank_brush(&self, spent: Option<u32>, target: u32) -> &ID2D1SolidColorBrush {
+        match spent {
+            Some(0) => &self.brushes.white_ring,
+            Some(n) if n < target => &self.brushes.blue_ring,
+            Some(_) => &self.brushes.gold_ring,
+            None => &self.brushes.hud_idle,
+        }
+    }
+
     fn ensure_skill_font(&mut self, px: i32) {
         if self.cached_font_px == px && self.cached_skill_font.is_some() {
             return;
@@ -1081,6 +1068,13 @@ impl Direct2DOverlay {
             return Some(*ratio);
         }
         let (rgba, w, h) = crate::prism_icons::decode(sno_item)?;
+        let bmp = self.upload_icon(&rgba, w, h)?;
+        let ratio = w as f32 / h as f32;
+        self.prism_bitmaps.borrow_mut().insert(sno_item, (bmp, ratio));
+        Some(ratio)
+    }
+
+    fn upload_icon(&self, rgba: &[u8], w: u32, h: u32) -> Option<ID2D1Bitmap> {
         // D2D target is B8G8R8A8_UNORM with premultiplied alpha. Swap R/B and
         // premultiply so translucent edges blend correctly.
         let mut bgra = Vec::with_capacity(rgba.len());
@@ -1107,9 +1101,7 @@ impl Direct2DOverlay {
                 .CreateBitmap(size, Some(bgra.as_ptr() as *const _), w * 4, &props)
                 .ok()?
         };
-        let ratio = w as f32 / h as f32;
-        self.prism_bitmaps.borrow_mut().insert(sno_item, (bmp, ratio));
-        Some(ratio)
+        Some(bmp)
     }
 
     fn resize_surface(&mut self, width: i32, height: i32) -> windows::core::Result<()> {
@@ -1155,11 +1147,11 @@ impl Direct2DOverlay {
         expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
         game_class: Option<CharacterClass>,
     ) -> bool {
-        let plan = feedback.talisman.and_then(|_| crate::talisman::Plan::new(build, self.variant_idx));
+        let plans = crate::runtime::Plans::new(build, self.variant_idx);
         let content = crate::runtime::Display {
             skill_drawer: frame.and_then(|pixels| crate::skill_progress::drawer::bounds(
                 &RimFrame { pixels, width: target.width, height: target.height }, m.view)),
-            pose: *m, paragon, warplan, expertise, affixes, feedback, talisman_plan: plan.as_ref(),
+            pose: *m, paragon, warplan, expertise, affixes, feedback, plans: Some(&plans),
         };
         self.render_if(build, target, frame, &content, game_class, || true)
     }
@@ -1202,7 +1194,8 @@ impl Direct2DOverlay {
         game_class: Option<CharacterClass>,
         authorize: &mut impl FnMut() -> bool,
     ) -> bool {
-        let crate::runtime::Display { pose, skill_drawer, paragon, warplan, expertise, affixes, feedback, talisman_plan } = *content;
+        let crate::runtime::Display { pose, skill_drawer, paragon, warplan, expertise, affixes, feedback, plans } = *content;
+        use crate::ui_layout::Anchor;
         let m = &pose;
         self.rim_records.clear();
         let captions = paragon.filter(|_| self.visibility.enabled())
@@ -1211,7 +1204,8 @@ impl Direct2DOverlay {
         let font_px = (18.0 * m.scale).clamp(12.0, 24.0).round() as i32;
         if warplan.is_some() && self.visibility.enabled() {
             self.ensure_skill_font((self.height / 80).clamp(11, 24));
-        } else if (paragon.is_some() || feedback.assignment.is_some()) && self.visibility.enabled() {
+        } else if (paragon.is_some() || feedback.assignment.is_some() || feedback.talisman.is_some()
+            || feedback.mercenary.is_some() || feedback.mechanic.is_some() || feedback.enchant_slots.is_some() || expertise.is_some() || feedback.shards.is_some()) && self.visibility.enabled() {
             self.ensure_skill_font(15);
         } else if self.visibility.enabled() && m.locked {
             self.ensure_skill_font(font_px);
@@ -1219,9 +1213,8 @@ impl Direct2DOverlay {
 
         unsafe {
             if !self.board_target_active {
-                // Only the equipment route supplies card bounds. F8 and all
-                // other pages keep their normal full-height drawing path.
-                let upper = (!self.affix_details && !m.locked && feedback.bounds.iter().any(Option::is_some))
+                // A tooltip over another panel must not truncate the panel.
+                let upper = (feedback.runes.is_none() && feedback.talisman.is_none() && !self.affix_details && !m.locked && feedback.bounds.iter().any(Option::is_some))
                     .then(|| {
                         let bottom = self.height * 3 / 5;
                         let scale = (self.height as f32 / 1152.0).clamp(0.65, 2.5);
@@ -1249,62 +1242,84 @@ impl Direct2DOverlay {
 
             let variant = &build.variants[self.variant_idx];
 
+            if let Some(runes) = feedback.runes.filter(|_| self.visibility.enabled()) {
+                for r in runes.boxes(self.width, self.height).filter(|r| !feedback.overlaps(*r)) {
+                    let rect = D2D_RECT_F { left:r.x as f32,top:r.y as f32,
+                        right:(r.x+r.w) as f32,bottom:(r.y+r.h) as f32 };
+                    let stroke = (self.height as f32 / 480.).max(1.5);
+                    self.d2d_rt.DrawRectangle(&rect, &self.brushes.badge_bg, stroke + 2., None);
+                    self.d2d_rt.DrawRectangle(&rect, &self.brushes.gold_ring, stroke, None);
+                }
+            }
             let affix_view = affixes[0].or(affixes[1]);
             self.detail_panel = None;
             let mut hidden_details = 0;
             let mut skill_summary = None;
+            // The wheel persists beside a chat tooltip. A wheel card only
+            // contributes evidence to its own slot and never paints gear rows.
+            if let Some(view) = feedback.talisman.filter(|_| self.visibility.enabled()) {
+                if let Some(plan) = plans.and_then(|p| p.talisman.as_deref()) {
+                    let charm = affixes[0].filter(|v| v.talisman_slot.is_some());
+                    self.with_panel(Anchor::Right, || self.draw_wheel(plan, view, charm));
+                }
+            }
             if let Some(view) = feedback.arsenal.filter(|_| self.visibility.enabled()) {
-                // Leave the option, the automatic label and the wheel hint unobstructed.
-                let brush = if view.matched { &self.brushes.green_ring } else { &self.brushes.gold_ring };
-                self.d2d_rt.FillRectangle(&D2D_RECT_F {
-                    left: (view.x - 14) as f32, top: (view.y + 15) as f32,
-                    right: (view.x + 14) as f32, bottom: (view.y + 18) as f32,
-                }, brush);
-            } else if let Some(view) = feedback.assignment.filter(|_| self.visibility.enabled()) {
-                for (x, slot) in view.marks(variant) {
-                    self.draw_label(&format!("目标{slot}"), crate::matcher::RectI {
-                        x: x - 26, y: 1282, w: 52, h: 20,
-                    }, &self.brushes.gold_ring);
-                }
-            } else if let Some(view) = feedback.talisman.filter(|_| self.visibility.enabled()) {
-                for row in affixes.into_iter().flatten().filter(|v| v.talisman_summary.is_some())
-                    .flat_map(|v| &v.rows)
-                {
+                self.with_panel(Anchor::Center, || {
+                    // Leave the option, the automatic label and the wheel hint unobstructed.
+                    let brush = self.goal_brush(view.matched);
                     self.d2d_rt.FillRectangle(&D2D_RECT_F {
-                        left: row.x as f32, top: row.y as f32,
-                        right: (row.x + row.w) as f32, bottom: (row.y + row.h) as f32,
-                    }, &self.brushes.cyan_ring);
-                }
-                // Two short corners stay outside the lock and the slot frame.
-                for (x, y) in view.lock_centers() {
-                    for (dx, dy, w, h) in [(-26, -32, 13, 3), (-26, -29, 3, 10),
-                                           (13, 29, 13, 3), (23, 19, 3, 10)] {
-                        self.d2d_rt.FillRectangle(&D2D_RECT_F {
-                            left: (x + dx) as f32, top: (y + dy) as f32,
-                            right: (x + dx + w) as f32, bottom: (y + dy + h) as f32,
+                        left: (view.x - 14) as f32, top: (view.y + 15) as f32,
+                        right: (view.x + 14) as f32, bottom: (view.y + 18) as f32,
+                    }, brush);
+                });
+            } else if let Some(view) = feedback.assignment.filter(|_| self.visibility.enabled()) {
+                self.with_panel(Anchor::Center, || {
+                    for (x, slot) in view.marks(variant) {
+                        self.draw_label(&format!("目标{slot}"), crate::matcher::RectI {
+                            x: x - 26, y: 1282, w: 52, h: 20,
                         }, &self.brushes.gold_ring);
                     }
-                }
+                });
             } else if let Some(view) = feedback.mercenary.filter(|_| self.visibility.enabled()) {
-                use crate::mercenary_panel::Mark;
-                for mark in view.marks().into_iter().flatten() {
-                    let color = |matched| if matched { &self.brushes.cyan_ring } else { &self.brushes.gold_ring };
-                    match mark {
-                        Mark::Line { x, y, w, matched } => self.d2d_rt.FillRectangle(&D2D_RECT_F {
-                            left: x as f32, top: y as f32, right: (x + w) as f32, bottom: (y + 3) as f32,
-                        }, color(matched)),
-                        Mark::Ring { x, y, radius, matched } => self.d2d_rt.DrawEllipse(&D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: x as f32, y: y as f32 },
-                            radiusX: radius as f32, radiusY: radius as f32,
-                        }, color(matched), 2., None),
+                self.with_panel(Anchor::Right, || {
+                    use crate::mercenary_panel::Mark;
+                    if let Some(plan)=plans.and_then(|p|p.mercenary.as_ref()) { self.draw_company(plan,view); }
+                    for mark in view.marks().into_iter().flatten() {
+                        let color = |matched| self.goal_brush(matched);
+                        match mark {
+                            Mark::Line { x, y, w, matched } => self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                                left: x as f32, top: y as f32, right: (x + w) as f32, bottom: (y + 3) as f32,
+                            }, color(matched)),
+                            Mark::Ring { x, y, radius, matched } => self.d2d_rt.DrawEllipse(&D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: x as f32, y: y as f32 },
+                                radiusX: radius as f32, radiusY: radius as f32,
+                            }, color(matched), 2., None),
+                        }
                     }
+                });
+            } else if let Some(view) = feedback.artisan.filter(|_| self.visibility.enabled()) {
+                use crate::artisan::Ink;
+                for mark in view.marks.into_iter().flatten() {
+                    let r = mark.rect;
+                    let ink = match mark.ink {
+                        Ink::Pending => &self.brushes.white_ring,
+                        Ink::Met | Ink::Core => &self.brushes.gold_ring,
+                        Ink::Ordinary => &self.brushes.cyan_ring,
+                    };
+                    let y = (r.y + r.h + 1) as f32;
+                    self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                        left: r.x as f32, top: y, right: (r.x + r.w) as f32,
+                        bottom: y + (self.height as f32 / 480.).max(1.5),
+                    }, ink);
                 }
             } else if let Some(view) = feedback.temper.filter(|_| self.visibility.enabled()) {
-                for (x, y, width) in view.lines() {
-                    self.d2d_rt.FillRectangle(&D2D_RECT_F {
-                        left: x as f32, top: y as f32, right: (x + width) as f32, bottom: (y + 3) as f32,
-                    }, &self.brushes.gold_ring);
-                }
+                self.with_panel(Anchor::Left, || {
+                    for (x, y, width) in view.lines() {
+                        self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                            left: x as f32, top: y as f32, right: (x + width) as f32, bottom: (y + 3) as f32,
+                        }, &self.brushes.white_ring);
+                    }
+                });
             } else if let Some(view) = paragon.filter(|_| self.visibility.enabled()) {
                 let c = view.clip;
                 self.d2d_rt.PushAxisAlignedClip(
@@ -1317,10 +1332,23 @@ impl Direct2DOverlay {
                 for (mark, position) in view.visible_marks(self.width, self.height) {
                     self.draw_paragon_mark(mark, position);
                 }
-                for &(text, rect) in &captions.placed {
-                    self.draw_label(text, rect, &self.brushes.violet_ring);
+                for &(mark, mut rect) in &captions.placed {
+                    let Some(text) = mark.label.as_deref() else { continue };
+                    let glyph = mark.kind == MarkKind::Glyph;
+                    if glyph {
+                        if let Some(id) = crate::paragon::glyph_art(&build.class_name, text) {
+                            self.draw_art(&format!("glyph-{id}"), (rect.x + 15) as f32,
+                                (rect.y + rect.h / 2) as f32, 29.);
+                            rect.x += 32;
+                            rect.w -= 32;
+                        }
+                    }
+                    self.draw_label(text, rect, self.goal_brush(if glyph { mark.glyph_matched } else { mark.active }));
                 }
                 self.d2d_rt.PopAxisAlignedClip();
+                if let Some(rect) = view.orientation_ok {
+                    self.check((rect.x + rect.w - 8) as f32, rect.y as f32, &self.brushes.gold_ring);
+                }
                 for rect in &view.controls {
                     self.d2d_rt.DrawRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
@@ -1336,15 +1364,27 @@ impl Direct2DOverlay {
             } else if let Some(((x, y, width), matched)) = expertise.map(|v| (v.line(), v.matched()))
                 .or_else(|| feedback.shards.map(|v| (v.line(), v.matched()))).filter(|_| self.visibility.enabled())
             {
-                let brush = if matched { &self.brushes.green_ring } else { &self.brushes.gold_ring };
-                self.d2d_rt.FillRectangle(&D2D_RECT_F {
-                    left: x as f32, top: y as f32, right: (x + width) as f32, bottom: (y + 3) as f32,
-                }, brush);
+                self.with_panel(Anchor::Right, || {
+                    let fragment = feedback.shards.and_then(|view|view.fragment_line());
+                    if let Some(plan)=plans {
+                        let picked = u8::from(matched) | (u8::from(fragment.is_some_and(|v|v.3)) << 1);
+                        self.draw_mechanic(&plan.mechanics, picked, false);
+                    }
+                    if let Some((x,y,width,met)) = fragment {
+                        self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                            left:x as f32,top:y as f32,right:(x+width) as f32,bottom:(y+3) as f32,
+                        },self.goal_brush(met));
+                    }
+                    let brush = self.goal_brush(matched);
+                    self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                        left: x as f32, top: y as f32, right: (x + width) as f32, bottom: (y + 3) as f32,
+                    }, brush);
+                });
             } else if let Some(view) = warplan.filter(|_| self.visibility.enabled()) {
                 for mark in &view.marks {
                     self.draw_warplan_mark(mark);
                 }
-            } else if self.visibility.enabled() && affix_view.is_some() {
+            } else if self.visibility.enabled() && affix_view.is_some_and(|v| v.talisman_slot.is_none()) {
                 if let [Some(a), Some(b)] = affixes {
                     let (left,right) = if a.tooltip_header().x < b.tooltip_header().x { (a,b) } else { (b,a) };
                     for (position,(index,name,core)) in left.stats.iter().enumerate() {
@@ -1384,11 +1424,12 @@ impl Direct2DOverlay {
                     let mut progress = crate::skill_progress::SkillFeedback::read(
                         build, self.variant_idx, game_class.map(|class| class.id()), &frame, m.view,
                     );
+                    if let Some(reading) = &mut progress { reading.investment = feedback.investment; }
                     let mut mouse = POINT::default();
                     let cursor = GetCursorPos(&mut mouse).is_ok().then(|| target.local_pointer(mouse.x, mouse.y));
                     let mut labels = skill_captions::Captions::new(build, self.variant_idx, m, target);
                     if let Some(drawer) = skill_drawer { labels.reserve(drawer); }
-                    for node in &variant.nodes {
+                    for node in variant.nodes.iter().filter(|n| n.points > 0) {
                         let shape = RimShape::for_node(node);
                         let (x, y) = m.canvas_to_screen(node.x, node.y);
                         let nominal = shape.nominal_rim(x, y, m.scale);
@@ -1417,12 +1458,16 @@ impl Direct2DOverlay {
                             stroke: rim.map(|r| r.stroke_width()).unwrap_or(0.0),
                         });
                         if let Some(rim) = rim {
-                            let label = progress.as_mut().and_then(|p| p.inspect(&frame, node, rim, cursor));
-                            self.draw_rim(rim);
-                            if rim.shape == RimShape::Square {
-                                let label = label.unwrap_or_else(|| format!("{} 目标{}/{}", node.name, node.points, node.max_ranks));
-                                labels.draw(self, rim, &label);
-                            }
+                            let spent = progress.as_mut().and_then(|p| p.inspect(&frame, node, rim, cursor));
+                            let brush = self.rank_brush(spent.and_then(|rank| rank.for_color(node.points)), node.points);
+                            self.draw_rim(rim, brush);
+                            let count = spent.map_or_else(|| "?".to_owned(), |rank| rank.to_string());
+                            let label = if rim.shape == RimShape::Square {
+                                format!("{} {count}/{}", node.name, node.points)
+                            } else {
+                                format!("{count}/{}", node.points)
+                            };
+                            labels.draw(self, rim, &label, brush);
                         }
                     }
                     skill_summary = progress.and_then(|p| p.summary());
@@ -1463,21 +1508,43 @@ impl Direct2DOverlay {
             }
 
 
+            if self.visibility.enabled() && (feedback.mechanic.is_some() || feedback.enchant_slots.is_some()) {
+                if let Some(plan) = plans {
+                    let centered = feedback.enchant_slots == Some(true);
+                    let evidence = feedback.mechanic_marks;
+                    self.with_panel(if centered { Anchor::Center } else { Anchor::Right }, || {
+                        self.draw_mechanic(&plan.mechanics, evidence.matches(), centered);
+                        for mark in evidence.marks.into_iter().flatten() {
+                            let r = mark.rect;
+                            let y = (r.y + r.h + 4) as f32;
+                            self.d2d_rt.FillRectangle(&D2D_RECT_F {
+                                left: r.x as f32, top: y, right: (r.x+r.w) as f32, bottom: y + 3.,
+                            }, self.goal_brush(mark.matched));
+                        }
+                    });
+                }
+            }
             let worms = &self.hellwyrm.marks;
             // External builds use an opaque cache key. Keep it out of the HUD.
             let guide = match build.source.as_ref().and_then(|s| s.channel.as_deref()) {
                 Some(site @ ("Maxroll" | "D4Builds" | "Mobalytics" | "InfinityBuilds")) => site,
                 _ => build.bd.as_str(),
             };
-            let status = if self.visibility.enabled() && worms.visible() {
+            let status = if let Some(message) = self.report_notice {
+                message.to_owned()
+            } else if let Some(class) = game_class.filter(|class| class.id() != build.class_name) {
+                if self.mismatch_notice {
+                    format!("游戏角色是{}，当前配装适用于{}", class_label(class.id()), build.class_label())
+                } else { String::new() }
+            } else if game_class.is_none() {
+                "未能识别到职业".to_owned()
+            } else if self.visibility.enabled() && worms.visible() {
                 let map = if worms.mini { "小地图" } else { "大地图" };
                 if worms.arrow.is_some() {
                     format!("地狱狂潮 · {}  |  箭头指向最近的蠕虫候选点  ·  F9 隐藏", worms.zone)
                 } else {
                     format!("地狱狂潮 · {}  |  {map}蠕虫候选点 {}  ·  F9 隐藏", worms.zone, worms.points.len())
                 }
-            } else if let Some(class) = game_class.filter(|class| class.id() != build.class_name) {
-                format!("游戏角色是{}，当前配装适用于{}", class_label(class.id()), build.class_label())
             } else if let Some(view) = feedback.shards {
                 format!("{}  |  {} · {}", view.summary(build, self.variant_idx), guide, variant.name)
             } else if let Some(view) = expertise {
@@ -1507,21 +1574,16 @@ impl Direct2DOverlay {
                 format!("{}  |  {} · {}", view.summary, guide, variant.name)
             } else if let Some(summary) = feedback.assignment.and_then(|v| v.summary(variant)) {
                 format!("{summary}  |  {} · {}", guide, variant.name)
-            } else if let Some((view, plan)) = feedback.talisman.zip(talisman_plan) {
-                let cards = affixes.map(|v| v.and_then(|card| card.talisman_summary.as_deref()));
-                let status = plan.card_summary(view, cards, feedback.cards, feedback.issue);
-                format!("{status}  |  {} · {}", guide, variant.name)
-            } else if self.detail_panel.is_some() && affix_view.is_some_and(|v| v.rune_summary.is_some()) {
-                // A loose item is a single atomic group. Only suppress its
-                // duplicate summary if the whole panel actually fits.
-                let label = if self.always_show_details { "自动对照" } else { "F8 收起" };
-                format!("{label}  |  {} · {}", guide, variant.name)
+            } else if (feedback.talisman.is_some() && affix_view.is_none_or(|v| v.talisman_slot.is_some()))
+                || feedback.mechanic.is_some() || feedback.artisan.is_some() {
+                String::new()
+            } else if feedback.runes.is_some() && affix_view.is_none() {
+                String::new()
             } else if !feedback.empty() {
                 let switch = affix_view.filter(|v| v.choices.len() > 1)
-                    .map(|v| format!("{} · Alt 切换  |  ", single_line(&v.slot, 135)))
+                    .map(|v| format!("{} · 按住 Alt 切换  |  ",  single_line(&v.slot, 135)))
                     .unwrap_or_default();
-                let summary = affix_view.and_then(|v| v.rune_summary.clone()).unwrap_or_else(||
-                    feedback.summary_with_power(affixes.map(|view| view.and_then(AffixView::item_power))));
+                let summary = feedback.summary_with_power(affixes.map(|v| v.and_then(AffixView::item_power)));
                 if hidden_details > 0 {
                     // Keep the count ahead of the bounded status text. A
                     // visible panel has its own single omission notice.
@@ -1550,7 +1612,7 @@ impl Direct2DOverlay {
                     class_label(class.id())
                 )
             } else {
-                format!("洪哥暗黑4助手 · {} | 请打开角色面板确认职业 · F9隐藏", variant.name)
+                String::new()
             };
 
             let status = single_line(&status, self.width - 68);
@@ -1574,15 +1636,19 @@ impl Direct2DOverlay {
             let mut pill_w = (text_w + 40.0).clamp(160.0, (self.width - 28).max(160) as f32);
             let bounds = feedback.status_bounds(pill_w.ceil() as i32, self.detail_panel, self.width);
             let badge = self.place_boss(feedback.bounds, bounds);
+            self.boss_bounds = badge.map(|b|b.bounds());
+            self.map_arrow = worms.arrow.map(|arrow|badge.filter(|_|worms.mini)
+                .map_or(arrow, |p|p.minimap_arrow(arrow)));
             if self.visibility.enabled() && worms.visible() {
-                self.draw_hellwyrms(worms, badge);
+                self.draw_hellwyrms(worms, self.map_arrow);
             }
-            {
+            if !status.is_empty() {
                 let left = bounds.x as f32;
                 let top = bounds.y as f32;
                 let bottom = (bounds.y + bounds.h) as f32;
                 let available = bounds.w;
-                if pill_w > available as f32 {
+                if pill_w > available as f32 && self.report_notice.is_none() && !feedback.empty()
+                    && game_class.is_some_and(|class| class.id() == build.class_name) {
                     let key = if self.always_show_details && hidden_details > 0 { format!(" 另{hidden_details}条") }
                         else if self.always_show_details { String::new() }
                         else if hidden_details > 0 { format!(" F8另{hidden_details}条") }
@@ -1599,8 +1665,10 @@ impl Direct2DOverlay {
                         )
                     };
                     wide = compact.encode_utf16().collect();
-                    pill_w = available as f32;
                 }
+                // Class and diagnostic notices keep their text when a card
+                // appears, but their background must respect the same bounds.
+                pill_w = pill_w.min(available as f32);
                 let pill_rect = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left,
@@ -1617,7 +1685,7 @@ impl Direct2DOverlay {
                     .DrawRoundedRectangle(&pill_rect, &self.brushes.hud_border, 1.2, None);
                 let fg = if (worms.visible() || m.locked || paragon.is_some_and(|p| p.visible_marks(self.width, self.height).next().is_some() || !p.controls.is_empty())
                     || affixes.into_iter().flatten().any(|view| !view.rows.is_empty()
-                        || !view.sockets.marks.is_empty() || view.power_matches())) && self.visibility.enabled()
+                        || view.power_matches())) && self.visibility.enabled()
                 {
                     &self.brushes.hud_locked
                 } else {
@@ -1649,6 +1717,7 @@ impl Direct2DOverlay {
                 if error.code() == windows::Win32::Foundation::D2DERR_WRONG_RESOURCE_DOMAIN {
                     crate::telemetry::count("render_wrong_resource_domain");
                     self.prism_bitmaps.get_mut().clear();
+                    self.art_bitmaps.get_mut().clear();
                     self.target_card.target_changed();
                 }
                 if !self.board_target_active { crate::telemetry::count("dc_end_draw_failed"); }
@@ -1797,7 +1866,7 @@ impl Direct2DOverlay {
     }
 
     fn equipment_details(
-        view: &AffixView, equipped: Option<&AffixView>, role: &str,
+        view: &AffixView, equipped: Option<&AffixView>,
         build: &BuildData, variant: &crate::build_data::BuildVariant,
     ) -> Vec<Vec<String>> {
         let mut lines = Vec::new();
@@ -1842,9 +1911,7 @@ impl Direct2DOverlay {
         // Preserve related rows together. In particular a partial set or
         // crafting group must not leave a value without its condition.
         let effects = view.effect_group(equipped, &variant.gear_affixes);
-        let mut groups = vec![lines, effects, comparison, view.sockets.group(role)];
-        if let Some(other) = equipped { groups.push(other.sockets.group("已装")); }
-        groups.push(view.trait_lines(build, variant));
+        let mut groups = vec![lines, effects, comparison, view.trait_lines(build, variant)];
         groups.extend(missing.into_iter().map(|line| vec![line]));
         groups
     }
@@ -1860,18 +1927,11 @@ impl Direct2DOverlay {
         if self.loading_first_card(view) {
             return Err(0);
         }
-        let loose = view.rune_summary.as_ref().map(|_| view.slot.as_str());
         let paired = equipped.is_some() || feedback.bounds[1].is_some();
         let has_stats = !view.stats.is_empty() || equipped.is_some_and(|other| !other.stats.is_empty());
-        let heading = detail_heading(loose, paired, has_stats);
-        let equipment;
-        let groups = if loose.is_some() {
-            std::slice::from_ref(&view.effect_details)
-        } else {
-            let role = if paired { "焦点" } else { "本件" };
-            equipment = Self::equipment_details(view, equipped, role, build, variant);
-            equipment.as_slice()
-        };
+        let heading = detail_heading(paired, has_stats);
+        let equipment = Self::equipment_details(view, equipped, build, variant);
+        let groups = equipment.as_slice();
         let DetailPanel { rect, padding, blocks } = detail_layout(
             &self.dwrite_factory, &self.hud_font, feedback, (self.width, self.height), heading, groups,
         )?;
@@ -1897,9 +1957,8 @@ impl Direct2DOverlay {
         Ok(rect)
     }
 
-    unsafe fn draw_hellwyrms(&self, marks: &crate::hellwyrm::Marks, badge: Option<boss_badge::Placement>) {
-        if let Some(vertices) = marks.arrow {
-            let vertices = badge.filter(|_| marks.mini).map_or(vertices, |p| p.minimap_arrow(vertices));
+    unsafe fn draw_hellwyrms(&self, marks: &crate::hellwyrm::Marks, arrow: Option<[(i32,i32);3]>) {
+        if let Some(vertices) = arrow {
             let [a, b, c] = vertices.map(|(x,y)| D2D_POINT_2F { x:x as f32, y:y as f32 });
             let stroke = (marks.radius as f32 * 0.55).max(2.0);
             for (brush, width) in [(&self.brushes.badge_bg, stroke+3.), (&self.brushes.gold_ring, stroke)] {
@@ -1926,7 +1985,7 @@ impl Direct2DOverlay {
         let (x, y) = (mark.x as f32, mark.y as f32);
         let radius = mark.radius as f32;
         let px = self.cached_font_px as f32;
-        let brush = if mark.met() { &self.brushes.green_ring } else { &self.brushes.gold_ring };
+        let brush = self.rank_brush(mark.current, mark.target);
         let ring = D2D1_ELLIPSE { point: D2D_POINT_2F { x, y }, radiusX: radius, radiusY: radius };
         self.d2d_rt.DrawEllipse(&ring, brush, (radius / 12.0).max(1.5), None);
         let text = mark.badge();
@@ -1949,11 +2008,11 @@ impl Direct2DOverlay {
                 // Keep the ring well inside the cell so the game's red
                 // pre-connection markers at the cell edges stay visible.
                 let radius = mark.pitch * 0.30;
-                self.d2d_rt.DrawEllipse(&D2D1_ELLIPSE { point: center, radiusX: radius, radiusY: radius }, &self.brushes.gold_ring, stroke, None);
+                self.d2d_rt.DrawEllipse(&D2D1_ELLIPSE { point: center, radiusX: radius, radiusY: radius }, self.goal_brush(mark.active), stroke, None);
             }
             MarkKind::Glyph => {
                 let radius = mark.pitch * 0.395;
-                self.d2d_rt.DrawEllipse(&D2D1_ELLIPSE { point: center, radiusX: radius, radiusY: radius }, &self.brushes.violet_ring, stroke, None);
+                self.d2d_rt.DrawEllipse(&D2D1_ELLIPSE { point: center, radiusX: radius, radiusY: radius }, self.goal_brush(mark.active), stroke, None);
             }
             MarkKind::Gate => {
                 let reach = mark.pitch * 0.475;
@@ -1964,7 +2023,7 @@ impl Direct2DOverlay {
                     D2D_POINT_2F { x: x - reach, y },
                 ];
                 for i in 0..4 {
-                    self.d2d_rt.DrawLine(corners[i], corners[(i + 1) % 4], &self.brushes.cyan_ring, stroke, None);
+                    self.d2d_rt.DrawLine(corners[i], corners[(i + 1) % 4], self.goal_brush(mark.active), stroke, None);
                 }
             }
         }
@@ -1988,7 +2047,7 @@ impl Direct2DOverlay {
         }
     }
 
-    unsafe fn draw_rim(&self, rim: IconRim) {
+    unsafe fn draw_rim(&self, rim: IconRim, brush: &ID2D1SolidColorBrush) {
         let stroke = rim.stroke_width();
         match rim.shape {
             RimShape::Square => {
@@ -1997,7 +2056,7 @@ impl Direct2DOverlay {
                         left: rim.x - rim.rx, top: rim.y - rim.ry,
                         right: rim.x + rim.rx, bottom: rim.y + rim.ry,
                     },
-                    &self.brushes.gold_ring, stroke, None,
+                    brush, stroke, None,
                 );
             }
             RimShape::Diamond => {
@@ -2009,7 +2068,7 @@ impl Direct2DOverlay {
                 });
                 self.d2d_rt.DrawRectangle(
                     &D2D_RECT_F { left: -1.0, top: -1.0, right: 1.0, bottom: 1.0 },
-                    &self.brushes.cyan_ring, stroke / x.hypot(y), None,
+                    brush, stroke / x.hypot(y), None,
                 );
                 self.d2d_rt.SetTransform(&Matrix3x2 { M11: 1.0, M22: 1.0, ..Default::default() });
             }
@@ -2019,7 +2078,7 @@ impl Direct2DOverlay {
                         point: D2D_POINT_2F { x: rim.x, y: rim.y },
                         radiusX: rim.rx, radiusY: rim.ry,
                     },
-                    &self.brushes.green_ring, stroke, None,
+                    brush, stroke, None,
                 );
             }
         }
@@ -2058,6 +2117,7 @@ impl Drop for Direct2DOverlay {
                 ..Default::default()
             };
             let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            let _ = UnregisterHotKey(self.hwnd, HK_SNAPSHOT);
             let _ = UnregisterHotKey(self.hwnd, HK_TOGGLE);
             let _ = UnregisterHotKey(self.hwnd, HK_AFFIX_DETAILS);
             let _ = UnregisterHotKey(self.hwnd, HK_QUIT);

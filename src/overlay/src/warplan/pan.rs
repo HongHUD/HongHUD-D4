@@ -61,8 +61,56 @@ impl Mouse<'_> {
         centers
     }
 
+    // The controller initially centers the root, including when the route
+    // on the left has focus. Repeated rows of passive discs can otherwise
+    // tie or favor a different row. A white diamond must cross all four
+    // quadrants and have dark rails on both sides, not just a bright icon.
+    pub(super) fn centered_focus(&self) -> bool {
+        [38, 46].into_iter().any(|distance| {
+            [(1, 1), (-1, 1), (-1, -1), (1, -1)].into_iter().all(|(sx, sy)| {
+                [5, 8, 11, 14, distance - 14, distance - 11, distance - 8, distance - 5]
+                    .into_iter()
+                    .filter(|&u| {
+                        let light = |r| self.gray(1671 + sx * u, 558 + sy * (r - u));
+                        let middle = light(distance).max(light(distance - 1)).max(light(distance + 1));
+                        middle >= 80 && middle > 38 + light(distance - 9).max(light(distance + 9))
+                    })
+                    .count() >= 5
+            })
+        })
+    }
+
+    // The same white focus border can also enclose an ordinary node, or
+    // the gap between nodes mid-pan. Only a matching client root sprite
+    // can disambiguate the geometry of a translated, repeating grid.
+    fn root_art(&self, branch: &WarplanBranch) -> bool {
+        use crate::{paragon::Frame, scene_symbols::Symbol, ui_layout::Anchor};
+        use std::{collections::HashMap, sync::{LazyLock, OnceLock}};
+        // Key the cache by the installed catalog. An invalid import must
+        // neither populate a slot nor poison a later, correct selection.
+        type Entry = (u32, OnceLock<Option<Symbol>>);
+        static ROOTS: LazyLock<HashMap<String, Entry>> = LazyLock::new(|| {
+            let ids: HashMap<String, u32> = serde_json::from_str(
+                include_str!("../../../../data/scene-war-roots.json"),
+            ).expect("scene war plan roots");
+            ids.into_iter().map(|(key,id)| (key, (id, OnceLock::new()))).collect()
+        });
+        let Some((id, cache)) = ROOTS.get(&branch.key) else { return false; };
+        if *id != branch.root_icon { return false; }
+        let Some(icon) = cache.get_or_init(|| Symbol::filtered(&format!("war-{id}"), 0.43, 35, 94))
+            else { return false; };
+        let frame = Frame { pixels: self.0.pixels, width: self.0.width as usize, height: self.0.height as usize };
+        let x = if self.0.sidebar { 2096. } else { 2090. };
+        icon.score(&frame, Anchor::Right, x, 698., 117.) >= 0.62
+    }
+
     pub(super) fn panned_nodes(&self, branch: &WarplanBranch) -> Option<Vec<(u32, i32, i32)>> {
         let gain = if self.dimmed() { 2 } else { 1 };
+        if self.centered_focus() && self.root_art(branch) {
+            let root = branch.nodes.iter().find(|n| n.kind == "root")?;
+            let (x, y) = Self::center(root)?;
+            return self.project_visible(branch, 1671 - x, 558 - y, gain);
+        }
         let anchors = self.anchors(gain);
         let nodes: Vec<_> = branch
             .nodes
@@ -114,6 +162,13 @@ impl Mouse<'_> {
         {
             return None;
         }
+        self.project_visible(branch, dx, dy, gain)
+    }
+
+    fn project_visible(&self, branch: &WarplanBranch, dx: i32, dy: i32, gain: i32) -> Option<Vec<(u32, i32, i32)>> {
+        let nodes = branch.nodes.iter()
+            .filter(|n| matches!(n.kind.as_str(), "passive" | "choice"))
+            .filter_map(|n| Some((n, Self::center(n)?)));
         // A projection is never a mark. Recheck the complete rim at the
         // fitted position, including choices that did not vote for the pose.
         let mut hits = Vec::new();

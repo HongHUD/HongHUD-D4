@@ -24,6 +24,16 @@ fn peer(edge: &Value, index: usize) -> Option<usize> {
 
 fn main() {
     windows_brand::embed();
+    // Only the mercenary catalog is needed by the overlay. Avoid embedding
+    // the desktop artwork metadata, item descriptions and roll tables twice.
+    let panel = "../../data/panel-meta.json";
+    println!("cargo:rerun-if-changed={panel}");
+    let meta: Value = serde_json::from_slice(&fs::read(panel).unwrap()).unwrap();
+    let mercenaries = meta.get("mercenaryCatalog").expect("mercenary catalog");
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("mercenaries.json"),
+        serde_json::to_vec(mercenaries).unwrap(),
+    ).unwrap();
     let src = "../../data/skilltree_zhCN.json";
     println!("cargo:rerun-if-changed={src}");
     println!("cargo:rerun-if-changed=skill_canvas.rs");

@@ -6,6 +6,7 @@ use crate::paragon::{CharacterTab, Field, Frame, ParagonGuide};
 pub(crate) enum Scene {
     Equipment,
     Expertise,
+    Mechanic(crate::character_class::CharacterClass),
     SoulShards,
     Mercenary,
     Talisman,
@@ -89,6 +90,10 @@ const RULES: &[&[Rule]] = &[
         exclude: &[],
         detect: |frame| crate::expertise::page(frame).then_some(Scene::Expertise),
     }, Rule {
+        any: &[],
+        exclude: &[],
+        detect: |frame| crate::expertise::mechanics::page(frame).map(Scene::Mechanic),
+    }, Rule {
         // The active tab and the red background on the shards page can
         // also satisfy the weaker bag-category probe.
         // A visible shard tab alone suppresses OCR but cannot mark anything.
@@ -102,7 +107,7 @@ const RULES: &[&[Rule]] = &[
         },
     }, Rule {
         // A tooltip can cover the wheel but leave the tab selected.
-        // Never dispatch ordinary equipment OCR from the talisman bag.
+        // The tab alone cannot authorize any wheel-slot guidance.
         any: &[],
         exclude: &[],
         detect: |frame| {
@@ -122,7 +127,7 @@ const RULES: &[&[Rule]] = &[
         // The right-side equipment column can remain open beside an activity.
         any: &[
             |class| class.equipment_visible(),
-            |class| class.socketables_visible(),
+            |class| class.socketables_visible() && class.has_bag_art(),
             |class| class.stash_visible(),
             |class| class.gear_column_visible(),
         ],
@@ -137,11 +142,6 @@ const RULES: &[&[Rule]] = &[
     &[Rule {
         any: &[|class| class.activity_panel_visible()],
         exclude: &[],
-        detect: |_| Some(Scene::Idle),
-    }],
-    &[Rule {
-        any: &[|class| class.centered_hud_visible()],
-        exclude: &[|class| class.character_panel_visible()],
         detect: |_| Some(Scene::Idle),
     }],
     // A board attachment dialog can cover the normal tab strip.
@@ -162,10 +162,17 @@ const RULES: &[&[Rule]] = &[
             detect: |frame| frame.tree_tab(false).map(Scene::from),
         },
     ],
+    // A skill node can mimic a resource globe. Paired tab artwork is
+    // stronger than an isolated HUD rail and red disc.
+    &[Rule {
+        any: &[|class| class.centered_hud_visible()],
+        exclude: &[|class| class.character_panel_visible()],
+        detect: |_| Some(Scene::Idle),
+    }],
     &[Rule {
         any: &[],
         exclude: &[],
-        detect: |frame| frame.equipment_tab().map(Scene::from),
+        detect: |frame| frame.equipment_tab().filter(|_| crate::ui_layout::bag_confirmed(frame)).map(Scene::from),
     }],
     &[Rule {
         // The left-aligned HUD can persist next to a panel, so check it
@@ -267,6 +274,10 @@ impl SceneTracker {
         }
     }
 
+    pub(crate) fn observed(&self) -> Scene {
+        self.pending.unwrap_or(self.stable)
+    }
+
     pub(crate) fn stable(&self) -> Scene {
         self.stable
     }
@@ -330,8 +341,7 @@ mod tests {
         let mut cold = ClassTracker::default();
         for ms in [60000, 60120] {
             for t in [&mut tracker, &mut cold] {
-                t.update(frame, now + Duration::from_millis(ms), false);
-                t.remember_panel(scene);
+                t.observe_scene(frame, now + Duration::from_millis(ms), scene);
             }
         }
         assert_eq!(cold.confirmed(), None);
@@ -544,6 +554,23 @@ mod tests {
     }
 
     #[test]
+    fn centered_disconnect_modal_works_at_fractional_scales_and_ultrawide() {
+        let mut full = image::open("../../test/fixtures/realms/network-dialog.png").unwrap().into_rgba8();
+        for p in full.pixels_mut() { p.0.swap(0,2); }
+        for (w,h) in [(1024,576),(1280,720),(1600,900),(1920,1080),(2560,1351),(3440,1440),(3840,2160)] {
+            let mut scaled=crate::ui_layout::scaled_panel(&full, crate::ui_layout::Anchor::Center,w,h);
+            let read=|im:&image::RgbaImage| ClassFrame::new(im.as_raw(),w as usize,h as usize).unwrap().disconnected();
+            assert!(read(&scaled), "{w}x{h}");
+            for y in (h*708/1440)..(h*746/1440) {
+                for x in (w/2+h*94/1440)..(w/2+h*130/1440) {
+                    scaled.put_pixel(x,y,image::Rgba([36,36,36,255]));
+                }
+            }
+            assert!(!read(&scaled), "body covered at {w}x{h}");
+        }
+    }
+
+    #[test]
     fn character_selection_takes_priority_over_equipment() {
         let mut pixels = vec![0; WIDTH * HEIGHT * 4];
         for y in [741, 746, 751] {
@@ -569,12 +596,12 @@ mod tests {
     }
 
     #[test]
-    fn centered_hud_excludes_tabs_unless_the_character_panel_is_visible() {
+    fn a_red_patch_never_opens_skills_even_beside_a_close_button() {
         let mut pixels = vec![0; WIDTH * HEIGHT * 4];
         highlight_tab(&mut pixels, 1633, 116);
         assert_eq!(
             classify_pixels(&pixels, WIDTH, HEIGHT),
-            Scene::SkillTree(ViewKind::Panel)
+            Scene::Unknown
         );
 
         for x in 840..=1210 {
@@ -594,7 +621,7 @@ mod tests {
         }
         assert_eq!(
             classify_pixels(&pixels, WIDTH, HEIGHT),
-            Scene::SkillTree(ViewKind::Panel)
+            Scene::Unknown
         );
     }
 
@@ -606,10 +633,41 @@ mod tests {
         highlight_tab(&mut pixels, 1725, 116);
         assert!(matches!(
             classify_pixels(&pixels, WIDTH, HEIGHT),
-            Scene::Paragon(_)
+            Scene::Unknown
         ));
         highlight_tab(&mut pixels, 984, 46);
         assert_eq!(classify_pixels(&pixels, WIDTH, HEIGHT), Scene::Unknown);
+    }
+
+    #[test]
+    fn paired_tab_evidence_survives_resize_and_ultrawide_but_not_missing_ink() {
+        for (file,full,skills) in [("class/eternal-tree-start.png",false,true),
+            ("paragon/eternal-zoom.png",false,false),("paragon/root.jpg",true,false)] {
+            let input = image::open(std::path::Path::new("../../test/fixtures").join(file)).unwrap().into_rgba8();
+            let side = input.height() / 4;
+            let cx = if full {input.width()/2} else {input.width()-input.height()*32/100};
+            let cy = if full {input.height()/25} else {input.height()*101/1000};
+            let header = image::imageops::crop_imm(&input,cx-side/2,cy-side/8,side,side/4).to_image();
+            for (w,h) in [(1280,720),(1600,900),(1920,1080),(2560,1351),(3440,1440),(3840,2160)] {
+                let mut img = image::RgbaImage::new(w,h);
+                let mut scaled = image::imageops::resize(&header,h/4,h/16,image::imageops::FilterType::Triangle);
+                let x = if full {w/2} else {w-h*32/100};
+                let y = if full {h/25} else {h*101/1000};
+                let (left,top)=((x-h/8) as i64,(y-h/32) as i64);
+                for p in scaled.pixels_mut() {p.0.swap(0,2);}
+                image::imageops::replace(&mut img,&scaled,left,top);
+                let frame = Frame{pixels:img.as_raw(),width:w as _,height:h as _};
+                let found = frame.tree_tab(full);
+                assert!(matches!((skills,found),(true,Some(CharacterTab::Skills(_)))|(false,Some(CharacterTab::Paragon(_)))),
+                    "{file} {w}x{h}");
+                for p in scaled.pixels_mut() {
+                    if p[0].min(p[1])>112 { p.0.fill(0); }
+                }
+                image::imageops::replace(&mut img,&scaled,left,top);
+                let frame = Frame{pixels:img.as_raw(),width:w as _,height:h as _};
+                assert!(frame.tree_tab(full).is_none());
+            }
+        }
     }
 
     #[test]

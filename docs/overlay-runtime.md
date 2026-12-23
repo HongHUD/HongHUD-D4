@@ -6,6 +6,8 @@
 
 ## 当前接入方式
 
+游戏前台只通过 WGC 捕获游戏窗口。GPU 按客户区裁剪，坐标不含标题栏。捕获失败立即撤销失效帧并退避重建，正常没有新帧时沿用有效缓存。窗口、面板和独立识别任务的约束见[场景识别规则与回放范围](scene-detection.md)。
+
 共用一次抓屏，由[主循环](../src/overlay/src/main.rs)依次处理输入、失效、页面判断、识别、展示和回报。各环节的依赖如下。
 
 | 需要改什么 | 入口 | 约束 |
@@ -13,8 +15,10 @@
 | 显隐或方案能力 | [Visibility、Plans](../src/overlay/src/runtime.rs) | 首次启动默认开启。运行期间省略 `Selection.visible` 表示保留意愿，明确的布尔值仍有效。状态文件中的 `visible` 是有效开关，`visibility_requested` 是用户意愿。两者都不能证明绘制已成功。 |
 | 新页面或页面切换 | [SceneTracker](../src/overlay/src/scene.rs)、[WorkMode](../src/overlay/src/runtime.rs)、[Observations](../src/overlay/src/runtime/schedule.rs) | 先看画面能否确认，再判定是否允许执行。冲突先撤销，缓存帧不增加确认次数。只换攻略时可以保留有效的同窗口页面观察，不能保留旧攻略结论。 |
 | 新的页面结果 | [Page、Jobs、Boundary](../src/overlay/src/runtime/page.rs)、[页面读取](../src/overlay/src/runtime/panels.rs) | 页面级短期结果放进 Page。后台执行器可复用，工作模式或会话变化时作废在途任务。同步页面只执行当前分支。技能、巅峰等持续跟踪仍由各自的识别器处理。 |
-| 共享卡片内容 | [CardTask、CaptureHints](../src/overlay/src/runtime/schedule.rs)、[CardReadings](../src/overlay/src/affix.rs) | 每轮最多选择一种卡片业务。需要同一读数的功能只借用结果，不持有扫描器。核心词条改变要作废双侧旧结论，样式变化保留已读结果。等待时长和下一次抓屏期限分开处理。 |
+| 共享卡片内容 | [CardTask、CaptureHints](../src/overlay/src/runtime/schedule.rs)、[CardReadings](../src/overlay/src/affix.rs) | 每轮最多选择一种卡片业务。普通装备卡可在页面模式之外识别，护身符盘上只读当前插槽。选角和断线禁止发起卡片任务。需要同一读数的功能只借用结果，不持有扫描器。核心词条改变要作废双侧旧结论，样式变化保留已读结果。等待时长和下一次抓屏期限分开处理。 |
 | 增加标记、详情或状态 | [Publication、Display](../src/overlay/src/runtime/display.rs)、[渲染](../src/overlay/src/overlay.rs) | 对失去权限的页面只允许必要的状态提示。渲染及其降级重试使用同一份内容，提交前重查窗口。涉及覆盖层时，同时检查节点、标题和原有界面控件。 |
+
+**异步与诊断**。技能加成、工匠词条等通过[页面文字识别](../src/overlay/src/panel_text.rs)在后台处理。按帧验证当前区域，避免旧页面回复污染新结果。独立的[本地诊断](../src/overlay/src/scene_report.rs)仅在快捷键请求时复制客户区画面，交给后台保存。日常历史只存最近 12 帧的判断。
 
 **配置刷新**。启动和运行中都通过 [AffixScanner::apply_selection](../src/overlay/src/affix.rs) 更新读数与镶嵌目标。仅版本号改变时保留双侧读数、重复访问历史和已显示的详情，不重启技能与巅峰任务。[目标图卡](../src/overlay/src/overlay/target_card.rs)复用同一选择已显示的内容，拒绝旧版本迟到的文件。切换攻略或方案、从错误恢复时重新建立上下文。核心词条以当前选择为准，变化时重算双侧。
 

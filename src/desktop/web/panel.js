@@ -2448,19 +2448,25 @@ $('update-btn').onclick = () => {
 $('settings-btn').onclick = () => $('settings').showModal();
 const detailsCheck = $('always-show-details');
 function gearHint() {
-  return detailsCheck.checked ? 'Alt 切换同部位目标，装备词条对照自动展开' : 'Alt 切换同部位目标，F8 展开装备词条对照';
+  return detailsCheck.checked ? '按住 Alt 查看另一枚戒指或双持武器，松开恢复。装备词条对照自动展开' : '按住 Alt 查看另一枚戒指或双持武器，松开恢复。F8 展开装备词条对照';
 }
 const diagnosticsCheck = $('diagnostics-enabled');
 const diagnosticsLimit = $('diagnostics-max-mb');
 const miniMapCheck = $('hellwyrm-minimap');
 const worldMapCheck = $('hellwyrm-world');
-const settingsInputs = [detailsCheck, miniMapCheck, worldMapCheck, diagnosticsCheck, diagnosticsLimit];
-function diagnosticsSettings({enabled, maxMb, path, error, alwaysShowDetails = true, hellwyrmAvailable = false, hellwyrmMinimap = true, hellwyrmWorld = true}) {
+const snapshotHotkey = $('snapshot-hotkey'), gameplayOnly = $('boss-gameplay-only');
+snapshotHotkey.onchange = () => saveSettings({snapshot_hotkey:Number(snapshotHotkey.value)});
+gameplayOnly.onchange = () => saveSettings({boss_gameplay_only:gameplayOnly.checked});
+$('open-scene-reports').onclick = () => send({open_scene_reports:true});
+const settingsInputs = [snapshotHotkey, gameplayOnly, detailsCheck, miniMapCheck, worldMapCheck, diagnosticsCheck, diagnosticsLimit];
+function diagnosticsSettings({enabled, maxMb, path, error, snapshotKey = 7, bossGameplayOnly = false, alwaysShowDetails = true, hellwyrmAvailable = false, hellwyrmMinimap = true, hellwyrmWorld = true}) {
   $('hellwyrm-options').disabled = !hellwyrmAvailable;
   $('hellwyrm-unavailable').hidden = hellwyrmAvailable;
   $('hellwyrm-help').hidden = !hellwyrmAvailable;
   miniMapCheck.checked = hellwyrmMinimap;
   worldMapCheck.checked = hellwyrmWorld;
+  snapshotHotkey.value = String(snapshotKey);
+  gameplayOnly.checked = bossGameplayOnly;
   detailsCheck.checked = alwaysShowDetails;
   if (category === 'gear') $('context-hint').textContent = !build || items('gear').length ? gearHint() : '';
   const feedback = $('settings-feedback');

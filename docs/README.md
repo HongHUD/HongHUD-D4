@@ -4,7 +4,7 @@
 
 ## 玩家与运行
 
-- [洪哥暗黑4助手使用说明](player-guide.md)（含装备对照与 F8 设置）
+- [洪哥暗黑4助手使用说明](player-guide.md)（含装备对照、快捷键和误检诊断）
 - [Mobalytics 第 16 赛季 79 条字段核验明细](mobalytics-s16-audit.md)
 - [五平台构筑导入、部分配置、第 16 赛季多职业原文实测与 74542 回放](import-platforms.md)
 - [地狱狂潮蠕虫候选点](hellwyrm.md)
@@ -13,6 +13,7 @@
 
 - [用带注释的 Tag 发布 Windows 便携版](release-highlights.md)
 
+- [场景识别规则与回放范围](scene-detection.md)
 - [悬浮层运行架构与失效规则](overlay-runtime.md) · [五阶段验收与实测数据](overlay-runtime-validation.md)
 - [游戏数据建模](game-data.md) · [技能树分类图标](game-data.md#技能树分类图标)
 - [调谐棱柱图标与词缀池核验](prisms.md)

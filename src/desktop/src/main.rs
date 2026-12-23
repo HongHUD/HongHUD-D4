@@ -555,7 +555,14 @@ fn run() -> Result<()> {
                         }
                         _=>{}
                     }
-                }else if [diagnostics_settings::DETAILS_KEY, diagnostics_settings::MINI_KEY,
+                }else if cmd["open_scene_reports"] == true {
+                    let dir = home.join(diagnostics_settings::SNAPSHOTS);
+                    if fs::create_dir_all(&dir).is_err() || !open_url(&dir.to_string_lossy()) {
+                        ui(&panel, &format!("diagnosticsSettings({})",
+                            diagnostics.panel_state(Some("无法打开诊断目录".into()))));
+                    }
+                }else if [diagnostics_settings::SNAPSHOT_KEY, diagnostics_settings::BOSS_PLAY_KEY,
+                    diagnostics_settings::DETAILS_KEY, diagnostics_settings::MINI_KEY,
                     diagnostics_settings::WORLD_KEY, diagnostics_settings::ENABLED_KEY,
                     diagnostics_settings::MAX_MB_KEY].iter().any(|&key| cmd.get(key).is_some()) {
                     let error = diagnostics.update(&cmd);

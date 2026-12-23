@@ -24,11 +24,17 @@ fn status_survives_empty_pages_without_enabling_marks() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) struct Feedback {
     pub cards: [CardStatus; 2],
+    pub mechanic: Option<crate::character_class::CharacterClass>,
+    pub mechanic_marks: crate::expertise::mechanics::Evidence,
+    pub enchant_slots: Option<bool>,
     pub bounds: [Option<RectI>; 2],
-    pub hover_x: Option<i32>,
+    pub opens_right: bool,
     pub body_edges: Option<crate::affix_card::BodyEdges>,
     pub issue: Option<AffixIssue>,
+    pub runes: Option<crate::rune_bag::Matches>,
     pub temper: Option<crate::temper::View>,
+    pub artisan: Option<crate::artisan::View>,
+    pub investment: Option<crate::skill_progress::contribution::Investment>,
     pub mercenary: Option<crate::mercenary_panel::View>,
     pub talisman: Option<crate::talisman::View>,
     pub assignment: Option<crate::skill_progress::assignment::View>,
@@ -39,6 +45,8 @@ pub(crate) struct Feedback {
 impl Feedback {
     pub fn visible_in(self, scene: Scene, enabled: bool, wrong_class: bool) -> bool {
         enabled
+            && self.mechanic.is_none_or(|c| !wrong_class && scene == Scene::Mechanic(c))
+            && (self.runes.is_none() || (scene == Scene::Equipment && !wrong_class))
             && (self.shards.is_none() || (scene == Scene::SoulShards && !wrong_class))
             && (self.mercenary.is_none() || (scene == Scene::Mercenary && !wrong_class))
             && (self.talisman.is_none() || (scene == Scene::Talisman && !wrong_class))
@@ -51,14 +59,15 @@ impl Feedback {
                 Scene::Mercenary => wrong_class || self.mercenary.is_some(),
                 Scene::Temper => wrong_class || self.temper.is_some(),
                 Scene::Equipment => wrong_class || (self.temper.is_none() && !self.empty()),
+                Scene::Mechanic(class) => self.mechanic == Some(class),
                 Scene::SkillTree(_) | Scene::Paragon(_) | Scene::Warplan | Scene::Expertise => true,
                 Scene::Idle | Scene::Unknown | Scene::CharacterSelection | Scene::Disconnected => false,
             }
     }
 
     pub fn empty(self) -> bool {
-        self.cards == [CardStatus::Absent; 2] && self.issue.is_none()
-            && self.temper.is_none() && self.mercenary.is_none() && self.talisman.is_none()
+        self.cards == [CardStatus::Absent; 2] && self.issue.is_none() && self.runes.is_none() && self.mechanic.is_none()
+            && self.temper.is_none() && self.artisan.is_none() && self.mercenary.is_none() && self.talisman.is_none()
             && self.assignment.is_none() && self.arsenal.is_none() && self.shards.is_none()
     }
 
@@ -93,7 +102,7 @@ impl Feedback {
 
     pub fn summary_with_power(self, power: [Option<(u32, u32)>; 2]) -> String {
         use CardStatus::*;
-        if let Some(view) = self.talisman { return view.status().to_owned(); }
+        if self.talisman.is_some() { return String::new(); }
         if let Some(view) = self.mercenary { return view.summary(); }
         if let Some(view) = self.temper { return view.summary(); }
         if self.cards == [Absent; 2] {
@@ -203,7 +212,7 @@ impl Feedback {
         format!("{focus}\n{worn}")
     }
 
-    fn card_edges(self) -> Option<(i32, i32, i32, i32)> {
+    pub(crate) fn card_edges(self) -> Option<(i32, i32, i32, i32)> {
         // The equipped rail may be the only one still visible during a fade.
         let mut cards = self.bounds.into_iter().flatten();
         let first = cards.next()?;
@@ -223,107 +232,37 @@ impl Feedback {
         Some((left, right, top, bottom))
     }
 
-    // The equipped card extends the row away from the source item. This
-    // also works for controller focus, where the mouse may be unrelated.
-    pub(crate) fn expansion_right(self) -> Option<bool> {
+    // The comparison is the outer card. For a single tooltip use the
+    // captured source side. Neither direction depends on screen margins.
+    pub(crate) fn expands_right(self) -> Option<bool> {
         let focus = self.bounds[0]?;
-        if let Some(other) = self.bounds[1] {
-            return Some(other.x > focus.x);
-        }
-        // The other rail can already be visible before its OCR track opens.
-        if let Some(edges) = self.body_edges {
-            let left = focus.x - edges.left > focus.w / 2;
-            let right = edges.right - (focus.x + focus.w) > focus.w / 2;
-            if left != right {
-                // A speculative rail across the hovered equipment slot can
-                // be the inventory divider. Keep its clearance, but expand
-                // away from the slot. A tracked comparison wins above.
-                if let Some(x) = self.hover_x {
-                    if right && (focus.x + focus.w..edges.right).contains(&x) {
-                        return Some(false);
-                    }
-                    if left && (edges.left..focus.x).contains(&x) {
-                        return Some(true);
-                    }
-                }
-                return Some(right);
-            }
-        }
-        let x = self.hover_x?;
-        if x < focus.x { Some(true) }
-        else if x >= focus.x + focus.w { Some(false) }
-        else { None }
+        Some(self.bounds[1].map_or(self.opens_right, |peer| peer.x > focus.x))
     }
 
-    // The HUD font is fixed at 13px. Narrow the panel before losing a
-    // column beside the cards, then try the spaces above and below.
-    pub fn detail_space(self, screen: (i32, i32)) -> Option<(i32, i32)> {
-        self.bounds[0]?;
-        let (width, height) = screen;
-        let (left, right, top, bottom) = self.card_edges()?;
-        let limit = height * 7 / 8;
-        let max_width = (height / 4).clamp(276, 320).min(width - 24);
-        let available = match (self.hover_x, self.expansion_right()) {
-            (Some(_), Some(true)) => width - right,
-            (Some(_), Some(false)) => left,
-            _ => left.max(width - right),
-        };
-        let side = (available - 24).min(max_width);
-        let (w, h) = if side >= 192 {
-            (side, limit - 52)
-        } else {
-            (max_width, (top - 52 - 12).max(limit - bottom - 12))
-        };
-        (w >= 192 && h >= 60).then_some((w, h))
+    fn outer_edge(self) -> Option<(i32, bool)> {
+        let rightward = self.expands_right()?;
+        let (left, right, _, _) = self.card_edges()?;
+        Some((if rightward { right } else { left }, rightward))
     }
 
-    // Avoid both observed card rails, even while the second OCR is pending.
-    // Keep the upper status strip and the bottom action bar clear.
-    pub fn details(self, screen: (i32, i32), size: (i32, i32)) -> Option<RectI> {
-        let (width, height) = screen;
-        let (w, h) = size;
-        let focus = self.bounds[0]?;
-        let (left, right, top, bottom) = self.card_edges()?;
-        let gap = 12;
-        let last_y = height * 7 / 8 - h;
-        if width < w + 2 * gap || last_y < 52 {
-            return None;
-        }
-        // The smith's tabs are above the left work area. Prefer the
-        // space below them; never move into the bottom action bar.
-        let y = focus.y.clamp(52, last_y);
-        let mut left_y = y.max((height * 19 / 100).min(last_y));
-        let mut left_x = left - w - gap;
-        // A long card can push us over the central hammer and action
-        // buttons. Use the outer gutter when the measured text fits.
-        if left_x < width * 27 / 100 && gap + w < width * 95 / 1000 && left_x >= gap {
-            left_x = gap;
-        }
-        // The inventory leaves the party portraits visible in the left
-        // margin. Fit below them or above them without covering smith tabs.
-        let party_top = height * 38 / 100;
-        let party_end = height * 49 / 100;
-        if left_x < width * 12 / 100 && left_y < party_end && left_y + h > party_top {
-            if party_end <= last_y {
-                left_y = party_end;
-            } else if party_top - h >= height * 19 / 100 {
-                left_y = party_top - h;
-            }
-        }
-        let x = focus.x.clamp(gap, width - w - gap);
-        let direction = self.expansion_right();
-        let mut sides = [(left_x, left_y), (right + gap, y)];
-        if direction == Some(true) {
-            sides.swap(0, 1);
-        }
-        // Never flip back onto the hovered slot. Let native layout retry
-        // at a smaller width first, keeping the same expansion direction.
-        let strict = self.hover_x.is_some() && direction.is_some();
-        sides.into_iter()
-            .take(if strict { 1 } else { 2 })
-            .chain([(x, top - h - gap), (x, bottom + gap)])
-            .find(|&(x, y)| x >= gap && x + w <= width - gap && y >= 52 && y <= last_y)
-            .map(|(x, y)| RectI { x, y, w, h })
+    pub(crate) fn beside_cards(self, (width,height):(i32,i32), (w,h):(i32,i32), top:i32) -> Option<RectI> {
+        let (edge, rightward) = self.outer_edge()?;
+        if w <= 0 || h <= 0 || height <= 0 || w > width { return None; }
+        let x = if rightward { (edge + 12).min(width - w) } else { (edge - w - 12).max(0) };
+        if (rightward && x < edge) || (!rightward && x + w > edge) { return None; }
+        Some(RectI { x, y: top.clamp(0, (height-h).max(0)), w, h })
+    }
+
+    pub fn detail_space(self, (width,height):(i32,i32)) -> Option<(i32,i32)> {
+        let (edge, rightward) = self.outer_edge()?;
+        let available = if rightward { width - edge } else { edge };
+        let w = (height / 4).clamp(276,320).min(available - 12);
+        (w >= 192 && height >= 60).then_some((w,height))
+    }
+
+    pub fn details(self, screen:(i32,i32), size:(i32,i32)) -> Option<RectI> {
+        let top=self.bounds.into_iter().flatten().map(|r|r.y).min()?;
+        self.beside_cards(screen,size,top)
     }
 }
 
@@ -441,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn smith_details_leave_tabs_and_action_buttons_visible() {
+    fn smith_fallback_follows_the_comparison_and_aligns_the_higher_rail() {
         for (left, top, height) in [(810, 120, 360), (877, 191, 385), (596, 18, 420)] {
             let f = Feedback {
                 bounds: [Some(RectI { x: left + 540, y: top, w: 540, h: 1200 }),
@@ -450,9 +389,8 @@ mod tests {
             };
             let p = f.details((2560, 1440), (223, height)).unwrap();
             assert!(!f.overlaps(p));
-            assert!(p.y > 250 && (p.x + p.w < 243 || p.x > 690));
-            assert!(p.x > 300 || p.y > 690 || p.y + p.h < 555);
-            assert!(p.y + p.h <= 1260);
+            assert_eq!(p.y,top);
+            assert!(p.x + p.w < left);
         }
     }
 
@@ -519,7 +457,6 @@ mod tests {
     fn inventory_divider_across_the_hovered_slot_cannot_reverse_expansion() {
         let mut feedback = Feedback {
             bounds: [Some(RectI { x: 1395, y: 412, w: 532, h: 830 }), None],
-            hover_x: Some(1987),
             body_edges: Some(crate::affix_card::BodyEdges {
                 left: 1393, right: 2469, left_top: 526, right_top: 885,
             }),
@@ -527,8 +464,9 @@ mod tests {
         };
         let panel = feedback.details((2560, 1440), (536, 869)).unwrap();
         assert!(panel.x + panel.w < 1393);
-        feedback.bounds[1] = Some(RectI { x: 1935, y: 412, w: 532, h: 830 });
-        assert_eq!(feedback.expansion_right(), Some(true));
+        feedback.bounds.swap(0, 1);
+        feedback.bounds[0] = Some(RectI { x: 1935, y: 412, w: 532, h: 830 });
+        assert_eq!(feedback.details((2560,1440),(536,869)),Some(panel));
     }
 
     #[test]
@@ -541,18 +479,21 @@ mod tests {
                 h: 480,
             })
         };
-        for (focus, comparison) in [(65, 280), (432, 217), (570, 356)] {
+        for (focus, comparison) in [(65, 280), (502, 287), (570, 356)] {
             let f = Feedback {
                 bounds: [rail(focus), rail(comparison)],
                 ..Default::default()
             };
             let p = f.details((1024, 576), (256, 210)).unwrap();
-            assert!(p.x > 0 && p.x + p.w < 1024 && p.y >= 52 && p.y + p.h < 576);
+            assert!(p.x > 0 && p.x + p.w < 1024 && p.y == 42 && p.y + p.h < 576);
             for card in f.bounds.into_iter().flatten() {
                 assert!(p.x + p.w < card.x || p.x > card.x + card.w);
             }
-            assert!(f.details((1024, 576), (256, 900)).is_none());
+            assert_eq!(f.details((1024,576),(256,900)).unwrap().y,0);
         }
+        // No automatic reversal even if the other side could fit.
+        let narrow = Feedback { bounds: [rail(432), rail(217)], ..Default::default() };
+        assert!(narrow.details((1024, 576), (256, 210)).is_none());
         let f = Feedback {
             bounds: [rail(60), rail(285)],
             ..Default::default()

@@ -94,6 +94,13 @@ impl Placement {
         Self { badge, transform }
     }
 
+    pub(super) fn bounds(self) -> RectI {
+        let t = self.transform;
+        RectI { x:t.M31.floor() as i32, y:t.M32.floor() as i32,
+                w:(content(self.badge).2*t.M11).ceil() as i32,
+                h:(BADGE_HEIGHT*t.M22).ceil() as i32 }
+    }
+
     // Translate only the direction indicator. Its orientation and all actual
     // candidate coordinates must survive changes to the countdown.
     pub(super) fn minimap_arrow(self, arrow: [(i32, i32); 3]) -> [(i32, i32); 3] {
@@ -401,7 +408,7 @@ fn minimap_markers_do_not_move_the_badge() {
             hud.d2d_rt.BeginDraw();
             hud.d2d_rt.Clear(Some(&D2D1_COLOR_F::default()));
             let badge = hud.place_boss([None; 2], RectI::default());
-            hud.draw_hellwyrms(&hud.hellwyrm.marks, badge);
+            hud.draw_hellwyrms(&hud.hellwyrm.marks, hud.hellwyrm.marks.arrow.map(|a|badge.unwrap().minimap_arrow(a)));
             hud.paint_boss(badge.unwrap(), 0.);
             hud.d2d_rt.EndDraw(None, None).unwrap();
             let lit = |x, y| GetPixel(hud.mem_dc, x, y).0 != 0;

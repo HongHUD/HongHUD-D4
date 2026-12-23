@@ -1,29 +1,14 @@
 use crate::telemetry::{self, Level};
 mod readback;
-use windows::core::{factory, Error, Interface};
+mod wgc;
+#[cfg(test)]
+mod window_replay;
 use std::time::{Duration, Instant};
-use windows::Graphics::Capture::{
-    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
-};
-use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
-use windows::Graphics::DirectX::DirectXPixelFormat;
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, HWND, POINT, RECT};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
-    D3D11_BOX, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-};
+use windows::core::{factory, Error};
+use windows::Graphics::Capture::GraphicsCaptureItem;
+use windows::Win32::Foundation::{E_INVALIDARG, HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::{
-    BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, SRCCOPY,
-};
-use windows::Win32::System::WinRT::Direct3D11::{
-    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
-};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -275,7 +260,7 @@ fn wgc_client_coordinates_exclude_chrome_and_reject_stale_frames() {
     assert_eq!(capture_origin(full, (2560, 1440)), Some((0, 0)));
 }
 
-/// Mouse, GDI, overlay and analysis all use the game's client rectangle.
+/// Mouse, overlay and analysis all use the game's client rectangle.
 pub fn get_foreground_diablo() -> Option<WindowTarget> {
     unsafe {
         let hwnd: HWND = GetForegroundWindow();
@@ -291,6 +276,12 @@ pub fn get_foreground_diablo() -> Option<WindowTarget> {
         if !game_title(&title) {
             return None;
         }
+        client_target(hwnd).filter(|target| target.width >= 640 && target.height >= 480)
+    }
+}
+
+fn client_target(hwnd: HWND) -> Option<WindowTarget> {
+    unsafe {
         let mut r = RECT::default();
         let mut origin = POINT::default();
         GetClientRect(hwnd, &mut r).ok()?;
@@ -299,7 +290,7 @@ pub fn get_foreground_diablo() -> Option<WindowTarget> {
         }
         let w = r.right - r.left;
         let h = r.bottom - r.top;
-        if w < 640 || h < 480 {
+        if w <= 0 || h <= 0 {
             return None;
         }
         Some(WindowTarget {
@@ -320,273 +311,15 @@ pub fn primary_screen_size() -> (usize, usize) {
     }
 }
 
-/// Single-Window Windows.Graphics.Capture (WGC) backend (`CreateForWindow(d4_hwnd)`):
-/// - Captures ONLY the Diablo IV window (never the full desktop / taskbar / other apps)
-/// - Does NOT compete with RustDesk's monitor capture session
-/// - Automatically hides cursor & Win11 yellow border
-/// - Lazily created when Diablo IV is active and automatically rebuilt on HWND/size change
-struct WgcWindowBackend {
-    trace_frames: bool,
-    source_time: Option<i64>,
-    device: ID3D11Device,
-    ctx: ID3D11DeviceContext,
-    winrt_device: IDirect3DDevice,
-    _item: GraphicsCaptureItem,
-    frame_pool: Direct3D11CaptureFramePool,
-    session: GraphicsCaptureSession,
-    staging: Option<((usize, usize), ID3D11Texture2D)>,
-    width: usize,
-    height: usize,
-}
-
-impl WgcWindowBackend {
-    fn try_new(hwnd: HWND) -> windows::core::Result<Self> {
-        unsafe {
-            if hwnd.0.is_null() || !IsWindow(hwnd).as_bool() {
-                return Err(Error::new(E_INVALIDARG, "Invalid capture window"));
-            }
-            let mut device = None;
-            let mut ctx = None;
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                None,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut ctx),
-            )?;
-            let device = device.ok_or_else(|| Error::new(E_FAIL, "Missing D3D11 device"))?;
-            let ctx = ctx.ok_or_else(|| Error::new(E_FAIL, "Missing D3D11 context"))?;
-            let dxgi_dev: IDXGIDevice = device.cast()?;
-            let inspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi_dev)?;
-            let winrt_device: IDirect3DDevice = inspectable.cast()?;
-
-            // Capture ONLY the Diablo IV HWND (NOT the whole monitor!)
-            let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-            let item: GraphicsCaptureItem = interop.CreateForWindow(hwnd)?;
-            let size = item.Size()?;
-            if size.Width <= 0 || size.Height <= 0 {
-                return Err(Error::new(E_FAIL, "Capture window has no drawable area"));
-            }
-
-            let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-                &winrt_device,
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                2,
-                size,
-            )?;
-            let session = frame_pool.CreateCaptureSession(&item)?;
-            let _ = session.SetIsCursorCaptureEnabled(false);
-            let _ = session.SetIsBorderRequired(false);
-            session.StartCapture()?;
-
-            Ok(Self {
-                trace_frames: std::env::var_os("D4_AFFIX_TRACE").is_some(),
-                source_time: None,
-                device,
-                ctx,
-                winrt_device,
-                _item: item,
-                frame_pool,
-                session,
-                staging: None,
-                width: size.Width as usize,
-                height: size.Height as usize,
-            })
+// Production only captures the game HWND. The separate latency example
+// measures the final composite and supplies its own WGC item.
+fn window_pool(hwnd: HWND) -> windows::core::Result<wgc::FramePool> {
+    unsafe {
+        if hwnd.0.is_null() || !IsWindow(hwnd).as_bool() {
+            return Err(Error::new(E_INVALIDARG, "Invalid capture window"));
         }
-    }
-
-    fn drain_latest_frame(&mut self) -> Result<Direct3D11CaptureFrame, CaptureStatus> {
-        let mut latest: Option<Direct3D11CaptureFrame> = None;
-        while let Ok(frame) = self.frame_pool.TryGetNextFrame() {
-            if let Some(old) = latest.replace(frame) {
-                let _ = old.Close();
-            }
-        }
-        let frame = latest.ok_or(CaptureStatus::Unchanged)?;
-        let Ok(size) = frame.ContentSize() else {
-            let _ = frame.Close();
-            return Err(CaptureStatus::Error);
-        };
-        if size.Width <= 0 || size.Height <= 0 {
-            let _ = frame.Close();
-            return Err(CaptureStatus::Unchanged);
-        }
-        if (self.width, self.height) != (size.Width as usize, size.Height as usize) {
-            // The first resized frame still uses the old pool's texture dimensions.
-            let _ = frame.Close();
-            self.frame_pool
-                .Recreate(
-                    &self.winrt_device,
-                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                    2,
-                    size,
-                )
-                .map_err(|_| CaptureStatus::Error)?;
-            (self.width, self.height) = (size.Width as usize, size.Height as usize);
-            self.staging = None;
-            return Err(CaptureStatus::Unchanged);
-        }
-        Ok(frame)
-    }
-
-    fn grab(&mut self, target: WindowTarget, out_bgra: &mut Vec<u8>) -> CaptureStatus {
-        let frame = match self.drain_latest_frame() {
-            Ok(frame) => frame,
-            Err(status) => return status,
-        };
-        if self.trace_frames {
-            self.source_time = frame.SystemRelativeTime().ok().map(|t| t.Duration);
-        }
-        unsafe {
-            let Ok(surface) = frame.Surface() else {
-                let _ = frame.Close();
-                return CaptureStatus::Error;
-            };
-            let Ok(access) = surface.cast::<IDirect3DDxgiInterfaceAccess>() else {
-                let _ = frame.Close();
-                return CaptureStatus::Error;
-            };
-            let Ok(tex) = access.GetInterface::<ID3D11Texture2D>() else {
-                let _ = frame.Close();
-                return CaptureStatus::Error;
-            };
-
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            tex.GetDesc(&mut desc);
-            let fw = desc.Width as usize;
-            let fh = desc.Height as usize;
-            if (fw, fh) != (self.width, self.height) {
-                let _ = frame.Close();
-                return CaptureStatus::Unchanged;
-            }
-
-            let Some((left, top)) = capture_origin(target, (fw, fh)) else {
-                let _ = frame.Close();
-                return CaptureStatus::Unchanged;
-            };
-            let size = (target.width, target.height);
-            if self.staging.as_ref().map(|s| s.0) != Some(size) {
-                let mut sdesc = desc;
-                sdesc.Width = target.width as u32;
-                sdesc.Height = target.height as u32;
-                sdesc.Usage = D3D11_USAGE_STAGING;
-                sdesc.BindFlags = 0;
-                sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-                sdesc.MiscFlags = 0;
-                sdesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                let mut stg = None;
-                if self
-                    .device
-                    .CreateTexture2D(&sdesc, None, Some(&mut stg))
-                    .is_err()
-                {
-                    let _ = frame.Close();
-                    return CaptureStatus::Error;
-                }
-                self.staging = stg.map(|tex| (size, tex));
-            }
-
-            let Some((_, staging)) = &self.staging else {
-                let _ = frame.Close();
-                return CaptureStatus::Error;
-            };
-
-            let _readback = crate::telemetry::span("capture_wgc_readback");
-            if size == (fw, fh) {
-                self.ctx.CopyResource(staging, &tex);
-            } else {
-                // The window frame is not part of the client's BGRA image.
-                let region = D3D11_BOX {
-                    left: left as u32,
-                    top: top as u32,
-                    front: 0,
-                    right: (left + target.width) as u32,
-                    bottom: (top + target.height) as u32,
-                    back: 1,
-                };
-                self.ctx.CopySubresourceRegion(staging, 0, 0, 0, 0, &tex, 0, Some(&region));
-            }
-            let status = readback::receive(&self.ctx, staging, size, out_bgra);
-            let _ = frame.Close();
-            status
-        }
-    }
-}
-
-impl Drop for WgcWindowBackend {
-    fn drop(&mut self) {
-        let _ = self.session.Close();
-        let _ = self.frame_pool.Close();
-    }
-}
-
-struct GdiBackend {
-    mem_dc: HDC,
-    bitmap: HBITMAP,
-    bits_ptr: *const u8,
-    width: usize,
-    height: usize,
-}
-
-impl GdiBackend {
-    fn new(width: usize, height: usize) -> Option<Self> {
-        unsafe {
-            let screen_dc = GetDC(HWND::default());
-            let mem_dc = CreateCompatibleDC(screen_dc);
-            let mut bmi = BITMAPINFO::default();
-            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-            bmi.bmiHeader.biWidth = width as i32;
-            bmi.bmiHeader.biHeight = -(height as i32);
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB.0;
-            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-            let bitmap =
-                CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
-            SelectObject(mem_dc, bitmap);
-            ReleaseDC(HWND::default(), screen_dc);
-            Some(Self {
-                mem_dc,
-                bitmap,
-                bits_ptr: bits as *const u8,
-                width,
-                height,
-            })
-        }
-    }
-
-    fn grab(&self, target: WindowTarget, out_bgra: &mut Vec<u8>) -> CaptureStatus {
-        let _readback = crate::telemetry::span("capture_gdi_readback");
-        unsafe {
-            let screen_dc = GetDC(HWND::default());
-            let ok = BitBlt(
-                self.mem_dc,
-                0,
-                0,
-                self.width as i32,
-                self.height as i32,
-                screen_dc,
-                target.left,
-                target.top,
-                SRCCOPY,
-            )
-            .is_ok();
-            ReleaseDC(HWND::default(), screen_dc);
-            if !ok {
-                return CaptureStatus::Error;
-            }
-            let total = self.width * self.height * 4;
-            if out_bgra.len() != total {
-                out_bgra.resize(total, 0);
-            }
-            let src = std::slice::from_raw_parts(self.bits_ptr, total);
-            out_bgra.copy_from_slice(src);
-            CaptureStatus::NewFrame
-        }
+        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        wgc::FramePool::create(interop.CreateForWindow(hwnd)?)
     }
 }
 
@@ -866,84 +599,82 @@ mod tests {
     }
 }
 
-impl Drop for GdiBackend {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = DeleteDC(self.mem_dc);
-            let _ = DeleteObject(self.bitmap);
-        }
+/// Failed sessions stop publishing immediately. A transient device or window
+/// transition shouldn't require a restart or expose other desktop windows.
+#[derive(Default)]
+struct Recovery {
+    retry_at: Option<Instant>,
+    failures: u32,
+    awaiting_first: Option<Instant>,
+}
+
+impl Recovery {
+    fn failed(&mut self, now: Instant) {
+        let delay = Duration::from_millis(125 << self.failures.min(5));
+        self.retry_at = Some(now + delay);
+        self.failures = self.failures.saturating_add(1);
+        self.awaiting_first = None;
+    }
+
+    fn ready(&self, now: Instant) -> bool {
+        self.retry_at.is_none_or(|deadline| now >= deadline)
+    }
+
+    fn started(&mut self, now: Instant) {
+        // A static window may stop delivering frames after its first one.
+        self.awaiting_first = Some(now + Duration::from_secs(3));
+    }
+
+    fn timed_out(&self, now: Instant) -> bool {
+        self.awaiting_first.is_some_and(|deadline| now >= deadline)
     }
 }
 
+#[derive(Default)]
 pub struct ScreenCapturer {
-    force_gdi: bool,
-    wgc: Option<WgcWindowBackend>,
-    gdi: Option<GdiBackend>,
+    wgc: Option<wgc::FramePool>,
+    recovery: Recovery,
     target: Option<WindowTarget>,
     pub width: usize,
     pub height: usize,
 }
 
 impl ScreenCapturer {
-    pub fn new(force_gdi: bool) -> Self {
-        Self {
-            force_gdi,
-            wgc: None,
-            gdi: None,
-            target: None,
-            width: 0,
-            height: 0,
-        }
-    }
-
     pub fn attach_window(&mut self, target: WindowTarget) {
-        if self
-            .target
-            .is_none_or(|previous| previous.hwnd != target.hwnd)
-        {
-            self.wgc = if self.force_gdi {
-                None
-            } else {
-                match WgcWindowBackend::try_new(target.hwnd) {
-                    Ok(wgc) => {
-                        telemetry::event(Level::Info, "capture_wgc_ready", "WGC capture initialized");
-                        Some(wgc)
-                    }
-                    Err(error) => {
-                        telemetry::event(Level::Warn, "capture_gdi_fallback", format_args!("WGC initialization failed, using GDI: {error}"));
-                        None
-                    }
-                }
-            };
+        if self.target.is_none_or(|previous| previous.hwnd != target.hwnd) {
+            self.detach();
+        } else if self.target.is_some_and(|old| !old.same_surface(target)) {
+            (self.width, self.height) = (0, 0);
+            self.recovery.started(Instant::now());
         }
         self.target = Some(target);
-        if self.wgc.is_none() {
-            if self
-                .gdi
-                .as_ref()
-                .is_none_or(|g| (g.width, g.height) != (target.width, target.height))
-            {
-                self.gdi = GdiBackend::new(target.width, target.height);
-                if self.gdi.is_some() {
-                    telemetry::event(Level::Info, "capture_gdi_ready", "GDI capture initialized");
-                } else {
-                    telemetry::event(Level::Error, "capture_gdi_init_failed", "GDI capture initialization failed");
-                }
+        if self.wgc.is_some() || !self.recovery.ready(Instant::now()) {
+            return;
+        }
+        match window_pool(target.hwnd) {
+            Ok(wgc) => {
+                self.recovery.started(Instant::now());
+                self.wgc = Some(wgc);
+                telemetry::event(Level::Info, "capture_wgc_ready", "WGC capture initialized");
             }
-            (self.width, self.height) = (target.width, target.height);
+            Err(error) => {
+                if self.recovery.failures == 0 {
+                    telemetry::event(Level::Warn, "capture_wgc_init_failed", format_args!("{error}"));
+                }
+                self.recovery.failed(Instant::now());
+            }
         }
     }
 
     pub fn detach(&mut self) {
-        self.wgc = None;
-        self.target = None;
+        *self = Self::default();
     }
 
     pub fn backend(&self) -> &'static str {
-        if self.wgc.is_some() { "WGC" } else { "GDI" }
+        "WGC"
     }
 
-    // WGC timestamps use the QPC clock in 100 ns units. GDI has no equivalent.
+    // WGC timestamps use the QPC clock in 100 ns units.
     pub fn trace_source_time(&self) -> Option<Instant> {
         use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
         let source = self.wgc.as_ref()?.source_time?;
@@ -959,16 +690,38 @@ impl ScreenCapturer {
     }
 
     pub fn grab(&mut self, out_bgra: &mut Vec<u8>) -> CaptureStatus {
-        if let (Some(w), Some(target)) = (&mut self.wgc, self.target) {
-            let status = w.grab(target, out_bgra);
-            if matches!(status, CaptureStatus::NewFrame) {
+        let (Some(w), Some(target)) = (&mut self.wgc, self.target) else {
+            return CaptureStatus::Error;
+        };
+        let status = w.grab((target.width, target.height), |size| capture_origin(target, size), out_bgra);
+        match status {
+            CaptureStatus::NewFrame => {
                 (self.width, self.height) = (target.width, target.height);
+                self.recovery = Recovery::default();
             }
-            return status;
+            CaptureStatus::Unchanged if !self.recovery.timed_out(Instant::now()) => {}
+            _ => {
+                self.wgc = None;
+                (self.width, self.height) = (0, 0);
+                self.recovery.failed(Instant::now());
+                return CaptureStatus::Error;
+            }
         }
-        if let (Some(gdi), Some(target)) = (&self.gdi, self.target) {
-            return gdi.grab(target, out_bgra);
-        }
-        CaptureStatus::Error
+        status
     }
+}
+
+#[test]
+fn wgc_recovery_backs_off_until_a_real_frame_and_allows_static_windows() {
+    let now = Instant::now();
+    let mut r = Recovery::default();
+    for delay in [125, 250, 500, 1000, 2000, 4000, 4000] {
+        r.failed(now);
+        assert!(!r.ready(now + Duration::from_millis(delay - 1)));
+        assert!(r.ready(now + Duration::from_millis(delay)));
+        r.started(now);
+        assert!(!r.timed_out(now));
+        assert!(r.timed_out(now + Duration::from_secs(3)));
+    }
+    assert!(!Recovery::default().timed_out(now + Duration::from_secs(3600)));
 }

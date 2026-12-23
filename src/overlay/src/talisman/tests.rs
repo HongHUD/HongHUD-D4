@@ -39,7 +39,11 @@ fn tall_cards_need_the_selected_tab_and_both_visible_wheel_ornaments() {
         assert_eq!(example().read(&f).unwrap().locks, 0);
         // The same popup also covers the character title. No remembered
         // page or isolated tab is enough to continue reading it.
-        for (x, y, w, h) in [(2345, 376, 72, 69), (2270, 831, 92, 53), (2260, 896, 50, 55)] {
+        for (x, y, w, h) in [
+            (2345, 376, 72, 69),
+            (2270, 831, 92, 53),
+            (2260, 896, 50, 55),
+        ] {
             let mut covered = img.clone();
             for i in x..x + w {
                 for j in y..y + h {
@@ -58,13 +62,47 @@ fn tall_cards_need_the_selected_tab_and_both_visible_wheel_ornaments() {
     assert_eq!(classify(&frame(&wheel("-unique"))), Scene::Talisman);
 }
 
+fn goal(name: &str, icon: u32, quality: &str) -> Goal {
+    Goal {
+        name: name.into(),
+        icon,
+        quality: Some(quality.into()),
+        verified: true,
+    }
+}
 fn example() -> Plan {
     Plan {
-        seal: Some("封印甲".into()),
-        charms: vec![("神符乙".into(), Some("Set".into()))],
-        groups: "神符乙".into(),
-        partial: false,
+        slots: [
+            Some(goal("稀有赫拉迪姆封印", 3157656910, "Magic")),
+            Some(goal("黑暗契约之斐尔", 301615907, "Set")),
+            None,
+            Some(goal("屠戮之斐尔", 1569344701, "Set")),
+            Some(goal("血狂神像", 1332695357, "Unique")),
+            Some(goal("屠戮之弗巴", 1569344700, "Set")),
+            Some(goal("屠戮之秘络", 1569344702, "Set")),
+        ],
     }
+}
+
+#[test]
+fn ignore_only_the_set_prefix_and_keep_the_literal_slot() {
+    let mut plan = example();
+    let target = plan.slots[1].as_ref().unwrap();
+    assert!(target.matches(1, "屠戮之斐尔", Some("Set"), "套装神符"));
+    assert!(!target.matches(1, "屠戮之秘络", Some("Set"), "套装神符"));
+    assert!(!target.matches(1, "屠戮之斐尔", Some("Unique"), "暗金神符"));
+    assert!(!target.matches(0, "屠戮之斐尔", Some("Set"), "套装神符"));
+    let img = wheel("");
+    let f = frame(&img);
+    assert_eq!(plan.read(&f).unwrap().matched, 0b1101010);
+    plan.slots.swap(5, 6);
+    assert_eq!(plan.read(&f).unwrap().matched, 0b0001010);
+    plan.slots[3] = Some(goal("血狂神像", 1332695357, "Unique"));
+    assert_eq!(plan.read(&f).unwrap().matched, 2);
+    assert_eq!(plan.hover((2560, 1440), (2266, 415)), None);
+    assert_eq!(plan.hover((2560, 1440), (2314, 1010)), None);
+    assert_eq!(plan.hover((3440, 1440), (2087 + 880, 317)), Some(1));
+    assert_eq!(plan.hover((1280, 720), (1044, 256)), Some(0));
 }
 
 #[test]
@@ -85,7 +123,6 @@ fn lock_evidence_is_local_and_never_equals_equipment() {
         let view = plan.read(&f).unwrap();
         if suffix == "-compare" {
             assert_eq!(view.locks, 0);
-            assert_eq!(view.status(), "锁定与已装待核");
         } else if suffix == "-seals" {
             assert!(!tab(&f));
             assert_eq!(view.lock_centers().collect::<Vec<_>>(), [(2266, 415)]);
@@ -118,7 +155,7 @@ fn partial_occlusion_and_page_changes_withdraw_old_hints() {
     tracker.observe(initial);
     assert_eq!(tracker.actionable(), Scene::Talisman);
     // Cover one shackle and then the other lock's lower body.
-    for (x, y, locks) in [(2250, 391, 2), (2070, 714, 0)] {
+    for (x, y, locks) in [(2250, 391, 1 << 4), (2070, 714, 0)] {
         for i in x..x + 36 {
             for j in y..y + 23 {
                 img.get_pixel_mut(i, j).0 = [0; 4];
@@ -201,20 +238,15 @@ fn all_selected_talismans_and_partial_targets() {
             continue;
         };
         let view = plan.read(&f).unwrap();
-        let text = plan.summary(view);
-        assert!(!plan.partial);
-        assert!(text.ends_with("可见 2 处锁定 · 已装待核"));
-        assert!(!text.contains("激活"));
-        counts[2] += usize::from(plan.seal.is_some());
-        counts[3] += plan.charms.len();
+        counts[2] += usize::from(plan.slots[0].is_some());
+        counts[3] += plan.slots[1..].iter().flatten().count();
         if build.bd == "25BM" && i == 4 {
-            assert_eq!(text,"攻略封印 先祖赫拉迪姆封印  |  攻略神符 6 枚 · 狂战士炼狱 ×3、赛斯切隆怒火 ×2、焚炉  |  可见 2 处锁定 · 已装待核");
+            assert_eq!(plan.slots[0].as_ref().unwrap().name, "先祖赫拉迪姆封印");
             let other = Plan::new(build, 1).unwrap();
-            let changed = other.summary(other.read(&f).unwrap());
             for name in ["焚炉", "命运之拳", "血狂神像"] {
-                assert!(changed.contains(name));
+                assert!(other.slots.iter().flatten().any(|s| s.name == name));
             }
-            assert_ne!(text, changed);
+            assert_ne!(plan.slots, other.slots);
             // Swapping website slots never moves a physical lock.
             let raw = build.variants[i]
                 .source
@@ -224,7 +256,9 @@ fn all_selected_talismans_and_partial_targets() {
                 .get_mut("charms")
                 .unwrap();
             raw.as_array_mut().unwrap().swap(1, 2);
-            assert_eq!(Plan::new(build, i).unwrap().read(&f), Some(view));
+            let swapped = Plan::new(build, i).unwrap();
+            assert_eq!(swapped.slots[1], plan.slots[2]);
+            assert_eq!(swapped.read(&f).unwrap().locks, view.locks);
             let raw = build.variants[i]
                 .source
                 .as_mut()
@@ -234,11 +268,125 @@ fn all_selected_talismans_and_partial_targets() {
                 .unwrap();
             raw[0]["icon"] = serde_json::json!(0);
             let broken = Plan::new(build, i).unwrap();
-            assert!(broken.seal.is_none() && broken.partial);
-            assert_eq!(broken.charms.len(), 6);
+            assert!(broken.slots[0].is_none());
+            assert_eq!(broken.slots[1..].iter().flatten().count(), 6);
             build.source = None;
             assert!(Plan::new(build, i).is_none());
         }
     }
     assert_eq!(counts, [55, 7, 48, 270]);
+}
+
+#[test]
+fn wheel_and_locks_survive_panel_resizing() {
+    let original = wheel("");
+    for (w, h) in [
+        (1280, 720),
+        (1600, 900),
+        (1920, 1080),
+        (2560, 1351),
+        (3440, 1440),
+        (3840, 2160),
+    ] {
+        let im = crate::ui_layout::scaled_panel(&original, Anchor::Right, w, h);
+        let f = frame(&im);
+        assert!(
+            tab(&f),
+            "missing tab {w}x{h} {:?}",
+            crate::ui_layout::bag_scores(&f)
+        );
+        assert_eq!(classify(&f), Scene::Talisman, "{w}x{h}");
+        let result = example().read(&f).unwrap();
+        assert_eq!(result.locks, (1 << 2) | (1 << 4), "{w}x{h}");
+    }
+}
+
+// Draw test shapes independently of the 48 atlas samples. A seal has a
+// round focus ring. Other sockets have straight rails and inset corners.
+fn contour(img: &mut image::RgbaImage, index: usize, color: [u8; 4]) {
+    let (cx, cy) = SLOTS[index];
+    for dv in -67..=67i32 {
+        for du in -67..=67i32 {
+            let (x, y) = (du.abs(), dv.abs());
+            let selected = if index == 0 {
+                (54 * 54..=58 * 58).contains(&(x * x + y * y))
+            } else {
+                ((50..=54).contains(&x) && y <= 41)
+                    || ((60..=64).contains(&y) && x <= 32)
+                    || (x >= 30 && y >= 39 && x <= 54 && y <= 64 && (90..=96).contains(&(x + y)))
+            };
+            if selected {
+                img.put_pixel((cx + du) as u32, (cy + 3 + dv) as u32, image::Rgba(color));
+            }
+        }
+    }
+}
+
+fn add_shoulders(img: &mut image::RgbaImage) {
+    for x in [2497, 2084] {
+        for dy in 28..=50 {
+            for dx in 0..36 {
+                let value = if (12..=20).contains(&dx) { 25 } else { 235 };
+                img.put_pixel(x + dx, dy, image::Rgba([value, value, value, 255]));
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_chat_card_reader_is_available_away_from_the_selected_charm() {
+    use crate::runtime::schedule::CardTask;
+    let gear: crate::build_data::GearAffixes = serde_json::from_value(serde_json::json!({
+        "slot":"头盔", "name":"测试", "labels":[],"unresolved":0
+    }))
+    .unwrap();
+    let targets = std::slice::from_ref(&gear);
+    let plan = std::sync::Arc::new(example());
+    let background = wheel("");
+    let image = frame(&background);
+    let route = |pointer| {
+        CardTask::Talisman(&plan)
+            .at_pointer(&image, pointer)
+            .with_global(true, Scene::Talisman, targets)
+    };
+    assert!(matches!(route((160, 880)), CardTask::Global(_)));
+    assert!(matches!(route(SLOTS[1]), CardTask::Talisman(_)));
+    assert!(matches!(route(SLOTS[4]), CardTask::Global(_)));
+}
+
+#[test]
+fn wheel_uses_a_unique_controller_outline_instead_of_a_resting_pointer() {
+    let plan = example();
+    let mut background = wheel("");
+    assert_eq!(plan.focus(&frame(&background), SLOTS[1]), Some(1));
+    assert_eq!(plan.focus(&frame(&background), SLOTS[4]), None);
+    add_shoulders(&mut background);
+    assert!(crate::ui_layout::shoulder_tabs(&frame(&background)));
+    assert_eq!(plan.focus(&frame(&background), SLOTS[1]), None);
+    let white = [226, 234, 239, 255];
+    for i in [1, 2, 3, 4, 5, 6, 0] {
+        let mut img = background.clone();
+        contour(&mut img, i, white);
+        assert_eq!(controller_focus(&frame(&img)), Some(i), "outline {i}");
+        assert_eq!(
+            plan.focus(&frame(&img), SLOTS[1]),
+            (!matches!(i, 2 | 4)).then_some(i),
+            "slot {i}"
+        );
+        contour(&mut img, if i == 1 { 5 } else { 1 }, white);
+        assert_eq!(plan.focus(&frame(&img), SLOTS[1]), None, "ambiguous {i}");
+    }
+    for color in [[13, 210, 145, 255], [44, 140, 255, 255]] {
+        let mut img = background.clone();
+        contour(&mut img, 0, color);
+        contour(&mut img, 1, color);
+        assert_eq!(controller_focus(&frame(&img)), None);
+    }
+    let mut no_target = wheel("-compare");
+    add_shoulders(&mut no_target);
+    contour(&mut no_target, 2, white);
+    assert_eq!(controller_focus(&frame(&no_target)), Some(2));
+    assert_eq!(plan.focus(&frame(&no_target), SLOTS[1]), None);
+    // Returning to the bag must withdraw a previously valid selection.
+    assert_eq!(plan.focus(&frame(&background), SLOTS[3]), None);
 }

@@ -33,6 +33,18 @@ test('diagnostics settings expose the four limits and send independent changes t
   const logPath = 'C:\\HongHUD\\diagnostics.jsonl';
   const reply = (enabled, maxMb, error) => context.diagnosticsSettings({ enabled, maxMb, path: logPath, error });
   reply(false, 2);
+  assert.equal(element('snapshot-hotkey').value,'7');
+  assert.equal(element('boss-gameplay-only').checked,false);
+  element('snapshot-hotkey').value = '11';
+  element('snapshot-hotkey').onchange();
+  assert.deepEqual(messages.shift(), {snapshot_hotkey:11});
+  context.diagnosticsSettings({enabled:false,maxMb:2,path:logPath,snapshotKey:11});
+  element('boss-gameplay-only').checked = true;
+  element('boss-gameplay-only').onchange();
+  assert.deepEqual(messages.shift(), {boss_gameplay_only:true});
+  element('open-scene-reports').onclick();
+  assert.deepEqual(messages.shift(), {open_scene_reports:true});
+  reply(false, 2);
   assert.equal(check.checked, false);
   assert.equal(limit.value, '2');
   assert.equal(element('diagnostics-log-path').textContent, logPath);

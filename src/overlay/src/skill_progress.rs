@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 pub(crate) mod identity;
 
 pub(crate) mod assignment;
+pub(crate) mod contribution;
 pub(crate) mod drawer;
 
 fn number(v: &Value) -> Option<u32> {
@@ -371,6 +372,14 @@ fn icon_candidate<const AREA: bool>(
         .map(|id| (id, best))
 }
 
+fn bar_center(frame: &RimFrame<'_>) -> f32 {
+    crate::character_class::ClassFrame::new(frame.pixels, frame.width, frame.height)
+        .and_then(|f| f.hud_center())
+        .map_or(frame.width as f32 * 0.5, |center| {
+            center * frame.height as f32 / 1152.
+        })
+}
+
 fn observe_bar(frame: &RimFrame<'_>, class: &str, view: ViewKind) -> Bar {
     if view != ViewKind::Panel
         || frame.height < 720
@@ -383,7 +392,8 @@ fn observe_bar(frame: &RimFrame<'_>, class: &str, view: ViewKind) -> Bar {
         return Bar::default();
     };
     let scale = frame.height as f32 / 1152.;
-    let x = |i: usize| frame.width as f32 * 0.5 + (i as f32 - 2.5) * 67.35 * scale;
+    let center = bar_center(frame);
+    let x = |i: usize| center + (i as f32 - 2.5) * 67.35 * scale;
     let y = frame.height as f32 - 79.5 * scale;
     let mut retry = [None; 6];
     let measured: [Option<u32>; 6] = std::array::from_fn(|i| {
@@ -403,7 +413,7 @@ fn observe_bar(frame: &RimFrame<'_>, class: &str, view: ViewKind) -> Bar {
     // Fine outlines in a greyed-out icon can alias a point sample. On an
     // already confirmed bar, accept only the same unique winner from a 3x3
     // area sample with the full confidence and runner-up thresholds.
-    if (frame.width, frame.height) == (2560, 1440) {
+    {
         for (i, candidate) in retry.iter().enumerate() {
             let Some(icon) = *candidate else { continue };
             if measured.contains(candidate) || retry.iter().filter(|k| *k == candidate).count() != 1
@@ -561,7 +571,64 @@ struct Badge {
     bonus: bool,
 }
 
+impl Badge {
+    fn investment(self, limit: u32) -> Option<u32> {
+        (!self.bonus && self.displayed <= limit).then_some(self.displayed)
+    }
+}
+
 fn badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<Badge> {
+    let scale = frame.height as f32 / 1440.;
+    if rim.shape != RimShape::Square
+        || !(23.0..=38.0).contains(&(rim.rx / scale))
+        || frame.width.checked_mul(frame.height)?.checked_mul(4)? != frame.pixels.len()
+    {
+        return None;
+    }
+    if let Some(result) = calibrated_badge(frame, rim) {
+        return Some(result);
+    }
+    let f = crate::paragon::Frame {
+        pixels: frame.pixels,
+        width: frame.width,
+        height: frame.height,
+    };
+    let fraction = crate::rank_digits::read(
+        &f,
+        rim.x + 10.5 * scale,
+        rim.y + 39.5 * scale,
+        15,
+        13.7 * scale,
+    )?;
+    // A cut-away tens digit can look like a single digit. Don't certify
+    // a learned rank on a dormant square or a bonus-only rank on a lit one.
+    let y = (rim.y - 28. * scale).round() as i32;
+    if !(0..frame.height as i32).contains(&y) {
+        return None;
+    }
+    let red = (-31..=31)
+        .filter(|&dx| {
+            let x = (rim.x + dx as f32 * scale).round() as i32;
+            if !(0..frame.width as i32).contains(&x) {
+                return false;
+            }
+            let p = &frame.pixels[4 * (y as usize * frame.width + x as usize)..];
+            p[2] > 100 && p[2].saturating_sub(p[1]) > 55 && p[2].saturating_sub(p[0]) > 50
+        })
+        .count()
+        >= 8;
+    if (!fraction.blue && (fraction.value > 0) != red)
+        || (red && fraction.blue && fraction.value < 10)
+    {
+        return None;
+    }
+    Some(Badge {
+        displayed: fraction.value,
+        bonus: fraction.blue,
+    })
+}
+
+fn calibrated_badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<Badge> {
     let (x, y) = (rim.x.round() as i32, rim.y.round() as i32);
     if rim.shape != RimShape::Square
         || frame.height != 1440
@@ -675,18 +742,44 @@ fn badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<Badge> {
     result
 }
 
-// A lit rim is evidence for this exact branch only. It does not prove
-// how many points have been invested in the attached active skill.
-fn lit_branch(frame: &RimFrame<'_>, rim: IconRim) -> bool {
-    if rim.shape == RimShape::Square || rim.rx < 10. || rim.ry < 10. {
-        return false;
+/// A lit multi-rank upgrade proves a lower bound only. A one-point goal
+/// can still be marked complete without inventing an exact paid rank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Points {
+    Exact(u32),
+    AtLeastOne,
+}
+impl Points {
+    pub fn for_color(self, target: u32) -> Option<u32> {
+        match self {
+            Self::Exact(n) => Some(n),
+            Self::AtLeastOne => (target == 1).then_some(1),
+        }
+    }
+}
+impl std::fmt::Display for Points {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exact(n) => write!(out, "{n}"),
+            Self::AtLeastOne => out.write_str("≥1"),
+        }
+    }
+}
+
+// Read the actual bezel in all four quadrants. A red connection touching
+// one side or a dark area with a missing arc proves neither state.
+fn branch(frame: &RimFrame<'_>, rim: IconRim, max: u32) -> Option<Points> {
+    if rim.shape == RimShape::Square || rim.rx < 7. || rim.ry < 7. {
+        return None;
     }
     let (x, y) = (rim.x.round() as i32, rim.y.round() as i32);
     let r = rim.rx.max(rim.ry).ceil() as i32 + 4;
     if x < r || y < r || x + r >= frame.width as i32 || y + r >= frame.height as i32 {
-        return false;
+        return None;
     }
-    let mut sectors = [0; 4];
+    let mut red = [0; 4];
+    let mut metal = [0; 4];
+    let mut dark = [0; 4];
     for v in -r..=r {
         for u in -r..=r {
             let (sx, sy) = (u.abs() as f32 / rim.rx, v.abs() as f32 / rim.ry);
@@ -695,23 +788,47 @@ fn lit_branch(frame: &RimFrame<'_>, rim: IconRim) -> bool {
             } else {
                 sx + sy
             };
-            if !(0.75..=1.25).contains(&at) {
+            // The dark version has a second metal lip outside the red
+            // inlay. Keep colour evidence inside the inlay itself.
+            if !(0.70..=1.39).contains(&at) {
                 continue;
             }
             let i = 4 * ((y + v) as usize * frame.width + (x + u) as usize);
             let p = &frame.pixels[i..];
+            let j = usize::from(u > 0) + 2 * usize::from(v > 0);
             if p[2] >= 90 && p[2] > p[1].saturating_add(58) && p[2] > p[0].saturating_add(50) {
-                sectors[usize::from(u > 0) + 2 * usize::from(v > 0)] += 1;
+                if (0.75..=1.25).contains(&at) {
+                    red[j] += 1;
+                }
+            } else if p[1] >= 56 && p[1].abs_diff(p[2]) < 21 && p[1].abs_diff(p[0]) < 19 {
+                metal[j] += 1;
+            } else if p[1] <= 32 && p[2] <= 40 {
+                dark[j] += 1;
             }
         }
     }
-    sectors.iter().all(|&n| n >= 4)
+    let minimum = (rim.rx * 0.28).round().max(3.) as usize;
+    if red.iter().all(|&n| n >= minimum) {
+        Some(if max == 1 {
+            Points::Exact(1)
+        } else {
+            Points::AtLeastOne
+        })
+    } else if red == [0; 4]
+        && metal.iter().all(|&n| n >= minimum)
+        && dark.iter().all(|&n| n >= minimum)
+    {
+        Some(Points::Exact(0))
+    } else {
+        None
+    }
 }
 
 pub(crate) struct SkillFeedback<'a> {
     plan: &'a Plan,
     bar: Bar,
     focus: Option<String>,
+    pub investment: Option<contribution::Investment>,
 }
 
 impl<'a> SkillFeedback<'a> {
@@ -735,6 +852,7 @@ impl<'a> SkillFeedback<'a> {
             plan,
             bar,
             focus: None,
+            investment: None,
         })
     }
 
@@ -784,7 +902,7 @@ impl<'a> SkillFeedback<'a> {
         node: &SkillNode,
         rim: IconRim,
         cursor: Option<(i32, i32)>,
-    ) -> Option<String> {
+    ) -> Option<Points> {
         let source = self.plan.reward(node)?;
         let hover = cursor.is_some_and(|(x, y)| {
             let dx = (x as f32 - rim.x).abs() / rim.rx;
@@ -796,18 +914,19 @@ impl<'a> SkillFeedback<'a> {
             }
         });
         if source.branch {
+            let observed = branch(frame, rim, node.max_ranks);
             if hover {
-                let state = if lit_branch(frame, rim) {
-                    "已点亮"
-                } else {
-                    "状态待确认"
+                let state = match observed {
+                    Some(Points::Exact(0)) => "未学习",
+                    Some(_) => "已点亮",
+                    None => "状态待确认",
                 };
                 self.focus = Some(format!(
                     "{} · 攻略分支 {} · {state}",
                     node.name, source.name
                 ));
             }
-            return None;
+            return observed;
         }
         let rank = (node.max_ranks == 15).then(|| badge(frame, rim)).flatten();
         if hover {
@@ -823,13 +942,13 @@ impl<'a> SkillFeedback<'a> {
             };
             self.focus = Some(format!("{} · 目标 {} · {slot}", node.name, node.points));
         }
-        rank.map(|level| {
-            let qualifier = if level.bonus { "含加成" } else { "" };
-            format!(
-                "{} 目标{} · 现{}{qualifier}",
-                node.name, node.points, level.displayed
-            )
-        })
+        if let Some(value) = self.investment.filter(|v| v.id == node.id) {
+            return rank
+                .is_none_or(|badge| badge.bonus && badge.displayed == value.displayed)
+                .then_some(Points::Exact(value.spent));
+        }
+        rank.and_then(|level| level.investment(node.max_ranks))
+            .map(Points::Exact)
     }
 }
 
@@ -837,6 +956,28 @@ impl<'a> SkillFeedback<'a> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn bonus_or_out_of_range_badges_are_never_investment() {
+        for displayed in 0..=16 {
+            assert_eq!(
+                Badge {
+                    displayed,
+                    bonus: true
+                }
+                .investment(15),
+                None
+            );
+            assert_eq!(
+                Badge {
+                    displayed,
+                    bonus: false
+                }
+                .investment(15),
+                (displayed <= 15).then_some(displayed)
+            );
+        }
+    }
 
     fn synthetic() -> Value {
         json!({
@@ -1120,8 +1261,8 @@ mod tests {
         assert!(changed.summary().unwrap().contains("钢铁之肤 未装"));
         assert_eq!(progress.bar.binding(3502666833), Binding::Absent);
         for (id, x, y, why) in [
-            (484, 2342, 626, "现15"),
-            (482, 2114, 918, "现10"),
+            (484, 2342, 626, "15"),
+            (482, 2114, 918, "10"),
             (734, 2446, 493, "持续时间加成"),
             (737, 2484, 683, "强效"),
         ] {
@@ -1134,15 +1275,15 @@ mod tests {
             let hint = progress.summary().unwrap();
             println!("node={id} rim={rim:?} quality={quality} label={label:?} hint={hint}");
             if shape == RimShape::Square {
-                assert!(label.unwrap().contains(why));
+                assert!(label.unwrap().to_string() == why);
             } else {
                 assert!(hint.contains(why) && hint.contains("已点亮"));
             }
         }
-        assert!(!lit_branch(
-            &f,
-            RimShape::Circle.nominal_rim(2436., 683., 0.89)
-        ));
+        assert_ne!(
+            branch(&f, RimShape::Circle.nominal_rim(2436., 683., 0.89), 3),
+            Some(Points::AtLeastOne)
+        );
         let img = read_image("tree-unlearned");
         let normal = RimShape::Square.nominal_rim(1299., 917., 0.89);
         for (x1, x2) in [(1287, 1297), (1287, 1306), (1305, 1329)] {
@@ -1199,10 +1340,10 @@ mod tests {
         println!("Warlock pose {pose:?}");
         assert!(pose.locked);
         for level in [37, 6] {
-            let (variant, name, label) = if level == 37 {
-                (4, "恶鬼轰击", "恶鬼轰击 目标4 · 现37含加成")
+            let (variant, name) = if level == 37 {
+                (4, "恶鬼轰击")
             } else {
-                (0, "魔指利爪", "魔指利爪 目标15 · 现6含加成")
+                (0, "魔指利爪")
             };
             let mut feedback =
                 SkillFeedback::read(&b, variant, Some("Warlock"), &f, ViewKind::Panel).unwrap();
@@ -1216,10 +1357,7 @@ mod tests {
                 .locate_skill(RimShape::for_node(node), sx, sy, pose.scale)
                 .unwrap();
             println!("Warlock {name} {sx} {sy} {observed:?}");
-            assert_eq!(
-                feedback.inspect(&f, node, observed, None).as_deref(),
-                Some(label)
-            );
+            assert_eq!(feedback.inspect(&f, node, observed, None), None);
         }
     }
 
@@ -1265,6 +1403,34 @@ mod tests {
         let bar = observe(&duplicate);
         assert_eq!(bar.binding(19873807), Binding::Unknown);
         assert_eq!(bar.binding(333689995), Binding::Equipped(1));
+    }
+
+    #[test]
+    fn branch_requires_an_intact_bezel_and_does_not_invent_extra_points() {
+        let mut im = read_image("eternal-warlock-tree");
+        for (x, y, lit) in [
+            (1812., 625., true),
+            (1764., 625., false),
+            (1840., 701., true),
+            (1791., 701., false),
+        ] {
+            let f = frame(&im);
+            let (rim, _) = f.locate_skill(RimShape::Circle, x, y, 0.89).unwrap();
+            assert_eq!(
+                branch(&f, rim, 5),
+                Some(if lit {
+                    Points::AtLeastOne
+                } else {
+                    Points::Exact(0)
+                }),
+                "{rim:?}"
+            );
+        }
+        assert_eq!(Points::AtLeastOne.for_color(1), Some(1));
+        assert_eq!(Points::AtLeastOne.for_color(3), None);
+        let rim = RimShape::Circle.nominal_rim(1812., 625., 0.89);
+        image::imageops::replace(&mut im, &image::RgbaImage::new(24, 24), 1812, 625);
+        assert_eq!(branch(&frame(&im), rim, 5), None);
     }
 
     #[test]
@@ -1376,7 +1542,7 @@ mod tests {
             let cursor = Some((x.round() as i32, y.round() as i32));
             let label = feedback.inspect(&f, n, rim, cursor);
             println!("rank at {rim:?}: {label:?} {:?}", feedback.summary());
-            assert_eq!(label.as_deref(), Some("旋风斩 目标15 · 现19含加成"));
+            assert_eq!(label, None);
             assert_eq!(
                 feedback.summary().unwrap(),
                 "旋风斩 · 目标 15 · 已装第 6 栏"
@@ -1494,7 +1660,7 @@ mod tests {
             println!("matched {name} {m:?}");
             assert!(m.locked);
             let mut progress = SkillFeedback::read(&b, 4, Some("Barbarian"), &f, m.view).unwrap();
-            for (id, rank) in [(484, "现15"), (482, "现10")] {
+            for (id, rank) in [(484, "15"), (482, "10")] {
                 let n = b.variants[4].nodes.iter().find(|n| n.id == id).unwrap();
                 let (x, y) = m.canvas_to_screen(n.x, n.y);
                 let (rim, _) = f
@@ -1502,7 +1668,7 @@ mod tests {
                     .expect("visible skill");
                 let label = progress.inspect(&f, n, rim, None).unwrap();
                 println!("{name} {id} at {:.1},{:.1}: {label}", rim.x, rim.y);
-                assert!(label.contains(rank));
+                assert!(label.to_string() == rank);
             }
         }
     }

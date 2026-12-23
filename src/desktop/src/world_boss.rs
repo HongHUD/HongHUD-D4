@@ -83,7 +83,7 @@ impl Timer {
             .unwrap_or(Settings {
                 lead: 5,
                 sound: false,
-                pinned: false,
+                pinned: true,
                 notified: 0,
             });
         let session = home.join("session/boss.json");

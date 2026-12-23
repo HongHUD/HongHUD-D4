@@ -103,6 +103,8 @@ struct SkillSignature {
 }
 
 mod skill_arms;
+mod identity;
+pub(crate) use identity::{identify_class, tree_clip};
 
 struct SkillTemplate {
     arms: Vec<Vec<skill_arms::Tip>>,
@@ -767,7 +769,9 @@ impl SkillTreeMatcher {
 
     #[inline]
     fn panel_detect_roi(fw: usize, fh: usize) -> RectI {
-        let x = (fw as f32 * 0.642).round() as i32;
+        // The right panel follows client height. A fixed fraction of width
+        // would include the world on ultrawide and crop the tree at 16:10.
+        let x = (fw as f32 - fh as f32 * (916. / 1440.)).round().max(0.) as i32;
         let y = (fh as f32 * 0.130).round() as i32;
         RectI {
             x,
@@ -779,7 +783,7 @@ impl SkillTreeMatcher {
 
     #[inline]
     fn panel_clip_rect(fw: usize, fh: usize) -> RectI {
-        let x = (fw as f32 * 0.646).round() as i32;
+        let x = (fw as f32 - fh as f32 * (906. / 1440.)).round().max(0.) as i32;
         let y = (fh as f32 * 0.185).round() as i32;
         RectI {
             x,
@@ -1550,6 +1554,18 @@ mod tests {
     }
 
     #[test]
+    fn panel_width_is_independent_of_aspect_ratio() {
+        for (w,h) in [(1280,720),(1920,1200),(2560,1351),(2560,1440),(3440,1440),(3840,2160)] {
+            let search = SkillTreeMatcher::panel_detect_roi(w, h);
+            let clip = SkillTreeMatcher::panel_clip_rect(w, h);
+            assert_eq!(search.x + search.w, w as i32);
+            assert_eq!(clip.x + clip.w, w as i32 - 4);
+            assert!(((clip.w + 4) as f32 * 1440. / h as f32 - 906.).abs() <= 1.);
+            assert!(search.x < clip.x && search.y < clip.y);
+        }
+    }
+
+    #[test]
     fn stationary_tree_waits_for_class_then_resumes_on_the_same_pixels() {
         use std::time::Duration;
         let (mut matcher, pixels) = cold_fixture("full", 1600, 0, ViewKind::Fullscreen);
@@ -1590,10 +1606,13 @@ mod tests {
         };
 
         let (mut matcher, mut tree) = cold_fixture("full", 1600, 0, ViewKind::Fullscreen);
-        // The real skill crop contains the nodes; restore its cropped-out tab.
-        for y in 35..80 {
-            for x in 1190..1270 {
-                tree[(y * 2560 + x) * 4 + 2] = 180;
+        // Restore the missing full-screen header with the real pair of tabs.
+        let header = image::open("../../test/fixtures/class/eternal-tree-start.png").unwrap().to_rgba8();
+        for y in 0..76 {
+            for x in 0..260 {
+                let [r,g,b,a] = header.get_pixel(1969+x, 108+y).0;
+                let i = (((20+y) * 2560 + 1150+x) * 4) as usize;
+                tree[i..i+4].copy_from_slice(&[b,g,r,a]);
             }
         }
         let tab = |pixels: &[u8]| {
@@ -1614,12 +1633,10 @@ mod tests {
                 assert!(current.locked);
                 let presented = current;
 
-                // Also exercise an unrecognized menu with the same red tab:
-                // bypass the known activity header and retain the prior view.
+                // Also exercise a menu with a genuine matching header but
+                // no nodes, independently of the activity detector.
                 let menu = if generic_candidate {
-                    Frame { pixels: image.as_raw(), width: 2560, height: 1440 }
-                        .character_tab()
-                        .map_or(scene::Scene::Unknown, scene::Scene::from)
+                    scene::Scene::SkillTree(ViewKind::Fullscreen)
                 } else {
                     tab(image.as_raw())
                 };

@@ -1,5 +1,7 @@
 use crate::matcher::RectI;
 
+mod power_label;
+
 const SAMPLE_HEIGHT: usize = 384;
 const MIN_BORDER: usize = 46;
 const MAX_GAP: usize = 3;
@@ -99,6 +101,14 @@ pub(crate) fn body_edges(
         };
         let lo = (near - step).max(0);
         let hi = (near + step).min(h as i32 - scale(20));
+        let equipped = |&y: &i32| {
+            y >= scale(32) && [-5,-3,3,5].into_iter().all(|p| {
+                [18,25,32].into_iter().all(|d| {
+                    let (g,r,b) = sample(y-scale(d),p);
+                    g > 90 && g.max(r).max(b) - g.min(r).min(b) < 36
+                })
+            })
+        };
         let mut rails = (lo..hi).filter(|&y| {
             let (g, r, _) = sample(y, 0);
             if g < r + 2 && {
@@ -110,9 +120,14 @@ pub(crate) fn body_edges(
             if !metal(y, 48) || !metal(y + scale(3), 24) {
                 return false;
             }
+            // The metal rail and the pale equipped banner are outside
+            // the animated rarity layer. Its glow can completely fill the
+            // groove below them, including on the first captured frame.
+            if equipped(&y) { return true; }
             let mut contrast = 0;
             let mut dark = 0;
             let mut inside = 0;
+            let mut glow = 0;
             for p in PROBES {
                 let groove = (scale(8)..=scale(11))
                     .map(|j| sample(y + j, p).0)
@@ -126,23 +141,20 @@ pub(crate) fn body_edges(
                     .max()
                     .unwrap();
                 dark += groove;
-                inside += sample(y + scale(20), p).0;
+                let (g, r, b) = sample(y + scale(20), p);
+                inside += g;
+                // On a bannerless Horadric card the animated teal fill can
+                // be brighter than the trim. Still require the fixed metal
+                // and the dark groove across the width of the card.
+                glow += i32::from(g.min(b) > r + 32 && g > groove + 38);
                 contrast += i32::from(trim > groove + 34);
             }
-            dark < 58 * 7 && inside < 122 * 7 && contrast >= 5
+            dark < 58 * 7 && contrast >= 5 && (inside < 122 * 7 || glow >= 5)
         });
         // The character panel has its own metal rail above short equipped
         // tooltips. Prefer a verified body rail under a pale equipment banner.
         // The anchor is still the rail itself, even for bannerless items.
         let first = rails.next()?;
-        let equipped = |&y: &i32| {
-            y >= scale(32) && [-5,-3,3,5].into_iter().all(|p| {
-                [18,25,32].into_iter().all(|d| {
-                    let (g,r,b) = sample(y-scale(d),p);
-                    g > 90 && g.max(r).max(b) - g.min(r).min(b) < 36
-                })
-            })
-        };
         if equipped(&first) { return Some(first); }
         Some(rails.find(equipped).unwrap_or(first))
     };
@@ -216,6 +228,24 @@ pub(crate) fn body_edges(
 }
 
 impl CardLocator {
+    /// Global card searches include menu, map and combat frames. A dark
+    /// rectangle alone should never start the OCR worker on those pages.
+    /// The label only admits candidates. OCR still has to resolve the type,
+    /// numeric power, slot and current guide target.
+    pub(crate) fn find_global(
+        &mut self,
+        frame: &[u8],
+        size: (usize, usize),
+        cursor_x: i32,
+    ) -> Option<LocatedCards> {
+        let mut cards = self.find::<true>(frame, size, cursor_x)?;
+        if !power_label::present(frame, size, cards.hovered) {
+            return None;
+        }
+        cards.equipped = cards.equipped.filter(|&r| power_label::present(frame, size, r));
+        Some(cards)
+    }
+
     pub(crate) fn find_inventory(
         &mut self,
         frame: &[u8],
@@ -859,6 +889,40 @@ mod tests {
         }
         let edges = body_edges(&frame, size, [Some(chest), None]).unwrap();
         assert_eq!((edges.right, edges.right_top), (2463, 1));
+    }
+
+    #[test]
+    fn moving_glow_does_not_change_the_rail_with_or_without_a_banner() {
+        let size = (2560, 1440);
+        let bounds = [Some(RectI { x: 1398, y: 52, w: 537, h: 964 }), None];
+        let mut pixels = vec![0; size.0 * size.1 * 4];
+        let mut fill = |start: usize, end: usize, rgb: [u8; 3]| {
+            for y in start..end {
+                for x in 1400..1934 {
+                    let i = 4 * (y * size.0 + x);
+                    pixels[i..i+3].copy_from_slice(&rgb);
+                }
+            }
+        };
+        fill(242, 250, [73, 76, 64]);
+        fill(250, 251, [34, 39, 19]);
+        for banner in [false, true] {
+            for phase in 0..8 {
+                for y in 205..370 {
+                    for x in 1400..1934 {
+                        let i = 4 * (y * size.0 + x);
+                        if y < 239 && banner {
+                            pixels[i..i+3].fill(156);
+                        } else if y > 250 || (banner && y == 250) {
+                            let g = 120 + ((x + y + phase * 25) % 72) as u8;
+                            pixels[i..i+3].copy_from_slice(&[g - 12, g, 38]);
+                        }
+                    }
+                }
+                let edge = body_edges(&pixels, size, bounds).unwrap();
+                assert_eq!((edge.left_top, edge.right_top), (242, 242));
+            }
+        }
     }
 
     #[test]

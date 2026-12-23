@@ -1,5 +1,4 @@
-//! Centered skill assignment popup, verified Simplified Chinese mouse layout at
-//! 1440p. The Kick tooltip covers most of the title but leaves the left column
+//! Centered skill assignment popup. A tooltip may cover the title but leave the left column
 //! and the separate six-slot action bar exposed. Never read the skill grid
 //! as bindings or treat an item-granted rank as a learned skill.
 use super::{observe_bar, supported, Bar, Binding, RimFrame, ViewKind};
@@ -7,44 +6,26 @@ use crate::build_data::{BuildData, BuildVariant};
 use crate::paragon::Frame;
 
 pub(crate) fn page(f: &Frame<'_>) -> bool {
-    if (f.width, f.height, f.pixels.len()) != (2560, 1440, 2560 * 1440 * 4) {
+    if !crate::ui_layout::valid(f) {
         return false;
     }
-    let bright = |x: usize, y: usize| {
-        let p = &f.pixels[4 * (y * f.width + x)..];
-        p[2] > 114 && p[1] > 104 && p[0] > 82
-    };
-    // Fast reject before sampling the two top category emblems and ultimate.
-    if !bright(1065, 650) || bright(1065, 654) || !bright(1065, 758) {
-        return false;
-    }
-    for (y, rows) in [
-        (642, [0x0424400810c00000u64, 0x2000121008030000]),
-        (738, [0xa4c4e81020408000, 0x0523170904020100]),
-        (1154, [0x0000f0201000c8c0, 0x00000f0508041312]),
-    ] {
-        let mut errors = 0;
-        for (block, expected) in rows.into_iter().enumerate() {
-            let mut actual = 0u64;
-            for i in 0..64 {
-                if bright(1033 + 32 * block + (i % 8) * 4, y + (i / 8) * 4) {
-                    actual |= 1 << i;
-                }
-            }
-            errors += (actual ^ expected).count_ones();
-        }
-        if errors > 4 {
-            return false;
-        }
-    }
-    true
+    use crate::{scene_symbols::Symbol, ui_layout::Anchor};
+    static CATEGORIES: std::sync::LazyLock<[Symbol; 3]> = std::sync::LazyLock::new(|| {
+        [1777188871u32, 3047367406, 35213322]
+            .map(|id| Symbol::filtered(&format!("scene-{id}"), 0.86, 33, 66).unwrap())
+    });
+    // All three independent category symbols must be visible together. A
+    // lone skill icon or generic black diamond cannot open this page.
+    [673., 769., 1153.]
+        .into_iter()
+        .zip(CATEGORIES.iter())
+        .all(|(y, art)| art.score(f, Anchor::Center, 1064., y, 66.) >= 0.68)
 }
 
 pub(crate) fn available(variant: &BuildVariant) -> bool {
-    variant
-        .skill_plan
-        .as_ref()
-        .is_some_and(|p| p.class == "Barbarian" && p.slots.iter().any(Option::is_some))
+    variant.skill_plan.as_ref().is_some_and(|p| {
+        super::templates(&p.class).is_some() && p.slots.iter().any(Option::is_some)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +57,7 @@ impl View {
 pub(crate) struct Reader {
     pixels: Vec<u8>,
     bar: Bar,
+    class: String,
 }
 
 impl Reader {
@@ -88,7 +70,10 @@ impl Reader {
         index: usize,
         class: Option<&str>,
     ) -> (Option<View>, Option<crate::arsenal::View>) {
-        let bar = build.variants.get(index).and_then(|v| self.read(f, v, class));
+        let bar = build
+            .variants
+            .get(index)
+            .and_then(|v| self.read(f, v, class));
         if bar.is_some() && !crate::arsenal::page(f) {
             (bar, None)
         } else {
@@ -102,18 +87,32 @@ impl Reader {
         variant: &BuildVariant,
         class: Option<&str>,
     ) -> Option<View> {
-        if class != Some("Barbarian") || !available(variant) || !page(f) {
+        let plan = variant.skill_plan.as_deref()?;
+        if class != Some(plan.class.as_str()) || !available(variant) || !page(f) {
             return None;
         }
         // Includes every icon_at sample, with room for all nine offsets.
         // Reuse observations only on byte-for-byte identity, never the plan.
+        if (f.width, f.height) != (2560, 1440) {
+            let bar = observe_bar(
+                &RimFrame {
+                    pixels: f.pixels,
+                    width: f.width,
+                    height: f.height,
+                },
+                &plan.class,
+                ViewKind::Panel,
+            );
+            return bar.summary(plan).is_some().then_some(View(bar));
+        }
         let rows = || {
             (1306..1376).map(|y| {
                 let i = 4 * (y * f.width + 1034);
                 &f.pixels[i..i + 492 * 4]
             })
         };
-        if !self.pixels.chunks_exact(492 * 4).eq(rows()) {
+        if self.class != plan.class || !self.pixels.chunks_exact(492 * 4).eq(rows()) {
+            self.class.clone_from(&plan.class);
             self.pixels.clear();
             self.pixels.reserve(70 * 492 * 4);
             for row in rows() {
@@ -125,11 +124,10 @@ impl Reader {
                     width: f.width,
                     height: f.height,
                 },
-                "Barbarian",
+                &plan.class,
                 ViewKind::Panel,
             );
         }
-        let plan = variant.skill_plan.as_deref()?;
         plan.slots
             .iter()
             .flatten()
@@ -144,6 +142,43 @@ impl Reader {
 mod tests {
     use super::*;
     use crate::build_data::{SkillGoal, SkillPlan};
+
+    #[test]
+    fn category_art_survives_resizing_but_not_a_covered_emblem() {
+        use crate::ui_layout::{scaled_panel, Anchor};
+        let mut im = image::open("../../test/fixtures/class/seasonal-assign.png")
+            .unwrap()
+            .into_rgba8();
+        for p in im.pixels_mut() {
+            p.0.swap(0, 2);
+        }
+        for (w, h) in [
+            (1280, 720),
+            (1600, 900),
+            (1920, 1080),
+            (2560, 1351),
+            (3440, 1440),
+            (3840, 2160),
+        ] {
+            let mut img = scaled_panel(&im, Anchor::Center, w, h);
+            let visible = |im: &image::RgbaImage| {
+                page(&Frame {
+                    pixels: im.as_raw(),
+                    width: w as usize,
+                    height: h as usize,
+                })
+            };
+            assert!(visible(&img), "{w}x{h}");
+            let (x, y) = Anchor::Center.xy(w as i32, h as i32, 1064, 769);
+            let radius = h as i32 / 40;
+            for u in x - radius..x + radius {
+                for v in y - radius..y + radius {
+                    img.get_pixel_mut(u as u32, v as u32).0 = [0; 4];
+                }
+            }
+            assert!(!visible(&img));
+        }
+    }
 
     #[test]
     fn badges_follow_actual_icons_and_never_invent_a_missing_slot() {

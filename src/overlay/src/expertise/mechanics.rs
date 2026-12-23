@@ -1,0 +1,137 @@
+//! The selected class tab authenticates the page, not any individual choice.
+//! Resolve only the current variant's catalog-backed choices. In particular,
+//! the two Spirit Hall roles and the three minion groups are independent.
+use crate::{
+    build_data::{class_mechanics::definition, BuildData},
+    character_class::{CharacterClass, ClassFrame},
+    paragon::Frame,
+    scene_symbols,
+};
+
+mod evidence;
+pub(crate) use evidence::{Evidence, Reader};
+
+pub(crate) struct Goal {
+    key: String,
+    pub name: String,
+    pub art: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Plan {
+    pub goals: std::sync::Arc<Vec<Goal>>,
+}
+
+fn art(build: &BuildData, key: &str) -> Option<String> {
+    if let Some(id) = scene_symbols::power(key) {
+        return Some(format!("scene-{id}"));
+    }
+    if build.class_name != "Sorcerer" {
+        return None;
+    }
+    let skill = definition(&build.class_catalog["skills"], "Sorcerer", key)?;
+    let icon = u32::try_from(skill["icon"].as_u64()?).ok()?;
+    Some(format!("skill-{icon}"))
+}
+
+impl Plan {
+    pub fn new(build: &BuildData, index: usize) -> Self {
+        let Some(plan) = build.class_plan(index) else {
+            return Self::default();
+        };
+        let mut choices = plan.choices;
+        if build.class_name == "Warlock" {
+            choices.sort_by_key(|c| c.name.ends_with("残片"));
+        }
+        let goals = choices
+            .into_iter()
+            .map(|choice| {
+                let name = if choice.group.is_empty() {
+                    choice.name.to_owned()
+                } else {
+                    format!("{} · {}", choice.group, choice.name)
+                };
+                let art = art(build, choice.key).filter(|k| scene_symbols::bytes(k).is_some());
+                Goal {
+                    name,
+                    art,
+                    key: choice.key.to_owned(),
+                }
+            })
+            .collect();
+        Self {
+            goals: std::sync::Arc::new(goals),
+        }
+    }
+    pub fn visible(&self, f: &Frame<'_>, class: Option<CharacterClass>) -> Option<CharacterClass> {
+        if self.goals.is_empty() {
+            return None;
+        }
+        let page = page(f)?;
+        (class == Some(page)).then_some(page)
+    }
+}
+
+pub(crate) fn page(f: &Frame<'_>) -> Option<CharacterClass> {
+    let class = ClassFrame::new(f.pixels, f.width, f.height)?.selected_mechanic()?;
+    // Both have more precise readers that also handle covered content.
+    (!matches!(class, CharacterClass::Barbarian | CharacterClass::Warlock)).then_some(class)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_active_emblem_opens_the_mechanic_page() {
+        for (name, expected) in [
+            ("tab-paladin-oath-full", Some(CharacterClass::Paladin)),
+            ("tab-paladin-tree", None),
+            ("tab-paladin-bag", None),
+            ("warlock-shards", None),
+            ("expertise-current", None),
+        ] {
+            let mut im = image::open(format!("../../test/fixtures/class/{name}.png"))
+                .unwrap()
+                .into_rgba8();
+            for p in im.pixels_mut() {
+                p.0.swap(0, 2);
+            }
+            let f = Frame {
+                pixels: &im,
+                width: 2560,
+                height: 1440,
+            };
+            assert_eq!(page(&f), expected, "{name}");
+            assert_eq!(Plan::default().visible(&f, expected), None);
+        }
+    }
+    #[test]
+    #[ignore = "requires D4_IMPORT_EXPORT"]
+    fn exported_goals_have_verified_artwork_for_their_class() {
+        let mut classes = std::collections::BTreeMap::new();
+        let mut missing = std::collections::BTreeSet::new();
+        let dir = std::env::var_os("D4_IMPORT_EXPORT").unwrap();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.extension().is_none_or(|s| s != "json") {
+                continue;
+            }
+            let sel: crate::desktop_session::Selection =
+                serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+            let b = sel.build.with_class_hints();
+            let plan = Plan::new(&b, sel.variant);
+            let expected = b.class_plan(sel.variant).map_or(0, |p| p.choices.len());
+            assert_eq!(plan.goals.len(), expected);
+            assert!(expected <= 5);
+            for g in plan.goals.iter() {
+                if g.art.is_none() {
+                    missing.insert(g.key.clone());
+                }
+                *classes.entry(b.class_name.clone()).or_insert(0usize) += 1;
+            }
+        }
+        println!("{classes:?}");
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(!classes.is_empty());
+    }
+}

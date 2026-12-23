@@ -4,6 +4,7 @@ use build_data::GearAffixes;
 
 mod baseline;
 mod browse;
+mod global;
 
 const CASES: [(&str, &str, &str); 2] = [
     ("25cq-pants.png", "汹涌风暴骨织裙甲", "裤子"),

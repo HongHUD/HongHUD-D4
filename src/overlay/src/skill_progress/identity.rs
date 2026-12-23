@@ -60,12 +60,17 @@ fn catalog() -> Option<&'static Catalog> {
 struct Slot {
     surface: (usize, usize),
     pixels: Vec<u8>,
-    owner: Option<CharacterClass>,
+    owner: Option<(CharacterClass, u32)>,
+    confidence: Option<f32>,
 }
 
 impl Slot {
-    fn read(&mut self, frame: &RimFrame<'_>, x: f32, scale: f32) -> Option<CharacterClass> {
+    fn crisp_rails(frame: &RimFrame<'_>, x: f32, scale: f32) -> Option<()> {
         let center = x.round() as usize;
+        let margin = (29. * scale).ceil().max(13.) as usize;
+        if center < margin || center + margin >= frame.width {
+            return None;
+        }
         let green = |x: usize, y: usize| frame.pixels[4 * (y * frame.width + x) + 1];
         // The strokes are a pixel apart. Scaling and rounding the 1440p
         // positions misses them at 1600p.
@@ -80,14 +85,17 @@ impl Slot {
                 let top = row(120.);
                 let trough = row(50.4);
                 let columns = [center - 12, center, center + 12];
-                let agrees = |y, z, delta| columns.iter()
-                    .filter(|&&sx| green(sx, y).saturating_sub(green(sx, z)) >= delta)
-                    .count() >= 2;
+                let agrees = |y, z, delta| {
+                    columns
+                        .iter()
+                        .filter(|&&sx| green(sx, y).saturating_sub(green(sx, z)) >= delta)
+                        .count()
+                        >= 2
+                };
                 let shadow = row(115.);
                 let top = (top - 1..=top + 1).find(|&y| agrees(y, shadow, 24))?;
-                let trough = (trough - 2..=trough + 2).find(|&y| {
-                    agrees(y - 1, y, 18) && agrees(y + 1, y, 18)
-                })?;
+                let trough = (trough - 2..=trough + 2)
+                    .find(|&y| agrees(y - 1, y, 18) && agrees(y + 1, y, 18))?;
                 let end = (trough + 2..=trough + 4).find(|&y| agrees(y, y + 1, 18))?;
                 (top, shadow, trough, end, end + 1)
             }
@@ -115,6 +123,56 @@ impl Slot {
         {
             return None;
         }
+        Some(())
+    }
+
+    // At fractional UI scales the lower rail can land between two pixels.
+    // Measure the band across the icon rather than the brightest column. A
+    // softened rail never authorizes an isolated skill, even a perfect icon.
+    fn soft_rails(frame: &RimFrame<'_>, x: f32, scale: f32) -> bool {
+        let center = x.round() as usize;
+        let cols: [usize; 7] = std::array::from_fn(|i| {
+            (center as f32 + (i as f32 - 3.) * 5. * scale).round() as usize
+        });
+        let row = |y: usize| -> i32 {
+            let base = 4 * y * frame.width;
+            cols.iter()
+                .map(|&u| i32::from(frame.pixels[base + 4 * u + 1]))
+                .sum()
+        };
+        let at = |v: f32| (frame.height as f32 - v * scale).round() as usize;
+        let (top, base) = (at(120.), at(50.4));
+        let d = (2.5 * scale).round() as usize;
+        let g = (1.5 * scale).round().max(1.) as usize;
+        let peak = |a, b| (a..=b).map(row).max().unwrap();
+        let low = |a, b| (a..=b).map(row).min().unwrap();
+        if peak(top - 2, top + 2) - low(top + g, top + 2 * d + 1) < 7 * 14 {
+            return false;
+        }
+        (base - 2..=base + 2).any(|y| {
+            let level = row(y);
+            let outer = peak(y + 1, y + d);
+            peak(y - d - 1, y - 1) - level >= 7 * 8
+                && outer - level >= 7 * 8
+                && outer - low(y + d, y + d + g + 1) >= 7 * 8
+        })
+    }
+
+    fn read(
+        &mut self,
+        frame: &RimFrame<'_>,
+        x: f32,
+        scale: f32,
+    ) -> Option<(CharacterClass, u32, bool)> {
+        let center = x.round() as usize;
+        let margin = (29. * scale).ceil().max(13.) as usize;
+        if center < margin || center + margin >= frame.width {
+            return None;
+        }
+        let crisp = Self::crisp_rails(frame, x, scale).is_some();
+        if !crisp && !Self::soft_rails(frame, x, scale) {
+            return None;
+        }
         // The cache covers all nine point offsets and the 3x3 area check.
         // The rails are checked again even when the icon itself is unchanged.
         let y = frame.height as f32 - 79.5 * scale;
@@ -129,12 +187,14 @@ impl Slot {
             })
         };
         let surface = (frame.width, frame.height);
-        if self.surface != surface || self.pixels.len() != bytes
+        if self.surface != surface
+            || self.pixels.len() != bytes
             || !self.pixels.chunks_exact(stride).eq(rows())
         {
             let db = catalog()?;
             self.surface = surface;
             let size = 52. * scale;
+            self.confidence = None;
             self.owner =
                 icon_candidate::<false>(frame, &db.items, x, y, size).and_then(|(icon, score)| {
                     // A fine outline can alias point samples. Both passes must
@@ -149,7 +209,8 @@ impl Slot {
                             return None;
                         }
                     }
-                    db.owners.get(&icon).copied()
+                    self.confidence = Some(score);
+                    Some((*db.owners.get(&icon)?, icon))
                 });
             self.pixels.clear();
             self.pixels.reserve(bytes);
@@ -157,7 +218,7 @@ impl Slot {
                 self.pixels.extend_from_slice(row);
             }
         }
-        self.owner
+        self.owner.map(|(class, icon)| (class, icon, crisp))
     }
 }
 
@@ -166,10 +227,11 @@ pub(crate) struct Reader([Slot; 6]);
 
 impl Reader {
     pub(crate) fn read(&mut self, pixels: &[u8], width: usize, height: usize) -> Vote {
-        // Confirmed centered Simplified Chinese mouse layout only. Other
-        // layouts keep the existing weapon-slot and resource detectors.
-        if !(900..=2160).contains(&height) || width < height
-            || width.checked_mul(height * 4) != Some(pixels.len())
+        // The bar center is independent of the current guide and is shared
+        // with skill assignment. Hidden bars provide no evidence.
+        if height < 540
+            || width < height
+            || width.checked_mul(height).and_then(|n| n.checked_mul(4)) != Some(pixels.len())
         {
             return Vote::NoIcon;
         }
@@ -179,18 +241,34 @@ impl Reader {
             height,
         };
         let scale = height as f32 / 1152.;
+        let center = super::bar_center(&f);
         let mut vote = Vote::NoIcon;
+        let mut first = None;
+        let mut sufficient = false;
         for (i, slot) in self.0.iter_mut().enumerate() {
-            let x = width as f32 * 0.5 + (i as f32 - 2.5) * 67.35 * scale;
-            if let Some(class) = slot.read(&f, x, scale) {
+            let x = center + (i as f32 - 2.5) * 67.35 * scale;
+            if let Some((class, icon, crisp)) = slot.read(&f, x, scale) {
                 if vote != Vote::NoIcon && vote != Vote::Skill(class) {
                     return Vote::Conflict;
                 }
+                sufficient |= crisp || *first.get_or_insert(icon) != icon;
                 vote = Vote::Skill(class);
             }
         }
-        vote
+        if sufficient {
+            vote
+        } else {
+            Vote::NoIcon
+        }
     }
+}
+
+/// Only expose measured template correlations. Never convert a boolean rule
+/// into a percentage. Recompute on the requested frame off the render thread.
+pub(crate) fn scores(pixels: &[u8], width: usize, height: usize) -> [Option<f32>; 6] {
+    let mut reader = Reader::default();
+    reader.read(pixels, width, height);
+    reader.0.map(|s| s.confidence)
 }
 
 #[cfg(test)]
@@ -230,20 +308,72 @@ mod tests {
 
     #[test]
     fn restored_bar_identifies_without_panel_or_globe() {
-        let mut img = image::open("../../test/fixtures/class/restored-bar.png").unwrap().into_rgba8();
-        for pixel in img.pixels_mut() { pixel.0.swap(0, 2); }
+        let mut img = image::open("../../test/fixtures/class/restored-bar.png")
+            .unwrap()
+            .into_rgba8();
+        for pixel in img.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
         let mut r = Reader::default();
         assert_eq!(r.read(img.as_raw(), 2542, 1333), Vote::Skill(Barbarian));
         for w in [1920, 3440] {
             let mut centered = image::RgbaImage::new(w, 1333);
             image::imageops::replace(&mut centered, &img, (w as i64 - 2542) / 2, 0);
-            assert_eq!(r.read(centered.as_raw(), w as usize, 1333), Vote::Skill(Barbarian));
+            assert_eq!(
+                r.read(centered.as_raw(), w as usize, 1333),
+                Vote::Skill(Barbarian)
+            );
         }
         let mut no_top = img.clone();
         no_top.as_mut()[..1201 * 2542 * 4].fill(0);
         assert_eq!(r.read(no_top.as_raw(), 2542, 1333), Vote::NoIcon);
         img.as_mut()[1274 * 2542 * 4..].fill(0);
         assert_eq!(r.read(img.as_raw(), 2542, 1333), Vote::NoIcon);
+    }
+
+    #[test]
+    fn fractional_rails_need_different_skill_images_when_fine_strokes_merge() {
+        let src =
+            image::RgbaImage::from_raw(2560, 1440, image("class/eternal-tree-start.png")).unwrap();
+        let bar = image::imageops::crop_imm(&src, 960, 1248, 640, 192);
+        let mut r = Reader::default();
+        for (w, h) in [
+            (1280, 720),
+            (1600, 900),
+            (1920, 1080),
+            (2560, 1080),
+            (2048, 1152),
+            (3440, 1440),
+            (3840, 2160),
+        ] {
+            let mut img = image::RgbaImage::new(w, h);
+            let panel = image::imageops::resize(
+                &*bar,
+                640 * h / 1440,
+                192 * h / 1440,
+                image::imageops::FilterType::Triangle,
+            );
+            image::imageops::replace(
+                &mut img,
+                &panel,
+                ((w - panel.width()) / 2) as i64,
+                (h - panel.height()) as i64,
+            );
+            let vote =
+                |r: &mut Reader, im: &image::RgbaImage| r.read(im.as_raw(), w as usize, h as usize);
+            assert_eq!(vote(&mut r, &img), Vote::Skill(Barbarian), "{w}x{h}");
+            if w == 1920 {
+                let mut isolated = image::RgbaImage::new(w, h);
+                let one = image::imageops::crop_imm(&img, 774, 959, 56, 87);
+                image::imageops::replace(&mut isolated, &*one, 774, 959);
+                assert_eq!(vote(&mut r, &isolated), Vote::NoIcon);
+                image::imageops::replace(&mut isolated, &*one, 837, 959);
+                assert_eq!(vote(&mut r, &isolated), Vote::NoIcon);
+            }
+            let bottom = ((h - h * 52 / 1152) * w * 4) as usize;
+            img.as_mut()[bottom..].fill(0);
+            assert_eq!(vote(&mut r, &img), Vote::NoIcon, "no lower rail {w}x{h}");
+        }
     }
 
     #[test]

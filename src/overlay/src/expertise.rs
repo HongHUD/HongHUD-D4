@@ -1,4 +1,4 @@
-//! Barbarian weapon expertise, zhCN. Only the verified native 1440p side panel.
+//! Barbarian weapon expertise, zhCN. Right-anchored panel coordinates.
 //! The selected technique requires matching *visible* slot and row glyphs.
 //! A red row, a white hover ring or a completed progress bar alone proves nothing.
 use crate::build_data::{class_mechanics::definition, BuildData};
@@ -6,6 +6,7 @@ use crate::character_class::CharacterClass;
 use crate::paragon::Frame;
 
 pub(crate) mod soul_shards;
+pub(crate) mod mechanics;
 
 type Point = (usize, usize);
 type Mask = [u64; 4];
@@ -62,8 +63,7 @@ const RANKS:[(u8,Mask,[u64;3]);5]=[
 ];
 
 fn pixel(f: &Frame<'_>, x: usize, y: usize) -> [u8; 3] {
-    let i = (y * f.width + x) * 4;
-    [f.pixels[i + 2], f.pixels[i + 1], f.pixels[i]]
+    crate::ui_layout::Anchor::Right.sample(f,x,y)
 }
 
 fn white([r, g, b]: [u8; 3]) -> bool {
@@ -99,17 +99,17 @@ fn distance<const N: usize>(a: [u64; N], b: [u64; N]) -> u32 {
 
 pub(crate) fn page(f: &Frame<'_>) -> bool {
     // Reject other pages before sampling any text.
-    f.width == 2560
-        && f.height == 1440
-        && f.pixels.len() == 2560 * 1440 * 4
-        && [2269, 2284, 2314].into_iter().all(|x| amber(pixel(f, x, 16)))
-        && distance(mask(f, (2019, 123), (4, 4), |[r, g, b]| r <= 88 && g <= 88 && b <= 88), HEADING) <= 4
-        && distance(mask(f, (1747, 634), (3, 3), white), TECHNIQUE) <= 4
+    crate::ui_layout::valid(f)
+        && crate::ui_layout::mechanic_selected(f)
+        && crate::ui_layout::Anchor::Right.lettering(f, (2019, 123), (4, 4), &HEADING, true) >= 0.68
+        && (crate::ui_layout::Anchor::Right.lettering(f, (1747, 634), (3, 3), &TECHNIQUE, false) >= 0.68
+            || (crate::ui_layout::shoulder_tabs(f) && ROWS.iter().filter(|row| row.visible(f)).take(3).count()==3))
 }
 
 impl Row {
     fn visible(&self, f: &Frame<'_>) -> bool {
-        distance(mask(f, self.text, (4, 3), white), self.ink) <= 4
+        (f.height != 1440 && crate::ui_layout::Anchor::Right.lettering(f, self.text, (4, 3), &self.ink, false) >= 0.68)
+            || distance(mask(f, self.text, (4, 3), white), self.ink) <= 4
             // Untrained rows have a dim label. Require the same lettering
             // plus two independent zeroes, never a dim or hidden label alone.
             || (self.level(f) == Some(0)
@@ -231,6 +231,7 @@ pub(crate) fn confirmed(
 ) -> Option<CharacterClass> {
     tracked.or(match scene {
         crate::scene::Scene::Expertise => Some(CharacterClass::Barbarian),
+        crate::scene::Scene::Mechanic(class) => Some(class),
         crate::scene::Scene::SoulShards => Some(CharacterClass::Warlock),
         _ => None,
     })

@@ -385,7 +385,13 @@ fn offscreen_arsenal_switches_targets_without_carrying_the_bar_or_old_line() {
                     });
                     assert_eq!(pixel != 0, marked, "variant {} at {x},{}", index + 1, y + dy);
                     if let Some((_, _, matched)) = expected.filter(|_| marked) {
-                        assert_eq!((pixel & 255) < ((pixel >> 8) & 255), matched);
+                        let [red, green, blue, _] = pixel.to_le_bytes(); // COLORREF
+                        let correct = if matched {
+                            red > 220 && green > 185 && blue < 90
+                        } else {
+                            red > 230 && red == green && red == blue
+                        };
+                        assert!(correct, "matched={matched}, RGB={red},{green},{blue}");
                     }
                 }
             }

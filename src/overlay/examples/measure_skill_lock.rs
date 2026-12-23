@@ -9,11 +9,34 @@ use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
-use windows::Win32::{
-    Foundation::HWND,
-    Graphics::Gdi::*,
-    UI::{HiDpi::*, WindowsAndMessaging::*},
+use windows::{
+    core::factory,
+    Graphics::Capture::GraphicsCaptureItem,
+    Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL},
+        System::WinRT::{
+            Graphics::Capture::IGraphicsCaptureItemInterop, RoInitialize, RO_INIT_MULTITHREADED,
+        },
+        UI::{HiDpi::*, WindowsAndMessaging::*},
+    },
 };
+
+// The source window cannot see the overlay. Only this explicit developer
+// probe uses a monitor item, cropped on the GPU to the requested region.
+#[path = "../src/capture/readback.rs"]
+mod readback;
+#[path = "../src/capture/wgc.rs"]
+mod wgc;
+mod telemetry {
+    pub fn span(_: &str) {}
+}
+#[derive(Clone, Copy)]
+enum CaptureStatus {
+    NewFrame,
+    Unchanged,
+    Error,
+}
 
 fn game_in_front() -> bool {
     let mut name = [0u16; 128];
@@ -193,116 +216,113 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => (x - size / 2, y - size / 2, size, size),
         _ => return Err("expected panel or full".into()),
     };
-    unsafe {
+    let mut pool = unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let dc = GetDC(HWND::default());
-        let mem = CreateCompatibleDC(dc);
-        let mut info = BITMAPINFO::default();
-        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        info.bmiHeader.biWidth = width;
-        info.bmiHeader.biHeight = -height;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        let mut bits = std::ptr::null_mut();
-        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
-        let old = SelectObject(mem, bmp);
-        let grab = || -> windows::core::Result<Vec<u8>> {
-            BitBlt(
-                mem,
-                0,
-                0,
-                width,
-                height,
-                dc,
-                left,
-                top,
-                SRCCOPY | CAPTUREBLT,
-            )?;
-            let _ = GdiFlush();
-            Ok(
-                std::slice::from_raw_parts(bits as *const u8, (width * height * 4) as usize)
-                    .to_vec(),
-            )
-        };
-        for i in 1..=trials {
+        RoInitialize(RO_INIT_MULTITHREADED)?;
+        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTONULL);
+        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        let item: GraphicsCaptureItem = interop.CreateForMonitor(monitor)?;
+        let size = item.Size()?;
+        if left < 0 || top < 0 || left > size.Width - width || top > size.Height - height {
+            return Err("sample outside primary monitor".into());
+        }
+        wgc::FramePool::create(item)?
+    };
+    let mut grab = |wait: Duration| -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+        let mut pixels = Vec::new();
+        let end = Instant::now() + wait;
+        loop {
             if !game_in_front() {
-                return Err("game not foreground".into());
+                return Err("game lost focus".into());
             }
-            select(dir, false)?;
-            let wait = Instant::now();
-            while !inactive(dir) {
-                if wait.elapsed() > Duration::from_secs(3) {
-                    return Err("engine did not reset or class unconfirmed".into());
-                }
-                sleep(Duration::from_millis(10));
-            }
-            sleep(Duration::from_millis(240));
-            let clean = grab()?;
-            let start = Instant::now();
-            select(dir, true)?;
-            let mut result = None;
-            let mut wrong = None;
-            let mut frames = 0;
-            let mut longest_gap = 0;
-            let mut previous = start;
-            while start.elapsed() < Duration::from_millis(2500) {
-                if !game_in_front() {
-                    return Err("game lost focus".into());
-                }
-                let pixels = grab()?;
-                let now = Instant::now();
-                longest_gap = longest_gap.max(now.duration_since(previous).as_millis());
-                previous = now;
-                let screen = Screen {
-                    frame: &pixels,
-                    clean: &clean,
-                    width,
-                    height,
-                };
-                if result.is_none() && !negative {
-                    if let Some((a, b)) = screen.square(x - left, y - top, radius) {
-                        let (dx, dy) = (a - (x - left) as f32, b - (y - top) as f32);
-                        if dx.hypot(dy) <= 10.0 {
-                            result = Some((now.duration_since(start).as_millis(), dx, dy));
-                        }
-                    }
-                }
-                frames += 1;
-                if region.is_some() && wrong.is_none() {
-                    wrong = screen
-                        .misplaced((x - left, y - top), radius, negative)
-                        .map(|(a, b)| (a + left as f32, b + top as f32));
-                }
-                if result.is_some_and(|(ms, _, _)| {
-                    region.is_none() || start.elapsed().as_millis() >= ms + 400
-                }) {
-                    break;
-                }
-                sleep(Duration::from_millis(6));
-            }
-            let status: Value = serde_json::from_slice(&fs::read(dir.join("status.json"))?)?;
-            let timing = match result {
-                Some((ms, dx, dy)) => format!("{ms},{dx},{dy}"),
-                None => "timeout,,".to_owned(),
-            };
-            if region.is_some() {
-                let loc = wrong
-                    .map(|(a, b)| format!("{a},{b}"))
-                    .unwrap_or_else(|| ",".to_owned());
-                println!(
-                    "{i},{timing},{},{},{loc},{frames},{longest_gap}",
-                    status["state"],
-                    wrong.is_some()
-                );
-            } else {
-                println!("{i},{timing},{}", status["state"]);
+            match pool.grab(
+                (width as usize, height as usize),
+                |_| Some((left as usize, top as usize)),
+                &mut pixels,
+            ) {
+                CaptureStatus::NewFrame => return Ok(Some(pixels)),
+                CaptureStatus::Error => return Err("WGC readback failed".into()),
+                CaptureStatus::Unchanged if Instant::now() >= end => return Ok(None),
+                CaptureStatus::Unchanged => sleep(Duration::from_millis(1)),
             }
         }
+    };
+    for i in 1..=trials {
+        if !game_in_front() {
+            return Err("game not foreground".into());
+        }
         select(dir, false)?;
-        SelectObject(mem, old);
-        let _ = DeleteObject(bmp);
-        let _ = DeleteDC(mem);
-        ReleaseDC(HWND::default(), dc);
+        let wait = Instant::now();
+        while !inactive(dir) {
+            if wait.elapsed() > Duration::from_secs(3) {
+                return Err("engine did not reset or class unconfirmed".into());
+            }
+            sleep(Duration::from_millis(10));
+        }
+        sleep(Duration::from_millis(240));
+        let clean = grab(Duration::from_secs(3))?.ok_or("no clean reference frame")?;
+        let start = Instant::now();
+        select(dir, true)?;
+        let mut result = None;
+        let mut wrong = None;
+        let mut frames = 0;
+        let mut longest_gap = 0;
+        let mut previous = start;
+        while start.elapsed() < Duration::from_millis(2500) {
+            if !game_in_front() {
+                return Err("game lost focus".into());
+            }
+            let Some(pixels) = grab(Duration::from_millis(12))? else {
+                continue;
+            };
+            let now = Instant::now();
+            longest_gap = longest_gap.max(now.duration_since(previous).as_millis());
+            previous = now;
+            let screen = Screen {
+                frame: &pixels,
+                clean: &clean,
+                width,
+                height,
+            };
+            if result.is_none() && !negative {
+                if let Some((a, b)) = screen.square(x - left, y - top, radius) {
+                    let (dx, dy) = (a - (x - left) as f32, b - (y - top) as f32);
+                    if dx.hypot(dy) <= 10.0 {
+                        result = Some((now.duration_since(start).as_millis(), dx, dy));
+                    }
+                }
+            }
+            frames += 1;
+            if region.is_some() && wrong.is_none() {
+                wrong = screen
+                    .misplaced((x - left, y - top), radius, negative)
+                    .map(|(a, b)| (a + left as f32, b + top as f32));
+            }
+            if result.is_some_and(|(ms, _, _)| {
+                region.is_none() || start.elapsed().as_millis() >= ms + 400
+            }) {
+                break;
+            }
+            sleep(Duration::from_millis(6));
+        }
+        let status: Value = serde_json::from_slice(&fs::read(dir.join("status.json"))?)?;
+        let timing = match result {
+            Some((ms, dx, dy)) => format!("{ms},{dx},{dy}"),
+            None => "timeout,,".to_owned(),
+        };
+        if region.is_some() {
+            let loc = wrong
+                .map(|(a, b)| format!("{a},{b}"))
+                .unwrap_or_else(|| ",".to_owned());
+            println!(
+                "{i},{timing},{},{},{loc},{frames},{longest_gap}",
+                status["state"],
+                wrong.is_some()
+            );
+        } else {
+            println!("{i},{timing},{}", status["state"]);
+        }
     }
+    select(dir, false)?;
     Ok(())
 }

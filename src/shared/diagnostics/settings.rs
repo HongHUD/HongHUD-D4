@@ -4,6 +4,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub const SNAPSHOT_KEY: &str = "snapshot_hotkey";
+pub const BOSS_PLAY_KEY: &str = "boss_gameplay_only";
+pub const SNAPSHOTS: &str = "scene-reports";
+
+// F8–F10 belong to the overlay. Windows reserves F12 for the debugger.
+pub fn snapshot_key(value: &Value) -> Option<u8> {
+    match value.as_u64()? {
+        key @ (0..=7 | 11) => Some(key as u8),
+        _ => None,
+    }
+}
+
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const DETAILS_KEY: &str = "always_show_affix_details";
 pub const MINI_KEY: &str = "hellwyrm_minimap";
@@ -26,6 +38,8 @@ impl Default for HellwyrmSettings {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
+    pub snapshot_key: u8,
+    pub boss_gameplay_only: bool,
     pub always_show_details: bool,
     pub hellwyrm: HellwyrmSettings,
     pub preference: Option<bool>,
@@ -35,6 +49,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            snapshot_key: 7,
+            boss_gameplay_only: false,
             always_show_details: true,
             hellwyrm: HellwyrmSettings::default(),
             preference: None,
@@ -46,6 +62,8 @@ impl Default for Settings {
 impl Settings {
     pub fn from_document(document: &Value) -> Self {
         Self {
+            snapshot_key: snapshot_key(&document[SNAPSHOT_KEY]).unwrap_or(7),
+            boss_gameplay_only: document[BOSS_PLAY_KEY].as_bool().unwrap_or(false),
             always_show_details: document[DETAILS_KEY].as_bool().unwrap_or(true),
             hellwyrm: HellwyrmSettings {
                 minimap: document[MINI_KEY].as_bool().unwrap_or(true),

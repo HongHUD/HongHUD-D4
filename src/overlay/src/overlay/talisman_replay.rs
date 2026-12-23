@@ -6,8 +6,8 @@ use crate::talisman::Plan;
 use windows::Win32::Graphics::Gdi::GetPixel;
 
 #[test]
-#[ignore = "Windows Direct2D with D4_IMPORT_EXPORT"]
-fn offscreen_talisman_locks_withdraw_on_bag() {
+#[ignore = "Windows Direct2D, packaged ORT and D4_IMPORT_EXPORT"]
+fn offscreen_talisman_icons_stay_outside_the_original_slots() {
     let dir = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
     let Selection { build, variant, .. } =
         serde_json::from_slice(&std::fs::read(dir.join("25BM-5.json")).unwrap()).unwrap();
@@ -60,142 +60,112 @@ fn offscreen_talisman_locks_withdraw_on_bag() {
         let color = |x, y| unsafe { GetPixel(layer.mem_dc, x, y) }.0;
         for (x, y) in [(2266, 415), (2088, 712)] {
             assert_eq!(color(x, y), 0);
-            let expected = suffix != "-compare" && (suffix != "-seals" || x == 2266);
-            assert_eq!(color(x - 23, y - 31) & 255 > 180, expected);
-            assert_eq!(color(x + 23, y + 30) & 255 > 180, expected);
+            assert_eq!(color(x - 23, y - 31), 0);
+        }
+        for (x, y) in crate::talisman::LABELS {
+            assert!((-10..=10).any(|dx| color(x + dx, y) != 0));
         }
         assert_eq!(color(2088, 514), 0);
         assert_eq!(color(1909, 415), 0);
+    }
+    // The same paint pass must keep wheel labels and draw an ordinary
+    // tooltip separately. Verify actual pixels on the Direct2D surface.
+    let mut img = image::open("../../test/fixtures/equipment/helm-combo.png")
+        .unwrap()
+        .into_rgba8();
+    for p in img.pixels_mut() {
+        p.0.swap(0, 2);
+    }
+    let mut scan = crate::affix::AffixScanner::new(std::path::Path::new("../../data"), false);
+    let mut wheel = image::open("../../test/fixtures/talisman/season-talisman.png")
+        .unwrap()
+        .into_rgba8();
+    for p in wheel.pixels_mut() {
+        p.0.swap(0, 2);
+    }
+    let talisman = plan
+        .read(&Frame {
+            pixels: wheel.as_raw(),
+            width: 2560,
+            height: 1440,
+        })
+        .unwrap();
+    let started = std::time::Instant::now();
+    scan.set_build(&build, vec![]);
+    while scan.views()[0].is_none() {
+        scan.update_global(
+            img.as_raw(),
+            (2560, 1440),
+            &build.variants[variant].gear_affixes,
+            true,
+            None,
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(12),
+            "{:?}",
+            scan.issue()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let plans = crate::runtime::Plans::new(&build, variant);
+    let mut publication = crate::runtime::Publication {
+        show: true,
+        guidance: true,
+        content: crate::runtime::Display {
+            plans: Some(&plans),
+            feedback: Feedback {
+                talisman: Some(talisman),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    };
+    publication.global_card(&scan);
+    assert!(publication.content.feedback.talisman.is_some());
+    let mark = publication.content.affixes[0].unwrap().rows[0];
+    assert!(layer.render_if(
+        &build,
+        target,
+        Some(img.as_raw()),
+        &publication.content,
+        None,
+        || true
+    ));
+    let painted = |x, y| unsafe { GetPixel(layer.mem_dc, x, y).0 != 0 };
+    assert!(painted(mark.x, mark.y + mark.h / 2));
+    for (x, y) in crate::talisman::LABELS {
+        assert!((-10..=10).any(|dx| painted(x + dx, y)));
     }
     layer.set_window_active(false);
 }
 
 #[test]
-#[ignore = "requires packaged ORT and D4_IMPORT_EXPORT"]
-fn queued_talisman_cards_reset_between_plans_and_compare_both_sides() {
-    use crate::affix::{AffixScanner, CardStatus};
-    use std::{
-        path::Path,
-        sync::Arc,
-        time::{Duration, Instant},
-    };
-    let dir = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
-    let load = |name| {
-        let Selection { build, variant, .. } =
-            serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap();
-        Arc::new(Plan::new(&build, variant).unwrap())
-    };
-    let barbarian = load("25BM-5.json");
-    let rare = load("25Ks-4.json");
-    let mut scanner = AffixScanner::new(Path::new("../../data"), true);
-    let size = (2560, 1440);
-    let read = |name: &str| {
-        let mut img = image::open(format!("../../test/fixtures/talisman/season-talisman{name}.png"))
-            .unwrap()
-            .into_rgba8();
-        for px in img.pixels_mut() {
-            px.0.swap(0, 2);
+fn a_bag_hover_never_submits_a_charm_or_its_comparison() {
+    use crate::{affix::AffixScanner, talisman::Goal};
+    let plan = std::sync::Arc::new(Plan {
+        slots: std::array::from_fn(|_| {
+            Some(Goal {
+                name: "神符".into(),
+                icon: 1332695357,
+                quality: Some("Unique".into()),
+                verified: true,
+            })
+        }),
+    });
+    let mut scanner = AffixScanner::new(std::path::Path::new("../../data"), true);
+    for suffix in ["-bag", "-compare", "-seals", "-blue", "-yellow"] {
+        let mut im = image::open(format!(
+            "../../test/fixtures/talisman/season-talisman{suffix}.png"
+        ))
+        .unwrap()
+        .into_rgba8();
+        for p in im.pixels_mut() {
+            p.0.swap(0, 2);
         }
-        img.into_raw()
-    };
-    // Starting on a quiet wheel should never queue work.
-    let blank = read("");
-    let seal = read("-seals");
-    let pair = read("-compare");
-    let wide = read("-wide");
-    let blue = read("-blue");
-    let yellow = read("-yellow");
-    for _ in 0..3 {
-        scanner.update_talisman(&blank, size, &barbarian, 2278, true, None);
+        for _ in 0..3 {
+            scanner.update_talisman(&im, (2560, 1440), &plan, (2314, 1010), true, None);
+        }
+        assert_eq!(scanner.scans_started(), 0);
+        assert!(scanner.views().iter().all(Option::is_none));
     }
-    assert_eq!(scanner.scans_started(), 0);
-    // Queue an old matching plan, revoke it before the worker can deliver.
-    let start = Instant::now();
-    while scanner.scans_started() == 0 {
-        scanner.update_talisman(&seal, size, &rare, 2387, true, None);
-        assert!(start.elapsed() < Duration::from_secs(3));
-        std::thread::sleep(Duration::from_millis(24));
-    }
-    scanner.clear();
-    for (input, plan, x, expected, hits) in [
-        (
-            &seal,
-            &barbarian,
-            2387,
-            ["423 · 解锁 4 槽", "548 · 解锁 4 槽"],
-            0,
-        ),
-        (
-            &pair,
-            &barbarian,
-            2314,
-            ["441 · 套装 0/2", "395 · 套装 3/3"],
-            0,
-        ),
-        (
-            &wide,
-            &barbarian,
-            2095,
-            ["654 · 套装 0/3", "395 · 套装 3/3"],
-            0,
-        ),
-        (
-            &blue,
-            &barbarian,
-            1728,
-            ["和谐神符 · 850 · 魔法神符", "395 · 套装 3/3"],
-            0,
-        ),
-        (
-            &yellow,
-            &barbarian,
-            2020,
-            ["绝缘之搏斗神符 · 850 · 稀有神符", "395 · 套装 3/3"],
-            0,
-        ),
-        (
-            &seal,
-            &rare,
-            2387,
-            ["423 · 解锁 4 槽", "548 · 解锁 4 槽"],
-            1,
-        ),
-    ] {
-        if hits != 0 {
-            scanner.clear();
-        }
-        let now = Instant::now();
-        loop {
-            scanner.update_talisman(input, size, plan, x, true, None);
-            for (card, expect) in scanner.views().iter().zip(expected) {
-                if let Some(view) = card {
-                    assert!(view.talisman_summary.as_ref().unwrap().contains(expect));
-                    assert_eq!(view.rows.len(), hits);
-                }
-            }
-            if scanner.views().iter().all(Option::is_some) {
-                break;
-            }
-            assert!(
-                now.elapsed() < Duration::from_secs(12),
-                "{:?} {:?}",
-                scanner.card_status(),
-                scanner.issue()
-            );
-            std::thread::sleep(Duration::from_millis(26));
-        }
-        let scans = scanner.scans_started();
-        for _ in 0..4 {
-            scanner.update_talisman(input, size, plan, x, true, None);
-        }
-        assert_eq!(scanner.scans_started(), scans);
-        assert!(scanner.views()[1]
-            .unwrap()
-            .talisman_summary
-            .as_ref()
-            .unwrap()
-            .starts_with("已装"));
-    }
-    scanner.update_talisman(&blank, size, &rare, 2278, true, None);
-    assert_eq!(scanner.card_status(), [CardStatus::Absent; 2]);
 }

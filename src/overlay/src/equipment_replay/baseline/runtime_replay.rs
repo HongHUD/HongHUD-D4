@@ -95,7 +95,7 @@ fn run(
         let active = matches!(task, CardTask::Equipment(_));
         assert_eq!(active, frames >= 2);
         // Historical fixtures contain X only. Use a neutral Y outside bag cells.
-        let update = task.run(
+        task.run(
             scanner,
             frame,
             (case.cursor_x, 0),
@@ -105,7 +105,7 @@ fn run(
             now,
         );
         let (readings, feedback, issue) =
-            page.feedback(scanner, active, update.hover_x, false, now);
+            page.feedback(scanner, active, false, now);
         assert_ne!(issue, Some(affix::AffixIssue::OcrUnavailable));
         let publication = Publication::compose(
             &page,

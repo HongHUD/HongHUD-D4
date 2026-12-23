@@ -32,6 +32,7 @@ struct Panel<'a> {
     width: i32,
     height: i32,
     scale: f32,
+    sidebar: bool,
 }
 
 impl<'a> Panel<'a> {
@@ -45,6 +46,19 @@ impl<'a> Panel<'a> {
             width: w as i32,
             height: h as i32,
             scale: h as f32 / 1440.0,
+            sidebar: {
+                // The standalone Activities page retains the character tab
+                // strip. Its tree is five UI pixels right of the dual pane.
+                // Sample inside the red rails, clear of the white scroll
+                // icon and of the bevel (which can be almost black on pad).
+                let center = 2515 - crate::ui_layout::tab_shift(frame);
+                [17, 21, 57, 61].into_iter().filter(|&y| {
+                    [center - 11, center + 11].into_iter().all(|x| {
+                        let [r, g, b] = crate::ui_layout::Anchor::Right.sample(frame, x, y);
+                        r > 78 && r.saturating_sub(g.max(b)) > 45
+                    })
+                }).count() >= 3
+            },
         })
     }
 
@@ -100,6 +114,9 @@ impl<'a> Panel<'a> {
     }
 
     fn page(&self) -> bool {
+        // A standalone panel has no left title. Require both the active
+        // activity icon and a unique branch with its matching caption.
+        if self.sidebar {return Mouse(self).branch().is_some();}
         // Reject gameplay and unrelated tabs before reading any glyphs.
         let mut plate = 0;
         for x in [166, 278, 659, 770] {
@@ -356,6 +373,7 @@ struct Rim {
 
 impl Mouse<'_> {
     fn pos(&self, x: i32, y: i32) -> (i32, i32) {
+        let x=x+if self.0.sidebar {5}else{0};
         let h = self.0.height;
         if h == 1152 {
             return (self.0.width + x - 2048, y);
@@ -439,9 +457,12 @@ impl Mouse<'_> {
         }
         let threshold = if self.dimmed() { 45 } else { 75 };
         let mut scores = [u32::MAX; 9];
+        // The caption has more left padding on the single-panel page,
+        // independent of the activity strip and of the tree below it.
+        let left = if self.0.sidebar { 1630 } else { 1628 };
         for dy in -1..=1 {
-            for dx in -1..=1 {
-                let title = self.fingerprint([1628, 171, 135, 23], |x, y| {
+            for dx in -2..=2 {
+                let title = self.fingerprint([left, 171, 135, 23], |x, y| {
                     let (u, v) = self.pos(x, y);
                     self.0.light(u + dx, v + dy) >= threshold
                 });
@@ -749,7 +770,12 @@ impl Mouse<'_> {
                 }
             }
         }
-        value
+        value.or_else(|| {
+            let (x,y)=self.pos(rim.x+ox+16, rim.y+if choice {33}else{38});
+            let f=Frame{pixels:self.0.pixels,width:self.0.width as usize,height:self.0.height as usize};
+            let number=crate::rank_digits::read(&f,x as f32,y as f32,max,16.8*self.0.height as f32/1152.)?;
+            (!number.blue).then_some(number.value)
+        })
     }
 
     fn center(node: &crate::build_data::WarplanNode) -> Option<(i32, i32)> {
@@ -831,6 +857,9 @@ impl Mouse<'_> {
         if rim.red < 10 {
             return false;
         }
+        let Some((origin_x, origin_y)) = branch.nodes.iter().find(|n| n.id == id).and_then(Self::center) else {
+            return false;
+        };
         branch.edges.iter().any(|&[a, b]| {
             let other = if a == id {
                 b
@@ -842,6 +871,8 @@ impl Mouse<'_> {
             let Some((x, y)) = branch.nodes.iter().find(|n| n.id == other).and_then(Self::center) else {
                 return false;
             };
+            let (x, y) = (x + rim.x - origin_x, y + rim.y - origin_y);
+            if !(1320..2048).contains(&x) || !(262..966).contains(&y) { return false; }
             // On short links the tips of the two raised frames reach the
             // outer 40% of the span. Verify three points in the open gap.
             [9, 10, 11].iter().all(|&s| {
@@ -1072,7 +1103,10 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
             .count()
             >= 4
     });
-    if controller_tab.is_none() {
+    let scrollable = controller_tab.is_some()
+        || (panel.sidebar && crate::ui_layout::shoulder_tabs(frame))
+        || mouse.centered_focus();
+    if !scrollable {
         view.level = mouse.level();
         view.available = mouse.available();
     } else if key == UNDERCITY {
@@ -1092,9 +1126,11 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
         return view;
     };
     view.has_targets = true;
-    if controller_tab.is_none() {
+    if !scrollable {
         mouse.locate(branch, &targets, &mut view);
-        return view;
+        if view.located || !panel.sidebar {return view;}
+        // A character-side controller tree can pan independently of the
+        // header. Require the same coherent multi-node fit as the wide view.
     }
     // On the dimmed Undercity screen the white root is more reliable.
     // A clipped root permits a fresh fit, two conflicting roots do not.
@@ -1111,13 +1147,31 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
     view.located = true;
     for (id, x, y) in nodes {
         let Some(&target) = targets.get(&id) else { continue };
+        let current=branch.nodes.iter().find(|node|node.id==id).and_then(|node|{
+            let max=node.ranks?;
+            let choice=node.kind=="choice";
+            if max == 1 {
+                let unit = panel.height as f32 / 1152.;
+                let shift = if panel.sidebar { 5 } else { 0 };
+                let u = 2048 + ((x - panel.width) as f32 / unit).round() as i32 - shift;
+                let v = (y as f32 / unit).round() as i32;
+                let rim = mouse.rim_at(u, v, choice, 2, if mouse.dimmed() { 2 } else { 1 })?;
+                return mouse.active_path(branch, id, rim).then_some(1);
+            }
+            if !matches!(max,3|25) {return None;}
+            let dx=if max==25 {10.} else if choice {16.}else{20.};
+            let dy=if choice {33.}else{38.};
+            let unit=panel.height as f32/1152.;
+            let rank=crate::rank_digits::read(frame,x as f32+dx*unit,y as f32+dy*unit,max,16.8*unit)?;
+            (!rank.blue).then_some(rank.value)
+        });
         view.marks.push(WarplanMark {
             id,
             x,
             y,
             radius: panel.px(32),
             target,
-            current: None,
+            current,
             locked: None,
         });
     }
@@ -1515,7 +1569,20 @@ mod tests {
                     }
                 }
                 assert!(!view.marks.is_empty());
-                assert!(view.marks.iter().all(|m| m.current.is_none()));
+                // Confirmed badges and lit paths move with the tree.
+                for m in &view.marks {
+                    if let Some(value) = m.current {
+                        let n = branch.nodes.iter().find(|n| n.id == m.id).unwrap();
+                        assert!(value <= n.ranks.unwrap());
+                        let rim = mouse.rim(n).unwrap();
+                        if n.ranks == Some(1) {
+                            assert_eq!(value, 1);
+                            assert!(mouse.active_path(branch, m.id, rim));
+                        } else {
+                            assert_eq!(mouse.rank(rim, n.ranks.unwrap(), n.kind == "choice"), Some(value));
+                        }
+                    }
+                }
                 assert_eq!(view.branch.as_deref(), Some(branch.key.as_str()));
                 assert!(view.has_targets && view.located, "{file} {dx} {view:?}");
                 eprintln!("{file} {dx} {} hits {:?}", hits.len(), elapsed);
@@ -1604,6 +1671,53 @@ mod tests {
             .unwrap_or_else(|| panic!("missing {id}: {view:?}"))
     }
 
+    #[test]
+    #[ignore = "offline war plan frames and a matching imported catalog"]
+    fn external_activity_frames() {
+        let cases: Vec<(u32, std::path::PathBuf)> = serde_json::from_slice(
+            &std::fs::read(std::env::var_os("D4_SCENE_REPLAY").unwrap()).unwrap(),
+        ).unwrap();
+        let exported = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let session: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(exported.join("25BM-2.json")).unwrap(),
+        ).unwrap();
+        let build: BuildData = serde_json::from_value(session["build"].clone()).unwrap();
+        assert!(!cases.is_empty());
+        let mut misses = Vec::new();
+        for (id, path) in cases {
+            let mut img = image::load_from_memory(&std::fs::read(path).unwrap()).unwrap().into_rgba8();
+            for p in img.pixels_mut() { p.0.swap(0, 2); }
+            let f = frame(&img);
+            let p = Panel::new(&f).unwrap();
+            let m = Mouse(&p);
+            let key = m.branch();
+            let start = std::time::Instant::now();
+            let view = read(&f, &build, &build.variants[1]);
+            let elapsed = start.elapsed().as_micros();
+            let marks: Vec<_> = view.marks.iter().map(|v| (v.id, v.x, v.y, v.current)).collect();
+            println!("PLAN {}", serde_json::json!({"id":id,"side":p.sidebar,"page":p.page(),"key":key,
+                "located":view.located,"guide":view.has_targets,"marks":marks,"us":elapsed}));
+            if !p.page() || key.is_none() { misses.push(id); }
+            if view.located {
+                let branch = build.warplan_branch(key.unwrap()).unwrap();
+                let targets = build.variants[1].warplan_targets(branch).unwrap();
+                let mut offsets = Vec::new();
+                for mark in &view.marks {
+                    assert_eq!(targets.get(&mark.id), Some(&mark.target));
+                    let node = branch.nodes.iter().find(|n| n.id == mark.id).unwrap();
+                    let (u, v) = Mouse::center(node).unwrap();
+                    let (x, y) = m.pos(u, v);
+                    offsets.push((mark.x - x, mark.y - y));
+                }
+                let tolerance = 2 * p.px(3).max(2);
+                for &(a, b) in &offsets {
+                    assert!(offsets.iter().all(|&(x, y)| (a-x).abs().max((b-y).abs()) <= tolerance), "inconsistent fit on {id}");
+                }
+            }
+        }
+        assert!(misses.is_empty(), "unconfirmed pages: {misses:?}");
+    }
+
     fn mouse_sample(
         key: &str,
         nodes: &[(u32, &str, f32, f32, u32)],
@@ -1664,6 +1778,23 @@ mod tests {
     }
 
     #[test]
+    fn standalone_activity_needs_selected_tab_and_matching_branch() {
+        let mut im=shot("tactics");
+        let right=imageops::crop_imm(&im,1300,0,743,1152).to_image();
+        imageops::replace(&mut im,&RgbaImage::new(2048,1152),0,0);
+        imageops::replace(&mut im,&right,1305,0);
+        assert!(!page(&frame(&im)));
+        imageops::replace(&mut im,&RgbaImage::from_pixel(42,43,image::Rgba([5,5,135,255])),1991,10);
+        assert!(page(&frame(&im)));
+        let build=tactics_sample();
+        let v=read(&frame(&im),&build,&build.variants[0]);
+        assert_eq!(v.branch.as_deref(),Some("Warplans_General"));
+        assert_eq!(v.marks.len(),4);
+        imageops::replace(&mut im,&RgbaImage::new(150,32),1624,168);
+        assert!(!page(&frame(&im)));
+    }
+
+    #[test]
     fn controller_tab_does_not_depend_on_the_left_route() {
         let build = tactics_sample();
         let mut img = shot("tactics");
@@ -1682,7 +1813,13 @@ mod tests {
         assert_eq!(v.marks.len(), 4, "{v:?}");
         let m = selected(&v, 562);
         assert!(m.x.abs_diff(1512) <= 3 && m.y.abs_diff(450) <= 3);
-        assert_eq!(m.current, None);
+        assert_eq!(m.current, Some(1));
+        // A controller layout moves the badge along with its node. Keep the
+        // rest of the tree but revoke the count when the numerator is hidden.
+        imageops::replace(&mut img, &RgbaImage::new(12, 8), 1516, 479);
+        let covered = read(&frame(&img), &build, &build.variants[0]);
+        assert_eq!(covered.marks.len(), 4);
+        assert_eq!(selected(&covered, 562).current, None);
         imageops::replace(&mut img, &RgbaImage::new(710, 700), 1320, 285);
         assert!(read(&frame(&img), &build, &build.variants[0]).marks.is_empty());
     }
