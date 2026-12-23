@@ -314,6 +314,81 @@ def rank_glyphs(client, write):
     print("Verified rank digits, slash, tree tabs and item power label")
 
 
+def selection_templates(client, write):
+    """Single-channel patches at 1440 UI height. No captured pixels or text."""
+    raw = bytearray()
+
+    def frame(atlas, key, size, channel):
+        if client.icons[key][0] != client.byname[44, '2DUI_' + atlas]:
+            raise ValueError(f"Unexpected selection atlas for {key}")
+        image = client.crop(key)
+        if image.size != size:
+            raise ValueError(f"Unexpected selection frame size for {key}")
+        if channel == 'A':
+            return image.getchannel(channel)
+        base = Image.new('RGBA', size, (28, 28, 28, 255))
+        return Image.alpha_composite(base, image).getchannel(channel)
+
+    def patch(image, width, height, xs, ys):
+        # PIL and the GPU both sample at pixel centres. Resample each axis
+        # independently so stretchable centres do not distort corner artwork.
+        def axis(size, positions):
+            for p in positions:
+                p = min(size - 1, max(0, p - 0.5))
+                yield int(p), min(int(p) + 1, size - 1), p % 1
+        cols = list(axis(image.width, xs))
+        rows = list(axis(image.height, ys))
+        assert len(cols) == width and len(rows) == height
+        px = image.load()
+        for y, v, b in rows:
+            for x, u, a in cols:
+                top = px[x, y] + a * (px[u, y] - px[x, y])
+                bottom = px[x, v] + a * (px[u, v] - px[x, v])
+                raw.append(round(top + b * (bottom - top)))
+
+    def stretch(p, extent, source, edge, scale):
+        if p > extent / 2:
+            return source - stretch(extent - p, extent, source, edge, scale)
+        if p <= edge * scale:
+            return p / scale
+        return edge + (p - edge * scale) * (source / 2 - edge) / (extent / 2 - edge * scale)
+
+    # Short selected navigation tab, left and right metal trim only.
+    for key, inset in [(2031685356, 6.25), (2628367391, 7.5)]:
+        image = frame('MenuNav', key, (28, 64), 'G')
+        patch(image, 15, 58, (x + inset + .5 for x in range(15)),
+              ((y + .5) * 64 / 60 for y in range(58)))
+
+    # Play button: omit the label, the animated outer glow and transparent corners.
+    image = frame('Buttons_sharedElements', 3849321066, (974, 228), 'R')
+    for start in (24, 392):
+        patch(image, 96, 98,
+              (stretch(x + .5, 513, 974, 172, .586) for x in range(start, start + 96)),
+              (stretch(y + .5, 146, 228, 98, .589) for y in range(23, 121)))
+
+    # Thin divider over the character model: two rasterisation phases.
+    image = frame('Breaklines', 3702611850, (375, 18), 'A')
+    for phase in (0, .5):
+        patch(image, 57, 11, ((x - 28) / .6 + 187.5 for x in range(57)),
+              ((y - 5 + phase) / .61 + 9 for y in range(11)))
+
+    # Clear end of the selected list row. The hover variant competes with
+    # selection when a focus border hides the outer part of either frame.
+    for key in (2396611276, 2262359647):
+        image = frame('Buttons_Medium', key, (878, 190), 'R')
+        patch(image, 165, 111,
+              (878 - stretch(164.5 - x, 565, 878, 51, .54) for x in range(165)),
+              (stretch(y + 1.7, 114.3, 190, 64, .547) for y in range(111)))
+
+    output = ROOT / 'data/scene-selection.bin'
+    if write:
+        output.write_bytes(raw)
+    if output.read_bytes() != raw:
+        raise ValueError('Character selection templates differ from client')
+    print('Verified character selection tab, play button, divider and row variants')
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", type=Path, required=True)
@@ -328,6 +403,7 @@ def main():
     sys.argv = [sys.argv[0], str(args.client)]
     import client_archive as client
 
+    selection_templates(client, args.write)
     rank_glyphs(client, args.write)
     paragon_catalog(args.write)
     scene_art(client, args.write)

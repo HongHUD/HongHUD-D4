@@ -592,6 +592,9 @@ mod tests {
                 paint(&mut pixels, (x + offset * spacing) as usize, y, RED);
             }
         }
+        // The old three red strips must not clear the active character.
+        assert_eq!(classify_pixels(&pixels, WIDTH, HEIGHT), Scene::Equipment);
+        crate::character_class::draw_selection(&mut pixels, WIDTH, 0, true, None);
         assert_eq!(
             classify_pixels(&pixels, WIDTH, HEIGHT),
             Scene::CharacterSelection

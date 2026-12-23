@@ -2,6 +2,9 @@ mod panel;
 pub(crate) use panel::PanelMatch;
 #[cfg(test)]
 mod replay;
+mod selection;
+#[cfg(test)]
+pub(crate) use selection::fixtures::draw as draw_selection;
 mod state;
 use crate::{
     scene::Scene,
@@ -467,23 +470,6 @@ impl<'a> ClassFrame<'a> {
         if total < 0.73*TITLE.len() as f32 { return false; }
         let body=BODY.map(|(x,mask)|glyph(x,714,3,true,mask));
         body.iter().all(|&score|score>=0.39) && body.iter().sum::<f32>()>=0.55*BODY.len() as f32
-    }
-
-    pub(crate) fn character_selection(self) -> bool {
-        let right = self.width as f32 / self.scale;
-        let red_panel = |x, y, spacing, required| {
-            (-2..=2)
-                .filter(|&offset| {
-                    let [r, g, b] = self.rgb(x + offset as f32 * spacing, y);
-                    r >= 95 && r - g >= 45 && r - b >= 40
-                })
-                .count()
-                >= required
-        };
-        red_panel(right / 2.0 - 104.0, 18.0, 19.0, 4)
-            && (red_panel(310.0, 454.0, 75.0, 3)
-                || [449., 455., 457.].into_iter().filter(|&y| red_panel(310., y, 75., 3)).count() >= 2)
-            && red_panel(right - 257.0, 1010.0, 64.0, 4)
     }
 
     pub(crate) fn activity_panel_visible(self) -> bool {
@@ -1417,11 +1403,7 @@ mod tests {
         }
         let hidden = vec![0; gear.len()];
         let mut lobby = vec![0; gear.len()];
-        for (x, y, spacing) in [(920, 18, 19), (310, 454, 75), (1791, 1010, 64)] {
-            for offset in -2..=2 {
-                paint(&mut lobby, (x + offset * spacing) as usize, y, red);
-            }
-        }
+        selection::fixtures::draw(&mut lobby, 2048, 0, true, None);
         let now = Instant::now();
         let mut tracker = ClassTracker::default();
         for (ms, pixels, expected) in [
