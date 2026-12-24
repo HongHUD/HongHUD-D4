@@ -1422,7 +1422,7 @@ impl Direct2DOverlay {
                 if let Some(pixels) = frame.filter(|pixels| pixels.len() == target.width * target.height * 4) {
                     let frame = RimFrame { pixels, width: target.width, height: target.height };
                     let mut progress = crate::skill_progress::SkillFeedback::read(
-                        build, self.variant_idx, game_class.map(|class| class.id()), &frame, m.view,
+                        build, self.variant_idx, game_class.map(|class| class.id()), &frame, m.view, feedback.left_bar,
                     );
                     if let Some(reading) = &mut progress { reading.investment = feedback.investment; }
                     let mut mouse = POINT::default();
@@ -1555,7 +1555,7 @@ impl Direct2DOverlay {
                 let count = view.visible_marks(self.width, self.height).count();
                 let mut line = if view.needs_class_confirmation {
                     format!(
-                        "{} · {} | 查看游戏资源球或打开装备栏确认职业",
+                        "{} · {} | 显示技能栏或打开装备栏确认职业",
                         guide, variant.name
                     )
                 } else if let Some(instruction) = &view.instruction {

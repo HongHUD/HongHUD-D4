@@ -181,7 +181,7 @@ fn static_locks_stop_matching_but_new_icons_still_suspend_without_a_lobby() {
 }
 
 #[test]
-fn empty_bar_color_can_recover_after_a_gap_but_not_overwrite_a_live_icon_lock() {
+fn empty_bar_cannot_confirm_after_a_gap_or_overwrite_a_live_icon_lock() {
     use CharacterClass::*;
     let mut tracker = ClassTracker::default();
     let hud = load("class/eternal-warlock-hud");
@@ -202,8 +202,8 @@ fn empty_bar_color_can_recover_after_a_gap_but_not_overwrite_a_live_icon_lock() 
     tracker.update(frame(&orb), start + INTERVAL * 25, false);
     assert_eq!(tracker.trusted(), None);
     tracker.update(frame(&orb), start + INTERVAL * 26, false);
-    assert_eq!(tracker.state, State::Tentative(Paladin, None));
-    assert!(!tracker.suspended());
+    assert_eq!(tracker.state, State::Rechecking(Warlock, None));
+    assert!(tracker.suspended());
 }
 
 #[test]

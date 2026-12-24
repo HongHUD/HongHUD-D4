@@ -823,25 +823,25 @@ fn run_overlay(
         if usable && !new_frame && visible && overlay.hellwyrm.enabled() {
             // WGC may deliver no more pixels while the map stays stationary.
             if map_options_changed || matches!(event, OverlayEvent::Changed) {
-                let class = ClassFrame::new(frame.pixels, frame.width, frame.height);
-                let scene = class.map_or(Scene::Unknown, |c| scene::classify(&frame, c));
-                let hud = scene == Scene::Idle && class.is_some_and(|c| c.hud_center().is_some());
-                need_redraw |= overlay.hellwyrm.observe(&frame, scene, hud, now);
+                let scene = scene_tracker.observed();
+                need_redraw |= overlay.hellwyrm.observe(&frame, scene, now);
             } else {
                 need_redraw |= overlay.hellwyrm.poll(&frame, now);
             }
         } else if new_frame {
-            let class_frame = ClassFrame::new(frame.pixels, frame.width, frame.height);
+            let mut class_frame = ClassFrame::new(frame.pixels, frame.width, frame.height);
+            if let Some(class) = &mut class_frame {
+                class.gpu = Some(capturer.evidence());
+            }
             let observed = {
                 let _page = telemetry::span("page_probe");
                 class_frame.map_or(Scene::Unknown, |class| scene::classify(&frame, class))
             };
             scene_tracker.observe_frame(observed, class_frame);
-            let hud = observed == Scene::Idle && class_frame.is_some_and(|c| c.hud_center().is_some());
-            gameplay = hud && class_frame.is_some_and(|c| !c.activity_panel_visible() && !c.character_panel_visible());
+            gameplay = observed == Scene::GameplayHud;
             if visible && overlay.hellwyrm.enabled() {
                 let _maps = telemetry::span("hellwyrm_map");
-                need_redraw |= overlay.hellwyrm.observe(&frame, observed, hud, now);
+                need_redraw |= overlay.hellwyrm.observe(&frame, observed, now);
             }
         }
         if usable {
@@ -1051,7 +1051,7 @@ fn run_overlay(
             publication.global_card(&jobs.cards);
         }
         let craft_active = publication.show && !blocked && selection_error.is_none()
-            && matches!(scene_tracker.observed(), Scene::Equipment | Scene::Idle | Scene::Unknown | Scene::Temper)
+            && matches!(scene_tracker.observed(), Scene::Equipment | Scene::GameplayHud | Scene::Idle | Scene::Unknown | Scene::Temper)
             && matches!(page.mode, WorkMode::Idle | WorkMode::Equipment | WorkMode::Temper)
             && jobs.cards.card_bounds().iter().all(Option::is_none);
         publication.crafting(crafting.update(&plans.artisan, &frame, craft_active, new_frame, now));
@@ -1062,6 +1062,7 @@ fn run_overlay(
         let read_points = publication.show && class_confirmed && selection_error.is_none()
             && matches!(scene_tracker.actionable(), Scene::SkillTree(_)) && content.pose.locked
             && content.affixes.iter().all(Option::is_none);
+        content.feedback.left_bar = scene_tracker.gpu.and_then(|g| g.left_bar);
         content.feedback.investment = investment.update(&panel_ocr, read_points.then_some(variant), &frame, new_frame, now);
         let can_read_options = publication.show && class_confirmed && selection_error.is_none()
             && content.affixes.iter().all(Option::is_none) && !plans.mechanics.goals.is_empty();
@@ -1092,6 +1093,7 @@ fn run_overlay(
                 || markers_moved(previous, display, target.width, target.height)
         });
         let dirty = show && (need_redraw || presented_feedback.bounds != feedback.bounds || changed || hud_due || paragon_redraw || card_update.changed
+            || presented_feedback.left_bar != feedback.left_bar
             || presented_feedback.investment != feedback.investment
             || presented_feedback.artisan != feedback.artisan
             || presented_feedback.mechanic_marks != feedback.mechanic_marks

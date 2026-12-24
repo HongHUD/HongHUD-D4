@@ -68,7 +68,7 @@ impl Watch {
             size: (frame.width, frame.height),
             layout,
             emblem: frame.emblem_stamp(),
-            bar: Reader::stamp(frame.pixels, frame.width, frame.height),
+            bar: Reader::stamp(frame.pixels, frame.width, frame.height, frame.gpu.and_then(|g| g.left_bar)),
             checked: now,
         }
     }
@@ -167,7 +167,8 @@ impl ClassTracker {
     ) {
         if fresh {
             let _probe = crate::telemetry::span("class_probe");
-            if let Some(class) = ClassFrame::new(frame.pixels, frame.width, frame.height) {
+            if let Some(mut class) = ClassFrame::new(frame.pixels, frame.width, frame.height) {
+                class.gpu = scenes.gpu;
                 let resumed = self.resume_canvas(frame, scenes.observed());
                 self.observe_scene(class, now, scenes.actionable());
                 // Direct evidence on this frame can still veto the resume.
@@ -181,7 +182,7 @@ impl ClassTracker {
             }
         }
         if visible {
-            self.observe_panel(frame, scenes.actionable(), fresh, now);
+            self.observe_panel(frame, scenes.actionable(), fresh, now, scenes.gpu);
         } else {
             self.panel.clear();
         }
@@ -193,18 +194,20 @@ impl ClassTracker {
         scene: Scene,
         fresh: bool,
         now: Instant,
+        gpu: Option<crate::capture::Evidence>,
     ) {
         // An answer submitted before an icon vote or a conflict must never
         // overwrite that newer evidence, even if the canvas hasn't moved.
         if matches!(self.state, State::Locked(_))
             || self.conflicting_frame
-            || self.state.has_icon_vote()
+            || self.state.candidate().is_some()
         {
             self.panel.clear();
         } else if let Some(hero) = self.panel.observe(frame, scene, fresh) {
             // The action bar may have appeared between scheduled probes or
             // outside the canvas. A cached frame can veto but never add a vote.
-            if let Some(current) = ClassFrame::new(frame.pixels, frame.width, frame.height) {
+            if let Some(mut current) = ClassFrame::new(frame.pixels, frame.width, frame.height) {
+                current.gpu = gpu;
                 self.accept_panel(current, hero, now);
             }
             self.panel.clear();
@@ -212,7 +215,7 @@ impl ClassTracker {
     }
 
     fn accept_panel(&mut self, frame: ClassFrame<'_>, hero: CharacterClass, now: Instant) {
-        let actions = self.actions.read(frame.pixels, frame.width, frame.height);
+        let actions = frame.gpu.map_or_else(|| self.actions.read(frame.pixels, frame.width, frame.height), |gpu| gpu.vote);
         let layout = frame
             .equipment_visible()
             .then(|| frame.weapon_layout())
@@ -310,29 +313,20 @@ impl ClassTracker {
             return false;
         }
 
-        let actions = self.actions.read(frame.pixels, frame.width, frame.height);
+        let actions = frame.gpu.map_or_else(|| self.actions.read(frame.pixels, frame.width, frame.height), |gpu| gpu.vote);
         // A generic mechanic page was identified from this exact emblem.
         let emblem = if matches!(scene, Scene::Mechanic(_)) {
             None
         } else {
             frame.class_tab()
         };
-        let mut evidence = Self::combine(actions, emblem, layout, page);
-        if due && evidence == Evidence::Missing && self.state.accepts_color() {
-            if let Some(hero) = frame
-                .hud_center()
-                .and_then(|center| frame.resource_class(center))
-            {
-                evidence = Evidence::Orb(hero);
-            }
-        }
+        let evidence = Self::combine(actions, emblem, layout, page);
         self.conflicting_frame = evidence == Evidence::Conflict;
         self.last_event = Some(match evidence {
             Evidence::Conflict => "conflict",
             Evidence::Unique(_) if page.is_some() => "class_page",
             Evidence::Unique(_) => "weapon_layout",
             Evidence::Icon(_) => "icon",
-            Evidence::Orb(_) => "orb",
             Evidence::Missing => "missing",
         });
         self.state.observe(evidence, now);
@@ -371,6 +365,7 @@ impl ClassTracker {
 
 #[derive(Clone, Copy)]
 pub(crate) struct ClassFrame<'a> {
+    pub(crate) gpu: Option<crate::capture::Evidence>,
     pixels: &'a [u8],
     width: usize,
     height: usize,
@@ -386,8 +381,18 @@ impl<'a> ClassFrame<'a> {
             pixels,
             width,
             height,
+            gpu: None,
             scale: height as f32 / 1152.0,
         })
+    }
+
+    pub(crate) fn gpu_templates(width: usize, height: usize) -> Vec<u32> {
+        // Only geometry is needed to resample the native art.
+        let layout = Self { pixels: &[], width, height, scale: height as f32 / 1152., gpu: None };
+        let mut words = vec![0; 512];
+        selection::templates(layout, &mut words);
+        disconnect::templates(layout, &mut words);
+        words
     }
 
     fn rgb(self, x: f32, y: f32) -> [i16; 3] {
@@ -584,48 +589,6 @@ impl<'a> ClassFrame<'a> {
         }
     }
 
-    pub(crate) fn hud_center(self) -> Option<f32> {
-        let right = self.width as f32 / self.scale;
-        let has_bar = |center: f32| {
-            if !(458.0..=right - 457.0).contains(&center) {
-                return false;
-            }
-            // Reject an absent life globe before the five rail sweeps. This
-            // matters when searching the 51 possible left-aligned positions.
-            let life = [-27.0, 0.0, 27.0].into_iter().any(|dx| {
-                [0.0, 28.0, 47.0].into_iter().any(|dy| {
-                    let [r, g, b] = self.rgb(center - 375.0 + dx, 1057.0 + dy);
-                    r >= 38 && r - g >= 26 && r - b >= 24
-                })
-            });
-            life && (-2..=2).any(|offset| {
-                let y = 1027.0 + offset as f32;
-                [
-                    -178.0, -158.0, -128.0, -92.0, -65.0, -32.0, 3.0, 34.0, 61.0, 95.0, 126.0,
-                    160.0, 184.0,
-                ]
-                .into_iter()
-                .filter(|dx| self.luma(center + dx, y) - self.luma(center + dx, y + 3.0) >= 16)
-                .count()
-                    >= 8
-            })
-        };
-        let center = right / 2.0;
-        if has_bar(center) {
-            return Some(center);
-        }
-        // The alternate HUD alignment anchors the same bar at the left.
-        (460..=560)
-            .step_by(2)
-            .map(|x| x as f32)
-            .find(|&x| has_bar(x) && self.resource_rim(x))
-    }
-
-    pub(crate) fn centered_hud_visible(self) -> bool {
-        let center = self.width as f32 / self.scale / 2.0;
-        self.resource_rim(center) && self.hud_center() == Some(center)
-    }
-
     // Mouse panels are anchored to the right client edge. With an
     // empty bar, opening these panels hides the resource globe but leaves
     // the class emblem visible, even on an inactive tab.
@@ -680,156 +643,13 @@ impl<'a> ClassFrame<'a> {
                 >= 2
     }
 
-    fn resource_rim(self, center: f32) -> bool {
-        let x = center + 372.0;
-        let rim = [(0.0, -80.0), (51.0, -59.0), (50.0, 59.0), (0.0, 80.0)]
-            .into_iter()
-            .filter(|&(dx, dy)| {
-                (-2..=2).any(|offset| {
-                    [-1.0, 0.0, 1.0].into_iter().any(|vertical| {
-                        let [r, g, b] = self.rgb(x + dx + offset as f32, 1057.0 + dy + vertical);
-                        g - r >= 7 && b - r >= 9 && (30..=94).contains(&b)
-                    })
-                })
-            })
-            .count();
-        rim >= 3
-    }
 
-    fn resource_class(self, center: f32) -> Option<CharacterClass> {
-        if !self.resource_rim(center) {
-            return None;
-        }
-        let x = center + 372.0;
-        let mut left = ResourceColors::default();
-        let mut right = ResourceColors::default();
-        for dy in (-60i32..=68).step_by(4) {
-            for dx in (-64i32..=64).step_by(4) {
-                if dx * dx + dy * dy > 69 * 69 || dx.abs() < 12 {
-                    continue;
-                }
-                let rgb = self.rgb(x + dx as f32, 1057.0 + dy as f32);
-                (if dx < 0 { &mut left } else { &mut right }).count(rgb);
-            }
-        }
-        classify_resource(left, right)
-    }
-}
-
-#[derive(Default)]
-struct ResourceColors {
-    total: usize,
-    magenta: usize,
-    purple: usize,
-    blue: usize,
-    teal: usize,
-    green: usize,
-    silver: usize,
-    gold: usize,
-    amber: usize,
-}
-
-impl ResourceColors {
-    fn count(&mut self, [r, g, b]: [i16; 3]) {
-        self.total += 1;
-        let value = r.max(g).max(b);
-        let chroma = value - r.min(g).min(b);
-        if value < 36 || chroma < 10 {
-            return;
-        }
-        let saturation = f32::from(chroma) / f32::from(value);
-        let other = |difference| 60.0 * f32::from(difference) / f32::from(chroma);
-        let hue = if value == r {
-            other(g - b).rem_euclid(360.0)
-        } else if value == g {
-            120.0 + other(b - r)
-        } else {
-            240.0 + other(r - g)
-        };
-        match hue {
-            306.0..=349.0 if saturation > 0.55 => self.magenta += 1,
-            254.0..=301.0 if saturation > 0.28 => self.purple += 1,
-            202.0..254.0 if saturation > 0.58 => self.blue += 1,
-            168.0..201.0 if saturation > 0.44 => self.teal += 1,
-            77.0..163.0 if saturation > 0.15 => self.green += 1,
-            23.0..48.0 if saturation > 0.29 && value >= 60 => self.gold += 1,
-            0.0..23.0 if saturation > 0.67 => self.amber += 1,
-            170.0..240.0 if value >= 52 && saturation < 0.52 => self.silver += 1,
-            _ => {}
-        }
-    }
-}
-
-fn classify_resource(left: ResourceColors, right: ResourceColors) -> Option<CharacterClass> {
-    use CharacterClass::*;
-    let total = left.total + right.total;
-    if left.magenta * 6 >= left.total && right.magenta * 10 < right.total {
-        return Some(Warlock);
-    }
-    // A sweep of gold across a full Fury orb can outvote amber for
-    // multiple frames. Neither class gets a vote while both colors have
-    // broad support but opposite halves disagree on the dominant hue.
-    let gold = left.gold + right.gold;
-    let amber = left.amber + right.amber;
-    if gold.min(amber) * 100 >= total * 29
-        && gold.min(amber) * 5 >= gold.max(amber) * 4
-        && ((left.gold > left.amber && right.gold < right.amber)
-            || (right.gold > right.amber && left.gold < left.amber))
-    {
-        return None;
-    }
-    // Color is counted across the orb rather than at its animated highlight.
-    // An unfilled orb has no valid color vote.
-    [
-        (Paladin, gold, 29),
-        (Barbarian, amber, 4),
-        (Rogue, 2 * left.purple.min(right.purple), 32),
-        (Sorcerer, 2 * left.blue.min(right.blue), 31),
-        (Necromancer, left.teal + right.teal, 40),
-        (Druid, left.green + right.green, 22),
-        (Spiritborn, left.silver + right.silver, 41),
-    ]
-    .into_iter()
-    .filter(|&(_, count, minimum)| count * 100 >= total * minimum)
-    .max_by_key(|&(_, count, _)| count)
-    .map(|(class, _, _)| class)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use CharacterClass::*;
-
-    fn colors(rgb: [i16; 3]) -> ResourceColors {
-        let mut colors = ResourceColors::default();
-        for _ in 0..20 {
-            colors.count(rgb);
-        }
-        colors
-    }
-
-    #[test]
-    fn classifies_resource_palettes_and_leaves_an_empty_orb_unknown() {
-        for (rgb, class) in [
-            ([150, 62, 9], Barbarian),
-            ([130, 194, 132], Druid),
-            ([28, 99, 111], Necromancer),
-            ([71, 42, 121], Rogue),
-            ([23, 72, 174], Sorcerer),
-            ([70, 85, 96], Spiritborn),
-            ([174, 132, 79], Paladin),
-        ] {
-            assert_eq!(classify_resource(colors(rgb), colors(rgb)), Some(class));
-        }
-        let empty = [18, 23, 27];
-        let violet = [62, 42, 113];
-        assert_eq!(classify_resource(colors(empty), colors(empty)), None);
-        assert_eq!(classify_resource(colors(empty), colors(violet)), None);
-        assert_eq!(
-            classify_resource(colors([165, 10, 102]), colors(violet)),
-            Some(Warlock)
-        );
-    }
 
     fn paint(frame: &mut [u8], x: usize, y: usize, [r, g, b]: [u8; 3]) {
         let i = (y * 2048 + x) * 4;
@@ -866,34 +686,29 @@ mod tests {
     #[test]
     fn focus_loss_preserves_class_but_discards_unconfirmed_votes() {
         use crate::{update_foreground, WindowTarget};
-        let pixels = hud_with_orb([150, 62, 9]);
+        let pixels = vec![0; 2048 * 1152 * 4];
         let target = WindowTarget { hwnd: Default::default(), left: 0, top: 0, width: 2048, height: 1152 };
         let mut active = None;
         let mut class = ClassTracker::default();
         assert!(update_foreground(&mut active, Some(target)));
         let frame = ClassFrame::new(&pixels, target.width, target.height).unwrap();
         let now = Instant::now();
-        class.update(frame, now, false);
-        class.update(frame, now + Duration::from_millis(150), false);
-        assert_eq!(class.confirmed(), Some(Barbarian));
+        class.state.observe(Evidence::Unique(Barbarian), now);
         let moved = WindowTarget { left: -2048, ..target };
         assert!(!update_foreground(&mut active, Some(moved)));
         assert_eq!(class.confirmed(), Some(Barbarian));
-        let blue = hud_with_orb([23, 72, 174]);
-        let next = ClassFrame::new(&blue, 2048, 1152).unwrap();
-        class.update(next, now + Duration::from_millis(300), false);
+        class.interrupt_sampling();
+        class.state.observe(Evidence::Icon(Barbarian), now);
         for surface in [None, Some(target)] {
             assert!(update_foreground(&mut active, surface));
             class.interrupt_sampling();
             assert_eq!(class.confirmed(), Some(Barbarian));
         }
-        let blank = vec![0; pixels.len()];
-        let covered = ClassFrame::new(&blank, 2048, 1152).unwrap();
-        class.update(covered, now + Duration::from_millis(420), false);
-        class.update(next, now + Duration::from_millis(540), false);
-        assert_eq!(class.confirmed(), Some(Barbarian));
-        class.update(next, now + Duration::from_millis(660), false);
-        assert_eq!(class.confirmed(), Some(Sorcerer));
+        class.update(frame, now + Duration::from_millis(420), false);
+        class.state.observe(Evidence::Icon(Barbarian), now + Duration::from_millis(540));
+        assert_eq!(class.trusted(), None);
+        class.state.observe(Evidence::Icon(Barbarian), now + Duration::from_millis(660));
+        assert_eq!(class.trusted(), Some(Barbarian));
     }
 
     #[test]
@@ -915,39 +730,6 @@ mod tests {
         assert_eq!(tracker.confirmed(), Some(Barbarian));
         tracker.update(frame, now, true);
         assert_eq!(tracker.confirmed(), None);
-    }
-
-    #[test]
-    fn switches_class_without_selection_after_the_new_orb_becomes_visible() {
-        let old = hud_with_orb([150, 62, 9]);
-        let mut new = hud_with_orb([23, 72, 174]);
-        // Equipment controls remain visible alongside the new orb.
-        for y in [741, 746, 751] {
-            for x in 1327..=1347 { paint(&mut new, x, y, [140, 15, 15]); }
-        }
-        for y in [21, 26, 31] {
-            for x in [1760, 1788] { paint(&mut new, x, y, [140, 15, 15]); }
-        }
-        assert!(ClassFrame::new(&new, 2048, 1152).unwrap().equipment_visible());
-        let hidden = vec![0; old.len()];
-        check_sequence(&[
-            (0, &old, None), (120, &old, Some(Barbarian)), (2000, &hidden, Some(Barbarian)),
-            (5000, &new, Some(Barbarian)), (5120, &hidden, Some(Barbarian)),
-            (5240, &new, Some(Sorcerer)),
-        ]);
-    }
-
-    #[test]
-    fn occlusion_and_isolated_color_changes_preserve_the_confirmed_class() {
-        let old = hud_with_orb([150, 62, 9]);
-        let flash = hud_with_orb([23, 72, 174]);
-        let hidden = vec![0; old.len()];
-        check_sequence(&[
-            (0, &old, None), (120, &old, Some(Barbarian)), (240, &flash, Some(Barbarian)),
-            (360, &hidden, Some(Barbarian)), (9000, &hidden, Some(Barbarian)),
-            (9120, &flash, Some(Barbarian)), (9240, &old, Some(Barbarian)),
-            (9360, &flash, Some(Barbarian)),
-        ]);
     }
 
     #[test]
@@ -1038,7 +820,7 @@ mod tests {
     }
 
     #[test]
-    fn weapon_class_overrides_orb_even_inside_the_sampling_window() {
+    fn only_weapon_layout_identifies_class_with_an_empty_bar() {
         // A real four-slot controller inventory is the only equipment vote.
         let mut gear = image::load_from_memory(include_bytes!(
             "../../../test/fixtures/controller-inventory.jpg",
@@ -1053,7 +835,7 @@ mod tests {
         let now = Instant::now();
         for (ms, frame, lobby, expected) in [
             (0, gold, false, None),
-            (100, gold, false, Some(Paladin)),
+            (100, gold, false, None),
             (116, inventory, false, Some(Barbarian)),
             (240, gold, false, Some(Barbarian)),
             (360, gold, false, Some(Barbarian)),
@@ -1061,7 +843,7 @@ mod tests {
             (60_480, map, false, Some(Barbarian)),
             (60_496, map, true, None),
             (60_512, gold, false, None),
-            (60_640, gold, false, Some(Paladin)),
+            (60_640, gold, false, None),
         ] {
             tracker.update(frame, now + Duration::from_millis(ms), lobby);
             assert_eq!(tracker.confirmed(), expected, "at {ms} ms");
@@ -1069,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn panel_opening_does_not_double_vote_on_an_orb_or_promote_a_partial_layout() {
+    fn panel_opening_does_not_promote_a_partial_layout() {
         let plain = hud_with_orb([174, 132, 79]);
         let mut opened = plain.clone();
         for y in [741, 746, 751] {
@@ -1086,11 +868,11 @@ mod tests {
         let frame = ClassFrame::new(&opened, 2048, 1152).unwrap();
         assert!(frame.equipment_visible());
         assert_eq!(frame.weapon_layout(), None);
-        check_sequence(&[(0, &plain, None), (16, &opened, None), (120, &opened, Some(Paladin))]);
+        check_sequence(&[(0, &plain, None), (16, &opened, None), (120, &opened, None)]);
     }
 
     #[test]
-    fn empty_bar_uses_the_panel_emblem_or_the_uncovered_globe() {
+    fn empty_bar_requires_the_panel_emblem() {
         let now = Instant::now();
         for (name, class) in [
             ("tab-paladin-tree", Paladin),
@@ -1117,7 +899,7 @@ mod tests {
             t.update(f, now + Duration::from_millis(50), false);
             assert_eq!(t.confirmed(), None);
             t.update(f, now + Duration::from_millis(110), false);
-            assert_eq!(t.confirmed(), Some(class), "{name}");
+            assert_eq!(t.confirmed(), (!globe).then_some(class), "{name}");
             t.update(f, now + Duration::from_millis(115), true);
             assert_eq!(t.confirmed(), None);
             if !globe {
@@ -1267,8 +1049,6 @@ mod tests {
         let map = load("realm-season-map.png");
         let hud = ClassFrame::new(hud.as_raw(), hud.width() as _, hud.height() as _).unwrap();
         let map = ClassFrame::new(map.as_raw(), map.width() as _, map.height() as _).unwrap();
-        assert_eq!(hud.hud_center().and_then(|c| hud.resource_class(c)), Some(Barbarian));
-        assert!(map.hud_center().is_none());
         let now = Instant::now();
         let mut tracker = ClassTracker::default();
         for (ms, frame, expected) in [
@@ -1279,36 +1059,6 @@ mod tests {
             assert!(!frame.character_selection());
             tracker.update(frame, now + Duration::from_millis(ms), false);
             assert_eq!(tracker.confirmed(), expected);
-        }
-    }
-
-    #[test]
-    fn split_amber_and_gold_cannot_turn_a_barbarian_into_a_paladin() {
-        let mut flare = ["barbarian-flare-0.png", "barbarian-flare-1.png"].map(|file| {
-            image::open(std::path::Path::new("../../test/fixtures/realms").join(file)).unwrap().into_rgba8()
-        });
-        for img in &mut flare {
-            for px in img.pixels_mut() { px.0.swap(0, 2); }
-        }
-        let [a, b] = flare.each_ref().map(|i| ClassFrame::new(i.as_raw(), 2560, 1440).unwrap());
-        assert_eq!(a.hud_center(), Some(1024.));
-        assert_eq!(b.hud_center(), Some(1024.));
-        assert!(a.resource_rim(1024.) && b.resource_rim(1024.));
-        let rage = hud_with_orb([150, 62, 9]);
-        let faith = hud_with_orb([174, 132, 79]);
-        let rage = ClassFrame::new(&rage, 2048, 1152).unwrap();
-        let faith = ClassFrame::new(&faith, 2048, 1152).unwrap();
-        let mut tracker = ClassTracker::default();
-        let now = Instant::now();
-        for (ms, frame, expected) in [
-            (0, a, None), (127, b, None),
-            (300, rage, None), (420, rage, Some(Barbarian)),
-            (540, a, Some(Barbarian)), (667, b, Some(Barbarian)),
-            (810, faith, Some(Barbarian)), (930, faith, Some(Paladin)),
-            (1050, a, Some(Paladin)), (1177, b, Some(Paladin)),
-        ] {
-            tracker.update(frame, now + Duration::from_millis(ms), false);
-            assert_eq!(tracker.confirmed(), expected, "at {ms}");
         }
     }
 

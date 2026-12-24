@@ -102,6 +102,7 @@ impl Reader {
                 },
                 &plan.class,
                 ViewKind::Panel,
+                None,
             );
             return bar.summary(plan).is_some().then_some(View(bar));
         }
@@ -126,6 +127,7 @@ impl Reader {
                 },
                 &plan.class,
                 ViewKind::Panel,
+                None,
             );
         }
         plan.slots

@@ -1,6 +1,6 @@
 //! Identify a character from the actual action bar, independently of the
 //! selected build. This does not establish the contents of the other slots.
-use super::{icon_candidate, templates, RimFrame, Template, ICON_SCORE};
+use super::{visit_icons, RimFrame, Template, ICON_SCORE};
 use crate::character_class::CharacterClass;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -14,46 +14,101 @@ pub(crate) enum Vote {
 
 struct Catalog {
     items: Vec<Template>,
-    owners: HashMap<u32, CharacterClass>,
+    // Frame IDs distinguish artwork. Power IDs prevent duplicate votes from
+    // different artwork for the same action on a softened bar.
+    owners: HashMap<u32, (CharacterClass, u32)>,
 }
 
-fn catalog() -> Option<&'static Catalog> {
-    static CACHE: OnceLock<Option<Catalog>> = OnceLock::new();
-    CACHE
-        .get_or_init(|| {
-            use CharacterClass::*;
-            let mut items = Vec::new();
-            let mut owners = HashMap::new();
-            for class in [
-                Barbarian,
-                Druid,
-                Necromancer,
-                Rogue,
-                Sorcerer,
-                Spiritborn,
-                Paladin,
-                Warlock,
-            ] {
-                let group = templates(class.id())?;
-                if group.is_empty() {
-                    return None;
-                }
-                for t in group {
-                    // Do not let identical ids share a score and lose the
-                    // runner-up margin. A duplicate bitmap with different ids
-                    // cannot win the margin either.
-                    if owners.insert(t.icon, class).is_some() {
-                        return None;
-                    }
-                    items.push(Template {
-                        icon: t.icon,
-                        pixels: t.pixels,
-                    });
-                }
+fn catalog() -> &'static Catalog {
+    static CACHE: OnceLock<Catalog> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let bytes = include_bytes!("../../../../data/scene-skills.bin");
+        const ROW: usize = 12 + 8 + 256;
+        assert_eq!(bytes.len() % ROW, 0);
+        let mut items = Vec::new();
+        let mut owners = HashMap::new();
+        for row in bytes.chunks_exact(ROW) {
+            let id = std::str::from_utf8(&row[..12])
+                .unwrap()
+                .trim_end_matches('\0');
+            let class = CharacterClass::ALL
+                .into_iter()
+                .find(|c| c.id() == id)
+                .unwrap();
+            let power = u32::from_le_bytes(row[12..16].try_into().unwrap());
+            let icon = u32::from_le_bytes(row[16..20].try_into().unwrap());
+            assert!(owners.insert(icon, (class, power)).is_none());
+            let mut pixels: [f32; 256] = std::array::from_fn(|i| row[20 + i] as f32);
+            let mean = pixels.iter().sum::<f32>() / 256.;
+            let norm = pixels
+                .iter()
+                .map(|v| (v - mean).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            assert!(norm > 0.);
+            for v in &mut pixels {
+                *v = (*v - mean) / norm;
             }
-            Some(Catalog { items, owners })
-        })
-        .as_ref()
+            items.push(Template { icon, pixels });
+        }
+        Catalog { items, owners }
+    })
+}
+
+pub(crate) fn gpu_icons() -> Vec<u32> {
+    let c = catalog();
+    let mut data = Vec::new();
+    for item in &c.items {
+        let (class, power) = c.owners[&item.icon];
+        data.extend([class as u32, power]);
+        data.extend(item.pixels.map(f32::to_bits));
+    }
+    data
+}
+
+impl Catalog {
+    fn identify(
+        &self,
+        frame: &RimFrame<'_>,
+        x: f32,
+        y: f32,
+        size: f32,
+    ) -> Option<(CharacterClass, u32, f32)> {
+        let mut best = 0.;
+        let mut other = 0.;
+        let mut winner = None;
+        // Compare competing professions, not alternate renders of the same skill.
+        for area in [true, false] {
+            let record = |t: &Template, score: f32| {
+                if score <= other {
+                    return;
+                }
+                let owner = self.owners[&t.icon];
+                let different = winner.is_some_and(|(hero, _)| hero != owner.0);
+                if score > best {
+                    if different {
+                        other = best;
+                    }
+                    best = score;
+                    winner = Some(owner);
+                } else if different {
+                    other = score;
+                }
+            };
+            if area {
+                visit_icons::<true>(frame, &self.items, x, y, size, record);
+                // A clear area match avoids nine shifted point comparisons.
+                if best >= 0.85 && best - other >= 0.16 {
+                    break;
+                }
+            } else {
+                visit_icons::<false>(frame, &self.items, x, y, size, record);
+            }
+        }
+        winner
+            .filter(|_| best >= ICON_SCORE && best - other >= 0.10)
+            .map(|(hero, power)| (hero, power, best))
+    }
 }
 
 #[derive(Default)]
@@ -194,27 +249,10 @@ impl Slot {
             || self.pixels.len() != bytes
             || !self.pixels.chunks_exact(stride).eq(rows())
         {
-            let db = catalog()?;
             self.surface = surface;
-            let size = 52. * scale;
-            self.confidence = None;
-            self.owner =
-                icon_candidate::<false>(frame, &db.items, x, y, size).and_then(|(icon, score)| {
-                    // A fine outline can alias point samples. Both passes must
-                    // beat every other skill by 0.10, even within one class.
-                    if score < ICON_SCORE {
-                        if frame.height != 1440 || score < 0.65 {
-                            return None;
-                        }
-                        let (area, confidence) =
-                            icon_candidate::<true>(frame, &db.items, x, y, size)?;
-                        if area != icon || confidence < ICON_SCORE {
-                            return None;
-                        }
-                    }
-                    self.confidence = Some(score);
-                    Some((*db.owners.get(&icon)?, icon))
-                });
+            let hit = catalog().identify(frame, x, y, 52. * scale);
+            self.confidence = hit.map(|(_, _, score)| score);
+            self.owner = hit.map(|(hero, power, _)| (hero, power));
             self.pixels.clear();
             self.pixels.reserve(bytes);
             for row in rows() {
@@ -258,7 +296,7 @@ fn slot_x(center: f32, i: usize, scale: f32) -> f32 {
 pub(crate) struct Reader([Slot; 6]);
 
 impl Reader {
-    pub(crate) fn stamp(pixels: &[u8], width: usize, height: usize) -> BarStamp {
+    pub(crate) fn stamp(pixels: &[u8], width: usize, height: usize, left_bar: Option<u16>) -> BarStamp {
         if height < 540
             || width < height
             || width.checked_mul(height).and_then(|n| n.checked_mul(4)) != Some(pixels.len())
@@ -271,7 +309,7 @@ impl Reader {
             height,
         };
         let scale = height as f32 / 1152.;
-        let center = super::bar_center(&frame);
+        let center = super::bar_center(&frame,left_bar);
         let y = height as f32 - 79.5 * scale;
         BarStamp(std::array::from_fn(|slot| {
             let x = slot_x(center, slot, scale);
@@ -302,7 +340,7 @@ impl Reader {
             height,
         };
         let scale = height as f32 / 1152.;
-        let center = super::bar_center(&f);
+        let center = super::bar_center(&f,None);
         let mut vote = Vote::NoIcon;
         let mut first = None;
         let mut sufficient = false;
@@ -453,7 +491,6 @@ mod tests {
                 let mut img = isolate(&original, i);
                 assert_eq!(read(&mut r, &img), Vote::Skill(Barbarian), "{file} {i}");
                 let frame = ClassFrame::new(&img, 2560, 1440).unwrap();
-                assert!(frame.hud_center().is_none());
                 let mut t = ClassTracker::default();
                 t.update(frame, now, false);
                 assert_eq!(t.confirmed(), None);
@@ -484,12 +521,11 @@ mod tests {
             assert_eq!(reader.read(src, 2560, 1600), Vote::Skill(Sorcerer));
         }
         // The long pants tooltip covers the right half of the bar.
-        // The third icon is below the cross-class confidence threshold,
-        // and the last key's frame is too dim in both captures.
+        // The third icon (Power 146743) remains visible in both captures.
         let mut dst = vec![0; helm.len()];
         for (src, accepted) in [
-            (&helm, [true, true, false, true, true, false]),
-            (&pants, [true, true, false, false, false, false]),
+            (&helm, [true, true, true, true, true, false]),
+            (&pants, [true, true, true, false, false, false]),
         ] {
             for (i, x) in [1046, 1140, 1233, 1327, 1420, 1514].into_iter().enumerate() {
                 dst.fill(0);
@@ -522,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn warlock_confirms_without_the_globe_or_a_summon_template() {
+    fn warlock_includes_summon_art_without_the_globe() {
         let mut reader = Reader::default();
         let now = Instant::now();
         for file in [
@@ -531,17 +567,10 @@ mod tests {
         ] {
             let img = image(file);
             assert_eq!(read(&mut reader, &img), Vote::Skill(Warlock));
-            for (i, accepted) in [true, false, true, true, true, true]
-                .into_iter()
-                .enumerate()
-            {
+            assert_eq!(reader.0[1].owner, Some((Warlock, 2395451)));
+            for i in 0..6 {
                 let one = isolate(&img, i);
-                let vote = if accepted {
-                    Vote::Skill(Warlock)
-                } else {
-                    Vote::NoIcon
-                };
-                assert_eq!(read(&mut reader, &one), vote, "{file} {i}");
+                assert_eq!(read(&mut reader, &one), Vote::Skill(Warlock), "{file} {i}");
                 let mut hidden = one;
                 hidden[..1304 * 2560 * 4].fill(0);
                 assert_eq!(read(&mut reader, &hidden), Vote::NoIcon);
@@ -562,7 +591,7 @@ mod tests {
             assert_eq!(single.confirmed(), (ms >= 100).then_some(Warlock));
         }
         // The wrong build, a prior character and its cached skills cannot
-        // override the current bar. Do not promote the unknown second key.
+        // override the current bar.
         let mut tracker = ClassTracker::default();
         for (file, class) in [
             ("class/eternal-tree-pan.png", Barbarian),
@@ -596,9 +625,36 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires D3D11 hardware"]
+    fn gpu_all_icons_and_conflict() {
+        let db = catalog();
+        let mut gpu = crate::capture::gpu_reader();
+        let original = image("class/seasonal-assign.png");
+        let mut dst = isolate(&original, 0);
+        for t in &db.items {
+            paint(&mut dst, 0, t, t);
+            assert_eq!(
+                gpu(&dst, (2560, 1440)).vote,
+                Vote::Skill(db.owners[&t.icon].0),
+                "icon {}",
+                t.icon
+            );
+        }
+        let foreign = db
+            .items
+            .iter()
+            .find(|t| db.owners[&t.icon].0 == Sorcerer)
+            .unwrap();
+        let mut mixed = original.clone();
+        paint(&mut mixed, 0, foreign, foreign);
+        assert_eq!(gpu(&mixed, (2560, 1440)).vote, Vote::Conflict);
+        assert_eq!(gpu(&original, (2560, 1440)).vote, Vote::Skill(Barbarian));
+    }
+
+    #[test]
     fn every_template_has_one_owner_and_conflicting_slots_do_not_vote() {
-        let db = catalog().unwrap();
-        assert_eq!(db.items.len(), 194);
+        let db = catalog();
+        assert_eq!(db.items.len(), 351);
         let original = image("class/seasonal-assign.png");
         let mut dst = isolate(&original, 0);
         let mut reader = Reader::default();
@@ -607,11 +663,11 @@ mod tests {
             paint(&mut dst, 0, t, t);
             assert_eq!(
                 read(&mut reader, &dst),
-                Vote::Skill(db.owners[&t.icon]),
+                Vote::Skill(db.owners[&t.icon].0),
                 "icon {}",
                 t.icon
             );
-            stamps.push((db.owners[&t.icon], Reader::stamp(&dst, 2560, 1440)));
+            stamps.push((db.owners[&t.icon].0, Reader::stamp(&dst, 2560, 1440,None)));
         }
         // A single visible slot may be the only sign that selection was missed.
         let mut pairs = 0;
@@ -623,16 +679,24 @@ mod tests {
                 }
             }
         }
-        assert_eq!(pairs, 16_463);
-        let foreign = templates("Sorcerer").unwrap().first().unwrap();
+        assert_eq!(pairs, 53_651);
+        let group = |hero| {
+            db.items
+                .iter()
+                .filter(move |t| db.owners[&t.icon].0 == hero)
+        };
+        let foreign = group(Sorcerer).next().unwrap();
         let mut mixed = original.clone();
         paint(&mut mixed, 0, foreign, foreign);
         assert_eq!(read(&mut reader, &mixed), Vote::Conflict);
         assert_eq!(read(&mut reader, &original), Vote::Skill(Barbarian));
 
         let (mut best, mut pair) = (0., None);
-        for a in templates("Warlock").unwrap() {
-            for b in templates("Rogue").unwrap() {
+        for (i, a) in db.items.iter().enumerate() {
+            for b in &db.items[..i] {
+                if db.owners[&a.icon].0 == db.owners[&b.icon].0 {
+                    continue;
+                }
                 let score = a
                     .pixels
                     .iter()

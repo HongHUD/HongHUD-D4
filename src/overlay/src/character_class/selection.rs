@@ -320,6 +320,38 @@ impl Detector {
         )
     }
 }
+// GPU headers 0..9 use the very same sampled masks and rejection pairs.
+pub(super) fn templates(f: ClassFrame, words: &mut Vec<u32>) {
+    let d = Detector::new(f);
+    let xy = |i: usize| ((i / 4 / f.width) << 16 | (i / 4 % f.width)) as u32;
+    let patches = d
+        .tab
+        .iter()
+        .chain(&d.play)
+        .chain(&d.divider)
+        .chain([&d.row, &d.faded, &d.inner]);
+    for (i, patch) in patches.enumerate() {
+        let start = words.len() as u32;
+        words[4 * i..4 * i + 4].copy_from_slice(&[
+            start,
+            patch.samples.len() as u32,
+            patch.w as u32,
+            patch.h as u32,
+        ]);
+        for &(hi, lo) in &patch.extremes {
+            words.extend([xy(hi), xy(lo)]);
+        }
+        for &(k, value) in &patch.samples {
+            words.extend([xy(k), value as u32]);
+        }
+    }
+    words[36] = words.len() as u32;
+    words[37] = d.detail.0.len() as u32;
+    for (i, j, a, b) in d.detail.0 {
+        words.extend([xy(i), xy(j), a as u32, b as u32]);
+    }
+}
+
 // Visit the nominal footprint first. Keep the same search bounds for
 // shifted layouts, including controller navigation and different row indices.
 fn find(
@@ -353,6 +385,9 @@ impl ClassFrame<'_> {
         (self.height * n + 720) / 1440
     }
     pub(crate) fn character_selection(self) -> bool {
+        if let Some(gpu) = self.gpu {
+            return gpu.selection;
+        }
         // A cheap rejection pass keeps texture search off the normal gameplay path.
         let (w, h) = (self.width, self.height);
         if w < h {

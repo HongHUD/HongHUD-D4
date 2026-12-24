@@ -21,10 +21,12 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 
 pub(super) struct FramePool {
+    detector: Option<super::whispers::Detector>,
+    pub(super) world_map: bool,
     trace_frames: bool,
     pub(super) source_time: Option<i64>,
-    device: ID3D11Device,
-    ctx: ID3D11DeviceContext,
+    pub(super) device: ID3D11Device,
+    pub(super) ctx: ID3D11DeviceContext,
     winrt_device: IDirect3DDevice,
     _item: GraphicsCaptureItem,
     frame_pool: Direct3D11CaptureFramePool,
@@ -73,6 +75,16 @@ impl FramePool {
             session.StartCapture()?;
 
             Ok(Self {
+                detector: super::whispers::Detector::new(&device)
+                    .map_err(|error| {
+                        crate::telemetry::event(
+                            crate::telemetry::Level::Warn,
+                            "world_map_gpu",
+                            format_args!("{error}"),
+                        );
+                    })
+                    .ok(),
+                world_map: false,
                 trace_frames: std::env::var_os("D4_AFFIX_TRACE").is_some(),
                 source_time: None,
                 device,
@@ -140,6 +152,7 @@ impl FramePool {
         size: (usize, usize),
         origin: impl FnOnce((usize, usize)) -> Option<(usize, usize)>,
         out_bgra: &mut Vec<u8>,
+        probe: impl FnOnce(&ID3D11Device, &ID3D11DeviceContext, &ID3D11Texture2D, (usize, usize)),
     ) -> CaptureStatus {
         let frame = match self.drain_latest_frame() {
             Ok(frame) => frame,
@@ -211,6 +224,13 @@ impl FramePool {
                 return CaptureStatus::Error;
             };
 
+            probe(&self.device, &self.ctx, &tex, (left, top));
+            let pending = self.detector.as_mut().and_then(|detector| {
+                detector
+                    .dispatch(&self.device, &self.ctx, &tex, (left, top), size)
+                    .unwrap_or(false)
+                    .then_some(detector)
+            });
             let _readback = crate::telemetry::span("capture_wgc_readback");
             if size == (fw, fh) {
                 self.ctx.CopyResource(staging, &tex);
@@ -228,6 +248,8 @@ impl FramePool {
                     .CopySubresourceRegion(staging, 0, 0, 0, 0, &tex, 0, Some(&region));
             }
             let status = readback::receive(&self.ctx, staging, size, out_bgra);
+            self.world_map =
+                pending.is_some_and(|detector| detector.read(&self.ctx).unwrap_or(false));
             let _ = frame.Close();
             status
         }

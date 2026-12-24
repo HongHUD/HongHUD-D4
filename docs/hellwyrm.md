@@ -31,10 +31,10 @@
 
 地图跟踪复用原悬浮层的空闲采样调度。移动时小地图目标间隔为 32 毫秒，大地图为 24 毫秒，拖动或缩放大地图时为 16 毫秒。连续四次地形稳定后，小地图放宽到 64 毫秒，大地图放宽到 96 毫秒。只在大地图激活时通过 Windows 原始输入检测滚轮标志，触发短时加速，不记录输入内容。采样间隔不等于显示延迟。
 
-每次先检查场景和地形变化。静止时沿用已验证位置，约每 400 毫秒复核一次，发生遮挡或切换窗口时清除。重新开图时，助手会用当前画面复核同一视图最近 30 秒内的位置。连续搜索失败时退避 120 到 960 毫秒，画面明显变化时可立即重试。地图标记复用巅峰盘的 DirectComposition 合成路径，设备不可用时回退到分层窗口。
+大地图定位先由[亡者低语进度条和图标](scene-detection.md#大地图)确认页面，再检查地形变化。静止时沿用已验证位置，约每 400 毫秒复核一次，发生遮挡或切换窗口时清除。重新开图时，助手会用当前画面复核同一视图最近 30 秒内的位置。连续搜索失败时退避 120 到 960 毫秒，画面明显变化时可立即重试。地图标记复用巅峰盘的 DirectComposition 合成路径，设备不可用时回退到分层窗口。
 
 - 桌面端将 `hellwyrm_minimap` 和 `hellwyrm_world` 随其他偏好写入 `%LOCALAPPDATA%\HongHUD-D4\settings.json`。原有后台线程读取设置，关闭诊断日志后仍可更新。更改选项不会切换配装、启动新进程或重置 F9 状态。
-- 右上角小地图按客户区高度换算边界。地狱狂潮期间用亮路面估算暗红地形的分界，优先搜索两种常见比例，再回退到多尺度搜索。凯基斯坦底图保留低饱和海岸轮廓。
+- 仅在[游戏主界面](scene-detection.md#游戏主界面)尝试小地图定位。右上角小地图按客户区高度换算边界。地狱狂潮期间用亮路面估算暗红地形的分界，优先搜索两种常见比例，再回退到多尺度搜索。凯基斯坦底图保留低饱和海岸轮廓。
 - 开启性能诊断后，可在汇总计数中查看 `hellwyrm_mini_points_presented`、`hellwyrm_mini_arrow_presented` 和 `hellwyrm_world_points_presented`。它们统计含有相应标记且提交成功的画面，不记录截图和坐标。`hellwyrm_still_reused` 和 `hellwyrm_track` 分别表示复用和跟踪次数，`hellwyrm_gpu` 与 `hellwyrm_dc` 表示提交所用的合成路径。
 - [图层](../src/overlay/src/hellwyrm.rs) 在原项目捕获的画面内定位，后台仅复制所需地图区域。[地形匹配](../src/overlay/src/hellwyrm/terrain.rs) 使用多尺度描述子和传送点辅助判断。结果在当前画面上复核后交由原 Direct2D 悬浮层绘制。切到其他窗口、打开装备页或关闭图层会使旧结果失效。
 - 构建使用项目原打包脚本。自动测试包括设置写入与重载、两种地图的投影、移动、裁剪、遮挡和失焦清理。实景回放为[攻略截图](https://www.gamersky.com/handbook/202306/1603050.shtml)，反例为[带红色装饰的截图](https://www.gamersky.com/handbook/202607/2166115.shtml)。参考图不随包分发，截图回放未覆盖全部实机条件。
@@ -46,7 +46,7 @@ cargo test --locked --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay
 cargo test --locked --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- offscreen_hellwyrm_rings --ignored
 ```
 
-默认单元测试使用确定性生成的地形，无需任何外部素材。用本地实景回放替代合成地形时，设置以下三个环境变量。
+默认单元测试使用确定性生成的地形，无需任何外部素材。本地实景回放需要 D3D11 硬件和以下三个环境变量。
 
 - `D4_HELLWYRM_ATLAS` 指向本地 S16 转换输出目录。
 - `D4_HELLWYRM_REPLAY` 指向七张对应版本的 WebP、`world-real.jpg`、`mini-real.jpg` 和六张反例所在的目录。

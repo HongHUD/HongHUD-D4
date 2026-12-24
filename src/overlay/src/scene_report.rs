@@ -21,6 +21,7 @@ use std::{
 struct Sample {
     at: Instant,
     observed: Scene,
+    gpu: Option<crate::capture::Evidence>,
     stable: Scene,
     pending: bool,
     identity: ClassStatus,
@@ -51,6 +52,7 @@ impl Reporter {
         self.history.push_back(Sample {
             at,
             observed,
+            gpu: tracker.gpu,
             stable: tracker.stable(),
             pending: tracker.needs_confirmation(),
             identity,
@@ -378,6 +380,7 @@ impl Reporter {
             })),
             "skill_tree_scale":display.pose.locked.then_some(display.pose.scale)});
         let path = home.join(diagnostics_settings::SNAPSHOTS);
+        let gpu = self.history.back().and_then(|s|s.gpu);
         let mut pixels = frame.pixels.to_vec();
         let stamp = diagnostics_settings::unix_ms();
         self.worker = std::thread::Builder::new().name("scene-report".into()).spawn(move || {
@@ -389,7 +392,11 @@ impl Reporter {
                 if let Some(c) = ClassFrame::new(&pixels, w, h) {
                     meta["evidence"] = json!({"bag":c.equipment_visible(),"stash":c.stash_visible(),
                         "gear_column":c.gear_column_visible(),"socketables":c.socketables_visible(),
-                        "activity":c.activity_panel_visible(),"hud_center_1152":c.hud_center(),
+                        "activity":c.activity_panel_visible(),"hud_center_1152":gpu.and_then(|g|g.hud),
+                        "hud_textures":gpu.map(|g| {
+                            let [life,bar,resource,minimap] = g.hud_scores;
+                            json!({"life":life,"action_bar":bar,"resource":resource,"minimap":minimap})
+                        }),
                         "character_panel":c.character_panel_visible()});
                 }
                 meta["bag_icon_confidence"] = json!(crate::ui_layout::bag_scores(&Frame { pixels:&pixels,width:w,height:h }));

@@ -383,6 +383,52 @@ const PHASES: [Variant; 4] = [
     ((0, 0), (0.5, 0.5)),
 ];
 
+// Each part has up to eight variants. Store one packed offset and one
+// luma word per opaque pixel. Empty headers disable unused variants.
+pub(super) fn templates(f: ClassFrame, words: &mut Vec<u32>) {
+    for (index, part) in PARTS.into_iter().enumerate() {
+        let variants: &[Variant] = match part {
+            _ if f.height == 1440 => &[],
+            Title | Body => &PHASES,
+            _ => &EDGES,
+        };
+        for (n, variant) in std::iter::once(None)
+            .chain(variants.iter().copied().map(Some))
+            .enumerate()
+        {
+            let p = Patch::new(f, part, variant);
+            let k = 48 + (index * 8 + n) * 5;
+            let start = words.len() as u32;
+            words[k..k + 5].copy_from_slice(&[
+                start,
+                p.pixels.len() as u32,
+                p.origin.0 as u32,
+                p.origin.1 as u32,
+                part.threshold().to_bits(),
+            ]);
+            for &(i, t, _) in &p.pixels {
+                let offset = ((i / 4 / f.width) << 16 | (i / 4 % f.width)) as u32;
+                words.extend([offset, u32::from(t)]);
+            }
+            if p.count > 0 {
+                // A second ordering lets a group reduce all glyphs in parallel.
+                let table = words.len();
+                words.resize(table + p.count + 1, 0);
+                for glyph in 0..p.count {
+                    words[table + glyph] = words.len() as u32;
+                    for (i, &(_, _, g)) in p.pixels.iter().enumerate() {
+                        if g as usize == glyph {
+                            words.push(words[start as usize + 2 * i]);
+                            words.push(words[start as usize + 2 * i + 1]);
+                        }
+                    }
+                }
+                words[table + p.count] = words.len() as u32;
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Search {
     // Index zero is the scaled layout. Build native variants only on demand.
@@ -465,6 +511,9 @@ impl Detector {
 }
 impl ClassFrame<'_> {
     pub(crate) fn disconnected(self) -> bool {
+        if let Some(gpu) = self.gpu {
+            return gpu.disconnect;
+        }
         if self.width < self.height * 2 / 3 {
             return false;
         }

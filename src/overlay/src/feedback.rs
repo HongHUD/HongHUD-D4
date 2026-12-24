@@ -34,6 +34,7 @@ pub(crate) struct Feedback {
     pub runes: Option<crate::rune_bag::Matches>,
     pub temper: Option<crate::temper::View>,
     pub artisan: Option<crate::artisan::View>,
+    pub left_bar: Option<u16>,
     pub investment: Option<crate::skill_progress::contribution::Investment>,
     pub mercenary: Option<crate::mercenary_panel::View>,
     pub talisman: Option<crate::talisman::View>,
@@ -61,7 +62,7 @@ impl Feedback {
                 Scene::Equipment => wrong_class || (self.temper.is_none() && !self.empty()),
                 Scene::Mechanic(class) => self.mechanic == Some(class),
                 Scene::SkillTree(_) | Scene::Paragon(_) | Scene::Warplan | Scene::Expertise => true,
-                Scene::Idle | Scene::Unknown | Scene::CharacterSelection | Scene::Disconnected => false,
+                Scene::GameplayHud | Scene::WorldMap | Scene::Idle | Scene::Unknown | Scene::CharacterSelection | Scene::Disconnected => false,
             }
     }
 

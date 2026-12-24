@@ -15,6 +15,8 @@ pub(crate) enum Scene {
     SkillTree(ViewKind),
     Paragon(Field),
     Idle,
+    WorldMap,
+    GameplayHud,
     CharacterSelection,
     Disconnected,
     Temper,
@@ -82,6 +84,11 @@ const RULES: &[&[Rule]] = &[
         any: &[|class| class.character_selection()],
         exclude: &[],
         detect: |_| Some(Scene::CharacterSelection),
+    }],
+    &[Rule {
+        any: &[|class| class.gpu.is_some_and(|gpu| gpu.world_map)],
+        exclude: &[],
+        detect: |_| Some(Scene::WorldMap),
     }],
     &[Rule {
         // Equipment's edge probe also matches the vertical row decorations
@@ -162,24 +169,16 @@ const RULES: &[&[Rule]] = &[
             detect: |frame| frame.tree_tab(false).map(Scene::from),
         },
     ],
-    // A skill node can mimic a resource globe. Paired tab artwork is
-    // stronger than an isolated HUD rail and red disc.
-    &[Rule {
-        any: &[|class| class.centered_hud_visible()],
-        exclude: &[|class| class.character_panel_visible()],
-        detect: |_| Some(Scene::Idle),
-    }],
     &[Rule {
         any: &[],
         exclude: &[],
         detect: |frame| frame.equipment_tab().filter(|_| crate::ui_layout::bag_confirmed(frame)).map(Scene::from),
     }],
     &[Rule {
-        // The left-aligned HUD can persist next to a panel, so check it
-        // after the tabs and require the panel close button to be absent.
-        any: &[|class| class.hud_center().is_some()],
+        // A panel can leave the bar and parchment visible behind it.
+        any: &[|class| class.gpu.is_some_and(|g| g.hud.is_some())],
         exclude: &[|class| class.character_panel_visible()],
-        detect: |_| Some(Scene::Idle),
+        detect: |_| Some(Scene::GameplayHud),
     }],
 ];
 
@@ -223,6 +222,7 @@ impl EquipmentPanel {
 
 #[derive(Default)]
 pub(crate) struct SceneTracker {
+    pub(crate) gpu: Option<crate::capture::Evidence>,
     stable: Scene,
     pending: Option<Scene>,
     panel: Option<EquipmentPanel>,
@@ -243,6 +243,7 @@ impl SceneTracker {
         } else {
             self.panel = None;
         }
+        self.gpu = class.and_then(|c| c.gpu);
         self.observe(scene);
     }
 
@@ -265,7 +266,7 @@ impl SceneTracker {
         if scene == self.stable {
             self.pending = None;
         } else if self.pending == Some(scene)
-            || scene == Scene::Idle || scene.ends_character()
+            || matches!(scene, Scene::Idle | Scene::GameplayHud) || scene.ends_character()
         {
             self.stable = scene;
             self.pending = None;
@@ -302,6 +303,16 @@ mod tests {
             height,
         };
         classify(&frame, ClassFrame::new(pixels, width, height).unwrap())
+    }
+
+    #[test]
+    fn world_map_requires_gpu_evidence() {
+        let pixels = vec![0; WIDTH * HEIGHT * 4];
+        let frame = Frame { pixels: &pixels, width: WIDTH, height: HEIGHT };
+        let mut class = ClassFrame::new(&pixels, WIDTH, HEIGHT).unwrap();
+        assert_ne!(classify(&frame, class), Scene::WorldMap);
+        class.gpu = Some(crate::capture::Evidence { world_map: true, ..Default::default() });
+        assert_eq!(classify(&frame, class), Scene::WorldMap);
     }
 
     fn paint(pixels: &mut [u8], x: usize, y: usize, [r, g, b]: [u8; 3]) {
@@ -617,7 +628,7 @@ mod tests {
         for (x, y) in [(1396, 977), (1447, 998), (1446, 1116), (1396, 1137)] {
             paint(&mut pixels, x, y, [40, 53, 62]);
         }
-        assert_eq!(classify_pixels(&pixels, WIDTH, HEIGHT), Scene::Idle);
+        assert_eq!(classify_pixels(&pixels, WIDTH, HEIGHT), Scene::Unknown);
 
         paint(&mut pixels, 2027, 80, [180; 3]);
         for y in [70, 74, 90] {

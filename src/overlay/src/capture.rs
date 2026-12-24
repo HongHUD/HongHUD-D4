@@ -1,6 +1,14 @@
 use crate::telemetry::{self, Level};
 mod readback;
 mod wgc;
+mod whispers;
+mod hud;
+mod vision;
+pub(crate) use vision::Evidence;
+#[cfg(test)]
+pub(crate) use vision::tests::gpu_reader;
+#[cfg(test)]
+pub(crate) use whispers::tests::hardware as replay_whispers;
 #[cfg(test)]
 mod window_replay;
 use std::time::{Duration, Instant};
@@ -633,6 +641,8 @@ impl Recovery {
 #[derive(Default)]
 pub struct ScreenCapturer {
     wgc: Option<wgc::FramePool>,
+    vision: Option<vision::Detector>,
+    evidence: Evidence,
     recovery: Recovery,
     target: Option<WindowTarget>,
     pub width: usize,
@@ -654,6 +664,9 @@ impl ScreenCapturer {
         match window_pool(target.hwnd) {
             Ok(wgc) => {
                 self.recovery.started(Instant::now());
+                self.vision = vision::Detector::new(&wgc.device).map_err(|e| {
+                    telemetry::event(Level::Warn, "scene_gpu_init", format_args!("{e}"));
+                }).ok();
                 self.wgc = Some(wgc);
                 telemetry::event(Level::Info, "capture_wgc_ready", "WGC capture initialized");
             }
@@ -689,19 +702,39 @@ impl ScreenCapturer {
         if age < 0 { now.checked_add(delta) } else { now.checked_sub(delta) }
     }
 
+    pub(crate) fn evidence(&self) -> Evidence {
+        self.evidence
+    }
+
     pub fn grab(&mut self, out_bgra: &mut Vec<u8>) -> CaptureStatus {
         let (Some(w), Some(target)) = (&mut self.wgc, self.target) else {
             return CaptureStatus::Error;
         };
-        let status = w.grab((target.width, target.height), |size| capture_origin(target, size), out_bgra);
+        let size = (target.width, target.height);
+        let mut pending = false;
+        let status = w.grab(size, |size| capture_origin(target, size), out_bgra, |dev, ctx, tex, offset| {
+            if let Some(detector) = &mut self.vision {
+                pending = detector.dispatch(dev, ctx, tex, offset, size).unwrap_or_else(|error| {
+                    telemetry::event(Level::Warn, "scene_gpu_dispatch", format_args!("{error}"));
+                    false
+                });
+            }
+        });
         match status {
             CaptureStatus::NewFrame => {
+                self.evidence = self.vision.as_mut().filter(|_| pending)
+                    .and_then(|detector| detector.read(&w.ctx).map_err(|error| {
+                        telemetry::event(Level::Warn, "scene_gpu_read", format_args!("{error}"));
+                    }).ok()).unwrap_or_default();
+                self.evidence.world_map = w.world_map;
                 (self.width, self.height) = (target.width, target.height);
                 self.recovery = Recovery::default();
             }
             CaptureStatus::Unchanged if !self.recovery.timed_out(Instant::now()) => {}
             _ => {
                 self.wgc = None;
+                self.vision = None;
+                self.evidence = Evidence::default();
                 (self.width, self.height) = (0, 0);
                 self.recovery.failed(Instant::now());
                 return CaptureStatus::Error;

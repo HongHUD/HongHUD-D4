@@ -2,6 +2,7 @@
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
+mod shaders;
 mod skill_canvas;
 #[path = "../build-support/windows_brand.rs"]
 mod windows_brand;
@@ -24,6 +25,7 @@ fn peer(edge: &Value, index: usize) -> Option<usize> {
 
 fn main() {
     windows_brand::embed();
+    shaders::build();
     // Only the mercenary catalog is needed by the overlay. Avoid embedding
     // the desktop artwork metadata, item descriptions and roll tables twice.
     let panel = "../../data/panel-meta.json";

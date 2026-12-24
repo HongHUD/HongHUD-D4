@@ -28,7 +28,13 @@ use windows::{
 mod readback;
 #[path = "../src/capture/wgc.rs"]
 mod wgc;
+#[path = "../src/capture/whispers.rs"]
+mod whispers;
 mod telemetry {
+    pub enum Level { Warn }
+    pub fn event(_: Level, name: &str, args: std::fmt::Arguments<'_>) {
+        eprintln!("{name} {args}");
+    }
     pub fn span(_: &str) {}
 }
 #[derive(Clone, Copy)]
@@ -239,6 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (width as usize, height as usize),
                 |_| Some((left as usize, top as usize)),
                 &mut pixels,
+                |_,_,_,_| {},
             ) {
                 CaptureStatus::NewFrame => return Ok(Some(pixels)),
                 CaptureStatus::Error => return Err("WGC readback failed".into()),

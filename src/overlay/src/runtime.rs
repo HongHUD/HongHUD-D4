@@ -67,7 +67,7 @@ impl WorkMode {
             Scene::Paragon(_) => WorkMode::Paragon,
 
             Scene::Idle | Scene::Unknown if keep_paragon => Self::Paragon,
-            Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => {
+            Scene::GameplayHud | Scene::WorldMap | Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => {
                 Self::Idle
             }
         }

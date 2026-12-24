@@ -441,6 +441,51 @@ def disconnect_templates(client, write):
 
 
 
+def hud_templates(client, write):
+    names = {i: name for group, i, name in client.t if group == 44}
+    raw = bytearray()
+    for key, atlas, size in (
+        (1453024212, "2DUI_ActionBar", (494, 486)),
+        (3954510794, "2DUI_ActionBar", (430, 422)),
+        (840142768, "2DUI_ActionBar", (459, 346)),
+        (836901572, "2DUI_ActionBar_CoOp", (460, 344)),
+        (3023194180, "2DUIMinimap", (500, 401)),
+    ):
+        art = client.crop(key)
+        if names[client.icons[key][0]] != atlas or art.size != size:
+            raise ValueError(f"Unexpected HUD texture {key}")
+        if key == 840142768:
+            art = art.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        image = io.BytesIO()
+        art.convert("LA").save(image, format="PNG")
+        raw.extend(struct.pack("<I", image.tell()))
+        raw.extend(image.getvalue())
+    path = ROOT / "data/scene-hud.pack"
+    if write:
+        path.write_bytes(raw)
+    if path.read_bytes() != raw:
+        raise ValueError("HUD textures changed")
+    print("Verified action bar, both globe frames and minimap parchment")
+
+
+def whisper_templates(client, write):
+    names = {i: name for group, i, name in client.t if group == 44}
+    raw = bytearray()
+    for key, atlas, size in (
+        (139631730, "2DUI_WorldPVP", (600, 60)),
+        (2257518249, "2DUIMinimapIcons_sharedElements", (100, 100)),
+    ):
+        art = client.crop(key)
+        if names[client.icons[key][0]] != atlas or art.size != size:
+            raise ValueError(f"Unexpected Whisper texture {key}")
+        raw.extend(art.convert("RGBA").tobytes())
+    path = ROOT / "data/scene-whispers.bin"
+    if write:
+        path.write_bytes(raw)
+    if path.read_bytes() != raw:
+        raise ValueError("Whisper textures changed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", type=Path, required=True)
@@ -457,6 +502,8 @@ def main():
 
     selection_templates(client, args.write)
     disconnect_templates(client, args.write)
+    hud_templates(client, args.write)
+    whisper_templates(client, args.write)
     rank_glyphs(client, args.write)
     paragon_catalog(args.write)
     scene_art(client, args.write)

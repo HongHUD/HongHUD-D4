@@ -22,7 +22,7 @@ fn legacy_select(actionable: Scene, active: bool, keep_paragon: bool) -> WorkMod
         Scene::SkillTree(_) => WorkMode::SkillCandidate,
         Scene::Paragon(_) => WorkMode::Paragon,
         _ if active && keep_paragon => WorkMode::Paragon,
-        Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => {
+        Scene::GameplayHud | Scene::WorldMap | Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => {
             WorkMode::Idle
         }
     }
@@ -98,6 +98,8 @@ fn all_scenes() -> Vec<Scene> {
             | Scene::Idle
             | Scene::CharacterSelection
             | Scene::Disconnected
+            | Scene::GameplayHud
+            | Scene::WorldMap
             | Scene::Unknown => {}
         }
     }
