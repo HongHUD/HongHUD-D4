@@ -106,6 +106,7 @@ fn test_window() {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             )
             .unwrap();
+            assert!(GameWindows::default().target(hwnd).is_none());
             let target = client_target(hwnd).unwrap();
             assert!(target.height < height as usize && target.width <= width as usize);
             if index == 3 {

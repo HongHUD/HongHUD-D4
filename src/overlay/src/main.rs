@@ -58,7 +58,7 @@ mod warplan_trace;
 
 use build_data::BuildData;
 use capture::{
-    get_foreground_diablo, get_mouse_state, primary_screen_size, CapturePace, CaptureScene, CaptureStatus, ScreenCapturer,
+    GameWindows, get_mouse_state, primary_screen_size, CapturePace, CaptureScene, CaptureStatus, ScreenCapturer,
     WindowTarget,
 };
 use character_class::{ClassFrame, ClassTracker};
@@ -200,14 +200,15 @@ mod tests {
     #[test]
     #[ignore = "release timing while Diablo IV remains in foreground"]
     fn foreground_recheck_cost() {
-        let target = get_foreground_diablo().expect("focus Diablo IV before measuring");
+        let mut windows = GameWindows::default();
+        let target = windows.foreground().expect("focus Diablo IV before measuring");
         let mut layer = Presentation::default();
         for round in 1..=2 {
             let mut costs = Vec::with_capacity(200);
             for _ in 0..200 {
                 thread::sleep(Duration::from_millis(10));
                 let start = Instant::now();
-                let accepted = layer.authorize(target, get_foreground_diablo());
+                let accepted = layer.authorize(target, windows.foreground());
                 costs.push(start.elapsed().as_nanos());
                 assert!(accepted, "target changed, discard this run");
             }
@@ -577,6 +578,7 @@ fn run_overlay(
     let mut gameplay = false;
     let mut mismatch_since = None;
     let mut reports = scene_report::Reporter::default();
+    let mut windows = GameWindows::default();
     let mut game_window = None;
 
     let mut page = runtime::Page::default();
@@ -672,13 +674,20 @@ fn run_overlay(
         // change must still re-evaluate the mode before polling any card reply.
         need_redraw |= visible != was_visible;
 
-        let foreground = get_foreground_diablo();
+        let game_exited = windows.take_exit();
+        if game_exited {
+            game_window = None;
+            observations = runtime::schedule::Observations::default();
+            mismatch_since = None;
+            capturer.detach();
+        }
+        let foreground = windows.foreground();
         let reattach = std::mem::take(&mut presentation.reattach);
         if reattach {
             capturer.detach();
         }
         let previous_target = active_target;
-        let surface_changed = update_foreground(&mut active_target, foreground) || reattach;
+        let surface_changed = update_foreground(&mut active_target, foreground) || reattach || game_exited;
         if !overlay.set_snapshot_key(if foreground.is_some() && map_dir.is_some() { settings.snapshot_key } else { 0 }) {
             reports.notify("诊断快捷键已被占用，请在设置中更换");
         }
@@ -693,7 +702,7 @@ fn run_overlay(
                     game_window = Some(target.hwnd);
                 }
             }
-            if let Some(previous) = previous_target.filter(|p| foreground.is_none_or(|t| t.same_surface(*p))) {
+            if let Some(previous) = previous_target.filter(|p| !game_exited && foreground.is_none_or(|t| t.same_surface(*p))) {
                 let last = paragon::Frame {
                     pixels: &frame_bgra, width: previous.width, height: previous.height,
                 };
@@ -725,7 +734,7 @@ fn run_overlay(
                     state: OverlayState::WaitingGame,
                     error: selection_error.clone(),
                     game_class: observations.classes.background_class().map(|class| class.id()),
-                    reset_character: false,
+                    reset_character: game_exited,
                     affix_issue: jobs.cards.issue().filter(|_| has_affix_targets)
                         .map(affix::AffixIssue::message),
                 });
@@ -1112,7 +1121,7 @@ fn run_overlay(
             let bench_started = testing.then(Instant::now);
             let submitted = overlay.render_if(
                 &build, target, overlay_frame, &publication.content, game_class,
-                || presentation.authorize(target, get_foreground_diablo()),
+                || presentation.authorize(target, windows.foreground()),
             );
             if std::mem::take(&mut presentation.cancelled) {
                 // A target change is not a graphics failure. Never publish
@@ -1186,7 +1195,7 @@ fn run_overlay(
             }
         }
         if snapshot {
-            if let Some(home) = map_dir.as_deref().filter(|_| usable && get_foreground_diablo() == Some(target)) {
+            if let Some(home) = map_dir.as_deref().filter(|_| usable && windows.foreground() == Some(target)) {
                 let submitted = show && presented.is_some() && presentation.retry_at.is_none();
                 reports.request(home, &frame, &publication.content, now, class_tracker.status(), submitted.then_some(&overlay), Some(variant));
             } else { reports.notify("没有可用的游戏画面"); }
@@ -1204,7 +1213,7 @@ fn run_overlay(
                 state,
                 error: selection_error.clone(),
                 game_class: game_class.map(|class| class.id()),
-                reset_character: scene_tracker.stable().ends_character(),
+                reset_character: game_exited || scene_tracker.stable().ends_character(),
                 affix_issue: affix_issue.map(affix::AffixIssue::message),
             });
         }

@@ -931,7 +931,7 @@ mod tests {
     }
 
     fn verify_live_class(source: &str, mut read: impl FnMut(ClassFrame<'_>) -> Option<CharacterClass>) {
-        use crate::capture::{get_foreground_diablo, CaptureStatus, ScreenCapturer};
+        use crate::capture::{GameWindows, CaptureStatus, ScreenCapturer};
         use windows::Win32::UI::HiDpi::GetDpiForWindow;
         let expected = std::env::var("HONGHUD_EXPECT_CLASS").unwrap();
         unsafe {
@@ -945,10 +945,11 @@ mod tests {
         let mut hits = 0;
         let mut last_target = None;
         let mut require_return = std::env::var_os("HONGHUD_TEST_REFOCUS").is_some();
+        let mut windows = GameWindows::default();
         let mut saw_background = false;
         while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(120));
-            let foreground = get_foreground_diablo();
+            let foreground = windows.foreground();
             if foreground != last_target {
                 tracker.interrupt_sampling();
                 if require_return && foreground.is_none() && hits >= 3 {

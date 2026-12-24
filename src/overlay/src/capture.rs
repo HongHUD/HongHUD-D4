@@ -1,4 +1,6 @@
 use crate::telemetry::{self, Level};
+mod game_window;
+pub(crate) use game_window::GameWindows;
 mod readback;
 mod wgc;
 mod whispers;
@@ -20,7 +22,7 @@ use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowTextW, IsWindow,
+    GetClientRect, GetCursorPos, GetSystemMetrics, GetWindowRect, IsWindow,
     SM_CXSCREEN, SM_CYSCREEN,
 };
 
@@ -214,10 +216,6 @@ impl WindowTarget {
     }
 }
 
-fn game_title(title: &str) -> bool {
-    matches!(title.trim(), "Diablo IV" | "Diablo® IV" | "暗黑破坏神IV" | "暗黑破坏神 IV" | "暗黑破坏神Ⅳ" | "暗黑破壞神IV" | "暗黑破壞神 IV")
-}
-
 pub fn get_mouse_state() -> (i32, i32, bool) {
     unsafe {
         let mut pt = POINT::default();
@@ -266,26 +264,6 @@ fn wgc_client_coordinates_exclude_chrome_and_reject_stale_frames() {
     assert_eq!(client_offset(WindowTarget { top: 40, ..target }, (2562, 1390), outer), None);
     let full = WindowTarget { top: 0, height: 1440, ..target };
     assert_eq!(capture_origin(full, (2560, 1440)), Some((0, 0)));
-}
-
-/// Mouse, overlay and analysis all use the game's client rectangle.
-pub fn get_foreground_diablo() -> Option<WindowTarget> {
-    unsafe {
-        let hwnd: HWND = GetForegroundWindow();
-        if hwnd.0.is_null() {
-            return None;
-        }
-        let mut buf = [0u16; 256];
-        let len = GetWindowTextW(hwnd, &mut buf);
-        if len <= 0 {
-            return None;
-        }
-        let title = String::from_utf16_lossy(&buf[..len as usize]);
-        if !game_title(&title) {
-            return None;
-        }
-        client_target(hwnd).filter(|target| target.width >= 640 && target.height >= 480)
-    }
 }
 
 fn client_target(hwnd: HWND) -> Option<WindowTarget> {
@@ -348,14 +326,6 @@ mod tests {
         assert!(!old.same_surface(WindowTarget { hwnd: HWND(std::ptr::dangling_mut()), ..old }));
     }
 
-    #[test]
-    fn a_guide_or_launcher_in_the_foreground_is_not_the_game() {
-        assert!(game_title("暗黑破坏神IV"));
-        assert!(game_title("Diablo IV"));
-        for title in ["暗黑破坏神IV 攻略", "Diablo IV – Battle.net", "暗黑破坏神IV - Google Chrome"] {
-            assert!(!game_title(title));
-        }
-    }
 
     #[test]
     fn idle_readbacks_stay_at_96_ms_and_wake_resumes_immediately() {
