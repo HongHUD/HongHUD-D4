@@ -43,9 +43,22 @@ const PARTS: [Part; 10] = [
     BottomLeft,
     BottomRight,
 ];
-const MATCH: f32 = 0.90;
+// A missing glyph must still fail even when its neighbours match. A whole
+// line is more stable than any single rasterised ideograph.
+const GLYPH_MIN: f32 = 0.65;
 
 impl Part {
+    fn threshold(self) -> f32 {
+        match self {
+            Crest => 0.72,
+            TopLeft | TopRight | BottomLeft | BottomRight => 0.68,
+            Left | Right => 0.82,
+            Button => 0.73,
+            Title => 0.85,
+            Body => 0.80,
+        }
+    }
+
     // Atlas index and nominal rectangle relative to the centred 960-unit modal.
     fn layout(self) -> (usize, i32, i32, i32, i32) {
         match self {
@@ -310,7 +323,7 @@ impl Patch {
         }
         // The full line has already passed. Check every ideograph so that a
         // missing or substituted character cannot hide in a high average.
-        let mut passed = cells.map(|c| c.score() >= MATCH);
+        let mut passed = cells.map(|c| c.score() >= GLYPH_MIN);
         // Fractional advances can move a stroke across the pixel centre.
         // Recheck only affected cells, at most half a pixel either way.
         for delta in [-1, 1] {
@@ -328,7 +341,7 @@ impl Patch {
                 }
             }
             for (ok, c) in passed.iter_mut().zip(shifted) {
-                *ok |= c.score() >= MATCH;
+                *ok |= c.score() >= GLYPH_MIN;
             }
         }
         passed[..self.count].iter().all(|&ok| ok)
@@ -387,7 +400,7 @@ impl Search {
         if let Some((n, pos)) = self.last {
             let patch = self.templates[n].as_ref()?;
             if (part == Crest || (pos.0 - center.0).abs() <= 3 && (pos.1 - center.1).abs() <= 3)
-                && patch.score(f, pos) >= MATCH
+                && patch.score(f, pos) >= part.threshold()
                 && patch.letters(f, pos)
             {
                 return self.last;
@@ -414,7 +427,7 @@ impl Search {
                 let variant = n.checked_sub(1).map(|v| variants[v]);
                 Patch::new(f, part, variant)
             });
-            if let Some(pos) = patch.find(f, center, 3, MATCH) {
+            if let Some(pos) = patch.find(f, center, 3, part.threshold()) {
                 self.last = Some((n, pos));
                 return self.last;
             }
@@ -505,5 +518,50 @@ mod tests {
                 .disconnected());
         }
         assert!(read(&pixels));
+    }
+    #[test]
+    fn subpixel_shift_accepts_both_lines_but_cannot_hide_a_missing_character() {
+        let mut image = image::open("../../test/fixtures/realms/network-dialog.png")
+            .unwrap()
+            .into_rgba8();
+        for p in image.pixels_mut() {
+            p.0.swap(0, 2);
+        }
+        let (w, h) = (2560, 1440);
+        let read = |data: &[u8]| ClassFrame::new(data, w, h).unwrap().disconnected();
+        let src = image.into_raw();
+        let mut filtered = src.clone();
+        for y in 480..960 {
+            for i in 4 * (y * w + 780)..4 * (y * w + 1780) {
+                filtered[i] = ((src[i] as u16
+                    + src[i - 4] as u16
+                    + src[i - 4 * w] as u16
+                    + src[i - 4 * w - 4] as u16)
+                    / 4) as u8;
+            }
+        }
+        assert!(read(&filtered));
+        // Erase each ideograph in turn with the local background. A good
+        // whole-line score or the previously accepted position cannot rescue it.
+        for i in 0..25 {
+            let (x, y, width, height, value) = if i < 7 {
+                (1130 + 43 * i, 540, 38, 39, 170)
+            } else {
+                (
+                    1026 + 26 * (i - 7) + if i >= 14 { 14 } else { 0 },
+                    709,
+                    26,
+                    31,
+                    27,
+                )
+            };
+            let mut missing = filtered.clone();
+            for row in y..y + height {
+                let start = 4 * (row * w + x);
+                missing[start..start + 4 * width].fill(value);
+            }
+            assert!(!read(&missing), "missing ideograph {i}");
+        }
+        assert!(read(&filtered));
     }
 }
