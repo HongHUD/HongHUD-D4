@@ -389,6 +389,58 @@ def selection_templates(client, write):
 
 
 
+def disconnect_templates(client, write):
+    """Luma + coverage for the modal and two complete localized lines."""
+    from PIL import ImageDraw, ImageFilter, ImageFont, ImageOps
+
+    raw = bytearray()
+
+    def add(image):
+        buf = io.BytesIO()
+        image.convert('LA').save(buf, format='PNG')
+        raw.extend(struct.pack('<I', buf.tell()))
+        raw.extend(buf.getvalue())
+
+    def frame(atlas, key):
+        if client.icons[key][0] != client.byname[44, '2DUI_' + atlas]:
+            raise ValueError(f'Unexpected modal atlas for {key}')
+        return client.crop(key)
+
+    # Order matches the renderer in character_class/disconnect.rs. Keep the
+    # original edges, including alpha, for rounding at non-integral scales.
+    for key in (2594863749, 2595151349, 4042875976, 3301228823, 1573628842):
+        add(frame('Frames_Modal', key))
+    for atlas, key, background in (
+        ('Social_Icons_transparentElements_sharedElements', 3579511171, 168),
+        ('Buttons_sharedElements', 1372293584, 27),
+    ):
+        art = frame(atlas, key)
+        add(Image.alpha_composite(Image.new('RGBA', art.size, (background,) * 3 + (255,)), art))
+
+    bundle = client.files(client.files('vfs-root')['zhCN_Text'])
+    loc = client.loc('H2OLayout')
+    for key, sno, blur, expected in (
+        ('DisconnectTitle', 1302, .8, (689, 95)),
+        ('DisconnectText', 1300, 1.6, (1888, 94)),
+    ):
+        font = ImageFont.truetype(io.BytesIO(client.get(bundle[f'payload/{sno}'])[32:]), 100)
+        line = Image.new('L', (2400, 200))
+        ImageDraw.Draw(line).text((0, 0), loc[key], font=font, fill=255)
+        line = line.crop(line.getbbox())
+        if line.size != expected:
+            raise ValueError(f'Unexpected glyph layout for {key}')
+        # Leave space for the antialiased edges. No fonts or captures are stored.
+        add(ImageOps.expand(line, 10).filter(ImageFilter.GaussianBlur(blur)))
+
+    path = ROOT / 'data/scene-disconnect.pack'
+    if write:
+        path.write_bytes(raw)
+    if path.read_bytes() != raw:
+        raise ValueError('Disconnect templates differ from client')
+    print('Verified modal frames, button and localized disconnect lines')
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", type=Path, required=True)
@@ -404,6 +456,7 @@ def main():
     import client_archive as client
 
     selection_templates(client, args.write)
+    disconnect_templates(client, args.write)
     rank_glyphs(client, args.write)
     paragon_catalog(args.write)
     scene_art(client, args.write)

@@ -1,3 +1,4 @@
+mod disconnect;
 mod panel;
 pub(crate) use panel::PanelMatch;
 #[cfg(test)]
@@ -406,70 +407,6 @@ impl<'a> ClassFrame<'a> {
     fn luma(self, x: f32, y: f32) -> i16 {
         let [r, g, b] = self.rgb(x, y);
         (3 * r + 6 * g + b) / 10
-    }
-
-    // The modal is centered in client coordinates. The gear or board
-    // behind it may still be visible, even when the connection is gone.
-    pub(crate) fn disconnected(self) -> bool {
-        use crate::ui_layout::{correlation, Anchor};
-        let f = crate::paragon::Frame { pixels:self.pixels, width:self.width, height:self.height };
-        let rgb = |x,y| Anchor::Center.sample(&f,x,y);
-        let green = |x,y| rgb(x,y)[1];
-        // Pale strip, two dark diamonds, and the red accept button. A
-        // literal title and body must also match before ending the session.
-        if ![1050, 1500].into_iter().all(|x| {
-            green(x, 560) >= 130 && green(x, 520) < 85 && green(x, 600) < 85
-        }) || ![875, 1682].into_iter().all(|x| green(x, 559) < 110)
-            || ![1218, 1341].into_iter().any(|x| {
-                let [r,g,b] = rgb(x,872);
-                r.saturating_sub(g.max(b)) >= 40
-            })
-        {
-            return false;
-        }
-        // Fractional title and body advances round separately at each
-        // display size. Measure each glyph locally, including the last one.
-        let (scale, left) = Anchor::Center.mapping(self.width as i32,self.height as i32);
-        let glyph = |x: usize, y: usize, step: usize, light: bool, mask: u64| {
-            let expected: [u8;64] = std::array::from_fn(|i| if (mask >> i) & 1 == 1 {255} else {0});
-            let xs: [i32;8] = std::array::from_fn(|j| (left + (0.5 + (x+j*step) as f32)*scale).floor() as i32);
-            let ys: [i32;8] = std::array::from_fn(|j| ((0.5 + (y+j*step) as f32)*scale).floor() as i32);
-            let radius = (scale.ceil() as i32 + 1).clamp(2,3);
-            if xs[0]<radius || ys[0]<radius || xs[7]+radius>=self.width as i32 || ys[7]+radius>=self.height as i32 {
-                return 0.;
-            }
-            let mut best=0f32;
-            for dy in -radius..=radius {
-                for dx in -radius..=radius {
-                    let sample:[u8;64]=std::array::from_fn(|i| {
-                        let u=(xs[i%8]+dx) as usize;
-                        let v=(ys[i/8]+dy) as usize;
-                        let p=self.pixels[4*(v*self.width+u)+1];
-                        if light {p} else {255-p}
-                    });
-                    best=best.max(correlation(&expected,&sample).unwrap_or_default());
-                }
-            }
-            best
-        };
-        // 网络连接已中断, followed by four independent body glyphs.
-        const TITLE: [u64; 7] = [
-            0x4149615555654141, 0x484b484b72364912, 0x78131252121a0a13, 0x49322aff12320212,
-            0x7e4202023e202020, 0x0808084949494808, 0x4155555f55971f45,
-        ];
-        const BODY: [(usize, u64); 4] = [
-            (1106, 0x8d220aff12024202), (1223, 0x02023e6619240100),
-            (1380, 0x1a2c4d5f7d6f4d7f), (1483, 0x8d220aff12024202),
-        ];
-        let mut total=0.;
-        for (i, mask) in TITLE.into_iter().enumerate() {
-            let score=glyph(1134+43*i,545,4,false,mask);
-            if score < 0.57 { return false; }
-            total+=score;
-        }
-        if total < 0.73*TITLE.len() as f32 { return false; }
-        let body=BODY.map(|(x,mask)|glyph(x,714,3,true,mask));
-        body.iter().all(|&score|score>=0.39) && body.iter().sum::<f32>()>=0.55*BODY.len() as f32
     }
 
     pub(crate) fn activity_panel_visible(self) -> bool {
