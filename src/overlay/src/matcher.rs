@@ -167,6 +167,8 @@ pub struct SkillTreeMatcher {
     require_class_match: bool,
     class_confirmed: bool,
     skill_view: Option<ViewKind>,
+    // Measured once on each acquisition frame. Never inherited by another search.
+    drawer: Option<crate::skill_progress::drawer::Drawer>,
     motion: TreeMotion,
     last_match: MatchResult,
     lost_since: Option<Instant>,
@@ -548,6 +550,7 @@ impl SkillTreeMatcher {
             require_class_match,
             class_confirmed: false,
             skill_view: None,
+            drawer: None,
             motion: TreeMotion::default(),
             last_match: MatchResult::idle(0.0),
             lost_since: None,
@@ -561,6 +564,7 @@ impl SkillTreeMatcher {
             require_class_match: self.require_class_match,
             class_confirmed: self.class_confirmed,
             skill_view: self.skill_view,
+            drawer: None,
             motion: TreeMotion::default(),
             last_match: self.last_match,
             lost_since: None,
@@ -581,6 +585,7 @@ impl SkillTreeMatcher {
     }
 
     pub fn reset(&mut self) {
+        self.drawer = None;
         self.motion.reset();
         self.last_match = MatchResult::idle(0.0);
         self.lost_since = None;
@@ -795,13 +800,7 @@ impl SkillTreeMatcher {
 
     #[inline]
     fn fullscreen_clip_rect(fw: usize, fh: usize) -> RectI {
-        let y = (fh as f32 * 0.065).round() as i32;
-        RectI {
-            x: 0,
-            y,
-            w: fw as i32,
-            h: (fh as f32 * 0.875).round() as i32,
-        }
+        crate::skill_progress::drawer::fullscreen_clip(fw,fh)
     }
 
     /// Evaluate 32x32 unmasked NCC directly from BGRA screen pixels (zero full-frame copy!).
@@ -1031,7 +1030,7 @@ impl SkillTreeMatcher {
             let tmpl = &self.tmpls[idx];
             let (ncc, rcx, rcy, ripx) =
                 Self::refine_hub_bgra(bgra, fw, fh, tmpl, full_cx, full_cy, full_ipx);
-            if ncc >= 0.66 {
+            if ncc >= 0.66 && (is_panel || Self::inside_skill_canvas(fw,fh,roi,self.drawer,rcx,rcy,ripx*0.5)) {
                 let cscale = (ripx / 148.0) * HUB_TO_CANVAS_SCALE;
                 if (0.14..=3.5).contains(&cscale) {
                     hits.push((ncc, idx, rcx, rcy, ripx, cscale));
@@ -1081,9 +1080,10 @@ impl SkillTreeMatcher {
         Some((s, tx, ty))
     }
 
-    fn inside_skill_canvas(fw: usize, fh: usize, roi: RectI, x: f32, y: f32, margin: f32) -> bool {
+    fn inside_skill_canvas(fw: usize, fh: usize, roi: RectI, drawer: Option<crate::skill_progress::drawer::Drawer>, x: f32, y: f32, margin: f32) -> bool {
         let (w, h) = (fw as f32, fh as f32);
-        if x < roi.x as f32 + margin
+        if x >= (roi.x+roi.w) as f32 || y >= (roi.y+roi.h) as f32
+            || x < roi.x as f32 + margin
             || x > (roi.x + roi.w) as f32 - margin
             || y < roi.y as f32 + margin
             || y > (roi.y + roi.h) as f32 - margin
@@ -1092,9 +1092,8 @@ impl SkillTreeMatcher {
         }
         // Ignore the stationary points counter, search bar and skill assignment controls.
         if roi.x == 0 {
-            !((x - margin < h * 0.316 && y - margin < h * 0.217)
-                || (x + margin > w - h * 0.395 && y - margin < h * 0.138)
-                || ((x - w * 0.5).abs() < h * 0.235 + margin && y + margin > h * 0.866))
+            !crate::skill_progress::drawer::controls(fw,fh,ViewKind::Fullscreen,drawer)
+                .any(|r| crate::skill_progress::drawer::intersects(r,x,y,margin,margin))
         } else {
             y - margin > h * 0.173 && (x - margin > w - h * 0.392 || y - margin > h * 0.216)
         }
@@ -1130,7 +1129,7 @@ impl SkillTreeMatcher {
                 let sx = cx + ((col as f32 + 0.5) / 16.0 - 0.5) * width;
                 let sy = cy + ((row as f32 + 0.5) / 16.0 - 0.5) * width;
                 let d = width / 64.0;
-                if !Self::inside_skill_canvas(fw, fh, roi, sx, sy, d + 1.0) {
+                if !Self::inside_skill_canvas(fw, fh, roi, self.drawer, sx, sy, d + 1.0) {
                     continue;
                 }
                 let mut value = 0.0;
@@ -1201,8 +1200,8 @@ impl SkillTreeMatcher {
                 let width = SKILL_ART_WIDTH * scale;
                 let x = anchor.screen.0 + dx * scale;
                 let y = anchor.screen.1 + dy * scale;
-                if !Self::inside_skill_canvas(fw, fh, roi, x, y, 0.0)
-                    || Self::inside_skill_canvas(fw, fh, roi, x, y, width * 0.72)
+                if !Self::inside_skill_canvas(fw, fh, roi, self.drawer, x, y, 0.0)
+                    || Self::inside_skill_canvas(fw, fh, roi, self.drawer, x, y, width * 0.72)
                 {
                     continue;
                 }
@@ -1245,7 +1244,7 @@ impl SkillTreeMatcher {
         for skill in self.skills.iter() {
             let x = skill.x * scale + tx;
             let y = skill.y * scale + ty;
-            if !Self::inside_skill_canvas(fw, fh, roi, x, y, width * 0.5) {
+            if !Self::inside_skill_canvas(fw, fh, roi, self.drawer, x, y, width * 0.5) {
                 continue;
             }
             let (score, cx, cy, w) =
@@ -1323,7 +1322,7 @@ impl SkillTreeMatcher {
                     + (x as f32 + SKILL_COARSE as f32 * 0.5) * roi.w as f32 / nw as f32;
                 let cy = roi.y as f32
                     + (y as f32 + SKILL_COARSE as f32 * 0.5) * roi.h as f32 / nh as f32;
-                if !Self::inside_skill_canvas(fw, fh, roi, cx, cy, width * 0.5) {
+                if !Self::inside_skill_canvas(fw, fh, roi, self.drawer, cx, cy, width * 0.5) {
                     continue;
                 }
                 let (score, x, y, art_width) =
@@ -1490,6 +1489,7 @@ impl SkillTreeMatcher {
             {
                 continue;
             }
+            self.drawer=crate::skill_progress::drawer::bounds(&RimFrame{pixels:bgra,width:fw,height:fh},view);
             if let Some((scale, tx, ty)) =
                 match self.match_hubs_pyramid(bgra, fw, fh, roi, view == ViewKind::Panel, &cancelled) {
                     Some(pose)

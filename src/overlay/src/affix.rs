@@ -16,6 +16,7 @@ mod repeat;
 pub(crate) mod gems;
 pub(crate) mod sockets;
 mod traits;
+mod attribute_bullet;
 pub(crate) mod prisms;
 mod rune_item;
 mod slot_selection;
@@ -432,7 +433,7 @@ impl AffixScanner {
                         }
                         match &target {
                             ScanTarget::Equipment(_) => {
-                                if !reused && job.card == 0 && job.height == 1440 {
+                                if !reused && job.card == 0 {
                                     fresh = response.as_ref().map(|r| (job.crop, r.lines.clone()));
                                 }
                                 finish_scan(&job, response)
@@ -772,10 +773,10 @@ impl AffixScanner {
                     let current = source.is_some() && generation == track.generation;
                     let applied = current && source.is_some_and(|(frame,size)| track.apply_scan(outcome, frame, size, now));
                     if applied && card == 0 && equipment_tab
-                        && self.focus == rune_item::Focus::Equipment && source.is_some_and(|(_,size)| size == (2560, 1440))
+                        && self.focus == rune_item::Focus::Equipment
                     {
-                        if let (Some(cell), Some((crop, lines))) = (self.bag_hover.cell, fresh) {
-                            self.bag_hover.repeats.remember(cell, crop, lines, &self.crop_buffer, track);
+                        if let (Some((_, size)), Some(cell), Some((crop, lines))) = (source, self.bag_hover.cell, fresh) {
+                            self.bag_hover.repeats.remember(size, cell, crop, lines, &self.crop_buffer, track);
                         }
                     }
                     changed |= applied;
@@ -937,11 +938,11 @@ impl AffixScanner {
             pixels.extend_from_slice(&frame[start..start + crop.w as usize * 4]);
         }
         if let ScanTarget::Equipment(lines) = &mut target {
-            if equipment_tab && card_index == 0 && size == (2560, 1440)
-                && card.attempts == 0 && card.sample.white == 4
+            if equipment_tab && card_index == 0 && self.focus == rune_item::Focus::Equipment
+                && card.attempts == 0 && (card.stable || card.sample.white == 4)
             {
                 if let Some(cell) = self.bag_hover.cell {
-                    if let Some(previous) = self.bag_hover.repeats.lookup(cell, crop, &pixels) {
+                    if let Some(previous) = self.bag_hover.repeats.lookup(size, cell, crop, &pixels, card.sample.white == 4) {
                         // A cache reply would beat preview validation. Recheck the
                         // entire image on the next confirmed frame before sending.
                         if preview {
@@ -1424,6 +1425,7 @@ impl OpeningCard {
         self.stable = unchanged && self.confirmed(now);
         self.faded = !unchanged && self.attempts == 0 && self.confirmed(now)
             && now - self.first_seen < MAX_OPENING_WAIT && near_anchor
+            && calibrated_fade(size)
             && (bounds.x - previous.x).abs() <= 16 && (bounds.w - previous.w).abs() <= 24
             && (bounds.y - previous.y).abs() <= 8 && (bounds.h - previous.h).abs() <= 32
             && sample.inside(bounds) && sample.finished_fade(&self.sample);
@@ -1464,6 +1466,12 @@ impl OpeningCard {
     }
 }
 
+// Static screenshots do not establish the transition time or the compositor
+// noise envelope. Other clients use normal stability and exact crop identity.
+fn calibrated_fade(client: (usize, usize)) -> bool {
+    client == (2560, 1440)
+}
+
 #[derive(Clone)]
 struct OpeningEdges {
     area: RectI,
@@ -1485,7 +1493,7 @@ impl OpeningEdges {
             for x in (left..right).step_by(step as usize) {
                 let edge = text_edge(frame, width, x, y, radius).saturating_sub(24);
                 edges.push(edge);
-                if (width, height) == (2560, 1440) && white < 4 && edge >= 48 {
+                if calibrated_fade((width, height)) && white < 4 && edge >= 48 {
                     // Native white lettering in the body, not a colored glow.
                     let p = &frame[(y as usize * width + x as usize) * 4..];
                     if p[1] >= 230 && p[2] >= p[1] && p[1] >= p[0] && p[2] - p[0] <= 36 {
@@ -2566,6 +2574,9 @@ fn match_core_rows(
     }
     view
 }
+
+#[cfg(test)]
+pub(crate) mod real_cards;
 
 #[cfg(test)]
 mod tests {

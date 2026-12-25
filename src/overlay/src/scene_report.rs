@@ -247,7 +247,9 @@ impl Reporter {
             }
         }
         if let Some(rect) = display.skill_drawer {
-            add("skill_drawer", rect);
+            add("skill_drawer", rect.panel);
+            add("skill_arrow", rect.arrow);
+            add("skill_legend", rect.legend);
         }
         let mut rim_scores = Vec::new();
         if let Some(drawn) = drawn {
@@ -378,6 +380,9 @@ impl Reporter {
             "body_rails":feedback.body_edges.map(|e| json!({
                 "left":e.left, "right":e.right, "left_top":e.left_top, "right_top":e.right_top
             })),
+            "skill_drawer_evidence": display.skill_drawer.map(|d| json!({
+                "header_seen": d.header_seen, "legend_seen": d.legend_seen
+            })),
             "skill_tree_scale":display.pose.locked.then_some(display.pose.scale)});
         let path = home.join(diagnostics_settings::SNAPSHOTS);
         let gpu = self.history.back().and_then(|s|s.gpu);
@@ -389,10 +394,15 @@ impl Reporter {
             let dir = path.join(format!(".{name}.partial"));
             fs::create_dir(&dir)?;
             let result = (|| {
-                if let Some(c) = ClassFrame::new(&pixels, w, h) {
+                if let Some(mut c) = ClassFrame::new(&pixels, w, h) {
+                    // The gear-column conflict check must use the same HUD
+                    // evidence as the scene router on this capture.
+                    c.gpu = gpu;
                     meta["evidence"] = json!({"bag":c.equipment_visible(),"stash":c.stash_visible(),
                         "gear_column":c.gear_column_visible(),"socketables":c.socketables_visible(),
                         "activity":c.activity_panel_visible(),"hud_center_1152":gpu.and_then(|g|g.hud),
+                        "action_bar_pixels":gpu.and_then(|g|g.bar_pose),
+                        "whispers_pixels":gpu.and_then(|g|g.whispers),
                         "hud_textures":gpu.map(|g| {
                             let [life,bar,resource,minimap] = g.hud_scores;
                             json!({"life":life,"action_bar":bar,"resource":resource,"minimap":minimap})
@@ -402,7 +412,7 @@ impl Reporter {
                 meta["bag_icon_confidence"] = json!(crate::ui_layout::bag_scores(&Frame { pixels:&pixels,width:w,height:h }));
                 meta["class_emblem"] = json!(crate::scene_symbols::emblem(&crate::paragon::Frame{pixels:&pixels,width:w,height:h})
                     .map(|(class,score)|json!({"class":class.id(),"correlation":score})));
-                meta["skill_icon_confidence"] = json!(crate::skill_progress::identity::scores(&pixels,w,h));
+                meta["skill_icon_confidence"] = json!(crate::skill_progress::identity::scores(&pixels,w,h,gpu.and_then(|g|g.bar_pose)));
                 for p in pixels.chunks_exact_mut(4) { p.swap(0,2); p[3] = 255; }
                 let save = |name: &str, data: &[u8]| image::save_buffer(dir.join(name), data, w as u32, h as u32,
                     image::ColorType::Rgba8).map_err(io::Error::other);

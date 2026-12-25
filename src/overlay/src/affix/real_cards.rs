@@ -1,0 +1,70 @@
+//! Optional diagnostics on original, verified client pixels. No guide or
+//! synthetic player input. Examine row geometry without making a gear claim.
+use super::*;
+
+pub(crate) fn measure(
+    ocr: &mut OcrWorker,
+    pixels: &[u8],
+    (width, height): (usize, usize),
+    id: &str,
+    expected: &[(i32, i32, bool)],
+) -> Vec<serde_json::Value> {
+    let mut results = Vec::new();
+    let mut seen = vec![0usize; expected.len()];
+    // No cursor was recorded for older screenshots. Keep both candidates,
+    // without claiming which card was equipped or under the cursor.
+    let Some(cards) =
+        CardLocator::default().find::<false>(pixels, (width, height), width as i32 / 2)
+    else {
+        assert!(expected.is_empty(), "{id}: annotated card not found");
+        return results;
+    };
+    for crop in [Some(cards.hovered), cards.equipped].into_iter().flatten() {
+        let mut job = tests::empty_job(height);
+        job.crop = crop;
+        for y in crop.y..crop.y + crop.h {
+            let i = (y as usize * width + crop.x as usize) * 4;
+            job.pixels
+                .extend_from_slice(&pixels[i..i + 4 * crop.w as usize]);
+        }
+        let response = ocr.read_crop(crop, height, &job.pixels, true).unwrap();
+        let lines = scan_lines(&job, response).unwrap_or_default();
+        let left = lines
+            .iter()
+            .find(|line| {
+                let text = letters(&line.text);
+                (text.contains("物品强度") || text.contains("物品度")) && line.number_x.is_some()
+            })
+            .map(|line| line.rect.x);
+        let rect = |r: RectI| [r.x, r.y, r.w, r.h];
+        let rows = lines
+            .iter()
+            .filter_map(|line| {
+                let x = left?;
+                let now = Instant::now();
+                let hit = attribute_bullet::locate(&job, x, line.rect);
+                let us = now.elapsed().as_micros();
+                for (i, &(x, y, ordinary)) in expected.iter().enumerate() {
+                    let r = line.rect;
+                    if (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y) {
+                        assert_eq!(
+                            hit.is_some(),
+                            ordinary,
+                            "{id}: unexpected bullet at text ({x},{y})"
+                        );
+                        seen[i] += 1;
+                    }
+                }
+                Some(serde_json::json!({
+                    "rect":rect(line.rect), "ordinary":hit.is_some(), "hit":hit, "us":us
+                }))
+            })
+            .collect::<Vec<_>>();
+        results.push(serde_json::json!({"bounds":rect(crop),"left":left,"rows":rows}));
+    }
+    // A missing or overlapping OCR row must not pass as a negative sample.
+    for (n, label) in seen.into_iter().zip(expected) {
+        assert_eq!(n, 1, "{id}: expected just one OCR row for {label:?}");
+    }
+    results
+}

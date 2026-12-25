@@ -2,6 +2,37 @@
 use windows::core::Result;
 use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::*};
 
+/// Verified rectangles in the current game client, in half-open pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Bounds {
+    pub progress: [i32; 4],
+    pub tree: [i32; 4],
+}
+impl Bounds {
+    fn unpack(key: u32, (w, h): (usize, usize)) -> Option<Self> {
+        if key == 0 {
+            return None;
+        }
+        // Mirror the shader's round-to-nearest-even after the same float
+        // conversion, including for odd-width or odd-height clients.
+        let scale = h as f32 / 1200.;
+        let px = |n: f32| (n * scale).round_ties_even() as i32;
+        let variant = (key >> 11 & 7) as i32;
+        let shift = (key >> 14 & 15) as i32;
+        let x = (w / 2) as i32 + (key & 63) as i32 - 24 + px(-31.);
+        let y = h as i32 + ((key >> 6) & 31) as i32 - 12 + px(-108.5);
+        let width = h as i32 / 4 + variant / 2;
+        let height = h as i32 * 29 / 1200 + variant % 2;
+        let side = px(50.);
+        let left = x + width + px(15.) + shift % 3 - 1;
+        let top = y + ((height - side) as f32 * 0.5).round_ties_even() as i32 + shift / 3 - 1;
+        Some(Self {
+            progress: [x, y, width, height],
+            tree: [left, top, side, side],
+        })
+    }
+}
+
 pub(super) struct Detector {
     shader: ID3D11ComputeShader,
     sampler: ID3D11SamplerState,
@@ -168,7 +199,16 @@ impl Detector {
                 ]),
             );
             ctx.CSSetUnorderedAccessViews(0, 1, Some([Some(self.view.clone())].as_ptr()), None);
-            ctx.Dispatch(49, 25, 3);
+            // Each span has at most two legal integer sizes. If 29*h/1200
+            // is integral, h/4 is integral too, so there is just one pair.
+            let variants = if h % 1200 == 0 {
+                1
+            } else if h % 4 == 0 {
+                2
+            } else {
+                4
+            };
+            ctx.Dispatch(49, 25, variants);
             ctx.CSSetShaderResources(0, Some(&[None, None, None]));
             ctx.CSSetUnorderedAccessViews(0, 1, Some([None].as_ptr()), None);
             ctx.CopyResource(&self.staging, &self.output);
@@ -176,11 +216,22 @@ impl Detector {
         Ok(true)
     }
 
+    #[cfg(test)]
     pub(super) fn read(&self, ctx: &ID3D11DeviceContext) -> Result<bool> {
+        self.key(ctx).map(|k| k != 0)
+    }
+    pub(super) fn bounds(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        size: (usize, usize),
+    ) -> Result<Option<Bounds>> {
+        self.key(ctx).map(|k| Bounds::unpack(k, size))
+    }
+    fn key(&self, ctx: &ID3D11DeviceContext) -> Result<u32> {
         let mut data = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe {
             ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut data))?;
-            let hit = data.pData.cast::<u32>().read() != 0;
+            let hit = data.pData.cast::<u32>().read();
             ctx.Unmap(&self.staging, 0);
             Ok(hit)
         }
@@ -234,31 +285,37 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "requires a D3D11 hardware device"]
-    fn whispers_only() {
-        let mut detect = hardware();
-        let mut image = image::open("../../test/fixtures/realms/realm-season-map.png")
-            .unwrap()
-            .into_rgba8();
-        for (x, y, p) in image.enumerate_pixels_mut() {
-            if y < 1280 || y > 1368 || x < 1230 || x > 1690 {
-                *p = image::Rgba([0; 4]);
-            }
-        }
-        assert!(detect(&image));
-        for (lo, hi, top, bottom) in [
-            (1608, 1690, 1280, 1368),
-            (1230, 1605, 1280, 1368),
-            (1416, 1433, 1318, 1338),
+    fn empty_result_and_recorded_progress_bounds() {
+        assert_eq!(Bounds::unpack(0, (2560, 1440)), None);
+        // Geometry corresponding to measured bar / tree pairs. Only the
+        // template variant and pixel offsets contribute to the decoded boxes.
+        for (size, x, y, v, s, progress, tree) in [
+            (
+                (2560, 1351),
+                24,
+                12,
+                3,
+                4,
+                [1245, 1229, 338, 33],
+                [1600, 1217, 56, 56],
+            ),
+            (
+                (2560, 1440),
+                25,
+                12,
+                1,
+                1,
+                [1244, 1310, 360, 35],
+                [1622, 1297, 60, 60],
+            ),
         ] {
-            let mut masked = image.clone();
-            for x in lo..hi {
-                for y in top..bottom {
-                    masked.put_pixel(x, y, image::Rgba([0; 4]));
-                }
+            let key = (s << 14) | (v << 11) | (y << 6) | x;
+            for quality in [1, 16383] {
+                assert_eq!(
+                    Bounds::unpack(key | (quality << 18), size),
+                    Some(Bounds { progress, tree })
+                );
             }
-            assert!(!detect(&masked), "{lo}");
-            assert!(detect(&image));
         }
     }
 

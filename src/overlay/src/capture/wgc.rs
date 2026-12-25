@@ -22,7 +22,7 @@ use windows::Win32::System::WinRT::Direct3D11::{
 
 pub(super) struct FramePool {
     detector: Option<super::whispers::Detector>,
-    pub(super) world_map: bool,
+    pub(super) whispers: Option<super::whispers::Bounds>,
     trace_frames: bool,
     pub(super) source_time: Option<i64>,
     pub(super) device: ID3D11Device,
@@ -84,7 +84,7 @@ impl FramePool {
                         );
                     })
                     .ok(),
-                world_map: false,
+                whispers: None,
                 trace_frames: std::env::var_os("D4_AFFIX_TRACE").is_some(),
                 source_time: None,
                 device,
@@ -248,8 +248,7 @@ impl FramePool {
                     .CopySubresourceRegion(staging, 0, 0, 0, 0, &tex, 0, Some(&region));
             }
             let status = readback::receive(&self.ctx, staging, size, out_bgra);
-            self.world_map =
-                pending.is_some_and(|detector| detector.read(&self.ctx).unwrap_or(false));
+            self.whispers = pending.and_then(|detector| detector.bounds(&self.ctx,size).ok().flatten());
             let _ = frame.Close();
             status
         }

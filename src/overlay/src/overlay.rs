@@ -11,7 +11,9 @@ use crate::build_data::{class_label, BuildData};
 use crate::character_class::CharacterClass;
 use crate::capture::WindowTarget;
 use crate::icon_rim::{IconRim, RimFrame, RimShape};
-use crate::matcher::{MatchResult, ViewKind};
+use crate::matcher::MatchResult;
+#[cfg(test)]
+use crate::matcher::ViewKind;
 use crate::paragon::{Mark, MarkKind};
 use windows::core::{w, Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
@@ -63,6 +65,8 @@ use windows::Win32::UI::Input::{
 use windows::Win32::UI::WindowsAndMessaging::WM_INPUT;
 
 mod skill_captions;
+#[cfg(test)]
+pub(crate) mod real_tree;
 
 #[cfg(test)]
 mod feedback_replay;
@@ -1418,23 +1422,27 @@ impl Direct2DOverlay {
                     pushed_clip = true;
                 }
 
+                let controls = crate::skill_progress::drawer::controls(
+                    target.width, target.height, m.view, skill_drawer,
+                ).collect::<Vec<_>>();
                 let mut records = Vec::new();
                 if let Some(pixels) = frame.filter(|pixels| pixels.len() == target.width * target.height * 4) {
                     let frame = RimFrame { pixels, width: target.width, height: target.height };
                     let mut progress = crate::skill_progress::SkillFeedback::read(
-                        build, self.variant_idx, game_class.map(|class| class.id()), &frame, m.view, feedback.left_bar,
+                        build, self.variant_idx, game_class.map(|class| class.id()), &frame, m.view, feedback.bar_pose,
                     );
                     if let Some(reading) = &mut progress { reading.investment = feedback.investment; }
                     let mut mouse = POINT::default();
                     let cursor = GetCursorPos(&mut mouse).is_ok().then(|| target.local_pointer(mouse.x, mouse.y));
                     let mut labels = skill_captions::Captions::new(build, self.variant_idx, m, target);
-                    if let Some(drawer) = skill_drawer { labels.reserve(drawer); }
+                    for &rect in &controls { labels.reserve(rect); }
+                    let clear = |rim| !controls.iter().any(|&rect| skill_captions::covered(rim, rect));
                     for node in variant.nodes.iter().filter(|n| n.points > 0) {
                         let shape = RimShape::for_node(node);
                         let (x, y) = m.canvas_to_screen(node.x, node.y);
                         let nominal = shape.nominal_rim(x, y, m.scale);
                         let visible = node_in_view(nominal, m.clip_rect, target)
-                            && !skill_drawer.is_some_and(|rect| skill_captions::covered(nominal, rect));
+                            && clear(nominal);
                         let located = if visible {
                             frame.locate_skill(shape, x, y, m.scale).or_else(|| {
                                 progress.as_ref()?.recover_square(&frame, node, x, y, m.scale)
@@ -1442,7 +1450,7 @@ impl Direct2DOverlay {
                         } else {
                             None
                         };
-                        let (rim, quality) = match located {
+                        let (rim, quality) = match located.filter(|&(rim, _)| clear(rim)) {
                             Some((rim, quality)) => (Some(rim), quality),
                             None => (None, 0.0),
                         };
@@ -1479,26 +1487,13 @@ impl Direct2DOverlay {
                 }
 
                 // The skill canvas scrolls behind these fixed game controls.
-                let fixed_controls: &[[f32; 4]] = match m.view {
-                    ViewKind::Fullscreen => &[
-                        [0.022, 0.069, 0.177, 0.217], // Available points
-                        [0.777, 0.086, 0.990, 0.139], // Keyword search
-                        [0.366, 0.878, 0.634, 0.948], // Skill allocation bar
-                        [0.484, 0.855, 0.516, 0.901], // Allocation arrow
-                    ],
-                    ViewKind::Panel => &[[0.646, 0.126, 0.781, 0.219]],
-                    ViewKind::None => &[],
-                };
-                let (width, height) = (self.width as f32, self.height as f32);
-                let drawer = skill_drawer.map(|r| [r.x as f32 / width, r.y as f32 / height,
-                    (r.x + r.w) as f32 / width, (r.y + r.h) as f32 / height]);
-                for [left, top, right, bottom] in fixed_controls.iter().copied().chain(drawer) {
+                for rect in controls {
                     self.d2d_rt.PushAxisAlignedClip(
                         &D2D_RECT_F {
-                            left: left * width,
-                            top: top * height,
-                            right: right * width,
-                            bottom: bottom * height,
+                            left: rect.x as f32,
+                            top: rect.y as f32,
+                            right: (rect.x + rect.w) as f32,
+                            bottom: (rect.y + rect.h) as f32,
                         },
                         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                     );

@@ -170,7 +170,7 @@ fn candidates(rails: &[Rail], height: usize) -> Vec<Rail> {
         .collect()
 }
 
-fn read(f: &Frame<'_>, clip: RectI, square: Rail) -> Option<(CharacterClass, AnchorHit)> {
+fn read(f: &Frame<'_>, clip: RectI, drawer:Option<crate::skill_progress::drawer::Drawer>, square: Rail) -> Option<(CharacterClass, AnchorHit)> {
     let (x, y) = (square.x, square.y);
     let mut best = None;
     let mut high = 0.80;
@@ -181,6 +181,7 @@ fn read(f: &Frame<'_>, clip: RectI, square: Rail) -> Option<(CharacterClass, Anc
                 f.width,
                 f.height,
                 clip,
+                drawer,
                 x,
                 y,
                 side * 0.5 + 1.,
@@ -310,6 +311,9 @@ pub(crate) fn identify_class(
         return None;
     }
     let clip = tree_clip(f, view)?;
+    let drawer=crate::skill_progress::drawer::bounds(&crate::icon_rim::RimFrame {
+        pixels:f.pixels,width:f.width,height:f.height,
+    },view);
     let lines = rails(f, clip, &cancelled)?;
     let mut hits: Vec<AnchorHit> = Vec::new();
     let mut owner = None;
@@ -318,7 +322,7 @@ pub(crate) fn identify_class(
         if cancelled() {
             return None;
         }
-        let Some((hero, hit)) = read(f, clip, candidate) else {
+        let Some((hero, hit)) = read(f, clip, drawer, candidate) else {
             continue;
         };
         if owner.is_some_and(|old| old != hero) {

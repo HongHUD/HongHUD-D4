@@ -46,6 +46,9 @@ const PARTS: [Part; 10] = [
 // A missing glyph must still fail even when its neighbours match. A whole
 // line is more stable than any single rasterised ideograph.
 const GLYPH_MIN: f32 = 0.65;
+// Coordinate basis of the recorded modal artwork, not a game resolution.
+const MODAL_WIDTH: i32 = 960;
+const MODAL_HEIGHT: i32 = 1440;
 
 impl Part {
     fn threshold(self) -> f32 {
@@ -142,12 +145,20 @@ impl Part {
 // tightly cropped template in isolation would round its two edges differently.
 fn scaled(part: Part, height: i32) -> (i32, i32, GrayAlphaImage) {
     let (_, x, y, w, h) = part.layout();
-    let src = part.render(1., w, h, (0., 0.));
-    if height == 1440 {
-        return (x, y, src);
+    // The recorded reference never changes with client dimensions. Avoid
+    // rerendering every unscaled pixel on each resize.
+    static REFERENCES: LazyLock<[GrayAlphaImage; PARTS.len()]> = LazyLock::new(|| {
+        PARTS.map(|p| {
+            let (_, _, _, w, h) = p.layout();
+            p.render(1., w, h, (0., 0.))
+        })
+    });
+    let src = &REFERENCES[PARTS.iter().position(|&v| v == part).unwrap()];
+    if height == MODAL_HEIGHT {
+        return (x, y, src.clone());
     }
-    let sx = (height * 2 / 3) as f32 / 960.;
-    let sy = height as f32 / 1440.;
+    let sx = (height * 2 / 3) as f32 / MODAL_WIDTH as f32;
+    let sy = height as f32 / MODAL_HEIGHT as f32;
     let (x0, y0) = (
         (x as f32 * sx).floor() as i32,
         (y as f32 * sy).floor() as i32,
@@ -229,7 +240,7 @@ struct Patch {
 impl Patch {
     fn new(f: ClassFrame, part: Part, variant: Option<Variant>) -> Self {
         let h = f.height as i32;
-        let s = h as f32 / 1440.;
+        let s = h as f32 / MODAL_HEIGHT as f32;
         let panel = (f.width as i32 - h * 2 / 3) / 2;
         let (x, y, image) = if let Some(((dw, dh), phase)) = variant {
             let (_, x, y, w, v) = part.layout();
@@ -367,15 +378,6 @@ impl Patch {
 // Rounding may move the edges by one pixel. Vary the subpixel phase of
 // text separately, keeping each line and its tracking intact.
 type Variant = (Offset, (f32, f32));
-const EDGES: [Variant; 7] = [
-    ((0, 0), (0., 0.)),
-    ((0, 1), (0., 0.)),
-    ((1, 0), (0., 0.)),
-    ((0, -1), (0., 0.)),
-    ((-1, 0), (0., 0.)),
-    ((1, -1), (0., 0.)),
-    ((-1, 1), (0., 0.)),
-];
 const PHASES: [Variant; 4] = [
     ((0, 0), (0., 0.)),
     ((0, 0), (0.5, 0.)),
@@ -383,26 +385,58 @@ const PHASES: [Variant; 4] = [
     ((0, 0), (0.5, 0.5)),
 ];
 
-// Each part has up to eight variants. Store one packed offset and one
+fn variants(part: Part, height: i32) -> ([Variant; 4], usize) {
+    if matches!(part, Title | Body) {
+        return (PHASES, PHASES.len());
+    }
+    // Rounding the endpoints of a stretched control gives floor or ceil of
+    // the span. Avoid building impossible sizes and handle both axes rounding
+    // in the same direction. The scaled reference occupies slot zero.
+    let (_, _, _, w, h) = part.layout();
+    let other = |span: i32| {
+        let n = span * height;
+        let rounded = (span as f32 * (height as f32 / MODAL_HEIGHT as f32)).round() as i32;
+        n / MODAL_HEIGHT + (n + MODAL_HEIGHT - 1) / MODAL_HEIGHT - 2 * rounded
+    };
+    let (dx, dy) = (other(w), other(h));
+    let mut values = [((0, 0), (0., 0.)); 4];
+    // At one-to-one scale the reference already uses the unfiltered artwork.
+    let mut count = usize::from(height != MODAL_HEIGHT);
+    for (active, delta) in [
+        (dy != 0, (0, dy)),
+        (dx != 0, (dx, 0)),
+        (dx != 0 && dy != 0, (dx, dy)),
+    ] {
+        if active {
+            values[count].0 = delta;
+            count += 1;
+        }
+    }
+    (values, count)
+}
+
+// Reserve eight GPU headers per part, with at most five in use. Store one packed offset and one
 // luma word per opaque pixel. Empty headers disable unused variants.
 pub(super) fn templates(f: ClassFrame, words: &mut Vec<u32>) {
+    // Horizontal centring belongs to this frame, never to the height-keyed
+    // texture table. The CPU path retains absolute client coordinates.
+    let panel = (f.width as i32 - f.height as i32 * 2 / 3) / 2;
     for (index, part) in PARTS.into_iter().enumerate() {
-        let variants: &[Variant] = match part {
-            _ if f.height == 1440 => &[],
-            Title | Body => &PHASES,
-            _ => &EDGES,
-        };
+        let (variants, count) = variants(part, f.height as i32);
         for (n, variant) in std::iter::once(None)
-            .chain(variants.iter().copied().map(Some))
+            .chain(variants[..count].iter().copied().map(Some))
             .enumerate()
         {
             let p = Patch::new(f, part, variant);
             let k = 48 + (index * 8 + n) * 5;
+            // A WGC source may include the frame and title bar. Check
+            // against the client before sampling any nearby offset.
+            words.push((p.size.0 as u32) | ((p.size.1 as u32) << 16));
             let start = words.len() as u32;
             words[k..k + 5].copy_from_slice(&[
                 start,
                 p.pixels.len() as u32,
-                p.origin.0 as u32,
+                (p.origin.0 - panel) as u32,
                 p.origin.1 as u32,
                 part.threshold().to_bits(),
             ]);
@@ -429,10 +463,43 @@ pub(super) fn templates(f: ClassFrame, words: &mut Vec<u32>) {
     }
 }
 
+#[test]
+fn modal_sizes_cover_rounded_spans_without_duplicates() {
+    for h in 360..=4320 {
+        for part in PARTS {
+            if matches!(part, Title | Body) {
+                continue;
+            }
+            let (_, _, _, w, d) = part.layout();
+            let (items, count) = variants(part, h);
+            let round = |v| (v as f32 * (h as f32 / MODAL_HEIGHT as f32)).round() as i32;
+            let extents = |n| {
+                [
+                    n * h / MODAL_HEIGHT,
+                    (n * h + MODAL_HEIGHT - 1) / MODAL_HEIGHT,
+                ]
+            };
+            for x in extents(w) {
+                for y in extents(d) {
+                    let matched = items[..count]
+                        .iter()
+                        .filter(|((dx, dy), _)| (round(w) + dx, round(d) + dy) == (x, y))
+                        .count();
+                    assert_eq!(
+                        matched + usize::from(h == MODAL_HEIGHT),
+                        1,
+                        "{part:?} @ {h}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Search {
     // Index zero is the scaled layout. Build native variants only on demand.
-    templates: [Option<Patch>; 1 + EDGES.len()],
+    templates: [Option<Patch>; 1 + PHASES.len()],
     last: Option<(usize, Offset)>,
 }
 impl Search {
@@ -457,15 +524,11 @@ impl Search {
             // This only locates candidates. Require a full-strength match below.
             center = crest.find(f, (0, 0), 12, 0.60)?;
         }
-        let variants: &[Variant] = match part {
-            _ if f.height == 1440 => &[],
-            Title | Body => &PHASES,
-            _ => &EDGES,
-        };
+        let (variants, count) = variants(part, f.height as i32);
         // The crest indicates which layout to try first, never which to accept.
-        for i in 0..=variants.len() {
+        for i in 0..=count {
             let n = if native_first {
-                (i + 1) % (variants.len() + 1)
+                (i + 1) % (count + 1)
             } else {
                 i
             };

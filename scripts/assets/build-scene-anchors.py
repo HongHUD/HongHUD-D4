@@ -450,6 +450,10 @@ def hud_templates(client, write):
         (840142768, "2DUI_ActionBar", (459, 346)),
         (836901572, "2DUI_ActionBar_CoOp", (460, 344)),
         (3023194180, "2DUIMinimap", (500, 401)),
+        (1855465872, "2DUI_ActionBar", (400, 400)),  # HealthBallFortified/FortifiedBase
+        (542698940, "2DUI_ActionBar", (134, 154)),  # Template_SkillSlotFraming/slot_frame
+        (3082241381, "2DUI_ActionBar", (16, 158)),  # slot_separator
+        (3722428390, "2DUI_ActionBar", (364, 386)),  # PlayerLeft ManaBallFrame
     ):
         art = client.crop(key)
         if names[client.icons[key][0]] != atlas or art.size != size:
@@ -465,7 +469,45 @@ def hud_templates(client, write):
         path.write_bytes(raw)
     if path.read_bytes() != raw:
         raise ValueError("HUD textures changed")
-    print("Verified action bar, both globe frames and minimap parchment")
+    print("Verified action bar, skill rails, normal and fortified globes and minimap parchment")
+
+
+def attribute_bullet(client, write):
+    # Inline font icon in ItemTooltipTemplate (49777), not a fixed window.
+    art = client.crop(2627966652)
+    if (client.icons[2627966652][0] != client.byname[44, "2DUIFontIcon"] or
+            art.size != (14, 14) or
+            client.loc("UIFontIcons")["ItemTooltipAttributeBullet"] != "{icon:AttributeBullet, .8}"):
+        raise ValueError("Unexpected ItemTooltipAttributeBullet")
+    raw = art.getchannel("A").tobytes()
+    path = ROOT / "data/scene-attribute-bullet.bin"
+    if write:
+        path.write_bytes(raw)
+    if path.read_bytes() != raw:
+        raise ValueError("Attribute bullet does not match client")
+    print("Verified native attribute bullet alpha")
+
+
+def skill_drawer_templates(client, write):
+    """Keep the native alpha on Skills_Header and the untinted Legend top edge."""
+    raw = bytearray()
+    for key, atlas, size in (
+        (2814133791, "2DUI_ListBanner_02", (879, 98)),
+        (2435722004, "2DUI_MenuNav_sharedElements", (480, 130)),
+    ):
+        art = client.crop(key)
+        if client.icons[key][0] != client.byname[44, atlas] or art.size != size:
+            raise ValueError(f"Unexpected skill control {key}")
+        image = io.BytesIO()
+        art.convert("LA").save(image, format="PNG")
+        raw.extend(struct.pack("<I", image.tell()))
+        raw.extend(image.getvalue())
+    path = ROOT / "data/scene-skill-controls.pack"
+    if write:
+        path.write_bytes(raw)
+    if path.read_bytes() != raw:
+        raise ValueError("Skill tree header or Legend changed")
+    print("Verified skill assignment header and Legend")
 
 
 def whisper_templates(client, write):
@@ -503,6 +545,8 @@ def main():
     selection_templates(client, args.write)
     disconnect_templates(client, args.write)
     hud_templates(client, args.write)
+    skill_drawer_templates(client, args.write)
+    attribute_bullet(client, args.write)
     whisper_templates(client, args.write)
     rank_glyphs(client, args.write)
     paragon_catalog(args.write)

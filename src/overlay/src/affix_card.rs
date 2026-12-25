@@ -70,7 +70,7 @@ pub(crate) fn body_edges(
         return None;
     }
     let scale = |v: i32| (v * h as i32 + 720) / 1440;
-    let step = scale(540);
+    let step = (450 * h as i32 + 600) / 1200;
     let half = scale(268);
     let detect = |cx: i32, near: i32| -> Option<i32> {
         if cx < half || cx + half > w as i32 {
@@ -329,8 +329,10 @@ impl CardLocator {
         self.candidates.clear();
         // The game's UI scales with the render height. Search paired rails
         // across the entire frame, including cards away from the equipment pane.
-        let min_width = 402 * rows / 1152;
-        let max_width = 436 * rows / 1152;
+        // ItemTooltipTemplate (49777) MainStack is 450 wide, with 11
+        // units of inner padding per side. Include partial sampled edge cells.
+        let min_width = ((450-2*11) * rows / 1200).saturating_sub(2);
+        let max_width = 450 * rows / 1200 + 1;
         let min_span = 140 * rows / 1152;
         let strong_border = if COLOR { 3300 } else { 3000 };
         let weak_border = if COLOR { 2750 } else { 2450 };

@@ -34,7 +34,7 @@ pub(crate) struct Feedback {
     pub runes: Option<crate::rune_bag::Matches>,
     pub temper: Option<crate::temper::View>,
     pub artisan: Option<crate::artisan::View>,
-    pub left_bar: Option<u16>,
+    pub bar_pose: Option<crate::capture::BarPose>,
     pub investment: Option<crate::skill_progress::contribution::Investment>,
     pub mercenary: Option<crate::mercenary_panel::View>,
     pub talisman: Option<crate::talisman::View>,

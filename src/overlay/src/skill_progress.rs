@@ -381,11 +381,7 @@ fn visit_icons<const AREA: bool>(
     }
 }
 
-fn bar_center(frame: &RimFrame<'_>, left_bar: Option<u16>) -> f32 {
-    left_bar.map_or(frame.width as f32 * 0.5, |x| x as f32 * frame.height as f32 / 1152.)
-}
-
-fn observe_bar(frame: &RimFrame<'_>, class: &str, view: ViewKind, left_bar: Option<u16>) -> Bar {
+fn observe_bar(frame: &RimFrame<'_>, class: &str, view: ViewKind, bar_pose: Option<crate::capture::BarPose>) -> Bar {
     if view != ViewKind::Panel
         || frame.height < 720
         || frame.width < frame.height
@@ -397,11 +393,14 @@ fn observe_bar(frame: &RimFrame<'_>, class: &str, view: ViewKind, left_bar: Opti
         return Bar::default();
     };
     let scale = frame.height as f32 / 1152.;
-    let center = bar_center(frame, left_bar);
-    let x = |i: usize| center + (i as f32 - 2.5) * 67.35 * scale;
-    let y = frame.height as f32 - 79.5 * scale;
+    let Some(pose) = bar_pose.filter(|p| p.client == [frame.width, frame.height]) else {
+        return Bar::default();
+    };
+    let x = |i: usize| pose.slot(i).0;
+    let y = pose.slot(0).1;
     let mut retry = [None; 6];
     let measured: [Option<u32>; 6] = std::array::from_fn(|i| {
+        if pose.rails[i] == 0 { return None; }
         let (icon, score) = icon_candidate::<false>(frame, templates, x(i), y, 52. * scale)?;
         if score < ICON_SCORE {
             retry[i] = Some(icon);
@@ -843,14 +842,14 @@ impl<'a> SkillFeedback<'a> {
         class: Option<&str>,
         frame: &RimFrame<'_>,
         view: ViewKind,
-        left_bar: Option<u16>,
+        bar_pose: Option<crate::capture::BarPose>,
     ) -> Option<Self> {
         if class != Some(build.class_name.as_str()) {
             return None;
         }
         let plan = build.variants.get(index)?.skill_plan.as_deref()?;
         let bar = if plan.slots.iter().any(Option::is_some) {
-            observe_bar(frame, &plan.class, view, left_bar)
+            observe_bar(frame, &plan.class, view, bar_pose)
         } else {
             Bar::default()
         };
@@ -1189,7 +1188,7 @@ mod tests {
             let img = read_image(name);
             let f = frame(&img);
             let result =
-                SkillFeedback::read(&b, 4, Some("Barbarian"), &f, ViewKind::Panel, None).unwrap();
+                SkillFeedback::read(&b, 4, Some("Barbarian"), &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
             println!("{name} {:?} {:?}", result.bar, result.summary());
             assert_eq!(
                 result.bar.0,
@@ -1200,7 +1199,7 @@ mod tests {
                 "技能栏 4/6 同位 · 战吼 3→2 · 挑战怒吼 2→3"
             );
             assert_eq!(result.bar.binding(2306423942), Binding::Absent);
-            assert!(SkillFeedback::read(&b, 4, Some("Rogue"), &f, ViewKind::Panel, None).is_none());
+            assert!(SkillFeedback::read(&b, 4, Some("Rogue"), &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).is_none());
             if name.starts_with("tree-") {
                 let rim = RimShape::Square.nominal_rim(2342., 626., 0.89);
                 println!("rally {name} {:?}", badge(&f, rim));
@@ -1223,7 +1222,7 @@ mod tests {
                 img.put_pixel(x, y, image::Rgba([0; 4]));
             }
         }
-        let bar = observe_bar(&frame(&img), "Barbarian", ViewKind::Panel, None);
+        let bar = observe_bar(&frame(&img), "Barbarian", ViewKind::Panel, crate::capture::locate_bar(img.as_raw(),img.width() as _,img.height() as _));
         assert_eq!(bar.binding(3162284554), Binding::Unknown);
         assert_eq!(bar.binding(3374508764), Binding::Equipped(6));
         let img = read_image("tree-unlearned");
@@ -1262,8 +1261,8 @@ mod tests {
         let img = read_image("tree-side");
         let f = frame(&img);
         let mut progress =
-            SkillFeedback::read(&b, 4, Some("Barbarian"), &f, ViewKind::Panel, None).unwrap();
-        let changed = SkillFeedback::read(&b, 0, Some("Barbarian"), &f, ViewKind::Panel, None).unwrap();
+            SkillFeedback::read(&b, 4, Some("Barbarian"), &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
+        let changed = SkillFeedback::read(&b, 0, Some("Barbarian"), &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
         assert!(changed.summary().unwrap().contains("钢铁之肤 未装"));
         assert_eq!(progress.bar.binding(3502666833), Binding::Absent);
         for (id, x, y, why) in [
@@ -1352,7 +1351,7 @@ mod tests {
                 (0, "魔指利爪")
             };
             let mut feedback =
-                SkillFeedback::read(&b, variant, Some("Warlock"), &f, ViewKind::Panel, None).unwrap();
+                SkillFeedback::read(&b, variant, Some("Warlock"), &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
             let node = b.variants[variant]
                 .nodes
                 .iter()
@@ -1374,7 +1373,7 @@ mod tests {
         let icons = templates("Warlock").unwrap();
         let x = 1280. + 2.5 * 67.35 * 1.25;
         assert_eq!(icon_at(&f, icons, x, 1340.625, 65.), None);
-        let observe = |img: &image::RgbaImage| observe_bar(&frame(img), "Warlock", ViewKind::Panel, None);
+        let observe = |img: &image::RgbaImage| observe_bar(&frame(img), "Warlock", ViewKind::Panel, crate::capture::locate_bar(img.as_raw(),img.width() as _,img.height() as _));
         let bar = observe(&img);
         assert_eq!(
             bar.0,
@@ -1534,7 +1533,7 @@ mod tests {
             let m = matcher.acquire_bgra(f.pixels, f.width, f.height, (800., 800.));
             println!("{name}: {m:?}");
             assert!(m.locked);
-            let mut feedback = SkillFeedback::read(&b, 4, Some("Barbarian"), &f, m.view, None).unwrap();
+            let mut feedback = SkillFeedback::read(&b, 4, Some("Barbarian"), &f, m.view, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
             println!("bar {:?} {:?}", feedback.bar, feedback.summary());
             assert_eq!(
                 feedback.summary().unwrap(),
@@ -1665,7 +1664,7 @@ mod tests {
             let m = matcher.acquire_bgra(f.pixels, f.width, f.height, (800., 800.));
             println!("matched {name} {m:?}");
             assert!(m.locked);
-            let mut progress = SkillFeedback::read(&b, 4, Some("Barbarian"), &f, m.view, None).unwrap();
+            let mut progress = SkillFeedback::read(&b, 4, Some("Barbarian"), &f, m.view, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
             for (id, rank) in [(484, "15"), (482, "10")] {
                 let n = b.variants[4].nodes.iter().find(|n| n.id == id).unwrap();
                 let (x, y) = m.canvas_to_screen(n.x, n.y);

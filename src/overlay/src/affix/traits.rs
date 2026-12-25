@@ -269,49 +269,9 @@ fn missing_text(label: &str) -> String {
     }
 }
 
-// 25Cq, 1600p. Ordinary rows carry a small grey, hollow diamond immediately
-// to the left of their values. Require a ring, a dark centre and dark corners.
-// Unobserved scales or an obscured diamond return no evidence either way.
+// A hollow ring can veto a temper-only assignment, never prove a match.
 fn ordinary_diamond(job: &ScanJob, left: i32, row: RectI) -> bool {
-    if !(1152..=1600).contains(&job.height) || job.pixels.is_empty() {
-        return false;
-    }
-    let pixel = |x: i32, y: i32| -> Option<(u8, u8)> {
-        let (x, y) = (x - job.crop.x, y - job.crop.y);
-        if x < 0 || y < 0 || x >= job.crop.w || y >= job.crop.h {
-            return None;
-        }
-        let ix = ((y * job.crop.w + x) * 4) as usize;
-        let c = job.pixels.get(ix..ix + 3)?;
-        Some((*c.iter().min()?, *c.iter().max()?))
-    };
-    let scale = job.height as f32 / 1600.;
-    let p = |n: i32| (n as f32 * scale).round() as i32;
-    let cx = left + p(14);
-    let cy = row.y + row.h / 2;
-    for y in cy - 5..=cy + 5 {
-        for x in cx - 3..=cx + 3 {
-            let Some((_, center)) = pixel(x, y) else { continue };
-            if center > 70 {
-                continue;
-            }
-            let bright = [(0, 3), (3, 0), (0, -3), (-3, 0), (2, 2), (-2, 2), (2, -2), (-2, -2)]
-                .into_iter()
-                .filter(|(a, b)| {
-                    pixel(x + p(*a), y + p(*b))
-                        .is_some_and(|(min, max)| min >= 85 && min >= center + 30 && max - min <= 24)
-                })
-                .count();
-            if bright >= 7
-                && [(4, 4), (-4, 4), (4, -4), (-4, -4)]
-                    .into_iter()
-                    .all(|(a, b)| pixel(x + p(a), y + p(b)).is_some_and(|(_, max)| max < 80))
-            {
-                return true;
-            }
-        }
-    }
-    false
+    super::attribute_bullet::locate(job, left, row).is_some()
 }
 
 impl Observed {
@@ -546,10 +506,20 @@ mod tests {
 
     #[test]
     fn known_regular_diamond_never_satisfies_a_temper_only_target() {
-        for (file, y, h, name) in
-            [("25cq-helm.png", 449, 31, "生命上限"), ("25cq-pants.png", 637, 31, "护甲值")]
-        {
-            let mut img = image::open(Path::new("../../test/fixtures").join(file)).unwrap().into_rgba8();
+        for (file, x, y, w, name, printed) in [
+            (
+                "25cq-helm.png",
+                1328,
+                449,
+                237,
+                "生命上限",
+                "+1,080 生命上限",
+            ),
+            ("25cq-pants.png", 1353, 637, 183, "护甲值", "+1,760 护甲值"),
+        ] {
+            let mut img = image::open(Path::new("../../test/fixtures").join(file))
+                .unwrap()
+                .into_rgba8();
             for pixel in img.pixels_mut() {
                 pixel.0.swap(0, 2);
             }
@@ -557,7 +527,12 @@ mod tests {
                 core: vec![],
                 card: 0,
                 generation: 0,
-                crop: RectI { x: 0, y: 0, w: 2560, h: 1600 },
+                crop: RectI {
+                    x: 0,
+                    y: 0,
+                    w: 2560,
+                    h: 1600,
+                },
                 height: 1600,
                 pixels: img.into_raw(),
                 targets: vec![],
@@ -565,18 +540,27 @@ mod tests {
                 timing: None,
             };
             let row = Line {
-                text: format!("+1080 {name}"),
-                rect: RectI { x: 1328, y, w: 237, h },
-                number_x: Some(1328),
+                text: printed.into(),
+                rect: RectI { x, y, w, h: 31 },
+                number_x: Some(x),
             };
             let labels = [format!("{name}（回火）"), name.into()];
             let norms = [name.to_owned(), name.to_owned()];
             let mut seen = Observed::default();
             assert!(ordinary_diamond(&job, 1320, row.rect), "{file}");
-            assert_eq!(seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, false]), Some(1));
-            assert_eq!(seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, true]), None);
+            assert_eq!(
+                seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, false]),
+                Some(1)
+            );
+            assert_eq!(
+                seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, true]),
+                None
+            );
             job.pixels.clear();
-            assert_eq!(seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, true]), Some(0));
+            assert_eq!(
+                seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, true]),
+                Some(0)
+            );
             assert!(seen.uncertain_temper);
         }
     }
@@ -600,44 +584,71 @@ mod tests {
         let build: BuildData = serde_json::from_value(session["build"].clone()).unwrap();
         let build = build.with_item_power();
         let variant = &build.variants[3];
-        let mut scanner = AffixScanner::new(Path::new("../../data"), false);
-        scanner.set_build(&build, vec![]);
-        for (file, base, expected, stat_count) in
-            [("25cq-helm.png", 1275, "生命上限", 3), ("25cq-pants.png", 1594, "护甲值", 2)]
-        {
-            let mut image = image::open(Path::new("../../test/fixtures").join(file)).unwrap().into_rgba8();
+        use crate::affix::{finish_scan, tests::empty_job, CardLocator, OcrWorker};
+        let mut ocr = OcrWorker::start(Path::new("../../data/assets/ocr")).unwrap();
+        for (file, base, expected, stat_count) in [
+            ("25cq-helm.png", 1275, "生命上限", 3),
+            ("25cq-pants.png", 1594, "护甲值", 2),
+        ] {
+            let mut image = image::open(Path::new("../../test/fixtures").join(file))
+                .unwrap()
+                .into_rgba8();
             for p in image.pixels_mut() {
                 p.0.swap(0, 2);
             }
-            let now = Instant::now();
-            scanner.clear();
-            loop {
-                scanner.update(image.as_raw(), (2560, 1600), &variant.gear_affixes, true, 1930, true, None);
-                if let Some(view) = scanner.views()[0] {
-                    let lines = view.trait_lines(&build, variant);
-                    println!("{file} {lines:?} {:?}", view.stats);
-                    assert_eq!(view.traits.base, Some(("基础护甲", base)));
-                    assert_eq!(view.stats.len(), stat_count);
-                    if file == "25cq-helm.png" {
-                        assert!(view.effect_details[0].contains("路西昂之冠 6.0%"), "{:?}", view.effect_details);
-                        assert_eq!(view.rows.len(), stat_count + 4);
-                        for y in [582, 617, 651, 686] {
-                            assert_eq!(view.rows.iter().filter(|r| r.y <= y && y < r.y+r.h).count(), 1);
-                        }
-                        assert!(view.rows.iter().all(|r| r.x < 1340 && r.w > 100));
-                    } else {
-                        assert_eq!(view.rows.len(), stat_count);
-                        assert!(!view.effect_details.iter().any(|line| line.contains("已读")));
-                    }
-                    assert_eq!(view.stats.iter().filter(|(_, name, _)| name == expected).count(), 1);
-                    assert!(lines.contains(&"制作候选 · 老练持久".to_string()));
-                    assert!(lines.contains(&"攻略回火 · 生命上限 1500".to_string()));
-                    assert!(view.missing.contains(&"生命上限（回火）".to_string()));
-                    break;
-                }
-                assert!(now.elapsed() < Duration::from_millis(1200), "{:?}", scanner.issue());
-                std::thread::sleep(Duration::from_millis(30));
+            // Static screenshots have no hover timeline. Read each card once
+            // and use the normal matching code without inventing mouse events.
+            let size = (image.width() as usize, image.height() as usize);
+            let crop = CardLocator::default()
+                .find::<false>(image.as_raw(), size, size.0 as i32 / 2)
+                .unwrap()
+                .hovered;
+            let mut job = empty_job(size.1);
+            job.crop = crop;
+            job.targets = variant.gear_affixes.clone();
+            for y in crop.y..crop.y + crop.h {
+                let start = (y as usize * size.0 + crop.x as usize) * 4;
+                job.pixels
+                    .extend_from_slice(&image.as_raw()[start..start + 4 * crop.w as usize]);
             }
+            let response = ocr.read_crop(crop, size.1, &job.pixels, true).unwrap();
+            let result = finish_scan(&job, response).unwrap().expect(file);
+            let view = &result.views[0];
+            let lines = view.trait_lines(&build, variant);
+            println!("{file} {lines:?} {:?}", view.stats);
+            assert_eq!(view.traits.base, Some(("基础护甲", base)));
+            assert_eq!(view.stats.len(), stat_count);
+            if file == "25cq-helm.png" {
+                assert!(
+                    view.effect_details[0].contains("路西昂之冠 6.0%"),
+                    "{:?}",
+                    view.effect_details
+                );
+                assert_eq!(view.rows.len(), stat_count + 4);
+                for y in [582, 617, 651, 686] {
+                    assert_eq!(
+                        view.rows
+                            .iter()
+                            .filter(|r| r.y <= y && y < r.y + r.h)
+                            .count(),
+                        1
+                    );
+                }
+                assert!(view.rows.iter().all(|r| r.x < 1340 && r.w > 100));
+            } else {
+                assert_eq!(view.rows.len(), stat_count);
+                assert!(!view.effect_details.iter().any(|line| line.contains("已读")));
+            }
+            assert_eq!(
+                view.stats
+                    .iter()
+                    .filter(|(_, name, _)| name == expected)
+                    .count(),
+                1
+            );
+            assert!(lines.contains(&"制作候选 · 老练持久".to_string()));
+            assert!(lines.contains(&"攻略回火 · 生命上限 1500".to_string()));
+            assert!(view.missing.contains(&"生命上限（回火）".to_string()));
         }
     }
 

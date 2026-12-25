@@ -145,9 +145,11 @@ node --test test/overlay/check-skill-icons.test.cjs
 
 16:47 前台实测永恒野蛮人，打开技能树遮住资源球，未打开装备。连续两次在该页重新启动隔离版。25BM 第 3 套首次查状态时已是 `Barbarian / locked`。换德鲁伊 25xz 第 1 套重新启动，同为 `Barbarian`，提示 `class_mismatch`，无旧命中。原页换回 25BM 第 3 套恢复 `locked`。两次启动后均等待约 1.6 秒查询状态，此处不推算第一帧延迟。单格隔离是实图回放，实机未改动角色技能。
 
+上述历史单格隔离、遮挡和模拟时序不计入现行实图验收。旧开销用例已替换，当前采用[真实原图回放](scene-detection.md#真实原图逐帧回放)及[GPU 回放与计时](scene-detection.md#gpu-回放与计时)。在已设置本机实图清单和新输出路径后运行下列命令。
+
 ```powershell
-cargo test --release --locked --offline --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- skill_progress::identity:: character_class:: scene:: --test-threads=1
-cargo test --release --locked --offline --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- skill_progress::identity::tests::class_cost --ignored --test-threads=1 --nocapture
+cargo test --release --locked --offline --manifest-path src/overlay/Cargo.toml skill_progress::identity::tests:: -- --test-threads=1
+cargo test --release --locked --offline --manifest-path src/overlay/Cargo.toml real_frames::replay -- --ignored --test-threads=1 --nocapture
 ```
 
 ## 永恒术士实测与巫师长屏回放

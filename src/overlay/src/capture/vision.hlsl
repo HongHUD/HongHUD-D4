@@ -126,7 +126,9 @@ void selection(uint3 id:SV_DispatchThreadID){
 }
 // 03.2 The crest sets the search origin for all remaining modal elements.
 uint header(uint part,uint variant){return 48+5*(8*part+variant);}
-int2 basePos(uint k){return int2(art[k+2],art[k+3]);}
+int2 basePos(uint k){
+    return int2((size.x-size.y*2/3)/2,0)+int2(art[k+2],art[k+3]);
+}
 struct Stats {
     float n,a,b,aa,bb,ab;
     void add(float x,float t){n++;a+=x;b+=t;aa+=x*x;bb+=t*t;ab+=x*t;}
@@ -163,6 +165,7 @@ void reduceStats(uint lane,uint stride) {
 }
 bool checkPatch(uint lane,uint k,int2 p,float threshold){
     uint start=art[k],count=art[k+1];
+    if(!count || any(p<0) || any(p+unpackXY(art[start-1])>size)) return false;
     if(lane==0) gate=modalScore(k,p,max(1u,count/48))>=.40;
     GroupMemoryBarrierWithGroupSync();
     if(!gate) return false;
@@ -222,7 +225,7 @@ void checkLetters(uint lane,uint k,int2 p,uint count,uint part){
                 int2 xy=unpackXY(art[a]);
                 int l=mono(p+xy);
                 if(phase!=0) {
-                    if(phase==1 && xy.x==0) continue;
+                    if((phase==1 && xy.x==0) || (phase==2 && p.x+xy.x+1>=size.x)) continue;
                     l+=mono(p+xy+int2(phase==1?-1:1,0));
                 }
                 s.add(l,art[a+1]);
@@ -242,7 +245,7 @@ void checkLetters(uint lane,uint k,int2 p,uint count,uint part){
 }
 [numthreads(128,1,1)]
 void modal(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
-    uint part=gid.z/8+1,k=header(part,gid.z%8);
+    uint part=gid.z/5+1,k=header(part,gid.z%5);
     if(lane==0) gate=result[3];
     GroupMemoryBarrierWithGroupSync();
     uint refined=gate;
@@ -254,42 +257,113 @@ void modal(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
     else if(lane==0) InterlockedOr(result[4],1u<<part);
 }
 
-// 03.3 Native HUD. The two globe frames and both action bar decorations
-// must agree on one layout. Only the skill reader may use a partial bar.
+// 03.3. Look for the pair of sculptures as a rigid unit, then refine the
+// individual masks for independent edge rounding. Displacements are pixels
+// in this client, never saved as a hint for the next frame.
 float scale(){return size.y/1152.;}
 int nearest(float x){return int(floor(x+.5));}
-float centerAt(uint i){return i==0 ? size.x/scale()/2 : 458+2*i;}
 int2 signedXY(uint xy){return int2(int(xy<<16)>>16,int(xy)>>16);}
-static const uint bottomScores=115, edgeScores=323, confirmedHud=327;
-
-[numthreads(128,1,1)]
-void hudBottom(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
-    uint layout=group.z,part=group.y;
-    if(size.y<360 || size.x<size.y || (layout!=0 && group.x>=15)) return;
-    uint stride=layout==0?5:3;
-    int2 shift=int2(group.x%stride,group.x/stride)-int2(stride/2,2);
-    int2 base=int2(layout==0?size.x/2:nearest(centerAt(layout)*scale()),size.y)+shift;
-    uint k=448+2*part,start=art[k],count=art[k+1];
-    if(count<24) return;
+static const uint poses=115, bottomScores=117, edgeScores=127, confirmedHud=131;
+int2 anchor(uint layout){
+    // PlayerLeft inherits the 390-unit SkillBarContainer inset. The two
+    // ActionBar variants differ by 2 layout units in their bottom anchor.
+    return layout==0 ? int2(size.x/2,size.y) :
+        int2(nearest(598.*size.y/1200.),size.y+nearest(2.*size.y/1200.));
+}
+int2 barOrigin(uint layout){
+    uint key=result[poses+layout];
+    return anchor(layout)+int2(key&2047,(key>>11)&31)-int2(1024,16);
+}
+// One thread per translation. Uniformly subsample the same opaque art as
+// the dense pass. Neither a coarse maximum nor a single side confirms a bar.
+float sparsePart(int2 base,uint k){
+    uint start=art[k],count=art[k+1];
+    if(count<32) return 0;
     Stats s=(Stats)0;
-    for(uint i=lane;i<count;i+=128){
+    [loop] for(uint i=0;i<32;i++){
+        uint at=start+2*((2*i+1)*count/64);
+        int2 p=base+signedXY(art[at]);
+        if(any(p<0)||any(p>=size)) return 0;
+        s.add(mono(p),art[at+1]);
+    }
+    return saturate(s.score());
+}
+[numthreads(32,4,1)]
+void locateBar(uint3 id:SV_DispatchThreadID){
+    if(size.y<360 || size.x<size.y) return;
+    int rx=clamp(px(10),6,24);
+    int ry=clamp(px(6),4,15);
+    int2 d=int2(id.xy)-int2(rx,ry);
+    if(d.x>rx || d.y>ry) return;
+    int2 base=anchor(id.z)+d;
+    float a=sparsePart(base,id.z==0?464:520), b=sparsePart(base,id.z==0?472:528);
+    uint key=(uint(round(min(a,b)*65535))<<16)|((d.y+16)<<11)|(d.x+1024);
+    InterlockedMax(result[poses+id.z],key);
+}
+
+// The template mean and variance are constant over all translations.
+// Accumulate only the three frame-dependent moments. Each lane uses
+// integer products; conversion to float happens after the reduction.
+groupshared int3 moments[32];
+float densePart(uint lane, uint k, int2 base){
+    uint start=art[k],count=art[k+1];
+    int2 lo=base+signedXY(art[start-4]);
+    int2 hi=base+signedXY(art[start-3]);
+    bool inside=all(lo>=0)&&all(hi<=size);
+    // One sample per lane for early rejection. A match still requires the
+    // full mask. The first 32 lanes of the shared modal scratch space are free.
+    if(k>=496 && k<512){
+        uint at=start+2*((2*lane+1)*count/64);
+        int2 p=base+signedXY(art[at]);
+        Stats probe=(Stats)0;
+        probe.add(mono(inside?p:clamp(p,0,size-1)),art[at+1]);
+        saveStats(lane,probe);
+        [unroll] for(uint step=16;step>0;step>>=1) reduceStats(lane,step);
+        GroupMemoryBarrierWithGroupSync();
+        if(lane==0) gate=inside && scoreAt(0)>=.30;
+        GroupMemoryBarrierWithGroupSync();
+        if(!gate) return 0;
+    }
+    int3 sum=0;
+    [loop] for(uint i=lane;i<count;i+=32){
         uint at=start+2*i;
         int2 p=base+signedXY(art[at]);
-        if(all(p>=0)&&all(p<size)) s.add(mono(p),art[at+1]);
+        int l=mono(inside?p:clamp(p,0,size-1));
+        sum+=int3(l,l*l,l*int(art[at+1]));
     }
-    saveStats(lane,s);
-    [unroll] for(uint n=64;n>0;n>>=1) reduceStats(lane,n);
+    moments[lane]=sum;
+    [unroll] for(uint n=16;n>0;n>>=1) {
+        GroupMemoryBarrierWithGroupSync();
+        if(lane<n) moments[lane]+=moments[lane+n];
+    }
     GroupMemoryBarrierWithGroupSync();
-    if(lane==0 && dots[0].y==count){
-        float score=saturate(scoreAt(0));
-        InterlockedMax(result[bottomScores+layout*4+part],asuint(score));
-    }
+    if(lane!=0 || !inside) return 0;
+    int3 v=moments[0];
+    return saturate(ncc(count,v.x,art[start-2],v.y,art[start-1],v.z,0));
+}
+[numthreads(32,1,1)]
+void hudBottom(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    if(size.y<360 || size.x<size.y) return;
+    uint layout=group.z/4, part=group.y;
+    // Only the demon is present on PlayerLeft. Verify it together with
+    // the two differently sized globes, then require the skill stack.
+    if(layout==1 && part==3) return;
+    // No HUD without a recognizable pair of decorations. This gate never
+    // suppresses the independent divider and skill-frame paths.
+    if(lane==0) gate=result[poses+layout]>>16;
+    GroupMemoryBarrierWithGroupSync();
+    if(gate<uint(.32*65535)) return;
+    uint k=(layout==0?448+8*part:512+8*min(part,3u))+2*(group.z%4);
+    if(art[k+1]<24) return;
+    int2 shift=int2(group.x%5,group.x/5)-2;
+    float score=densePart(lane,k,barOrigin(layout)+shift);
+    if(lane==0) InterlockedMax(result[bottomScores+layout*5+part],asuint(score));
 }
 
 [numthreads(128,1,1)]
 void hudMap(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
     if(size.y<360 || size.x<size.y) return;
-    uint edge=group.z,k=456+edge*2;
+    uint edge=group.z,k=488+edge*2;
     uint base=art[k]+lane*(1+art[k+1]*2), count=art[base];
     int2 offset=int2(size.x,0)+int2(group.xy)-3;
     // Each lane samples one normal on the torn parchment. Compare the
@@ -313,14 +387,15 @@ void hudMap(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
         InterlockedMax(result[edgeScores+edge],asuint(score));
     }
 }
-[numthreads(52,1,1)]
+[numthreads(2,1,1)]
 void hud(uint layout:SV_GroupIndex){
-    uint start=bottomScores+4*layout;
-    float health=asfloat(result[start]),resource=asfloat(result[start+1]);
-    float bar=min(asfloat(result[start+2]),asfloat(result[start+3]));
+    uint start=bottomScores+5*layout;
+    float health=max(asfloat(result[start]),asfloat(result[start+4]));
+    float resource=asfloat(result[start+1]);
+    float bar=asfloat(result[start+2]);
+    if(layout==0) bar=min(bar,asfloat(result[start+3]));
     if(bar<.80) return;
-    // A decoration pair can locate the six slots even with an open panel.
-    uint priority=52-layout;
+    uint priority=2-layout;
     InterlockedMax(result[5],(uint(round(bar*65535))<<8)|priority);
     float4 m=float4(asfloat(result[edgeScores]),asfloat(result[edgeScores+1]),
                     asfloat(result[edgeScores+2]),asfloat(result[edgeScores+3]));
@@ -331,74 +406,85 @@ void hud(uint layout:SV_GroupIndex){
         InterlockedMax(result[confirmedHud],(uint(round(quality*65535))<<8)|priority);
     }
 }
+int2 coarseOrigin(){
+    uint rank=result[confirmedHud]!=0 ? result[confirmedHud] : result[5];
+    return rank!=0 ? barOrigin(2-(rank&255)) : anchor(0);
+}
+// Five vertical dividers provide an independent measurement of the stack
+// between the sculptures. Template_SkillSlotFraming extends its 10-unit
+// separator 8 units past each slot's right edge. Its center therefore lies
+// 0.5 units beyond the gap midpoint, plus the stack's 1-unit center inset.
+[numthreads(32,1,1)]
+void dividers(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
+    if(size.y<540 || size.x<size.y) return;
+    uint k=504+2*group.z;
+    if(art[k+1]<24) return;
+    int2 shift=int2(group.x%9,group.x/9)-int2(4,3);
+    int dx=nearest(((int(group.y)-2)*70.+1.5)*size.y/1200.);
+    int2 base=coarseOrigin()+int2(dx,0)+shift;
+    float score=densePart(lane,k,base);
+    if(lane==0 && score>=.72){
+        uint key=(uint(round(score*65535))<<16)|rankPos(shift);
+        InterlockedMax(result[132+group.y],key);
+    }
+}
+// Choose the most strongly supported common translation. A tooltip can
+// cover some separators. A single accidental vertical edge never moves a bar.
+[numthreads(1,1,1)]
+void alignBar(){
+    int2 base=coarseOrigin(),best=0;
+    uint layoutRank=result[confirmedHud]!=0 ? result[confirmedHud] : result[5];
+    int2 seed=anchor(layoutRank!=0 ? 2-(layoutRank&255) : 0);
+    uint support=0;
+    [unroll] for(uint i=0;i<5;i++){
+        uint candidate=result[132+i];
+        int2 d=offsetOf(candidate&65535);
+        uint count=0,exact=0;
+        [unroll] for(uint j=0;j<5;j++){
+            uint other=result[132+j];
+            int2 distance=abs(d-offsetOf(other&65535));
+            if(other!=0 && all(distance<=1)) count++;
+            if(other!=0 && all(distance==0)) exact++;
+        }
+        // Tie break against the layout anchor, just like CPU fallback.
+        // Coarse decoration offsets are search hints, not slot measurements.
+        int2 delta=base+d-seed;
+        uint radius=max(abs(delta.x),abs(delta.y));
+        uint proximity=0xffffff-((radius<<12)|(uint(delta.y+32)<<6)|uint(delta.x+32));
+        uint rank=(count<<28)|(exact<<24)|proximity;
+        if(candidate!=0 && count>=3 && rank>support){support=rank;best=d;}
+    }
+    result[137]=base.x+best.x;
+    result[138]=base.y+best.y;
+    result[139]=support>>28;
+}
+int2 skillOrigin(){return int2(result[137],result[138]);}
 float slotX(uint slot){
-    precise float center=result[5]!=0 ? centerAt(52-(result[5]&255))*size.y/1152. : size.x*.5;
-    precise float x=center+(float(slot)-2.5)*67.35*scale();
+    // SkillStack: six 65-unit controls separated by 5 layout units.
+    precise float x=skillOrigin().x+(float(slot)-2.5)*70.*size.y/1200.;
     return x;
 }
-int green(int x,int y){return rgb(int2(x,y)).g;}
-bool agrees(int c,int y,int z,int threshold){
-    int n=0;
-    for(int x=c-12;x<=c+12;x+=12) n+=green(x,y)-green(x,z)>=threshold;
-    return n>=2;
-}
-bool sharp(int c){
-    int h=size.y;
-    int top=0,shadow=0,trough=0,last=0,gap=0;
-    if(h==1351){top=1210;shadow=1216;trough=1291;last=1295;gap=1296;}
-    else if(h==1440){top=1290;shadow=1295;trough=1377;last=1380;gap=1382;}
-    else if(h==1600){top=1434;shadow=1439;trough=1531;last=1534;gap=1535;}
-    else {
-        int base=h-nearest(120*scale());
-        shadow=h-nearest(115*scale());
-        for(top=base-1;top<=base+1;top++) if(agrees(c,top,shadow,24)) break;
-        if(top>base+1) return false;
-        base=h-nearest(50.4*scale());
-        for(trough=base-2;trough<=base+2;trough++)
-            if(agrees(c,trough-1,trough,18)&&agrees(c,trough+1,trough,18)) break;
-        if(trough>base+2) return false;
-        for(last=trough+2;last<=trough+4;last++) if(agrees(c,last,last+1,18)) break;
-        if(last>trough+4) return false;
-        gap=last+1;
-    }
-    int n=0;
-    for(int x=c-12;x<=c+12;x+=12){
-        int v=green(x,trough);
-        bool meter=h==1440 && green(x,shadow)<=8 && green(x,1297)>=40 &&
-                   green(x,1297)<=50 && green(x,1297)-green(x,1303)>=15;
-        n+=(meter || green(x,top)-green(x,shadow)>=24) && green(x,trough-1)-v>=18 &&
-           green(x,trough+1)-v>=18 && green(x,last)-green(x,gap)>=18;
-    }
-    return n>=2;
-}
-int band(int c,int y){
-    int v=0;
-    [loop] for(int i=-3;i<=3;i++) v+=green(nearest(c+i*5*scale()),y);
-    return v;
-}
-int extreme(int c,int a,int b,int signum){
-    int v=-2000;
-    [loop] for(int y=a;y<=b;y++) v=max(v,signum*band(c,y));
-    return signum*v;
-}
-bool soft(int c){
-    int top=nearest(size.y-120*scale()),base=nearest(size.y-50.4*scale());
-    int d=nearest(2.5*scale()),g=max(1,nearest(1.5*scale()));
-    if(extreme(c,top-2,top+2,1)-extreme(c,top+g,top+2*d+1,-1)<98) return false;
-    [loop] for(int y=base-2;y<=base+2;y++){
-        int v=band(c,y),outer=extreme(c,y+1,y+d,1);
-        if(extreme(c,y-d-1,y-1,1)-v>=56 && outer-v>=56 &&
-           outer-extreme(c,y+d,y+d+g+1,-1)>=56) return true;
-    }
-    return false;
-}
-[numthreads(6,1,1)]
-void rails(uint i:SV_GroupIndex){
+// Opaque portions of the native 542698940 frame cover both rails. Test
+// the stretched frame instead of looking for dark/light rows at specific
+// resolutions. A partially covered bar may still have usable individual slots.
+[numthreads(32,1,1)]
+void rails(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
     if(size.y<540 || size.x<size.y) return;
-    float x=slotX(i);
-    int c=nearest(x),m=max(13,int(ceil(29*scale())));
-    if(c<m || c+m>=size.x || x<52*scale() || x+52*scale()>size.x) return;
-    result[6+i]=sharp(c)?2:soft(c)?1:0;
+    uint slot=group.y,k=496+group.z*2;
+    if(art[k+1]<24) return;
+    float x=slotX(slot);
+    int2 base=int2(nearest(x),skillOrigin().y)+int2(group.x%5,group.x/5)-2;
+    float score=densePart(lane,k,base);
+    // Keep the winning actual rectangle for diagnostics in the same word:
+    // confidence tier, normalized correlation, size variant and translation.
+    // Three aligned separators can corroborate dim borders. These slots
+    // still require two distinct powers before they can identify a hero.
+    float minimum=result[139]>=3 ? .70 : .72;
+    if(lane==0 && score>=minimum && x>=52*scale() && x+52*scale()<=size.x){
+        uint tier=score>=.88 ? 2u : 1u;
+        uint key=(tier<<30)|(uint(round(score*65535))<<14)|(group.z<<12)|(4095-group.x);
+        InterlockedMax(result[6+slot],key);
+    }
 }
 float gray(int2 p){return dot(rgb(p),float3(.299,.587,.114));}
 groupshared uint visible,changed,winners[8];
@@ -411,7 +497,7 @@ void skills(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){
     if(visible==0) return;
     precise float side=52*scale();
     int2 shift=variant==0 ? int2(0,0) : int2((variant-1)%3,(variant-1)/3)-1;
-    precise float2 p=float2(slotX(slot),size.y-79.5*scale())+shift*(side/52.)+
+    precise float2 p=float2(slotX(slot),skillOrigin().y-79.5*scale())+shift*(side/52.)+
                      (float2(i%16,i/16)-7.5)*side/16.;
     int2 xy=int2(p);
     float v=gray(xy);
@@ -476,6 +562,9 @@ float cachedPatch(uint lane,int index,int2 p){
         }
     }
     GroupMemoryBarrierWithGroupSync();
+    uint accepted=gate;
+    GroupMemoryBarrierWithGroupSync();
+    if(!accepted) return 0;
     Stats s=(Stats)0;
     int r=0;
     for(uint i=lane;i<count;i+=128){

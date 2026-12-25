@@ -68,7 +68,10 @@ impl Watch {
             size: (frame.width, frame.height),
             layout,
             emblem: frame.emblem_stamp(),
-            bar: Reader::stamp(frame.pixels, frame.width, frame.height, frame.gpu.and_then(|g| g.left_bar)),
+            bar: Reader::stamp(frame.pixels, frame.width, frame.height, frame.gpu.map_or_else(
+                || crate::capture::locate_bar(frame.pixels, frame.width, frame.height),
+                |g| g.bar_pose,
+            )),
             checked: now,
         }
     }
@@ -389,7 +392,7 @@ impl<'a> ClassFrame<'a> {
     pub(crate) fn gpu_templates(width: usize, height: usize) -> Vec<u32> {
         // Only geometry is needed to resample the native art.
         let layout = Self { pixels: &[], width, height, scale: height as f32 / 1152., gpu: None };
-        let mut words = vec![0; 512];
+        let mut words = vec![0; 544];
         selection::templates(layout, &mut words);
         disconnect::templates(layout, &mut words);
         words
@@ -569,7 +572,21 @@ impl<'a> ClassFrame<'a> {
             [0., -8., 8.].into_iter().any(|dx|
                 slots.iter().all(|&(top, bottom)| self.slot_rim(inset + dx, top, bottom, 5, true)))
         };
-        column(65., &jewelry) || column(451., &armor)
+        let rings = column(65., &jewelry);
+        if !self.gpu.is_some_and(|g| g.hud.is_some()) {
+            return rings || column(451., &armor);
+        }
+        // Floor tiles can line up with an entire dim column. If the full HUD
+        // is present, require a second column or an independent panel control.
+        // A corner HUD or a wide client can leave the HUD visible behind a bag.
+        let gear = column(451., &armor);
+        if rings == gear {
+            return rings;
+        }
+        self.character_panel_visible() || self.has_bag_art()
+            || crate::ui_layout::shoulder_tabs(&crate::paragon::Frame {
+                pixels: self.pixels, width: self.width, height: self.height,
+            })
     }
 
     // Only sample after confirming the equipment controls.

@@ -18,7 +18,8 @@ impl WarplanView {
     // A one-pixel wobble on a lit rim must not force a full layered-window
     // upload. Compare with the last accepted position, never accumulate drift.
     pub fn same_display(&self, other: &Self) -> bool {
-        self.branch == other.branch
+        self.sidebar == other.sidebar
+            && self.branch == other.branch
             && self.level == other.level
             && self.available == other.available
             && self.located == other.located

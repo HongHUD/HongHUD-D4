@@ -1,11 +1,12 @@
 //! War plans. Read only demonstrated UI signals, independently of the planner.
-//! Screen samples use the height of the 1440p capture as the reference unit.
+//! Native tab geometry uses 1200 UI units. The legacy ink masks retain their own sample grids.
 use crate::build_data::{BuildData, BuildVariant, WarplanBranch};
 use crate::paragon::Frame;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct WarplanView {
     pub branch: Option<String>,
+    pub(super) sidebar: bool,
     pub level: Option<u32>,
     pub available: Option<u32>,
     pub located: bool,
@@ -24,6 +25,13 @@ pub(crate) struct WarplanMark {
     pub current: Option<u32>,
     pub locked: Option<bool>,
 }
+
+// Activities_Container (2372171) is 784 wide; WarPlanActivities_Default
+// (2518074) is 780 wide with a -3 right inset. Nine 48 x 52 tabs, gap 5.
+fn activity_tab(index: usize, sidebar: bool) -> i32 {
+    (index as i32 - 4) * (48 + 5) - if sidebar { 780 / 2 - 3 } else { 784 / 2 }
+}
+const TAB_Y: i32 = 70 + 85 - 10 - 52 / 2;
 
 const UNDERCITY: &str = "Warplans_Undercity";
 
@@ -373,14 +381,8 @@ struct Rim {
 
 impl Mouse<'_> {
     fn pos(&self, x: i32, y: i32) -> (i32, i32) {
-        let x=x+if self.0.sidebar {5}else{0};
+        let x = x + if self.0.sidebar { 5 } else { 0 };
         let h = self.0.height;
-        if h == 1152 {
-            return (self.0.width + x - 2048, y);
-        }
-        if h == 1440 {
-            return (self.0.width + ((10 * (x - 2048) + 5) >> 3), (10 * y + 5) >> 3);
-        }
         let scale = |n: i32| ((2 * n + 1) * h).div_euclid(2304);
         (self.0.width + scale(x - 2048), scale(y))
     }
@@ -424,37 +426,29 @@ impl Mouse<'_> {
         // catalog can be reordered or lack one tree, so never index into it.
         let mut chosen = None;
         for (i, (key, low, native)) in TABS.iter().enumerate() {
-            let caption = if self.0.height == 1440 { native } else { low };
-            let x = 1468 + i as i32 * 51;
+            let scale = self.0.height as f32 / 1200.;
+            let center = activity_tab(i, self.0.sidebar);
             let mut votes = 0;
-            for dy in (97..=137).step_by(3) {
-                for dx in [-17, 17] {
-                    votes += i32::from(self.red(x + dx, dy) > 22);
+            for dy in (-20..=20).step_by(3) {
+                let y = ((TAB_Y + dy) as f32 * scale).round() as i32;
+                for dx in [-18, 18] {
+                    let x = self.0.width + ((center + dx) as f32 * scale).round() as i32;
+                    let [r, g, b] = self.0.color(x, y);
+                    votes += i32::from(r - g.max(b) > 22);
                 }
             }
-            if votes >= 14 && chosen.replace((*key, caption)).is_some() {
+            if votes >= 14 && chosen.replace((*key, low, native)).is_some() {
                 return None;
             }
         }
-        let (key, caption) = chosen?;
+        let (key, low, native) = chosen?;
         let title = self.fingerprint([1628, 171, 135, 23], |x, y| self.gray(x, y) >= 115);
-        if differences(&title, caption) <= 14 {
+        if differences(&title, low).min(differences(&title, native)) <= 14 {
             return Some(key);
         }
         // Fractional window sizes shift thin glyphs across sample boundaries.
         // Compare both reference rasters at nearby pixel phases, and require
         // the selected tab to beat every other title (including short names).
-        if key == UNDERCITY
-            && self.0.label(
-                [2035, 215, 112, 28],
-                [
-                    0x62082018, 0xee50fe7c, 0x6e60567e, 0xfa20fe7e, 0x7a10563e, 0x7e04767e, 0xfbde565e, 0x94705042,
-                ],
-                |[r, g, b]| r + 2 * g + b > 208,
-            ) <= 45
-        {
-            return Some(key);
-        }
         let threshold = if self.dimmed() { 45 } else { 75 };
         let mut scores = [u32::MAX; 9];
         // The caption has more left padding on the single-panel page,
@@ -467,14 +461,19 @@ impl Mouse<'_> {
                     self.0.light(u + dx, v + dy) >= threshold
                 });
                 for (score, (_, low, native)) in scores.iter_mut().zip(TABS.iter()) {
-                    *score = (*score).min(differences(&title, low)).min(differences(&title, native));
+                    *score = (*score)
+                        .min(differences(&title, low))
+                        .min(differences(&title, native));
                 }
             }
         }
         let i = TABS.iter().position(|t| t.0 == key)?;
         let error = scores[i];
         scores[i] = u32::MAX;
-        let ink: u32 = caption.iter().map(|r| r.count_ones()).sum();
+        let ink: u32 = [low, native]
+            .iter()
+            .map(|mask| mask.iter().map(|r| r.count_ones()).sum::<u32>())
+            .min()?;
         (error <= ink / 2 + 8 && error + 8 <= *scores.iter().min()?).then_some(key)
     }
 
@@ -576,30 +575,18 @@ impl Mouse<'_> {
             }
             row
         });
-        let levels = if self.0.height == 1440 { &NATIVE } else { &LEVELS };
-        let mut known = levels.iter().filter(|(_, glyph)| differences(glyph, &read) <= 9);
+        let mut known = LEVELS.iter().chain(&NATIVE).filter(|(_, glyph)| differences(glyph, &read) <= 9);
         let level = known.next()?.0;
-        known.next().is_none().then_some(level)
+        known.all(|(other,_)| *other==level).then_some(level)
     }
 
     fn available(&self) -> Option<u32> {
         let zero = self.fingerprint([1418, 216, 17, 25], |x, y| self.red(x, y) >= 85);
-        (self.red(1426, 229) < 40
-            && differences(
-                &zero,
-                if self.0.height == 1440 {
-                    &[
-                        0x00000000, 0x03f81f00, 0x3fe007f0, 0x3f8007fc, 0x3f8007fc, 0x3fe007fc, 0x0fe01fc0,
-                        0x007ff800,
-                    ]
-                } else {
-                    &[
-                        0x00007800, 0x03fe07f0, 0x0ff807f0, 0x3ff807fc, 0x3ff807fc, 0x0ff807f0, 0x03f807f0,
-                        0x001ff800,
-                    ]
-                },
-            ) <= 14)
-            .then_some(0)
+        let masks = [
+            [0x00000000, 0x03f81f00, 0x3fe007f0, 0x3f8007fc, 0x3f8007fc, 0x3fe007fc, 0x0fe01fc0, 0x007ff800],
+            [0x00007800, 0x03fe07f0, 0x0ff807f0, 0x3ff807fc, 0x3ff807fc, 0x0ff807f0, 0x03f807f0, 0x001ff800],
+        ];
+        (self.red(1426,229)<40 && masks.iter().any(|m|differences(&zero,m)<=14)).then_some(0)
     }
 
     // Node badges in the game read current/max. They are separate from
@@ -698,11 +685,6 @@ impl Mouse<'_> {
             0x3801060c, 0x2001860c, 0x6001c60c, 0x6001c60c, 0x6060c60c, 0x20e0c61c, 0x1fc063f8, 0x1f8061e0,
         ];
         let (w, ox, templates): (usize, _, &[(u32, [u64; 16])]) = match max {
-            3 if self.0.height == 1440 && choice => {
-                (32, 0, &[(1, CA_HD), (1, CB_HD), (1, CC_HD), (1, CD_HD)])
-            }
-            3 if self.0.height == 1440 => (32, 4, &[(0, ZERO_HD), (1, ONE_HD), (1, ONE_HD_B)]),
-            25 if self.0.height == 1440 => (42, -6, &[(1, ONE_OF_25_NATIVE)]),
             3 if choice => (
                 32,
                 0,
@@ -712,14 +694,15 @@ impl Mouse<'_> {
                     (1, CHOICE_1_B),
                     (1, CHOICE_1_C),
                     (1, CHOICE_1_D),
+                    (1, CA_HD), (1, CB_HD), (1, CC_HD), (1, CD_HD),
                 ],
             ),
             3 => (
                 32,
                 4,
-                &[(0, ZERO_OF_THREE), (1, ONE_OF_THREE), (1, ONE_OF_THREE_B)],
+                &[(0, ZERO_OF_THREE), (1, ONE_OF_THREE), (1, ONE_OF_THREE_B), (0,ZERO_HD), (1,ONE_HD), (1,ONE_HD_B)],
             ),
-            25 => (42, -6, &[(1, ONE_OF_25)]),
+            25 => (42, -6, &[(1, ONE_OF_25), (1,ONE_OF_25_NATIVE)]),
             _ => return None,
         };
         let (x, y) = (rim.x + ox - 4, rim.y + if choice { 21 } else { 26 });
@@ -886,7 +869,18 @@ impl Mouse<'_> {
     fn tooltip(&self, rim: Rim) -> (Option<u32>, Option<bool>) {
         // The anchored tooltip can explicitly say "无法习得" or "尚未学习".
         // Neither a dim icon nor zero spendable points establishes a lock.
-        let native = self.0.height == 1440;
+        // Inspect both glyph rasters. No height implies a cursor, lock or rank.
+        let first = self.tooltip_raster(rim, false);
+        let second = self.tooltip_raster(rim, true);
+        match (first,second) {
+            ((None,None),b) => b,
+            (a,(None,None)) => a,
+            (a,b) if a==b => a,
+            _ => (None,None),
+        }
+    }
+
+    fn tooltip_raster(&self,rim:Rim,native:bool)->(Option<u32>,Option<bool>){
         // WGC excludes the cursor. In that capture the red cross itself
         // and the bright hover circle are visible instead of a blue glow.
         let cross = native
@@ -1070,11 +1064,27 @@ impl WarplanView {
         {
             return true;
         }
-        (y - 116.0).abs() <= 25.0
+        let factor = 1200. / 1152.;
+        let tab_x = (right - 2048.) * factor;
+        (y * factor - TAB_Y as f32).abs() <= 26.
             && TABS.iter().enumerate().any(|(i, (key, _, _))| {
-                (right - (1468.0 + 51.0 * i as f32)).abs() <= 23.0 && self.branch.as_deref() != Some(*key)
+                (tab_x - activity_tab(i, self.sidebar) as f32).abs() <= 24.
+                    && self.branch.as_deref() != Some(*key)
             })
     }
+}
+
+#[cfg(test)]
+pub(crate) fn replay_evidence(frame: &Frame<'_>) -> Option<serde_json::Value> {
+    let panel = Panel::new(frame)?;
+    if !panel.page() {
+        return None;
+    }
+    let mouse = Mouse(&panel);
+    Some(
+        serde_json::json!({"sidebar":panel.sidebar,"branch":mouse.branch(),
+        "mouse_level":mouse.level(),"mouse_available":mouse.available()}),
+    )
 }
 
 pub(crate) fn page(frame: &Frame<'_>) -> bool {
@@ -1092,6 +1102,7 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
     let mouse = Mouse(&panel);
     let Some(key) = mouse.branch() else { return view };
     view.branch = Some(key.into());
+    view.sidebar = panel.sidebar;
     // Either top tab may be focused. The right tree stays scrollable
     // even when focus returns to the randomized activity list.
     let controller_tab = [-100, 54].into_iter().find(|&start| {
@@ -1194,6 +1205,26 @@ mod tests {
         assert!(view.leaving(1519, 116, 2048, 1152));
         assert!(view.leaving(912, 99, 2560, 1440));
         assert!(view.leaving(2531, 99, 2560, 1440));
+    }
+
+    #[test]
+    fn navigation_respects_the_current_activity_container() {
+        for sidebar in [true, false] {
+            for (i, (key, _, _)) in TABS.iter().enumerate() {
+                let view = WarplanView {
+                    branch: Some((*key).to_owned()),
+                    sidebar,
+                    ..Default::default()
+                };
+                // Tab ends and gaps are expressed in the same local units as
+                // the colour probe. Check both recorded layouts, no pixels.
+                let center = activity_tab(i, sidebar);
+                for dx in [-26, -23, 0, 23, 26] {
+                    let x = 2560 + ((center + dx) as f32 * 1.2).round() as i32;
+                    assert!(!view.leaving(x, (TAB_Y as f32 * 1.2).round() as i32, 2560, 1440));
+                }
+            }
+        }
     }
 
     fn screenshot() -> RgbaImage {

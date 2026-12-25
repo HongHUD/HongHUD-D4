@@ -16,10 +16,9 @@ fn overlaps(r: RectI, s: RectI) -> bool {
 }
 
 pub(super) fn covered(rim: IconRim, rect: RectI) -> bool {
-    rim.x + rim.rx >= rect.x as f32
-        && rim.x - rim.rx <= (rect.x + rect.w) as f32
-        && rim.y + rim.ry >= rect.y as f32
-        && rim.y - rim.ry <= (rect.y + rect.h) as f32
+    // Include the outer edge of the stroke and the diamond's miter join.
+    let pad = if rim.shape == RimShape::Diamond { rim.stroke_width() } else { rim.stroke_width() * 0.5 };
+    crate::skill_progress::drawer::intersects(rect,rim.x,rim.y,rim.rx+pad,rim.ry+pad)
 }
 
 impl Captions {
@@ -199,72 +198,18 @@ impl Captions {
 mod tests {
     use super::*;
 
+    // End-to-end rendering on original frames is checked by real_frames::replay.
+    // This test isolates the half-open boundary and the extra ink at the miter.
     #[test]
-    fn captured_drawer_hides_rims_and_titles_then_restores_them() {
-        use windows::Win32::Graphics::Gdi::GetPixel;
-        let build = BuildData::load(std::path::Path::new("../../data/build_25BM.json")).unwrap();
-        let mut layer = Direct2DOverlay::layer(
-            2560,
-            1440,
-            build.variants.iter().map(|v| v.name.clone()).collect(),
-        )
-        .unwrap();
-        let target = WindowTarget {
-            hwnd: layer.hwnd,
-            left: -30000,
-            top: -30000,
-            width: 2560,
-            height: 1440,
-        };
-        // Same tree pose before and after expanding the game control. The crop
-        // includes the underlying square and circle and excludes player details.
-        let pose = MatchResult {
-            locked: true,
-            scale: 0.88656,
-            tx: 156.5365,
-            ty: -241.0604,
-            view: ViewKind::Fullscreen,
-            ..Default::default()
-        };
-        for (state, open) in [("closed", false), ("open", true), ("closed", false)] {
-            let mut frame = image::RgbaImage::new(2560, 1440);
-            let mut crop = image::open(format!(
-                "../../test/fixtures/class/skill-drawer-{state}.png"
-            ))
-            .unwrap()
-            .into_rgba8();
-            for pixel in crop.pixels_mut() {
-                pixel.0.swap(0, 2);
-            }
-            image::imageops::replace(&mut frame, &crop, 1140, 1060);
-            assert!(layer.render(
-                &build,
-                &pose,
-                target,
-                Some(frame.as_raw()),
-                None,
-                None,
-                None,
-                [None, None],
-                Feedback::default(),
-                None
-            ));
-            for id in [396, 663] {
-                let node = layer.rim_records.iter().find(|r| r.id == id).unwrap();
-                assert_eq!(
-                    (node.visible, node.rim.is_some()),
-                    (!open, !open),
-                    "{id}: {state}"
-                );
-            }
-            let painted = |top, bottom| {
-                (top..bottom)
-                    .any(|y| (1140..1360).any(|x| unsafe { GetPixel(layer.mem_dc, x, y).0 != 0 }))
-            };
-            assert_eq!(painted(1140, 1199), !open, "title and circle: {state}");
-            assert_eq!(painted(1200, 1260), !open, "skill: {state}");
+    fn rim_stroke_must_fit_before_the_mask_starts() {
+        let mask=RectI {x:0,y:100,w:200,h:80};
+        for shape in [RimShape::Diamond,RimShape::Circle,RimShape::Square] {
+            let mut rim=shape.nominal_rim(90.,50.,0.89);
+            rim.y=mask.y as f32 - rim.ry - 0.25*rim.stroke_width();
+            assert!(covered(rim,mask));
+            rim.y-=rim.stroke_width();
+            assert!(!covered(rim,mask));
         }
-        layer.set_window_active(false);
     }
 
     #[test]

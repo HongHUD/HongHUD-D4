@@ -16,7 +16,7 @@ use crate::{
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Display<'a> {
     pub pose: MatchResult,
-    pub skill_drawer: Option<crate::matcher::RectI>,
+    pub skill_drawer: Option<crate::skill_progress::drawer::Drawer>,
     pub paragon: Option<&'a ParagonView>,
     pub warplan: Option<&'a warplan::WarplanView>,
     pub expertise: Option<expertise::View>,

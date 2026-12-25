@@ -5,15 +5,58 @@ use crate::skill_progress::identity::{gpu_icons, Vote};
 use windows::core::Result;
 use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM};
 
+/// A frame-local action bar origin in client pixels. The vertical coordinate
+/// is the measured bottom anchor, not the icon center or a desktop position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct BarPose {
+    pub x: i32,
+    pub y: i32,
+    pub rails: [u8; 6],
+    pub dividers: u8,
+    pub slot_bounds: [Option<[i32; 4]>; 6],
+    pub client: [usize; 2],
+}
+
+impl BarPose {
+    // Slot bounds and the number of supporting dividers are diagnostics.
+    // Only the sampling origin and rail tiers affect subsequent readouts.
+    pub(crate) fn sampling_key(self) -> ([usize; 2], i32, i32, [u8; 6]) {
+        (self.client, self.x, self.y, self.rails)
+    }
+    pub(super) fn frame_rect(self, i: usize, variant: usize, dx: i32, dy: i32) -> [i32; 4] {
+        let h = self.client[1] as i32;
+        let width = super::hud::extents(65, h)[variant & 1];
+        let height = super::hud::extents(87, h)[variant >> 1];
+        let x = self.slot(i).0.round() as i32 + dx - width / 2;
+        let y = self.y - (131. * h as f32 / 1200.).round() as i32 + dy;
+        [x, y, width, height]
+    }
+    pub(crate) fn slot(self, i: usize) -> (f32, f32) {
+        let height = self.client[1];
+        let dx = (i as f32 - 2.5) * 70. * height as f32 / 1200.;
+        (
+            self.x as f32 + dx,
+            self.y as f32 - 79.5 * (height as f32 / 1152.),
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Evidence {
     pub selection: bool,
     pub disconnect: bool,
     pub hud: Option<f32>,
-    pub left_bar: Option<u16>,
+    pub bar_pose: Option<BarPose>,
     pub hud_scores: [f32; 4],
     pub vote: Vote,
     pub world_map: bool,
+    pub whispers: Option<super::whispers::Bounds>,
+}
+impl Evidence {
+    pub(super) fn set_whispers(&mut self, bounds: Option<super::whispers::Bounds>) {
+        self.whispers = bounds;
+        self.world_map = bounds.is_some();
+    }
 }
 impl Default for Evidence {
     fn default() -> Self {
@@ -21,15 +64,16 @@ impl Default for Evidence {
             selection: false,
             disconnect: false,
             hud: None,
-            left_bar: None,
+            bar_pose: None,
             hud_scores: [0.; 4],
             vote: Vote::NoIcon,
             world_map: false,
+            whispers: None,
         }
     }
 }
 
-const WORDS: usize = 328;
+const WORDS: usize = 140;
 const ICON_WORDS: usize = 258;
 const EMPTY: [u32; WORDS] = [0; WORDS];
 
@@ -100,9 +144,12 @@ impl Detector {
             shader!("crest"),
             shader!("refine"),
             shader!("modal"),
+            shader!("locateBar"),
             shader!("hudBottom"),
             shader!("hudMap"),
             shader!("hud"),
+            shader!("dividers"),
+            shader!("alignBar"),
             shader!("rails"),
             shader!("skills"),
         ] {
@@ -164,7 +211,7 @@ impl Detector {
         if w < 320 || h < 240 || w < h * 2 / 3 {
             return Ok(false);
         }
-        if self.layout.as_ref().map(|l| l.size) != Some(size) {
+        if self.layout.as_ref().map(|l| l.size.1) != Some(h) {
             self.layout = Some(Layout {
                 size,
                 hints: [0; 4],
@@ -177,6 +224,12 @@ impl Detector {
             });
         }
         let layout = self.layout.as_mut().unwrap();
+        if layout.size != size {
+            // Same template scale, different client origin / copy surface.
+            layout.size = size;
+            layout.hints = [0; 4];
+            layout.copy = None;
+        }
         unsafe {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             src.GetDesc(&mut desc);
@@ -243,12 +296,19 @@ impl Detector {
                 (2 * px(8) + 1, 3, 4),
                 (0, 0, 0),
                 (25, 25, 1),
-                (7, 7, 8),
-                (7, 7, 72),
-                (25, 4, 52),
+                (7, 7, 5),
+                (7, 7, 45),
+                (
+                    (2 * px(10).clamp(6, 24) + 1).div_ceil(32),
+                    (2 * px(6).clamp(4, 15) + 1).div_ceil(4),
+                    2,
+                ),
+                (25, 5, 8),
                 (7, 7, 4),
                 (1, 1, 1),
+                (63, 5, 4),
                 (1, 1, 1),
+                (25, 6, 4),
                 (6, 10, 1),
             ];
             for (cs, (a, b, c)) in self.shaders.iter().zip(dims) {
@@ -289,9 +349,12 @@ impl Detector {
     // Class aggregation is shared across the six slots. Different art for a
     // single Power cannot supply the second vote on a softened bar.
     fn vote(&self, words: &[u32; WORDS]) -> Vote {
-        let mut first = None;
-        let mut sufficient = false;
+        let mut matches = [None; 6];
         for (i, slot) in words[12..108].chunks_exact(16).enumerate() {
+            let rail = words[6 + i] >> 30;
+            if rail == 0 {
+                continue;
+            }
             let score = |v: u32| (v >> 10) as f32 / 4194303.;
             let mut best = 0;
             let mut other = 0;
@@ -323,16 +386,9 @@ impl Detector {
             let Some(&(class, power)) = self.owners.get(1023 - (best & 1023) as usize) else {
                 return Vote::NoIcon;
             };
-            let (previous, id) = *first.get_or_insert((class, power));
-            if previous != class {
-                return Vote::Conflict;
-            }
-            sufficient |= words[6 + i] == 2 || power != id;
+            matches[i] = Some((class, power, rail == 2));
         }
-        match first {
-            Some((hero, _)) if sufficient => Vote::Skill(hero),
-            _ => Vote::NoIcon,
-        }
+        Vote::resolve(matches.into_iter().flatten())
     }
 
     pub(super) fn read(&mut self, ctx: &ID3D11DeviceContext) -> Result<Evidence> {
@@ -346,25 +402,46 @@ impl Detector {
         let layout = self.layout.as_mut().unwrap();
         layout.hints.copy_from_slice(&words[108..112]);
         let (w, h) = layout.size;
-        let hud = match words[327] & 255 {
-            0 => None,
-            52 => Some(w as f32 / (h as f32 / 1152.) / 2.),
-            n @ 1..=51 => Some((458 + 2 * (52 - n)) as f32),
-            _ => None,
+        let rank = if words[131] != 0 {
+            words[131]
+        } else {
+            words[5]
         };
-        // Diagnostics use the confirmed layout, or the strongest decoration
-        // pair when the HUD is incomplete. Scores never supply an alternate verdict.
-        let rank = if hud.is_some() { words[327] } else { words[5] };
-        let layout = match rank & 255 {
-            1..=52 => 52 - (rank & 255) as usize,
-            _ => 0,
-        };
-        let k = 115 + 4 * layout;
-        let mut edges: [f32; 4] = std::array::from_fn(|i| f32::from_bits(words[323 + i]));
+        let layout = usize::from(rank & 255 == 1);
+        let rails = std::array::from_fn(|i| (words[6 + i] >> 30) as u8);
+        // Decorations can be visible while every slot is occluded.
+        let bar_pose = rails.iter().any(|&r| r != 0).then(|| {
+            let mut pose = BarPose {
+                x: words[137] as i32,
+                y: words[138] as i32,
+                rails,
+                slot_bounds: [None; 6],
+                dividers: words[139] as u8,
+                client: [w, h],
+            };
+            pose.slot_bounds = std::array::from_fn(|i| {
+                let key = words[6 + i];
+                if key == 0 {
+                    return None;
+                }
+                let shift = 0xfff - (key & 0xfff);
+                let variant = ((key >> 12) & 3) as usize;
+                Some(pose.frame_rect(i, variant, (shift % 5) as i32 - 2, (shift / 5) as i32 - 2))
+            });
+            pose
+        });
+        let hud = (words[131] != 0 && (layout == 0 || words[139] >= 3))
+            .then(|| words[137] as f32 * 1152. / h as f32);
+        let k = 117 + 5 * layout;
+        let mut edges: [f32; 4] = std::array::from_fn(|i| f32::from_bits(words[127 + i]));
         edges.sort_by(f32::total_cmp);
         let hud_scores = [
-            f32::from_bits(words[k]),
-            f32::from_bits(words[k + 2]).min(f32::from_bits(words[k + 3])),
+            f32::from_bits(words[k]).max(f32::from_bits(words[k + 4])),
+            if layout == 0 {
+                f32::from_bits(words[k + 2]).min(f32::from_bits(words[k + 3]))
+            } else {
+                f32::from_bits(words[k + 2])
+            },
             f32::from_bits(words[k + 1]),
             (edges[1] + edges[2]) * 0.5,
         ];
@@ -372,13 +449,11 @@ impl Detector {
             selection: words[1] & 3 == 3 && words[1] & 12 != 0,
             disconnect: words[4] == 1022,
             hud,
-            left_bar: match words[5] & 255 {
-                n @ 1..=51 => Some((458 + 2 * (52 - n)) as u16),
-                _ => None,
-            },
+            bar_pose,
             hud_scores,
             vote: self.vote(&words),
             world_map: false,
+            whispers: None,
         })
     }
 }

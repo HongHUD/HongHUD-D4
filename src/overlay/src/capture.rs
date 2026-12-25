@@ -5,8 +5,9 @@ mod readback;
 mod wgc;
 mod whispers;
 mod hud;
+pub(crate) use hud::locate_bar;
 mod vision;
-pub(crate) use vision::Evidence;
+pub(crate) use vision::{BarPose, Evidence};
 #[cfg(test)]
 pub(crate) use vision::tests::gpu_reader;
 #[cfg(test)]
@@ -625,6 +626,7 @@ impl ScreenCapturer {
             self.detach();
         } else if self.target.is_some_and(|old| !old.same_surface(target)) {
             (self.width, self.height) = (0, 0);
+            self.evidence = Evidence::default();
             self.recovery.started(Instant::now());
         }
         self.target = Some(target);
@@ -696,7 +698,7 @@ impl ScreenCapturer {
                     .and_then(|detector| detector.read(&w.ctx).map_err(|error| {
                         telemetry::event(Level::Warn, "scene_gpu_read", format_args!("{error}"));
                     }).ok()).unwrap_or_default();
-                self.evidence.world_map = w.world_map;
+                self.evidence.set_whispers(w.whispers);
                 (self.width, self.height) = (target.width, target.height);
                 self.recovery = Recovery::default();
             }

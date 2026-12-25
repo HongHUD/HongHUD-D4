@@ -514,7 +514,10 @@ fn master_icon(f: &Frame<'_>, line: &OcrLine) -> bool {
 }
 
 fn region(f: &Frame<'_>) -> Option<RectI> {
-    let (right, bottom) = Anchor::Left.xy(f.width as i32, f.height as i32, 910, 1294);
+    // Do not feed the adjoining inventory to OCR. Keep the old sampling
+    // inset (22 units inside the 780-unit panel, 122 above the bottom).
+    let px = |units: i32| (units * f.height as i32 + 600) / 1200;
+    let (right, bottom) = (px(780 - 22), px(1200 - 122));
     if right > f.width as i32 || bottom > f.height as i32 || right < 1 || bottom < 1 {
         return None;
     }
@@ -533,46 +536,119 @@ enum Sheet {
     Recipes,
     Vendor,
 }
+#[cfg(test)]
+pub(crate) fn replay_sheet(f: &Frame<'_>) -> Option<String> {
+    sheet(f).map(|v| format!("{v:?}"))
+}
+#[cfg(test)]
+pub(crate) fn replay_labels(
+    f: &Frame<'_>,
+    worker: &mut crate::native_ocr::OcrWorker,
+) -> Option<serde_json::Value> {
+    let kind = sheet(f)?;
+    let roi = region(f)?;
+    let lines = worker
+        .read_cancellable(
+            roi,
+            f.height,
+            &panel_text::copy(f, roi),
+            false,
+            false,
+            &|| false,
+        )
+        .unwrap()?
+        .lines;
+    let page = Panel::identify(&lines, f.height)
+        .filter(|p| (*p == Panel::Recipes) == (kind == Sheet::Recipes));
+    let titles = lines
+        .iter()
+        .filter(|l| l.y * 1200 < 205 * f.height as i32)
+        .map(|l| &l.text)
+        .collect::<Vec<_>>();
+    Some(serde_json::json!({"panel":page.map(|p| format!("{p:?}")), "titles":titles}))
+}
 fn sheet(f: &Frame<'_>) -> Option<Sheet> {
     if !crate::ui_layout::valid(f) || region(f).is_none() {
         return None;
     }
-    let rgb = |x, y| Anchor::Left.rgb(f, x, y).map(i32::from);
+    // CraftingContainer (334274), header centred in a 780-unit side panel.
+    // Probe a short vertical range: text and transient highlights can cover
+    // a row. This only schedules OCR; two labels still authorize a panel.
+    let rgb = |x: i32, y: i32| {
+        let scale = |u: i32| ((2 * u + 1) * f.height as i32).div_euclid(2400) as usize;
+        let offset = 4 * (scale(y) * f.width + scale(x));
+        let Some(b) = f.pixels.get(offset..offset + 3) else {
+            return [0; 3];
+        };
+        [b[2] as i32, b[1] as i32, b[0] as i32]
+    };
     let red = |x, y| {
         let [r, g, b] = rgb(x, y);
         r > 64 && r > g + 40 && r > b + 40
     };
-    let stripe = |y| {
-        [160, 236, 331, 601, 700, 764]
-            .into_iter()
-            .filter(|&x| {
-                let [r, g, b] = rgb(x, y);
-                g >= 110 && (r - g).abs() < 25 && (b - g).abs() < 25
+    let stripe = |center: i32| {
+        (-3..=3)
+            .step_by(3)
+            .filter(|dy| {
+                [-256, -192, -114, 111, 193, 247]
+                    .into_iter()
+                    .filter(|&dx| {
+                        let [r, g, b] = rgb(390 + dx, center + dy);
+                        g >= 110 && (r - g).abs() < 25 && (b - g).abs() < 25
+                    })
+                    .count()
+                    >= 5
             })
             .count()
-            >= 5
+            >= 2
     };
-    if stripe(174)
-        && [405, 421, 513, 531]
+    if stripe(145)
+        && [-52, -39, 38, 53]
             .into_iter()
-            .filter(|&x| red(x, 1248))
+            .filter(|&dx| red(390 + dx, 1040))
             .count()
             >= 3
     {
         return Some(Sheet::Recipes);
     }
-    if !stripe(135)
-        || ![150, 350, 580, 772]
+    // Crafter_Nav_tabs (990 high) is centered between wrapper insets
+    // 70 / 70 and a 40-unit footer. The title probe is relative to its top.
+    const TOP: i32 = 70 + (1200 - 2 * 70 - 40 - 990) / 2;
+    if !stripe(TOP + 28)
+        || ![125, 292, 483, 643]
             .into_iter()
-            .all(|x| rgb(x, 174)[1] < 100)
+            .all(|x| rgb(x, TOP + 60)[1] < 100)
     {
         return None;
     }
-    let active = (420..887)
-        .step_by(6)
-        .filter(|&x| red(x, 202) || red(x, 224))
+    let active = (350..740)
+        .step_by(5)
+        .filter(|&x| red(x, TOP + 83) || red(x, TOP + 102))
         .count();
-    (active >= 5).then_some(Sheet::Vendor)
+    if active < 5 {
+        return None;
+    }
+    // Storage also has a white title strip and red tabs. The crafting
+    // navigation additionally has a light action label to their left.
+    // Look for separated strokes across several rows in the 56-unit strip.
+    let label = (TOP + 78..=TOP + 108)
+        .step_by(3)
+        .filter(|&y| {
+            let mut ink = 0;
+            let mut transitions = 0;
+            let mut last = false;
+            for x in (32..212).step_by(2) {
+                let [r, g, b] = rgb(x, y);
+                let lit = g >= 132 && (r - g).abs() < 40 && (b - g).abs() < 45;
+                transitions += usize::from(lit && !last);
+                last = lit;
+                ink += usize::from(lit);
+            }
+            transitions >= 2 && (3..=68).contains(&ink)
+        })
+        .take(3)
+        .count();
+    (label == 3).then_some(Sheet::Vendor)
 }
 
 struct Stamp {

@@ -1071,7 +1071,7 @@ fn run_overlay(
         let read_points = publication.show && class_confirmed && selection_error.is_none()
             && matches!(scene_tracker.actionable(), Scene::SkillTree(_)) && content.pose.locked
             && content.affixes.iter().all(Option::is_none);
-        content.feedback.left_bar = scene_tracker.gpu.and_then(|g| g.left_bar);
+        content.feedback.bar_pose = scene_tracker.gpu.and_then(|g| g.bar_pose);
         content.feedback.investment = investment.update(&panel_ocr, read_points.then_some(variant), &frame, new_frame, now);
         let can_read_options = publication.show && class_confirmed && selection_error.is_none()
             && content.affixes.iter().all(Option::is_none) && !plans.mechanics.goals.is_empty();
@@ -1102,7 +1102,7 @@ fn run_overlay(
                 || markers_moved(previous, display, target.width, target.height)
         });
         let dirty = show && (need_redraw || presented_feedback.bounds != feedback.bounds || changed || hud_due || paragon_redraw || card_update.changed
-            || presented_feedback.left_bar != feedback.left_bar
+            || presented_feedback.bar_pose.map(capture::BarPose::sampling_key) != feedback.bar_pose.map(capture::BarPose::sampling_key)
             || presented_feedback.investment != feedback.investment
             || presented_feedback.artisan != feedback.artisan
             || presented_feedback.mechanic_marks != feedback.mechanic_marks

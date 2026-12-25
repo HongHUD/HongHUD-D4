@@ -3,6 +3,8 @@ use crate::skill_progress::identity::Reader;
 use std::time::Instant;
 use windows::{core::Interface, Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE};
 
+mod real_frames;
+
 struct Hardware {
     dev: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -109,11 +111,22 @@ fn cpu(r: &mut Reader, p: &[u8], (w, h): (usize, usize)) -> Evidence {
         selection: f.character_selection(),
         disconnect: f.disconnected(),
         hud: None,
-        left_bar: None,
+        bar_pose: None,
         hud_scores: [0.; 4],
         vote: r.read(p, w, h),
         world_map: false,
+        whispers: None,
     }
+}
+
+#[test]
+fn template_offsets_are_width_independent() {
+    // Only compile offsets from client assets, using pitches from recorded
+    // windowed fullscreen and ultrawide clients. No frame is constructed.
+    assert_eq!(
+        ClassFrame::gpu_templates(2560, 1440),
+        ClassFrame::gpu_templates(3440, 1440)
+    );
 }
 
 fn load(path: &str) -> (Vec<u8>, (usize, usize)) {
@@ -139,7 +152,7 @@ fn gpu_controls() {
         assert_eq!(
             Evidence {
                 hud: None,
-                left_bar: None,
+                bar_pose: None,
                 hud_scores: [0.; 4],
                 ..found
             },
@@ -148,34 +161,33 @@ fn gpu_controls() {
         );
         found
     };
-    let (mut p, size) = load("../../test/fixtures/realms/network-dialog.png");
-    assert!(check(&p, size).disconnect);
-    p.rotate_right(4 * (2560 * 6 + 9));
-    assert!(check(&p, size).disconnect);
-    for (x, y) in [(1346, 540), (1026, 711), (1378, 710)] {
-        let mut hidden = p.clone();
-        for row in y + 6..y + 34 {
-            let start = 4 * (row * 2560 + x + 9);
-            hidden[start..start + 4 * 25].fill(27);
-        }
-        assert!(!check(&hidden, size).disconnect);
-    }
-    let (p, size) = load("../../test/fixtures/class/eternal-warlock-hud.png");
-    assert_eq!(check(&p, size).vote, Vote::Skill(CharacterClass::Warlock));
-    for (w, h) in [(2560, 1440), (2560, 1351), (1920, 1080), (1280, 720)] {
-        let mut p = vec![0; w * h * 4];
-        for (divider, row) in [
-            (true, None),
-            (false, Some(true)),
-            (false, Some(false)),
-            (false, None),
-        ] {
-            p.fill(0);
-            crate::character_class::draw_selection(&mut p, w, 13, divider, row);
-            for _ in 0..2 {
-                assert_eq!(check(&p, (w, h)).selection, divider || row == Some(true));
-            }
-        }
+    // Positive character selection and disconnect screens are local-only
+    // originals. They are covered by real_frames::replay, not fabricated here.
+    for (file, vote) in [
+        ("25cq-helm.png", Vote::Skill(CharacterClass::Sorcerer)),
+        (
+            "blacksmith-compare.jpg",
+            Vote::Skill(CharacterClass::Barbarian),
+        ),
+        ("25cq-pants.png", Vote::Skill(CharacterClass::Sorcerer)),
+        ("paragon/root.jpg", Vote::NoIcon),
+        (
+            "controller-stash.jpg",
+            Vote::Skill(CharacterClass::Barbarian),
+        ),
+    ] {
+        let (p, size) = load(&format!("../../test/fixtures/{file}"));
+        let found = check(&p, size);
+        assert_eq!(found.vote, vote, "{file}");
+        assert_eq!(
+            found.bar_pose,
+            crate::capture::locate_bar(&p, size.0, size.1),
+            "{file}"
+        );
+        assert!(
+            !found.selection && !found.disconnect && found.hud.is_none(),
+            "{file}"
+        );
     }
 }
 
@@ -219,7 +231,7 @@ fn gpu_compare() {
         if expected
             != (Evidence {
                 hud: None,
-                left_bar: None,
+                bar_pose: None,
                 hud_scores: [0.; 4],
                 ..found
             })
@@ -261,7 +273,7 @@ fn gpu_performance() {
             cpu_expected,
             Evidence {
                 hud: None,
-                left_bar: None,
+                bar_pose: None,
                 hud_scores: [0.; 4],
                 ..expected
             }
@@ -321,7 +333,7 @@ fn gpu_pipeline() {
     let mut gpu = Hardware::new();
     let mut world = super::super::whispers::Detector::new(&gpu.dev).unwrap();
     let mut out = Vec::new();
-    for (id, path, _) in inputs() {
+    for (id, path, expected_map) in inputs() {
         let (p, size) = load(&path);
         let src = gpu.upload(&p, size);
         let expected = gpu.run(&src, size);
@@ -351,7 +363,7 @@ fn gpu_pipeline() {
                     crate::capture::CaptureStatus::NewFrame
                 ));
             }
-            std::hint::black_box(world.read(&gpu.ctx).unwrap());
+            assert_eq!(world.read(&gpu.ctx).unwrap(), expected_map, "{id}: 03.4");
             let found = gpu.detector.read(&gpu.ctx).unwrap();
             assert_eq!(found, expected);
             if i >= 20 {
