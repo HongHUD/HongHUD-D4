@@ -13,7 +13,7 @@
 
 - [游戏画面证据规范](scene-detection.md#游戏画面证据规范)（真实截图、客户反馈、回放统计与缺样处理）
 - [游戏界面识别与定位规范](scene-detection.md#游戏界面识别与定位规范)（识别容错、像素级定位、正式 GPU 对照）
-- [总表 03 · 分辨率与缩放适配验收](scene-scale-review.md)（真实样本、亡者低语判页、装备标记定位与手柄切槽、技能徽章与细框、佣兵页面、超宽屏、窗口切换与捕获异常、本机功能验收与运行开销）
+- [总表 03 · 分辨率与缩放适配验收](scene-scale-review.md)（真实样本、亡者低语判页、装备标记定位与手柄切槽、技能树底栏、徽章与细框、佣兵页面、超宽屏、窗口切换与捕获异常、本机功能验收与运行开销）
 - [用带注释的 Tag 发布 Windows 便携版](release-highlights.md)
 
 - [场景识别规则与回放范围](scene-detection.md) · [GPU 场景检测](scene-detection.md#gpu-场景检测) · [GPU 回放与计时](scene-detection.md#gpu-回放与计时) · [模板质量与运行容差](scene-detection.md#模板质量与运行容差) · [角色选择界面](scene-detection.md#角色选择界面) · [断线弹窗](scene-detection.md#断线弹窗) · [游戏主界面](scene-detection.md#游戏主界面) · [四项纹理回放结果](scene-detection.md#四项纹理回放结果) · [技能栏职业识别](scene-detection.md#技能栏职业识别) · [大地图](scene-detection.md#大地图) · [职业确认状态机](scene-detection.md#职业确认状态机)
