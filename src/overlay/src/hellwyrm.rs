@@ -48,51 +48,6 @@ impl Viewport {
         }
     }
 
-    // At wide zoom, the world map itself can look like a framed parchment
-    // in the upper right. Check the active map tab and close button together.
-    fn world_header(frame: &Frame<'_>) -> bool {
-        let h = frame.height;
-        let red = |cx: usize| {
-            let mut count = 0;
-            for j in 0..6 {
-                for i in 0..8 {
-                    let x = cx + h * (i * 3) / 1000 - h * 10 / 1000;
-                    let y = h * (18 + j * 4) / 1000;
-                    let k = (y * frame.width + x) * 4;
-                    let [b, g, r] = [frame.pixels[k], frame.pixels[k + 1], frame.pixels[k + 2]];
-                    count += usize::from(r > 65 && r.saturating_sub(g.max(b)) > 38);
-                }
-            }
-            count >= 8
-        };
-        red(frame.width - h * 23 / 1000) && red(frame.width / 2 - h * 154 / 1000)
-    }
-
-    // A compressed or scaled HUD can lose the life-globe/skill-bar probe.
-    // Check the parchment and its three outer borders independently of it.
-    fn framed_minimap(frame: &Frame<'_>) -> bool {
-        let vp = Self::new(Map::Mini, frame.width, frame.height);
-        let pad = (frame.height / 50) as i32;
-        let parchment = |x: i32, y: i32| {
-            let i = (y as usize * frame.width + x as usize) * 4;
-            let [b, g, r] = [frame.pixels[i], frame.pixels[i + 1], frame.pixels[i + 2]];
-            (r > g && g > b && (65..190).contains(&g))
-                || terrain::tide_ink(r.into(), g.into(), b.into())
-        };
-        let mut inside = 0;
-        let mut outside = [0; 3];
-        for i in 0..20 {
-            let x = vp.left + (2 * i + 1) * (vp.right - vp.left) / 40;
-            let y = vp.top + (2 * i + 1) * (vp.bottom - vp.top) / 40;
-            inside +=
-                i32::from(parchment(x, y)) + i32::from(parchment(x, vp.top + vp.bottom - 1 - y));
-            outside[0] += i32::from(parchment(vp.left - pad, y));
-            outside[1] += i32::from(parchment(x, vp.top - pad));
-            outside[2] += i32::from(parchment(x, vp.bottom + pad));
-        }
-        inside >= 30 && outside.into_iter().filter(|&n| n <= 8).count() >= 2
-    }
-
     fn contains(self, x: i32, y: i32, pad: i32) -> bool {
         x >= self.left + pad && x < self.right - pad && y >= self.top + pad && y < self.bottom - pad
     }
@@ -236,9 +191,8 @@ impl Layer {
         std::mem::take(&mut self.marks) != Marks::default()
     }
 
-    pub fn observe(&mut self, frame: &Frame<'_>, scene: Scene, hud: bool, now: Instant) -> bool {
-        if !matches!(scene, Scene::Idle | Scene::Unknown)
-            || frame.height < 360
+    pub fn observe(&mut self, frame: &Frame<'_>, scene: Scene, now: Instant) -> bool {
+        if frame.height < 360
             || frame.width < frame.height
             || frame
                 .width
@@ -251,8 +205,12 @@ impl Layer {
         if !self.enabled() {
             return self.clear();
         }
-        let mini = (hud || Viewport::framed_minimap(frame)) && !Viewport::world_header(frame);
-        let map = if mini { Map::Mini } else { Map::World };
+        let map = match scene {
+            Scene::WorldMap => Map::World,
+            Scene::GameplayHud => Map::Mini,
+            _ => return self.clear(),
+        };
+        let mini = map == Map::Mini;
         if (mini && !self.options.minimap) || (!mini && !self.options.world) {
             return self.clear();
         }

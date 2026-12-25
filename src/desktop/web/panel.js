@@ -1151,14 +1151,15 @@ function runtime(s) {
   if (build.variants[s.variant] && variantIndex !== s.variant) selected(s.variant);
   $('recover').hidden = true;
   const unavailable = !s.visible && s.visibility_requested === true;
-  $('visibility').textContent = s.visible ? '高亮已开启' : unavailable ? '高亮暂不可用' : '高亮已隐藏';
+  const tooSmall = s.state === stateId.ResolutionTooLow;
+  $('visibility').textContent = tooSmall ? '识别已暂停' : s.visible ? '高亮已开启' : unavailable ? '高亮暂不可用' : '高亮已隐藏';
   $('highlight').dataset.on = String(s.visible === true);
   $('last-match').textContent = states[s.last_match]?.[1] || '等待首次游戏内识别';
   let [tone, label] = states[s.state] || ['neutral','等待识别游戏画面'];
   if (s.state === stateId.ClassMismatch) {
     tone = 'error';
     label = '职业不符 · 当前' + (classes[s.game_class] || '角色') + ' / 配装' + (classes[build.class] || build.class);
-  } else if (unavailable) {
+  } else if (unavailable && !tooSmall) {
     label = '当前方案没有可用指引，请切换方案';
   } else if (!s.visible && s.state === stateId.Idle) {
     label = '识别已暂停 · 按 F9 恢复';
@@ -1169,7 +1170,7 @@ function runtime(s) {
     label = s.error || s.affix_issue;
   }
   guidanceStatus = tone === 'error' || unavailable ? label : !s.visible ? '高亮已隐藏，按 F9 恢复。' : '';
-  if (s.state === stateId.WaitingParagonClass) guidanceStatus = label;
+  if (tooSmall || s.state === stateId.WaitingParagonClass) guidanceStatus = label;
   // The footer only adds the previous match when it says something new.
   $('history').hidden = !states[s.last_match] || states[s.last_match][1] === label;
   setEngine(tone,label);
@@ -2448,19 +2449,25 @@ $('update-btn').onclick = () => {
 $('settings-btn').onclick = () => $('settings').showModal();
 const detailsCheck = $('always-show-details');
 function gearHint() {
-  return detailsCheck.checked ? 'Alt 切换同部位目标，装备词条对照自动展开' : 'Alt 切换同部位目标，F8 展开装备词条对照';
+  return detailsCheck.checked ? '按住 Alt 查看另一枚戒指或双持武器，松开恢复。装备词条对照自动展开' : '按住 Alt 查看另一枚戒指或双持武器，松开恢复。F8 展开装备词条对照';
 }
 const diagnosticsCheck = $('diagnostics-enabled');
 const diagnosticsLimit = $('diagnostics-max-mb');
 const miniMapCheck = $('hellwyrm-minimap');
 const worldMapCheck = $('hellwyrm-world');
-const settingsInputs = [detailsCheck, miniMapCheck, worldMapCheck, diagnosticsCheck, diagnosticsLimit];
-function diagnosticsSettings({enabled, maxMb, path, error, alwaysShowDetails = true, hellwyrmAvailable = false, hellwyrmMinimap = true, hellwyrmWorld = true}) {
+const snapshotHotkey = $('snapshot-hotkey'), gameplayOnly = $('boss-gameplay-only');
+snapshotHotkey.onchange = () => saveSettings({snapshot_hotkey:Number(snapshotHotkey.value)});
+gameplayOnly.onchange = () => saveSettings({boss_gameplay_only:gameplayOnly.checked});
+$('open-scene-reports').onclick = () => send({open_scene_reports:true});
+const settingsInputs = [snapshotHotkey, gameplayOnly, detailsCheck, miniMapCheck, worldMapCheck, diagnosticsCheck, diagnosticsLimit];
+function diagnosticsSettings({enabled, maxMb, path, error, snapshotKey = 7, bossGameplayOnly = false, alwaysShowDetails = true, hellwyrmAvailable = false, hellwyrmMinimap = true, hellwyrmWorld = true}) {
   $('hellwyrm-options').disabled = !hellwyrmAvailable;
   $('hellwyrm-unavailable').hidden = hellwyrmAvailable;
   $('hellwyrm-help').hidden = !hellwyrmAvailable;
   miniMapCheck.checked = hellwyrmMinimap;
   worldMapCheck.checked = hellwyrmWorld;
+  snapshotHotkey.value = String(snapshotKey);
+  gameplayOnly.checked = bossGameplayOnly;
   detailsCheck.checked = alwaysShowDetails;
   if (category === 'gear') $('context-hint').textContent = !build || items('gear').length ? gearHint() : '';
   const feedback = $('settings-feedback');

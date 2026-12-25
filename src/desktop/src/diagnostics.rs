@@ -64,7 +64,8 @@ impl Diagnostics {
     }
 
     pub fn panel_state(&self, error: Option<String>) -> Value {
-        json!({"alwaysShowDetails":self.settings.always_show_details, "enabled":self.enabled(), "maxMb":self.settings.max_mb,
+        json!({"snapshotKey": self.settings.snapshot_key, "bossGameplayOnly": self.settings.boss_gameplay_only,
+            "alwaysShowDetails":self.settings.always_show_details, "enabled":self.enabled(), "maxMb":self.settings.max_mb,
             "hellwyrmAvailable":self.hellwyrm_available,
             "hellwyrmMinimap":self.settings.hellwyrm.minimap, "hellwyrmWorld":self.settings.hellwyrm.world,
             "path":self.log_path.to_string_lossy(), "error":error})
@@ -125,10 +126,16 @@ impl Diagnostics {
             Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
             Err(error) => return Err(error),
         };
-        for key in [diagnostics_settings::MINI_KEY, diagnostics_settings::WORLD_KEY] {
+        if let Some(value) = command.get(diagnostics_settings::SNAPSHOT_KEY) {
+            let key = diagnostics_settings::snapshot_key(value).ok_or_else(||
+                io::Error::new(io::ErrorKind::InvalidInput, "无效的诊断快捷键"))?;
+            document[diagnostics_settings::SNAPSHOT_KEY] = json!(key);
+        }
+        for key in [diagnostics_settings::MINI_KEY, diagnostics_settings::WORLD_KEY,
+                    diagnostics_settings::BOSS_PLAY_KEY] {
             if let Some(value) = command.get(key) {
                 let checked = value.as_bool().ok_or_else(||
-                    io::Error::new(io::ErrorKind::InvalidInput, "无效的蠕虫地图开关")
+                    io::Error::new(io::ErrorKind::InvalidInput, "无效的显示开关")
                 )?;
                 document[key] = json!(checked);
             }
@@ -192,6 +199,12 @@ mod tests {
         }
         assert_eq!(state.panel_state(None)["alwaysShowDetails"], true);
         assert_eq!(state.update(&json!({(DETAILS_KEY): false})), None);
+        for key in [8, 9, 10, 12, 99] {
+            assert!(state.update(&json!({"snapshot_hotkey":key})).is_some());
+        }
+        assert_eq!(state.update(&json!({"snapshot_hotkey":5,"boss_gameplay_only":true})), None);
+        assert_eq!(state.panel_state(None)["snapshotKey"], 5);
+        assert_eq!(state.panel_state(None)["bossGameplayOnly"], true);
         assert!(state.update(&json!({(DETAILS_KEY): "false"})).is_some());
         assert_eq!(state.panel_state(None)["hellwyrmMinimap"], true);
         assert_eq!(state.panel_state(None)["hellwyrmWorld"], true);

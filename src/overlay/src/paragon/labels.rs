@@ -38,7 +38,7 @@ impl LabelBoard {
 
 #[derive(Default)]
 pub(crate) struct Captions<'a> {
-    pub placed: Vec<(&'a str, RectI)>,
+    pub placed: Vec<(&'a super::Mark, RectI)>,
     pub summary: Option<&'a str>,
 }
 
@@ -58,29 +58,20 @@ impl ParagonView {
                 + 14.)
                 .ceil()
                 .max(56.) as i32;
-            let h = 21;
+            let glyph = mark.kind == MarkKind::Glyph;
+            let (w, h) = if glyph { (w + 32, 30) } else { (w, 21) };
             let (cx, cy) = (x.round() as i32, y.round() as i32);
-
-            // A glyph name is drawn inside its socket ring, centred on the
-            // mark. It never competes for the HUD bar or a neighbouring cell.
-            if mark.kind == MarkKind::Glyph {
-                result.placed.push((text, RectI { x: cx - w / 2, y: cy - h / 2, w, h }));
-                continue;
-            }
-
-            // Gate actions stay beside their diamond. Two passes: keep the
-            // strict, no-overlap placement first; only if all four sides are
-            // blocked, retry ignoring unselected cells and rings while keeping
-            // every hard boundary (clip, HUD corner, hover card, controls,
-            // other captions, preview title).
+            // Both the icon and the name sit outside the socket. Prefer free
+            // grid space, then an adjacent position clear of other captions.
             let gap = (mark.pitch * 0.5).ceil() as i32 + 5;
             let rect = |x, y| RectI { x, y, w, h };
-            let positions = [
+            let mut positions = [
                 rect(cx - w / 2, cy - gap - h),
                 rect(cx - w / 2, cy + gap),
                 rect(cx + gap, cy - h / 2),
                 rect(cx - gap - w, cy - h / 2),
             ];
+            if glyph { positions.rotate_left(2); }
             let free = |r: &RectI, lenient: bool| {
                 let (left, top, right, bottom) = (r.x - 3, r.y - 3, r.x + w + 3, r.y + h + 3);
                 let overlaps =
@@ -126,7 +117,7 @@ impl ParagonView {
                 .find(|r| free(r, false))
                 .or_else(|| positions.iter().find(|r| free(r, true)))
             {
-                result.placed.push((text, *rect));
+                result.placed.push((mark, *rect));
             }
         }
         result
@@ -170,14 +161,13 @@ mod tests {
             }
             assert!(visible.iter().any(|(m, _)| m.kind == MarkKind::Gate));
             let cues = view.captions(2560, 1440);
-            // The glyph name is centred on its socket even while the short
-            // tooltip is up; the tooltip never covers the socket itself.
-            assert!(cues.placed.iter().any(|(t, _)| *t == "利用"),
+            // The tooltip does not cover either the socket or its caption.
+            assert!(cues.placed.iter().any(|(t, _)| t.label.as_deref() == Some("利用")),
                 "cursor {cursor:?}: glyph caption not placed, HUD {:?}", cues.summary);
             for (text, rect) in &cues.placed {
                 let overlap = rect.x < tip.x + tip.w && rect.x + rect.w > tip.x
                     && rect.y < tip.y + tip.h && rect.y + rect.h > tip.y;
-                assert!(!overlap, "caption {text} over tooltip {tip:?}");
+                assert!(!overlap, "caption {text:?} over tooltip {tip:?}");
             }
         }
         let clear = solve_at(&mut guide, &center, (2094., 833.));
@@ -217,12 +207,17 @@ mod tests {
         for (file, width, height, count) in [
             ("eternal-paragon-center.png", 2560, 1440, 32),
             ("eternal-zoom.png", 2560, 1440, 29),
-            ("root.jpg", 2048, 1152, 32),
+            ("root.jpg", 2048, 1152, 96),
             ("blood-rage.jpg", 2560, 1440, 65),
             ("blood-rage-pan.jpg", 2560, 1440, 81),
         ] {
             let mut view = solve(&Path::new("../../test/fixtures/paragon").join(file));
-            assert_eq!(view.visible_marks(width, height).count(), count);
+            assert_eq!(view.visible_marks(width, height).count(), count, "{file}");
+            if file=="root.jpg" {
+                assert_eq!(view.boards, ["开始", "血怒"]);
+                assert_eq!(view.instruction.as_deref(), Some("「屠戮者」顺时针旋转 3 次"));
+            }
+            assert_eq!(view.orientation_ok.is_some(), file.starts_with("blood-rage"));
             let cues = view.captions(width, height);
             if std::env::var_os("D4_PARAGON_LABEL_TIMING").is_some() {
                 use std::{hint::black_box, time::Instant};
@@ -243,34 +238,34 @@ mod tests {
             // pass had no clear slot; hard boundaries are still enforced by
             // captions() itself (clip, hover card, controls, other captions).
             for (text, rect) in &cues.placed {
-                assert!(rect.x >= 0 && rect.y >= 0, "offscreen caption: {text} {rect:?}");
+                assert!(rect.x >= 0 && rect.y >= 0, "offscreen caption: {text:?} {rect:?}");
                 assert!(rect.x + rect.w <= width && rect.y + rect.h <= height,
-                    "caption outside viewport: {text} {rect:?}");
+                    "caption outside viewport: {text:?} {rect:?}");
                 if let Some(card) = view.hover_rect {
                     let overlap = rect.x < card.x + card.w && rect.x + rect.w > card.x
                         && rect.y < card.y + card.h && rect.y + rect.h > card.y;
-                    assert!(!overlap, "caption over hover card: {text} {rect:?} {card:?}");
+                    assert!(!overlap, "caption over hover card: {text:?} {rect:?} {card:?}");
                 }
                 for control in &view.controls {
                     let overlap = rect.x < control.x + control.w && rect.x + rect.w > control.x
                         && rect.y < control.y + control.h && rect.y + rect.h > control.y;
-                    assert!(!overlap, "caption over control: {text} {rect:?} {control:?}");
+                    assert!(!overlap, "caption over control: {text:?} {rect:?} {control:?}");
                 }
             }
             if file.starts_with("eternal-") {
-                // The single planner glyph shows just its name, centred on the socket.
-                let glyph = cues.placed.iter().find(|(t, _)| *t == "利用")
+                // The entire caption must clear the socket.
+                let glyph = cues.placed.iter().find(|(t, _)| t.label.as_deref() == Some("利用"))
                     .map(|(_, r)| *r).expect("glyph caption missing");
                 let (mx, my) = view.visible_marks(width, height)
                     .find(|(m, _)| m.kind == MarkKind::Glyph)
                     .map(|(_, p)| p).expect("glyph mark missing");
-                assert!((glyph.x + glyph.w / 2 - mx.round() as i32).abs() <= 1
-                    && (glyph.y + glyph.h / 2 - my.round() as i32).abs() <= 1,
-                    "glyph caption {glyph:?} not centred on socket ({mx}, {my})");
+                assert!(glyph.x as f32 > mx || ((glyph.x+glyph.w) as f32) < mx ||
+                    glyph.y as f32 > my || ((glyph.y+glyph.h) as f32) < my,
+                    "glyph caption {glyph:?} covers socket ({mx}, {my})");
                 assert_eq!(cues.summary, None, "glyph name must not fall back to the top bar");
             }
             if file == "eternal-paragon-center.png" {
-                let gate = cues.placed.iter().find(|(t, _)| *t == "可接入·血怒")
+                let gate = cues.placed.iter().find(|(t, _)| t.label.as_deref() == Some("可接入·血怒"))
                     .map(|(_, r)| *r).expect("missing gate");
                 assert!(gate.y + gate.h < 648);
                 let old = gate;
@@ -292,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn glyph_caption_is_centred_on_socket_and_follows_drag() {
+    fn glyph_caption_clears_socket_and_follows_drag() {
         let mut view = ParagonView {
             clip: RectI {
                 x: 150,
@@ -305,31 +300,30 @@ mod tests {
                 y: 318.,
                 pitch: 32.,
                 kind: MarkKind::Glyph,
-                label: Some("利用".into()),
+                label: Some("利用".into()), active: false, glyph_matched: false,
             }],
             ..Default::default()
         };
         let label = |v: &ParagonView| v.captions(900, 600).placed.first().map(|(_, r)| *r);
         let first = label(&view).unwrap();
-        // Centred on the socket (mark centre), not offset to a side.
-        assert_eq!(first.x + first.w / 2, 308);
+        assert!(first.x > 308 + 16);
+        assert!(first.w >= 80 && first.h >= 28);
         assert_eq!(first.y + first.h / 2, 318);
 
         view.display_offset = (18., -7.);
         let shifted = label(&view).unwrap();
         assert_eq!((shifted.x - first.x, shifted.y - first.y), (18, -7));
-        assert_eq!(shifted.x + shifted.w / 2, 326);
+        assert!(shifted.x > 326 + 16);
         assert_eq!(shifted.y + shifted.h / 2, 311);
 
-        // A glyph name sits on its ring: unselected nodes and controls never
-        // push it away, and it never falls back to the top bar.
+        // Move away from a newly opened control.
         view.label_boards.push(LabelBoard {
             origin: (308., 286.),
             step: (32., 32.),
             rows: [1; SIDE],
         });
         view.controls.push(shifted);
-        assert_eq!(label(&view), Some(shifted));
+        assert_ne!(label(&view).unwrap(), shifted);
         assert_eq!(view.captions(900, 600).summary, None);
 
         // Only an offscreen socket hides the name.

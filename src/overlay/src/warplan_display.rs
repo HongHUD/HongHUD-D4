@@ -5,19 +5,11 @@ use crate::desktop_session::OverlayState;
 use crate::warplan::{WarplanMark, WarplanView};
 
 impl WarplanMark {
-    pub fn met(&self) -> bool {
-        self.current.is_some_and(|rank| rank >= self.target)
-    }
-
     pub fn badge(&self) -> String {
         let target = self.target;
-        if self.met() {
-            return format!("✓{target}");
-        }
-        let prefix = if self.locked == Some(true) { "锁 " } else { "" };
         match self.current {
-            None => format!("{prefix}?/{target}"),
-            Some(rank) => format!("{prefix}{rank}/{target}"),
+            None => format!("?/{target}"),
+            Some(rank) => format!("{rank}/{target}"),
         }
     }
 }
@@ -26,7 +18,8 @@ impl WarplanView {
     // A one-pixel wobble on a lit rim must not force a full layered-window
     // upload. Compare with the last accepted position, never accumulate drift.
     pub fn same_display(&self, other: &Self) -> bool {
-        self.branch == other.branch
+        self.sidebar == other.sidebar
+            && self.branch == other.branch
             && self.level == other.level
             && self.available == other.available
             && self.located == other.located
@@ -136,12 +129,12 @@ mod tests {
     #[test]
     fn rank_and_lock_evidence_are_independent() {
         assert_eq!(mark(None, None).badge(), "?/3");
-        assert_eq!(mark(None, Some(true)).badge(), "锁 ?/3");
-        assert_eq!(mark(Some(0), Some(true)).badge(), "锁 0/3");
+        assert_eq!(mark(None, Some(true)).badge(), "?/3");
+        assert_eq!(mark(Some(0), Some(true)).badge(), "0/3");
         assert_eq!(mark(Some(0), None).badge(), "0/3");
         assert_eq!(mark(Some(1), Some(false)).badge(), "1/3");
-        assert_eq!(mark(Some(3), None).badge(), "✓3");
-        assert!(!mark(None, None).met());
+        assert_eq!(mark(Some(3), None).badge(), "3/3");
+        assert_eq!(mark(Some(4), None).badge(), "4/3");
     }
 
     #[test]

@@ -19,7 +19,7 @@ use std::time::Instant;
 pub(crate) struct Page {
     pub mode: WorkMode,
     pub current: MatchResult,
-    pub skill_drawer: Option<crate::matcher::RectI>,
+    pub skill_drawer: Option<crate::skill_progress::drawer::Drawer>,
     pub was_dragging: bool,
     pub drag_settle: DragSettle,
     pub equipment_pointer: Option<(i32, i32)>,
@@ -111,7 +111,7 @@ fn invalidation_clears_all_page_outputs_and_retains_workers() {
             ..Default::default()
         };
         page.current.locked = true;
-        page.panels.hover_x = Some(1);
+        page.panels.cards[0] = crate::affix::CardStatus::Reading;
         page.invalidate(boundary, &mut jobs, &mut pace);
         assert_eq!(page.mode, expected);
         assert!(!page.current.locked && !page.was_dragging);

@@ -26,7 +26,7 @@ struct Card {
 }
 
 fn green(f: &Frame<'_>, x: usize, y: usize) -> u8 {
-    f.pixels[4 * (y * f.width + x) + 1]
+    crate::ui_layout::Anchor::Center.rgb(f,x,y)[1]
 }
 
 // 8 × 8 samples, top left in the low bit. Check each character separately
@@ -53,8 +53,8 @@ fn text(f: &Frame<'_>, x: usize, y: usize, step: usize, threshold: u8, glyphs: &
 
 fn focused(f: &Frame<'_>, x: usize, y: usize) -> bool {
     let white = |x, y| {
-        let i = 4 * (y * f.width + x);
-        f.pixels[i] > 202 && f.pixels[i + 1] > 210 && f.pixels[i + 2] > 210
+        let [r,g,b] = crate::ui_layout::Anchor::Center.rgb(f,x,y);
+        b > 202 && g > 210 && r > 210
     };
     for i in 0..11 {
         let dx = x - 40 + 8 * i;
@@ -173,7 +173,7 @@ fn footer(f: &Frame<'_>, x: usize, y: usize) -> bool {
 }
 
 fn observe(f: &Frame<'_>) -> Option<Card> {
-    if (f.width, f.height, f.pixels.len()) != (2560, 1440, 2560 * 1440 * 4) {
+    if !crate::ui_layout::valid(f) {
         return None;
     }
     let (skill, x, row_y, footer_y) = match (focused(f, 1498, 768), focused(f, 1414, 672)) {

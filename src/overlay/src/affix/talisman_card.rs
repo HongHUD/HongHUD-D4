@@ -174,8 +174,10 @@ fn read(lines: &[Line]) -> Option<Reading> {
         format!("套装 {n}/{total}")
     } else if charm_quality(&role) == Some("Unique") {
         // No member list to corroborate an incomplete or decorated name.
-        if name.chars().count() < 2 || !name.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
-            || name.ends_with("神符") || name.ends_with("封印")
+        if name.chars().count() < 2
+            || !name.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+            || name.ends_with("神符")
+            || name.ends_with("封印")
         {
             return None;
         }
@@ -185,7 +187,9 @@ fn read(lines: &[Line]) -> Option<Reading> {
         // and item power only. A quality line alone is not a title.
         let prefix = name.strip_suffix("神符")?;
         if prefix.chars().count() < 2
-            || !prefix.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+            || !prefix
+                .chars()
+                .all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
             || plain_charm(&name)
             || charm_quality(&name).is_some()
         {
@@ -242,46 +246,63 @@ fn stamp(job: &ScanJob, reading: &Reading) -> Option<TextStamp> {
     Some(TextStamp { source: c, regions })
 }
 
-pub(super) fn finish(job: &ScanJob, lines: &[Line], plan: &Plan) -> ScanOutcome {
-    if job.height != 1440 {
-        return Err(AffixIssue::ReadFailed);
+fn scaled(rect: RectI, scale: f32) -> RectI {
+    let px = |v: i32| (v as f32 * scale).round() as i32;
+    RectI {
+        x: px(rect.x),
+        y: px(rect.y),
+        w: px(rect.w),
+        h: px(rect.h),
     }
-    let r = read(lines).ok_or(AffixIssue::ReadFailed)?;
+}
+
+pub(super) fn finish(job: &ScanJob, lines: &[Line], plan: &Plan, index: usize) -> ScanOutcome {
+    let Some(goal) = plan.slots.get(index).and_then(Option::as_ref) else {
+        return Ok(None);
+    };
+    if job.height == 0 || job.card != 0 {
+        return Ok(None);
+    }
+    let scale = job.height as f32 / 1440.;
+    let local = lines
+        .iter()
+        .map(|line| Line {
+            text: line.text.clone(),
+            rect: scaled(line.rect, scale.recip()),
+            number_x: None,
+        })
+        .collect::<Vec<_>>();
+    let mut r = read(&local).ok_or(AffixIssue::ReadFailed)?;
+    if !r.equipped {
+        return Ok(None);
+    }
+    r.title_rect = scaled(r.title_rect, scale);
+    r.role_rect = scaled(r.role_rect, scale);
+    for rect in &mut r.evidence {
+        *rect = scaled(*rect, scale);
+    }
     let stamp = stamp(job, &r).ok_or(AffixIssue::Incomplete)?;
-    let identity = if r.equipped { "已装" } else { "卡面" };
-    let mut summary = format!("{identity} · {} · {} · {}", r.name, r.power, r.detail);
-    let mut rows = Vec::new();
-    if charm_quality(&r.role).is_some_and(|quality| {
-        plan.charms.iter().any(|(name, q)| name == &r.name && q.as_deref() == Some(quality))
-    }) {
-        rows.push(RectI {
-            x: r.title_rect.x - 8,
-            w: 4,
-            ..r.title_rect
-        });
-        summary.push_str(" · 攻略同名");
-    } else if r.role.ends_with("赫拉迪姆封印") && plan.seal.as_ref() == Some(&r.role) {
-        rows.push(RectI {
-            x: r.role_rect.x - 8,
-            w: 4,
-            ..r.role_rect
-        });
-        summary.push_str(" · 攻略同类");
-    } else if plan.partial && !plain_charm(&r.role) {
-        summary.push_str(" · 目标待核");
-    }
+    let matched = goal.matches(index, &r.name, charm_quality(&r.role), &r.role);
+    let rows = if matched {
+        vec![if index == 0 {
+            r.role_rect
+        } else {
+            r.title_rect
+        }]
+    } else {
+        Vec::new()
+    };
     let view = AffixView {
         slot: r.role,
         title: r.name,
         rows,
         prism_rows: Vec::new(),
-        effect_details: vec![summary.clone()],
-        talisman_summary: Some(summary),
+        effect_details: Vec::new(),
+        talisman_slot: Some(index),
         stats: vec![],
         rolls: vec![],
         changes: vec![],
         traits: Default::default(),
-        rune_summary: None,
         sockets: Default::default(),
         weapon_type: None,
         power_line: None,
@@ -295,7 +316,7 @@ pub(super) fn finish(job: &ScanJob, lines: &[Line], plan: &Plan) -> ScanOutcome 
         kind_rect: r.role_rect,
         title_rect: r.title_rect,
         legendary: false,
-        complete: !plan.partial,
+        complete: goal.verified,
         has_affix_body: false,
         header: r.title_rect,
     };
@@ -459,7 +480,10 @@ mod tests {
         ];
         let card = lines(&input);
         let r = read(&card).unwrap();
-        assert_eq!((r.name.as_str(), r.power, r.detail.as_str()), ("和谐神符", 850, "魔法神符"));
+        assert_eq!(
+            (r.name.as_str(), r.power, r.detail.as_str()),
+            ("和谐神符", 850, "魔法神符")
+        );
         for (i, text) in [
             (0, "和谐"),
             (0, "和谐神符8"),
@@ -540,10 +564,26 @@ mod tests {
             ("-bag", 2316, [control, ""]),
             ("-wide", 2095, ["卡面 · 生存之秘络 · 654 · 套装 0/3", charm]),
             ("-blue", 1728, ["卡面 · 和谐神符 · 850 · 魔法神符", charm]),
-            ("-yellow", 2020, ["卡面 · 绝缘之搏斗神符 · 850 · 稀有神符", charm]),
-            ("-bronze", 2266, ["已装 · 黑暗契约之斐尔 · 372 · 套装 1/2", ""]),
-            ("-ancestral", 2083, ["已装 · 狂战士炼狱之凌塔 · 900 · 套装 5/5", ""]),
-            ("-ancestral-star", 2264, ["已装 · 狂战士炼狱之贝鲁 · 900 · 套装 5/5", ""]),
+            (
+                "-yellow",
+                2020,
+                ["卡面 · 绝缘之搏斗神符 · 850 · 稀有神符", charm],
+            ),
+            (
+                "-bronze",
+                2266,
+                ["已装 · 黑暗契约之斐尔 · 372 · 套装 1/2", ""],
+            ),
+            (
+                "-ancestral",
+                2083,
+                ["已装 · 狂战士炼狱之凌塔 · 900 · 套装 5/5", ""],
+            ),
+            (
+                "-ancestral-star",
+                2264,
+                ["已装 · 狂战士炼狱之贝鲁 · 900 · 套装 5/5", ""],
+            ),
             ("-unique", 2084, ["已装 · 血狂神像 · 850 · 暗金神符", ""]),
             ("-lock", 2266, ["", ""]),
             ("", 2088, ["", ""]),
@@ -593,72 +633,48 @@ mod tests {
                 let response = ocr.read_crop(crop, size.1, &job.pixels, false).unwrap();
                 let lines = scan_lines(&job, response).unwrap();
                 let reading = read(&lines).unwrap_or_else(|| panic!("{suffix} {i}: {lines:?}"));
-                let is_seal = expected[i].contains("解锁");
-                let mut hits = 0;
-                for (key, plan) in &plans {
-                    let result = finish(&job, &lines, plan).unwrap().unwrap();
+                assert_eq!(
+                    format!(
+                        "{} · {} · {} · {}",
+                        if reading.equipped { "已装" } else { "卡面" },
+                        reading.name,
+                        reading.power,
+                        reading.detail
+                    ),
+                    expected[i]
+                );
+                let index = match suffix {
+                    "-seal-clean" => 0,
+                    "-top" | "-ancestral" => 1,
+                    "-ancestral-star" => 2,
+                    "-bronze" => 3,
+                    "-unique" => 4,
+                    _ => 6,
+                };
+                for (_, plan) in &plans {
+                    let result = finish(&job, &lines, plan, index).unwrap();
+                    if !reading.equipped || i != 0 || plan.slots[index].is_none() {
+                        assert!(result.is_none());
+                        continue;
+                    }
+                    let result = result.unwrap();
                     let view = &result.views[0];
-                    let hit = match suffix {
-                        "-ancestral" => plan.charms.iter().any(|(n, _)| n == "狂战士炼狱之凌塔"),
-                        "-unique" => plan.charms.iter().any(|(n, _)| n == "血狂神像"),
-                        _ => is_seal && matches!(key.as_str(), "25Ks-4" | "25xA-1" | "25xz-1"),
-                    };
-                    hits += usize::from(hit);
-                    let tail = if !hit { "" } else if is_seal { " · 攻略同类" } else { " · 攻略同名" };
+                    assert_eq!(view.talisman_slot, Some(index));
                     assert_eq!(
-                        view.talisman_summary.as_deref().unwrap(),
-                        format!("{}{tail}", expected[i]),
-                        "{suffix} {key}"
+                        view.rows.len(),
+                        usize::from(plan.slots[index].as_ref().unwrap().matches(
+                            index,
+                            &reading.name,
+                            charm_quality(&reading.role),
+                            &reading.role
+                        ))
                     );
-                    assert_eq!(view.rows.len(), usize::from(hit));
-                    if hit {
-                        assert_eq!(view.rows[0].y, if is_seal { reading.role_rect.y } else { reading.title_rect.y });
-                    }
-                    assert!(!view.missing_is_known());
-                    assert!(view.item_power().is_none());
-                    if key == "25BM-5" {
-                        assert!(result.stamp.inside(crop, (0, 0)));
-                        assert!(result.stamp.matches(image.as_raw(), size, (0, 0)));
-                        let mut hidden = image.as_raw().clone();
-                        for &(r, _) in &result.stamp.regions {
-                            for y in r.y..r.y + r.h {
-                                let p = (y as usize * size.0 + r.x as usize) * 4;
-                                hidden[p..p + r.w as usize * 4].fill(0);
-                            }
-                            assert!(
-                                !result.stamp.matches(&hidden, size, (0, 0)),
-                                "{suffix} {r:?}"
-                            );
-                            hidden.copy_from_slice(image.as_raw());
-                        }
-                    }
+                    assert!(
+                        result.stamp.inside(crop, (0, 0))
+                            && result.stamp.matches(image.as_raw(), size, (0, 0))
+                    );
+                    assert!(!view.missing_is_known() && view.item_power().is_none());
                 }
-                assert_eq!(hits, if is_seal || matches!(suffix, "-ancestral" | "-unique") { 3 } else { 0 });
-                if plain_charm(&reading.role) {
-                    // Even a synthetic matching name must never mark a plain charm.
-                    let plan = &mut plans[0].1;
-                    plan.charms.push((reading.name.clone(), Some("Set".into())));
-                    let found = finish(&job, &lines, plan).unwrap().unwrap();
-                    plan.charms.pop();
-                    let v = &found.views[0];
-                    assert!(v.rows.is_empty());
-                    assert_eq!(v.talisman_summary.as_deref(), Some(expected[i]));
-                } else if !is_seal {
-                    let plan = &mut plans[0].1;
-                    let saved = std::mem::take(&mut plan.charms);
-                    let quality = if suffix == "-unique" { "Unique" } else { "Set" };
-                    let other = if quality == "Set" { "Unique" } else { "Set" };
-                    plan.charms.push((reading.name.clone(), Some(other.into())));
-                    assert!(finish(&job, &lines, plan).unwrap().unwrap().views[0].rows.is_empty());
-                    plan.charms[0].1 = Some(quality.into());
-                    let found = finish(&job, &lines, plan).unwrap().unwrap();
-                    plan.charms = saved;
-                    let v = &found.views[0];
-                    assert_eq!(v.rows.len(), 1);
-                    assert!(v.talisman_summary.as_deref().unwrap().ends_with("攻略同名"));
-                    assert_eq!(v.rows[0].y, reading.title_rect.y);
-                }
-                println!("{suffix} #{} {}  hits={hits}", i, expected[i]);
             }
         }
     }

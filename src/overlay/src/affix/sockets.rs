@@ -17,7 +17,7 @@ impl AffixScanner {
         // Any in-flight read keeps its previous vocabulary until discarded
         // by the scanner's generation check.
         self.clear();
-        self.set_rune_targets(build, variant);
+        self.focus = super::rune_item::Focus::Equipment;
         let targets = build
             .variants
             .get(variant)
@@ -50,6 +50,7 @@ pub(crate) struct Hints {
     details: Vec<String>,
 }
 
+#[cfg(test)]
 impl Hints {
     pub(crate) fn group(&self, role: &str) -> Vec<String> {
         let mut details = self.details.clone();
@@ -316,6 +317,18 @@ mod tests {
         scanner.select_sockets(&build, i);
         scanner.set_inventory_y(805);
         let mut frame = replay(&mut scanner, targets, "../gems/equipped-socket-main", 2196, false);
+        // The actual sword is in the main hand even though only the guide's
+        // off-hand carries its aspect. Check both live Alt edges without OCR.
+        let select = |scanner: &mut AffixScanner, alt: bool| {
+            scanner.select_live_slot(variant, &build.class_name, &crate::paragon::Frame {
+                width: 2560, height: 1440, pixels: &frame,
+            }, alt);
+        };
+        select(&mut scanner, false);
+        let main = scanner.views()[0].expect("main hand");
+        assert_eq!(variant.gear_source(main.target_index).unwrap().0, "6");
+        assert!(main.rows.iter().all(|r| r.y < 645));
+        select(&mut scanner, true);
         let v = scanner.views()[0].unwrap();
         let (slot, item) = variant.gear_source(v.target_index).unwrap();
         println!("main {slot} {} {:?} {:?}", v.title, v.item_power(), v.effect_details);
@@ -349,11 +362,11 @@ mod tests {
         altered[7] = "同的加成,最多叠加5次。达到最";
         assert!(effects.inspect(&altered, true, false).0.is_empty());
 
-        assert!(scanner.cycle_comparison());
+        select(&mut scanner, false);
         let other = scanner.views()[0].unwrap();
         assert_eq!(variant.gear_source(other.target_index).unwrap().0, "6");
         assert!(other.rows.iter().all(|r| r.y < 645));
-        assert!(scanner.cycle_comparison());
+        select(&mut scanner, true);
         assert_eq!(scanner.scans_started(), 1);
         for y in 919..949 {
             frame[(y * 2560 + 1680) * 4..(y * 2560 + 2040) * 4].fill(0);
@@ -455,10 +468,18 @@ mod tests {
                 "宝石效果不同 · x20%物理伤害增倍"
             ]
         );
+        // A core preference does not create a missing target in this variant.
+        assert!(!targets[v.target_index].labels.iter().any(|s| s == "物理伤害增倍"));
+        assert!(v.stats.iter().all(|(_, n, _)| n != "物理伤害增倍"));
+        // The second variant requests this roll. The socket must not provide
+        // a second match, even though both socket effects have the same name.
+        scanner.select_sockets(&build, 1);
+        replay(&mut scanner, &build.variants[1].gear_affixes, "eternal-hammer", 1992, false);
+        let v = scanner.views()[0].unwrap();
         assert_eq!(
             v.stats
                 .iter()
-                .filter_map(|(i, n, _)| (n == "物理伤害增倍").then_some(v.rows[*i].y))
+                .filter_map(|(i, n, core)| (n == "物理伤害增倍" && *core).then_some(v.rows[*i].y))
                 .collect::<Vec<_>>(),
             [731]
         );
@@ -489,7 +510,9 @@ mod tests {
         );
         let v = scanner.views()[0].unwrap();
         assert_eq!(v.sockets.runes, [false, true]);
-        assert_eq!(v.status(), CardStatus::MarkedOnly);
+        // Internal rune evidence must not announce a match on the gear card.
+        assert!(v.rows.is_empty());
+        assert_eq!(v.status(), CardStatus::NoMatch);
         assert_eq!(
             v.sockets
                 .marks

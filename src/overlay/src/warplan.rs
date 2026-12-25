@@ -1,11 +1,12 @@
 //! War plans. Read only demonstrated UI signals, independently of the planner.
-//! Screen samples use the height of the 1440p capture as the reference unit.
+//! Native tab geometry uses 1200 UI units. The legacy ink masks retain their own sample grids.
 use crate::build_data::{BuildData, BuildVariant, WarplanBranch};
 use crate::paragon::Frame;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct WarplanView {
     pub branch: Option<String>,
+    pub(super) sidebar: bool,
     pub level: Option<u32>,
     pub available: Option<u32>,
     pub located: bool,
@@ -25,6 +26,13 @@ pub(crate) struct WarplanMark {
     pub locked: Option<bool>,
 }
 
+// Activities_Container (2372171) is 784 wide; WarPlanActivities_Default
+// (2518074) is 780 wide with a -3 right inset. Nine 48 x 52 tabs, gap 5.
+fn activity_tab(index: usize, sidebar: bool) -> i32 {
+    (index as i32 - 4) * (48 + 5) - if sidebar { 780 / 2 - 3 } else { 784 / 2 }
+}
+const TAB_Y: i32 = 70 + 85 - 10 - 52 / 2;
+
 const UNDERCITY: &str = "Warplans_Undercity";
 
 struct Panel<'a> {
@@ -32,6 +40,7 @@ struct Panel<'a> {
     width: i32,
     height: i32,
     scale: f32,
+    sidebar: bool,
 }
 
 impl<'a> Panel<'a> {
@@ -45,6 +54,19 @@ impl<'a> Panel<'a> {
             width: w as i32,
             height: h as i32,
             scale: h as f32 / 1440.0,
+            sidebar: {
+                // The standalone Activities page retains the character tab
+                // strip. Its tree is five UI pixels right of the dual pane.
+                // Sample inside the red rails, clear of the white scroll
+                // icon and of the bevel (which can be almost black on pad).
+                let center = 2515 - crate::ui_layout::tab_shift(frame);
+                [17, 21, 57, 61].into_iter().filter(|&y| {
+                    [center - 11, center + 11].into_iter().all(|x| {
+                        let [r, g, b] = crate::ui_layout::Anchor::Right.sample(frame, x, y);
+                        r > 78 && r.saturating_sub(g.max(b)) > 45
+                    })
+                }).count() >= 3
+            },
         })
     }
 
@@ -100,6 +122,9 @@ impl<'a> Panel<'a> {
     }
 
     fn page(&self) -> bool {
+        // A standalone panel has no left title. Require both the active
+        // activity icon and a unique branch with its matching caption.
+        if self.sidebar {return Mouse(self).branch().is_some();}
         // Reject gameplay and unrelated tabs before reading any glyphs.
         let mut plate = 0;
         for x in [166, 278, 659, 770] {
@@ -356,13 +381,8 @@ struct Rim {
 
 impl Mouse<'_> {
     fn pos(&self, x: i32, y: i32) -> (i32, i32) {
+        let x = x + if self.0.sidebar { 5 } else { 0 };
         let h = self.0.height;
-        if h == 1152 {
-            return (self.0.width + x - 2048, y);
-        }
-        if h == 1440 {
-            return (self.0.width + ((10 * (x - 2048) + 5) >> 3), (10 * y + 5) >> 3);
-        }
         let scale = |n: i32| ((2 * n + 1) * h).div_euclid(2304);
         (self.0.width + scale(x - 2048), scale(y))
     }
@@ -406,54 +426,54 @@ impl Mouse<'_> {
         // catalog can be reordered or lack one tree, so never index into it.
         let mut chosen = None;
         for (i, (key, low, native)) in TABS.iter().enumerate() {
-            let caption = if self.0.height == 1440 { native } else { low };
-            let x = 1468 + i as i32 * 51;
+            let scale = self.0.height as f32 / 1200.;
+            let center = activity_tab(i, self.0.sidebar);
             let mut votes = 0;
-            for dy in (97..=137).step_by(3) {
-                for dx in [-17, 17] {
-                    votes += i32::from(self.red(x + dx, dy) > 22);
+            for dy in (-20..=20).step_by(3) {
+                let y = ((TAB_Y + dy) as f32 * scale).round() as i32;
+                for dx in [-18, 18] {
+                    let x = self.0.width + ((center + dx) as f32 * scale).round() as i32;
+                    let [r, g, b] = self.0.color(x, y);
+                    votes += i32::from(r - g.max(b) > 22);
                 }
             }
-            if votes >= 14 && chosen.replace((*key, caption)).is_some() {
+            if votes >= 14 && chosen.replace((*key, low, native)).is_some() {
                 return None;
             }
         }
-        let (key, caption) = chosen?;
+        let (key, low, native) = chosen?;
         let title = self.fingerprint([1628, 171, 135, 23], |x, y| self.gray(x, y) >= 115);
-        if differences(&title, caption) <= 14 {
+        if differences(&title, low).min(differences(&title, native)) <= 14 {
             return Some(key);
         }
         // Fractional window sizes shift thin glyphs across sample boundaries.
         // Compare both reference rasters at nearby pixel phases, and require
         // the selected tab to beat every other title (including short names).
-        if key == UNDERCITY
-            && self.0.label(
-                [2035, 215, 112, 28],
-                [
-                    0x62082018, 0xee50fe7c, 0x6e60567e, 0xfa20fe7e, 0x7a10563e, 0x7e04767e, 0xfbde565e, 0x94705042,
-                ],
-                |[r, g, b]| r + 2 * g + b > 208,
-            ) <= 45
-        {
-            return Some(key);
-        }
         let threshold = if self.dimmed() { 45 } else { 75 };
         let mut scores = [u32::MAX; 9];
+        // The caption has more left padding on the single-panel page,
+        // independent of the activity strip and of the tree below it.
+        let left = if self.0.sidebar { 1630 } else { 1628 };
         for dy in -1..=1 {
-            for dx in -1..=1 {
-                let title = self.fingerprint([1628, 171, 135, 23], |x, y| {
+            for dx in -2..=2 {
+                let title = self.fingerprint([left, 171, 135, 23], |x, y| {
                     let (u, v) = self.pos(x, y);
                     self.0.light(u + dx, v + dy) >= threshold
                 });
                 for (score, (_, low, native)) in scores.iter_mut().zip(TABS.iter()) {
-                    *score = (*score).min(differences(&title, low)).min(differences(&title, native));
+                    *score = (*score)
+                        .min(differences(&title, low))
+                        .min(differences(&title, native));
                 }
             }
         }
         let i = TABS.iter().position(|t| t.0 == key)?;
         let error = scores[i];
         scores[i] = u32::MAX;
-        let ink: u32 = caption.iter().map(|r| r.count_ones()).sum();
+        let ink: u32 = [low, native]
+            .iter()
+            .map(|mask| mask.iter().map(|r| r.count_ones()).sum::<u32>())
+            .min()?;
         (error <= ink / 2 + 8 && error + 8 <= *scores.iter().min()?).then_some(key)
     }
 
@@ -555,30 +575,18 @@ impl Mouse<'_> {
             }
             row
         });
-        let levels = if self.0.height == 1440 { &NATIVE } else { &LEVELS };
-        let mut known = levels.iter().filter(|(_, glyph)| differences(glyph, &read) <= 9);
+        let mut known = LEVELS.iter().chain(&NATIVE).filter(|(_, glyph)| differences(glyph, &read) <= 9);
         let level = known.next()?.0;
-        known.next().is_none().then_some(level)
+        known.all(|(other,_)| *other==level).then_some(level)
     }
 
     fn available(&self) -> Option<u32> {
         let zero = self.fingerprint([1418, 216, 17, 25], |x, y| self.red(x, y) >= 85);
-        (self.red(1426, 229) < 40
-            && differences(
-                &zero,
-                if self.0.height == 1440 {
-                    &[
-                        0x00000000, 0x03f81f00, 0x3fe007f0, 0x3f8007fc, 0x3f8007fc, 0x3fe007fc, 0x0fe01fc0,
-                        0x007ff800,
-                    ]
-                } else {
-                    &[
-                        0x00007800, 0x03fe07f0, 0x0ff807f0, 0x3ff807fc, 0x3ff807fc, 0x0ff807f0, 0x03f807f0,
-                        0x001ff800,
-                    ]
-                },
-            ) <= 14)
-            .then_some(0)
+        let masks = [
+            [0x00000000, 0x03f81f00, 0x3fe007f0, 0x3f8007fc, 0x3f8007fc, 0x3fe007fc, 0x0fe01fc0, 0x007ff800],
+            [0x00007800, 0x03fe07f0, 0x0ff807f0, 0x3ff807fc, 0x3ff807fc, 0x0ff807f0, 0x03f807f0, 0x001ff800],
+        ];
+        (self.red(1426,229)<40 && masks.iter().any(|m|differences(&zero,m)<=14)).then_some(0)
     }
 
     // Node badges in the game read current/max. They are separate from
@@ -677,11 +685,6 @@ impl Mouse<'_> {
             0x3801060c, 0x2001860c, 0x6001c60c, 0x6001c60c, 0x6060c60c, 0x20e0c61c, 0x1fc063f8, 0x1f8061e0,
         ];
         let (w, ox, templates): (usize, _, &[(u32, [u64; 16])]) = match max {
-            3 if self.0.height == 1440 && choice => {
-                (32, 0, &[(1, CA_HD), (1, CB_HD), (1, CC_HD), (1, CD_HD)])
-            }
-            3 if self.0.height == 1440 => (32, 4, &[(0, ZERO_HD), (1, ONE_HD), (1, ONE_HD_B)]),
-            25 if self.0.height == 1440 => (42, -6, &[(1, ONE_OF_25_NATIVE)]),
             3 if choice => (
                 32,
                 0,
@@ -691,14 +694,15 @@ impl Mouse<'_> {
                     (1, CHOICE_1_B),
                     (1, CHOICE_1_C),
                     (1, CHOICE_1_D),
+                    (1, CA_HD), (1, CB_HD), (1, CC_HD), (1, CD_HD),
                 ],
             ),
             3 => (
                 32,
                 4,
-                &[(0, ZERO_OF_THREE), (1, ONE_OF_THREE), (1, ONE_OF_THREE_B)],
+                &[(0, ZERO_OF_THREE), (1, ONE_OF_THREE), (1, ONE_OF_THREE_B), (0,ZERO_HD), (1,ONE_HD), (1,ONE_HD_B)],
             ),
-            25 => (42, -6, &[(1, ONE_OF_25)]),
+            25 => (42, -6, &[(1, ONE_OF_25), (1,ONE_OF_25_NATIVE)]),
             _ => return None,
         };
         let (x, y) = (rim.x + ox - 4, rim.y + if choice { 21 } else { 26 });
@@ -749,7 +753,12 @@ impl Mouse<'_> {
                 }
             }
         }
-        value
+        value.or_else(|| {
+            let (x,y)=self.pos(rim.x+ox+16, rim.y+if choice {33}else{38});
+            let f=Frame{pixels:self.0.pixels,width:self.0.width as usize,height:self.0.height as usize};
+            let number=crate::rank_digits::read(&f,x as f32,y as f32,max,16.8*self.0.height as f32/1152.)?;
+            (!number.blue).then_some(number.value)
+        })
     }
 
     fn center(node: &crate::build_data::WarplanNode) -> Option<(i32, i32)> {
@@ -831,6 +840,9 @@ impl Mouse<'_> {
         if rim.red < 10 {
             return false;
         }
+        let Some((origin_x, origin_y)) = branch.nodes.iter().find(|n| n.id == id).and_then(Self::center) else {
+            return false;
+        };
         branch.edges.iter().any(|&[a, b]| {
             let other = if a == id {
                 b
@@ -842,6 +854,8 @@ impl Mouse<'_> {
             let Some((x, y)) = branch.nodes.iter().find(|n| n.id == other).and_then(Self::center) else {
                 return false;
             };
+            let (x, y) = (x + rim.x - origin_x, y + rim.y - origin_y);
+            if !(1320..2048).contains(&x) || !(262..966).contains(&y) { return false; }
             // On short links the tips of the two raised frames reach the
             // outer 40% of the span. Verify three points in the open gap.
             [9, 10, 11].iter().all(|&s| {
@@ -855,7 +869,18 @@ impl Mouse<'_> {
     fn tooltip(&self, rim: Rim) -> (Option<u32>, Option<bool>) {
         // The anchored tooltip can explicitly say "无法习得" or "尚未学习".
         // Neither a dim icon nor zero spendable points establishes a lock.
-        let native = self.0.height == 1440;
+        // Inspect both glyph rasters. No height implies a cursor, lock or rank.
+        let first = self.tooltip_raster(rim, false);
+        let second = self.tooltip_raster(rim, true);
+        match (first,second) {
+            ((None,None),b) => b,
+            (a,(None,None)) => a,
+            (a,b) if a==b => a,
+            _ => (None,None),
+        }
+    }
+
+    fn tooltip_raster(&self,rim:Rim,native:bool)->(Option<u32>,Option<bool>){
         // WGC excludes the cursor. In that capture the red cross itself
         // and the bright hover circle are visible instead of a blue glow.
         let cross = native
@@ -1039,11 +1064,27 @@ impl WarplanView {
         {
             return true;
         }
-        (y - 116.0).abs() <= 25.0
+        let factor = 1200. / 1152.;
+        let tab_x = (right - 2048.) * factor;
+        (y * factor - TAB_Y as f32).abs() <= 26.
             && TABS.iter().enumerate().any(|(i, (key, _, _))| {
-                (right - (1468.0 + 51.0 * i as f32)).abs() <= 23.0 && self.branch.as_deref() != Some(*key)
+                (tab_x - activity_tab(i, self.sidebar) as f32).abs() <= 24.
+                    && self.branch.as_deref() != Some(*key)
             })
     }
+}
+
+#[cfg(test)]
+pub(crate) fn replay_evidence(frame: &Frame<'_>) -> Option<serde_json::Value> {
+    let panel = Panel::new(frame)?;
+    if !panel.page() {
+        return None;
+    }
+    let mouse = Mouse(&panel);
+    Some(
+        serde_json::json!({"sidebar":panel.sidebar,"branch":mouse.branch(),
+        "mouse_level":mouse.level(),"mouse_available":mouse.available()}),
+    )
 }
 
 pub(crate) fn page(frame: &Frame<'_>) -> bool {
@@ -1061,6 +1102,7 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
     let mouse = Mouse(&panel);
     let Some(key) = mouse.branch() else { return view };
     view.branch = Some(key.into());
+    view.sidebar = panel.sidebar;
     // Either top tab may be focused. The right tree stays scrollable
     // even when focus returns to the randomized activity list.
     let controller_tab = [-100, 54].into_iter().find(|&start| {
@@ -1072,7 +1114,10 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
             .count()
             >= 4
     });
-    if controller_tab.is_none() {
+    let scrollable = controller_tab.is_some()
+        || (panel.sidebar && crate::ui_layout::shoulder_tabs(frame))
+        || mouse.centered_focus();
+    if !scrollable {
         view.level = mouse.level();
         view.available = mouse.available();
     } else if key == UNDERCITY {
@@ -1092,9 +1137,11 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
         return view;
     };
     view.has_targets = true;
-    if controller_tab.is_none() {
+    if !scrollable {
         mouse.locate(branch, &targets, &mut view);
-        return view;
+        if view.located || !panel.sidebar {return view;}
+        // A character-side controller tree can pan independently of the
+        // header. Require the same coherent multi-node fit as the wide view.
     }
     // On the dimmed Undercity screen the white root is more reliable.
     // A clipped root permits a fresh fit, two conflicting roots do not.
@@ -1111,13 +1158,31 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
     view.located = true;
     for (id, x, y) in nodes {
         let Some(&target) = targets.get(&id) else { continue };
+        let current=branch.nodes.iter().find(|node|node.id==id).and_then(|node|{
+            let max=node.ranks?;
+            let choice=node.kind=="choice";
+            if max == 1 {
+                let unit = panel.height as f32 / 1152.;
+                let shift = if panel.sidebar { 5 } else { 0 };
+                let u = 2048 + ((x - panel.width) as f32 / unit).round() as i32 - shift;
+                let v = (y as f32 / unit).round() as i32;
+                let rim = mouse.rim_at(u, v, choice, 2, if mouse.dimmed() { 2 } else { 1 })?;
+                return mouse.active_path(branch, id, rim).then_some(1);
+            }
+            if !matches!(max,3|25) {return None;}
+            let dx=if max==25 {10.} else if choice {16.}else{20.};
+            let dy=if choice {33.}else{38.};
+            let unit=panel.height as f32/1152.;
+            let rank=crate::rank_digits::read(frame,x as f32+dx*unit,y as f32+dy*unit,max,16.8*unit)?;
+            (!rank.blue).then_some(rank.value)
+        });
         view.marks.push(WarplanMark {
             id,
             x,
             y,
             radius: panel.px(32),
             target,
-            current: None,
+            current,
             locked: None,
         });
     }
@@ -1140,6 +1205,26 @@ mod tests {
         assert!(view.leaving(1519, 116, 2048, 1152));
         assert!(view.leaving(912, 99, 2560, 1440));
         assert!(view.leaving(2531, 99, 2560, 1440));
+    }
+
+    #[test]
+    fn navigation_respects_the_current_activity_container() {
+        for sidebar in [true, false] {
+            for (i, (key, _, _)) in TABS.iter().enumerate() {
+                let view = WarplanView {
+                    branch: Some((*key).to_owned()),
+                    sidebar,
+                    ..Default::default()
+                };
+                // Tab ends and gaps are expressed in the same local units as
+                // the colour probe. Check both recorded layouts, no pixels.
+                let center = activity_tab(i, sidebar);
+                for dx in [-26, -23, 0, 23, 26] {
+                    let x = 2560 + ((center + dx) as f32 * 1.2).round() as i32;
+                    assert!(!view.leaving(x, (TAB_Y as f32 * 1.2).round() as i32, 2560, 1440));
+                }
+            }
+        }
     }
 
     fn screenshot() -> RgbaImage {
@@ -1515,7 +1600,20 @@ mod tests {
                     }
                 }
                 assert!(!view.marks.is_empty());
-                assert!(view.marks.iter().all(|m| m.current.is_none()));
+                // Confirmed badges and lit paths move with the tree.
+                for m in &view.marks {
+                    if let Some(value) = m.current {
+                        let n = branch.nodes.iter().find(|n| n.id == m.id).unwrap();
+                        assert!(value <= n.ranks.unwrap());
+                        let rim = mouse.rim(n).unwrap();
+                        if n.ranks == Some(1) {
+                            assert_eq!(value, 1);
+                            assert!(mouse.active_path(branch, m.id, rim));
+                        } else {
+                            assert_eq!(mouse.rank(rim, n.ranks.unwrap(), n.kind == "choice"), Some(value));
+                        }
+                    }
+                }
                 assert_eq!(view.branch.as_deref(), Some(branch.key.as_str()));
                 assert!(view.has_targets && view.located, "{file} {dx} {view:?}");
                 eprintln!("{file} {dx} {} hits {:?}", hits.len(), elapsed);
@@ -1604,6 +1702,53 @@ mod tests {
             .unwrap_or_else(|| panic!("missing {id}: {view:?}"))
     }
 
+    #[test]
+    #[ignore = "offline war plan frames and a matching imported catalog"]
+    fn external_activity_frames() {
+        let cases: Vec<(u32, std::path::PathBuf)> = serde_json::from_slice(
+            &std::fs::read(std::env::var_os("D4_SCENE_REPLAY").unwrap()).unwrap(),
+        ).unwrap();
+        let exported = std::path::PathBuf::from(std::env::var_os("D4_IMPORT_EXPORT").unwrap());
+        let session: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(exported.join("25BM-2.json")).unwrap(),
+        ).unwrap();
+        let build: BuildData = serde_json::from_value(session["build"].clone()).unwrap();
+        assert!(!cases.is_empty());
+        let mut misses = Vec::new();
+        for (id, path) in cases {
+            let mut img = image::load_from_memory(&std::fs::read(path).unwrap()).unwrap().into_rgba8();
+            for p in img.pixels_mut() { p.0.swap(0, 2); }
+            let f = frame(&img);
+            let p = Panel::new(&f).unwrap();
+            let m = Mouse(&p);
+            let key = m.branch();
+            let start = std::time::Instant::now();
+            let view = read(&f, &build, &build.variants[1]);
+            let elapsed = start.elapsed().as_micros();
+            let marks: Vec<_> = view.marks.iter().map(|v| (v.id, v.x, v.y, v.current)).collect();
+            println!("PLAN {}", serde_json::json!({"id":id,"side":p.sidebar,"page":p.page(),"key":key,
+                "located":view.located,"guide":view.has_targets,"marks":marks,"us":elapsed}));
+            if !p.page() || key.is_none() { misses.push(id); }
+            if view.located {
+                let branch = build.warplan_branch(key.unwrap()).unwrap();
+                let targets = build.variants[1].warplan_targets(branch).unwrap();
+                let mut offsets = Vec::new();
+                for mark in &view.marks {
+                    assert_eq!(targets.get(&mark.id), Some(&mark.target));
+                    let node = branch.nodes.iter().find(|n| n.id == mark.id).unwrap();
+                    let (u, v) = Mouse::center(node).unwrap();
+                    let (x, y) = m.pos(u, v);
+                    offsets.push((mark.x - x, mark.y - y));
+                }
+                let tolerance = 2 * p.px(3).max(2);
+                for &(a, b) in &offsets {
+                    assert!(offsets.iter().all(|&(x, y)| (a-x).abs().max((b-y).abs()) <= tolerance), "inconsistent fit on {id}");
+                }
+            }
+        }
+        assert!(misses.is_empty(), "unconfirmed pages: {misses:?}");
+    }
+
     fn mouse_sample(
         key: &str,
         nodes: &[(u32, &str, f32, f32, u32)],
@@ -1664,6 +1809,23 @@ mod tests {
     }
 
     #[test]
+    fn standalone_activity_needs_selected_tab_and_matching_branch() {
+        let mut im=shot("tactics");
+        let right=imageops::crop_imm(&im,1300,0,743,1152).to_image();
+        imageops::replace(&mut im,&RgbaImage::new(2048,1152),0,0);
+        imageops::replace(&mut im,&right,1305,0);
+        assert!(!page(&frame(&im)));
+        imageops::replace(&mut im,&RgbaImage::from_pixel(42,43,image::Rgba([5,5,135,255])),1991,10);
+        assert!(page(&frame(&im)));
+        let build=tactics_sample();
+        let v=read(&frame(&im),&build,&build.variants[0]);
+        assert_eq!(v.branch.as_deref(),Some("Warplans_General"));
+        assert_eq!(v.marks.len(),4);
+        imageops::replace(&mut im,&RgbaImage::new(150,32),1624,168);
+        assert!(!page(&frame(&im)));
+    }
+
+    #[test]
     fn controller_tab_does_not_depend_on_the_left_route() {
         let build = tactics_sample();
         let mut img = shot("tactics");
@@ -1682,7 +1844,13 @@ mod tests {
         assert_eq!(v.marks.len(), 4, "{v:?}");
         let m = selected(&v, 562);
         assert!(m.x.abs_diff(1512) <= 3 && m.y.abs_diff(450) <= 3);
-        assert_eq!(m.current, None);
+        assert_eq!(m.current, Some(1));
+        // A controller layout moves the badge along with its node. Keep the
+        // rest of the tree but revoke the count when the numerator is hidden.
+        imageops::replace(&mut img, &RgbaImage::new(12, 8), 1516, 479);
+        let covered = read(&frame(&img), &build, &build.variants[0]);
+        assert_eq!(covered.marks.len(), 4);
+        assert_eq!(selected(&covered, 562).current, None);
         imageops::replace(&mut img, &RgbaImage::new(710, 700), 1320, 285);
         assert!(read(&frame(&img), &build, &build.variants[0]).marks.is_empty());
     }

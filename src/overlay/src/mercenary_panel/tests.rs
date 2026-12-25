@@ -426,7 +426,7 @@ fn raheir_ignores_the_free_trait_and_only_counts_the_current_frames_red_rims() {
         let view = other.read(&f).unwrap();
         assert_eq!(
             view.summary(),
-            "拉赫尔 · 攻略技能确认已选 0/4 · 金圈为攻略目标"
+            "拉赫尔 · 攻略技能确认已选 0/4 · 白圈为待选目标"
         );
         assert_eq!(view.marks().into_iter().flatten().count(), 4);
     }
@@ -577,4 +577,19 @@ fn reinforcement_catalog_changes_do_not_invent_an_unobserved_skill_or_trigger() 
     let active = nodes.iter_mut().find(|n| n["id"] == 7).unwrap();
     active["skill"]["icon"] = json!(3619402085u32);
     assert!(read(&raw).is_none());
+}
+
+#[test]
+fn roster_tree_and_reinforcements_follow_the_right_edge_after_resize() {
+    let plan = Plan::new(&build("25BM"), 4).unwrap();
+    for name in ["season-mercenary", "eternal-raheir", "season-reinforce"] {
+        let input = image(format!("../../test/fixtures/mercenary/{name}.png"));
+        let reference = plan.read(&frame(&input)).unwrap();
+        for (w, h) in [(1920, 1080), (3440, 1440), (2560, 1351), (1280, 720),
+                       (1600, 900), (1366, 768), (3840, 2160)] {
+            let img = crate::ui_layout::scaled_panel(&input, Anchor::Right, w, h);
+            let f = Frame { width: w as usize, height: h as usize, pixels: img.as_raw() };
+            assert_eq!(plan.read(&f), Some(reference), "{name} {w}x{h}");
+        }
+    }
 }

@@ -1,7 +1,12 @@
-//! zhCN mercenary panels, native 2560×1440. Goals belong to the selected
+//! zhCN mercenary panels, right anchored. Goals belong to the selected
 //! snapshot. Active members must be read again on every fresh frame.
-use crate::build_data::{mercenary::Member, BuildData};
+use crate::build_data::{
+    mercenary::{Member, Node, Opportunity},
+    BuildData,
+};
 use crate::paragon::Frame;
+use crate::{scene_symbols::Symbol, ui_layout::Anchor};
+use std::sync::LazyLock;
 mod reinforce;
 mod tree;
 
@@ -15,9 +20,64 @@ fn identity(member: &Member) -> Option<(&'static str, &'static str)> {
         .find(|&(key, name)| member.key == key && member.name == name)
 }
 
+#[derive(serde::Deserialize)]
+struct Catalog {
+    members: Vec<Member>,
+    opportunities: Vec<Opportunity>,
+}
+static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/mercenaries.json")))
+        .expect("client mercenary catalog")
+});
+
+fn verified(node: &Node) -> bool {
+    CATALOG
+        .members
+        .iter()
+        .find(|m| m.key == node.skill.owner)
+        .is_some_and(|member| {
+            member.nodes.iter().any(|n| {
+                n.id == node.id
+                    && n.key == node.key
+                    && n.skill.id == node.skill.id
+                    && n.skill.icon == node.skill.icon
+                    && n.skill.active == node.skill.active
+                    && n.no_interact == node.no_interact
+            })
+        })
+}
+
+fn clean_text(text: &str) -> String {
+    let mut tag = false;
+    text.chars()
+        .filter(|&ch| match ch {
+            '{' => {
+                tag = true;
+                false
+            }
+            '}' => {
+                tag = false;
+                false
+            }
+            _ => !tag,
+        })
+        .collect()
+}
+
+pub(crate) struct SupportGoal {
+    pub icon: u32,
+    pub name: String,
+    pub trigger: Option<(u32, String)>,
+}
+
 pub(crate) struct Plan {
+    pub support: Option<SupportGoal>,
+    #[cfg(test)]
     pub(crate) primary: &'static str,
+    #[cfg(test)]
     pub(crate) selected: Vec<u32>,
+    free: Option<tree::Target>,
+    nodes: Vec<tree::Target>,
     targets: [Option<&'static str>; 2],
     reinforcement: Option<reinforce::Target>,
 }
@@ -25,22 +85,60 @@ pub(crate) struct Plan {
 impl Plan {
     pub(crate) fn new(build: &BuildData, index: usize) -> Option<Self> {
         let plan = build.mercenary_plan(index)?;
-        let (primary, name) = identity(plan.primary?)?;
+        let primary = plan.primary.and_then(identity);
         let reinforcement = plan.support.as_ref().and_then(reinforce::Target::new);
-        let support = plan.support.and_then(|p| identity(p.member));
-        let selected = plan
+        let support = plan
+            .support
+            .as_ref()
+            .filter(|s| verified(s.skill))
+            .and_then(|p| identity(p.member));
+        if primary.is_none() && support.is_none() {
+            return None;
+        }
+        let details = plan
+            .support
+            .as_ref()
+            .filter(|_| support.is_some())
+            .map(|p| SupportGoal {
+                icon: p.skill.skill.icon,
+                name: p.skill.skill.name.clone(),
+                trigger: p
+                    .opportunity
+                    .filter(|o| {
+                        CATALOG
+                            .opportunities
+                            .iter()
+                            .any(|a| a.key == o.key && a.icon == o.icon)
+                    })
+                    .map(|o| (o.icon, clean_text(&o.desc))),
+            });
+        let free = plan
+            .primary
+            .and_then(|owner| owner.nodes.iter().find(|n| n.no_interact))
+            .and_then(tree::Target::new);
+        let mut nodes = plan
             .selected
             .iter()
             .filter(|p| !p.node.no_interact)
-            .map(|p| tree::supported(p.node).then_some(p.node.id))
-            .collect::<Option<Vec<_>>>()
-            .unwrap_or_default();
+            .filter_map(|p| tree::Target::new(p.node))
+            .collect::<Vec<_>>();
+        nodes.sort_by_key(|n| n.node);
         Some(Self {
-            primary,
-            selected,
-            targets: [Some(name), support.map(|p| p.1)],
+            #[cfg(test)]
+            primary: primary.map_or("", |p| p.0),
+            #[cfg(test)]
+            selected: nodes.iter().map(|n| n.node).collect(),
+            free,
+            nodes,
+            support: details,
+            targets: [primary.map(|p| p.1), support.map(|p| p.1)],
             reinforcement,
         })
+    }
+
+    pub fn portrait(&self, role: usize) -> Option<(&'static str, u32)> {
+        let name = (*self.targets.get(role)?)?;
+        PORTRAITS.into_iter().find(|p| p.0 == name)
     }
 
     pub(crate) fn read(&self, f: &Frame<'_>) -> Option<View> {
@@ -98,6 +196,17 @@ pub(crate) enum Mark {
 }
 
 impl View {
+    pub fn member_met(self, role: usize) -> bool {
+        matches!(self,Self::Home(rows) if rows.get(role).copied().flatten().is_some_and(|r|r.target==r.active))
+    }
+    pub fn reinforcement_met(self) -> (bool, bool) {
+        let Self::Reinforcement(r) = self else {
+            return (false, false);
+        };
+        let marks = r.marks();
+        let yes = |m| matches!(m, Some(Mark::Ring { matched: true, .. }));
+        (yes(marks[0]), yes(marks[1]))
+    }
     pub(crate) fn marks(self) -> [Option<Mark>; 6] {
         let rows = match self {
             Self::Home(rows) => rows,
@@ -143,173 +252,146 @@ impl View {
 }
 
 fn pixel(f: &Frame<'_>, x: usize, y: usize) -> [u8; 3] {
-    let i = (y * f.width + x) * 4;
-    [f.pixels[i + 2], f.pixels[i + 1], f.pixels[i]]
+    Anchor::Right.sample(f, x, y)
 }
-fn pale([r, g, b]: [u8; 3]) -> bool {
-    r >= 143 && g >= 133 && b >= 113
-}
-
-// Horizontal sequence of 8×8 binary blocks, sampled on the same pixel grid
-// as eternal-mercenary.png. Keep the name, role and active text independent.
-fn agrees(
-    f: &Frame<'_>,
-    (x, y): (usize, usize),
-    (dx, dy): (usize, usize),
-    ink: impl Fn([u8; 3]) -> bool,
-    reference: &[u64],
-    tolerance: u32,
-) -> bool {
-    let mut diff = 0;
-    for (block, &expected) in reference.iter().enumerate() {
-        let mut sample = 0;
-        for i in 0..64 {
-            let p = pixel(f, x + dx * (block * 8 + i % 8), y + dy * (i / 8));
-            sample |= u64::from(ink(p)) << i;
+// Check a full text band instead of single pixels. Scaling a thin stroke
+// can shift it by one pixel or blend it with the background.
+fn text_band(f: &Frame<'_>, x: usize, y: usize, w: usize, h: usize) -> bool {
+    let mut ink = 0;
+    let mut occupied = 0;
+    for i in 0..20 {
+        let before = ink;
+        for j in 0..8 {
+            let [r, g, b] = pixel(f, x + w * i / 20, y + h * j / 8);
+            if r >= 116 && g >= 108 && b >= 90 {
+                ink += 1;
+            }
         }
-        diff += (sample ^ expected).count_ones();
-        if diff > tolerance {
-            return false;
+        if ink - before >= 1 {
+            occupied += 1;
         }
     }
-    true
+    occupied >= 10 && (19..=127).contains(&ink)
+}
+
+fn dark_label(f: &Frame<'_>, x: usize, y: usize, w: usize) -> bool {
+    let mut dark = 0;
+    let mut light = 0;
+    for i in 0..24 {
+        for j in 0..8 {
+            let g = pixel(f, x + w * i / 24, y + j * 3)[1];
+            dark += usize::from(g < 84);
+            light += usize::from(g > 125);
+        }
+    }
+    dark >= 22 && light >= 90
+}
+fn title(f: &Frame<'_>) -> bool {
+    dark_label(f, 2040, 159, 100)
 }
 
 pub(crate) fn tab(f: &Frame<'_>) -> bool {
-    f.width == 2560
-        && f.height == 1440
-        && f.pixels.len() == 2560 * 1440 * 4
+    let shift=crate::ui_layout::tab_shift(f);
+    crate::ui_layout::valid(f)
         && [(2425, 17), (2465, 17), (2426, 59), (2464, 59)]
             .into_iter()
-            .all(|(x, y)| {
-                let [r, g, b] = pixel(f, x, y);
-                r >= 110 && r.saturating_sub(g.max(b)) >= 80
+            .filter(|&(x, y)| {
+                let [r, g, b] = pixel(f, x-shift, y);
+                r >= 90 && r.saturating_sub(g.max(b)) >= 60
             })
-        && agrees(
-            f,
-            (1680, 27),
-            (3, 3),
-            pale,
-            &[
-                0xf4f8b8b8a8a80848,
-                0x777370f2f2f2f2e2,
-                0xcf8fefcfcfcfcf0f,
-                0x180d3f040418000e,
-            ],
-            4,
-        )
+            .count()
+            >= 3
+        && text_band(f, 1680, 27, 91, 22)
 }
 
 fn rail(f: &Frame<'_>, row: usize) -> bool {
     let y = 446 + row * 492;
-    [1925, 2006, 2133, 2220]
-        .into_iter()
-        .all(|x| pixel(f, x, y)[1] >= 93 && pixel(f, x, y + 2)[1] < 16)
+    [1925, 2006, 2133, 2220].into_iter().all(|x| {
+        let bright = (y - 2..=y + 1).map(|yy| pixel(f, x, yy)[1]).max().unwrap();
+        let dark = (y + 2..=y + 5).map(|yy| pixel(f, x, yy)[1]).min().unwrap();
+        bright >= 47 && dark < 36 && bright.saturating_sub(dark) >= 37
+    })
 }
-
 fn home(f: &Frame<'_>) -> bool {
-    [1975, 2192].into_iter().all(|x| pixel(f, x, 127)[1] >= 130)
+    [1975, 2192].into_iter().all(|x| pixel(f, x, 127)[1] >= 110)
         && (rail(f, 0) || rail(f, 1))
-        && agrees(
-            f,
-            (2034, 123),
-            (3, 4),
-            |p| p.into_iter().all(|v| v < 85),
-            &[
-                0x10b4b4b828880840,
-                0x0005050707000400,
-                0x01a5a5adadfdad87,
-                0x00c0804040404000,
-                0x001000240410000c,
-            ],
-            4,
-        )
+        && dark_label(f, 2034, 123, 120)
 }
-
 pub(crate) fn page(f: &Frame<'_>) -> bool {
     tab(f) && (home(f) || tree::page(f) || reinforce::page(f))
 }
 
-// Keep the observed (role, portrait, name) combinations together.
-// A different face or status can never be filled in from the author's plan.
+const PORTRAITS: [(&str, u32); 4] = [
+    (RAHEIR.1, 368947344),
+    (VARYANA.1, 2084470855),
+    (ALDKIN.1, 4012941160),
+    ("苏波", 3642488718),
+];
 fn active(f: &Frame<'_>, row: usize) -> Option<&'static str> {
-    const ACTIVE: [u64; 3] = [0x0094e42048949804, 0x004a44048b288e02, 0x007e427e08ff0840];
-    const RECRUITED: [u64; 7] = [
-        0x00f884047c407c00,
-        0x007654f65cacf400,
-        0x003c6c2a3c64fe00,
-        0x006a4a6a5a5a1400,
-        0x007c3636163e7e00,
-        0x0032363e37363e00,
-        0x00320a2a0a020e00,
-    ];
-    const SUPPORT: [u64; 2] = [0x00ee7456ac7e7400, 0x0044086424443400];
-    // A row-specific list keeps a support portrait out of the recruited slot.
-    type Candidate = (&'static str, &'static [u64], [u64; 4]);
-    const PRIMARY: &[Candidate] = &[(
-        RAHEIR.1,
-        &[0x00f8105240002000, 0x0014070f06207e20, 0x0008492a08087e00],
-        [
-            0xe121226081040014,
-            0x0100830303410100,
-            0x01c0e0c02040c0c0,
-            0x4187070720000702,
-        ],
-    )];
-    const HELPERS: &[Candidate] = &[
-        (
-            ALDKIN.1,
-            &[0x0024fe424a424200, 0x000e4e7f7a601010, 0x007f2a08087f1408],
-            [
-                0xfe7effffc7c3d7ff,
-                0x181d3f0d0301033b,
-                0x0100c0f0f8fc7cfe,
-                0x408001030308181f,
-            ],
-        ),
-        (
-            VARYANA.1,
-            &[
-                0x009e800004040400,
-                0x0000400220407e00,
-                0x007f143614141400,
-                0x0005040714163d10,
-            ],
-            [
-                0xfffef6260cfce8e0,
-                0x3f3f3e03027f5fbf,
-                0x11c6e7f25bfefc72,
-                0x408307838107010f,
-            ],
-        ),
-    ];
-    let (role, candidates): (&[u64], _) = if row == 0 {
-        (&RECRUITED, PRIMARY)
-    } else {
-        (&SUPPORT, HELPERS)
-    };
     let y = 492 * row;
     let x = 1922 - 5 * row;
     if !rail(f, row)
-        || !agrees(f, (1921 - row * 4, 351 + y), (3, 3), pale, role, 4)
-        || !agrees(f, (x, 388 + y), (2, 3), pale, &ACTIVE, 2)
+        || !text_band(f, x, 351 + y, if row == 0 { 145 } else { 42 }, 22)
+        || !text_band(f, x, 388 + y, 57, 22)
+        || !text_band(f, x + 84, 388 + y, 61, 22)
     {
         return None;
     }
-    candidates.iter().find_map(|&(member, name, face)| {
-        let same = agrees(f, (x + 84, 388 + y), (3, 3), pale, name, 2)
-            && (0..2).all(|i| {
-                agrees(
-                    f,
-                    (1776 - row * 4, 348 + y + 40 * i),
-                    (5, 5),
-                    |p| p[1] >= 90,
-                    &face[i * 2..i * 2 + 2],
-                    6,
-                )
-            });
-        same.then_some(member)
-    })
+    static FACES: LazyLock<[Symbol; 4]> = LazyLock::new(|| {
+        PORTRAITS.map(|(_, id)| Symbol::new(&format!("scene-{id}"), 0.65, 25).unwrap())
+    });
+    let mut scores = std::array::from_fn::<_, 4, _>(|i| {
+        (
+            i,
+            FACES[i].score(
+                f,
+                Anchor::Right,
+                1810.5 - 4. * row as f32,
+                377.5 + y as f32,
+                116.,
+            ),
+        )
+    });
+    scores.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+    let (i, score) = scores[0];
+    let name = PORTRAITS[i].0;
+    // Portrait and printed name must agree. With a moving tooltip a partial
+    // portrait from the previous role is not reliable by itself.
+    if score < 0.82 || score - scores[1].1 < 0.13 {
+        return None;
+    }
+    let x = x + 84;
+    let y = 388 + y;
+    let reference: &[u64] = match name {
+        "拉赫尔" => &[0x00f8105240002000, 0x0014070f06207e20, 0x0008492a08087e00],
+        "奥德金" => &[0x0024fe424a424200, 0x000e4e7f7a601010, 0x007f2a08087f1408],
+        "瓦尔亚纳" => &[
+            0x009e800004040400,
+            0x0000400220407e00,
+            0x007f143614141400,
+            0x0005040714163d10,
+        ],
+        "苏波" => &[],
+        _ => return None,
+    };
+    if !(0..name.chars().count()).all(|i| text_band(f, x + 23 * i, y, 21, 22)) {
+        return None;
+    }
+    if !reference.is_empty() {
+        let mut mask = Vec::new();
+        let mut samples = Vec::new();
+        for (block, &bits) in reference.iter().enumerate() {
+            for i in 0..64 {
+                mask.push(if bits & (1 << i) != 0 { 255 } else { 0 });
+                samples.push(pixel(f, x + 3 * (8 * block + i % 8), y + 3 * (i / 8))[1]);
+            }
+        }
+        let score = crate::ui_layout::correlation(&mask, &samples)?;
+        if score < 0.48 {
+            return None;
+        }
+    }
+    Some(name)
 }
 
 #[cfg(test)]

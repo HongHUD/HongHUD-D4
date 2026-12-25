@@ -34,11 +34,14 @@ impl Page {
         match self.mode {
             WorkMode::Expertise => {
                 let _probe = telemetry::span("expertise_probe");
-                Change::update(
-                    &mut self.expertise_view,
-                    expertise::read(frame, build, index, class),
-                    true,
-                )
+                let weapon = expertise::read(frame, build, index, class);
+                let other = plans.mechanics.visible(frame, class);
+                let redraw = (self.expertise_view, self.panels.mechanic) != (weapon, other);
+                (self.expertise_view, self.panels.mechanic) = (weapon, other);
+                Change {
+                    redraw,
+                    activity: redraw,
+                }
             }
             WorkMode::Warplan => {
                 let _probe = telemetry::span("warplan_probe");
@@ -100,9 +103,12 @@ impl Page {
             WorkMode::Temper => {
                 Change::update(&mut self.panels.temper, plans.recipes.read(frame), false)
             }
-            WorkMode::Idle | WorkMode::Equipment | WorkMode::SkillCandidate | WorkMode::Paragon => {
-                Change::default()
-            }
+            WorkMode::Equipment => Change::update(
+                &mut self.panels.runes,
+                plans.runes.as_ref().and_then(|p| p.read(frame)),
+                false,
+            ),
+            WorkMode::Idle | WorkMode::SkillCandidate | WorkMode::Paragon => Change::default(),
         }
     }
 }

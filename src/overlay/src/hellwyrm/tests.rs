@@ -57,7 +57,7 @@ fn late_results_never_survive_switches() {
     };
     let now = Instant::now();
     let mut l = layer();
-    assert!(!l.observe(&frame, Scene::Idle, true, now));
+    assert!(!l.observe(&frame, Scene::GameplayHud, now));
     assert!(!l.worker.as_ref().unwrap().ready());
     let blank = vec![0; width * height * 4];
     let covered = Frame {
@@ -67,7 +67,7 @@ fn late_results_never_survive_switches() {
     };
     assert!(!finish(&mut l, &covered));
     assert!(l.lock.is_none() && l.marks.points.is_empty());
-    l.observe(&frame, Scene::Idle, true, now);
+    l.observe(&frame, Scene::GameplayHud, now);
     l.set_options(Options {
         minimap: false,
         world: true,
@@ -81,12 +81,12 @@ fn late_results_never_survive_switches() {
         width,
         height,
     };
-    l.observe(&world, Scene::Unknown, false, now);
+    l.observe(&world, Scene::WorldMap, now);
     // No fresh capture follows the switch. Even a late cancellation must
     // let the stationary world map acquire its own pose.
     assert!(finish(&mut l, &world));
     assert!(!l.marks.mini && !l.marks.points.is_empty());
-    assert!(l.observe(&frame, Scene::Idle, true, now));
+    assert!(l.observe(&frame, Scene::GameplayHud, now));
     assert!(l.marks.points.is_empty());
     assert!(finish(&mut l, &frame));
     assert!(l.marks.mini && !l.marks.points.is_empty());
@@ -138,11 +138,10 @@ fn live_minimap_crops() {
         let start = Instant::now();
         let vp = Viewport::new(Map::Mini, width, height);
         let probe = Scan::new(&frame, vp).is_some();
-        l.observe(&frame, Scene::Idle, false, start);
+        l.observe(&frame, Scene::GameplayHud, start);
         finish(&mut l, &frame);
         eprintln!(
-            "crop {sample} probe={probe} framed={} {:?} {:?} {:?}",
-            Viewport::framed_minimap(&frame),
+            "crop {sample} probe={probe} {:?} {:?} {:?}",
             start.elapsed(),
             l.lock,
             l.marks
@@ -350,21 +349,21 @@ fn reopen_requires_current_terrain_and_no_worker_round_trip() {
         pixels: &mini,
     };
     let now = Instant::now();
-    l.observe(&a, Scene::Unknown, false, now);
+    l.observe(&a, Scene::WorldMap, now);
     finish(&mut l, &a);
     assert!(l.marks.visible() && !l.marks.mini);
     assert_eq!(l.capture_interval(false), Some(Duration::from_millis(24)));
     assert_eq!(l.capture_interval(true), Some(Duration::from_millis(16)));
-    l.observe(&b, Scene::Idle, true, now);
+    l.observe(&b, Scene::GameplayHud, now);
     finish(&mut l, &b);
     assert!(l.marks.mini);
     assert_eq!(l.capture_interval(false), Some(Duration::from_millis(32)));
     for _ in 0..4 {
         let t = Instant::now();
-        assert!(l.observe(&a, Scene::Unknown, false, t));
+        assert!(l.observe(&a, Scene::WorldMap, t));
         assert!(!l.marks.mini && !l.marks.points.is_empty());
         eprintln!("reopen World: {:?}", t.elapsed());
-        assert!(l.observe(&b, Scene::Idle, true, Instant::now()));
+        assert!(l.observe(&b, Scene::GameplayHud, Instant::now()));
         assert!(l.marks.mini && !l.marks.points.is_empty());
     }
     let (different, _) = replay(Map::World, 4, 30, 0.96, width, height);
@@ -373,7 +372,7 @@ fn reopen_requires_current_terrain_and_no_worker_round_trip() {
         height,
         pixels: &different,
     };
-    l.observe(&other, Scene::Unknown, false, Instant::now());
+    l.observe(&other, Scene::WorldMap, Instant::now());
     assert!(!l.marks.visible(), "stale cached pose was drawn");
     finish(&mut l, &other);
     assert_eq!(l.lock.unwrap().1.zone, 4);
@@ -401,7 +400,7 @@ fn changed_crop_bypasses_retry_cooldown() {
     assert!(!l.moved(&stamp));
     assert!(l.moved(&stamp.map(|x| !x)));
     l.requested = Some(stamp.map(|x| !x));
-    l.observe(&frame, Scene::Unknown, false, now);
+    l.observe(&frame, Scene::WorldMap, now);
     finish(&mut l, &frame);
     assert!(l.marks.visible());
 }
@@ -527,7 +526,7 @@ fn clear_on_occlusion_scene_change_and_disabling() {
     };
     let now = Instant::now();
     let mut layer = layer();
-    assert!(!layer.observe(&frame, Scene::Unknown, false, now));
+    assert!(!layer.observe(&frame, Scene::WorldMap, now));
     assert!(finish(&mut layer, &frame));
     let vp = Viewport::new(Map::World, width, height);
     assert!(layer
@@ -546,11 +545,11 @@ fn clear_on_occlusion_scene_change_and_disabling() {
         width,
         height,
     };
-    assert!(layer.observe(&shifted, Scene::Unknown, false, now));
+    assert!(layer.observe(&shifted, Scene::WorldMap, now));
     assert!(!layer.marks.points.is_empty());
-    assert!(layer.observe(&frame, Scene::Equipment, false, now));
+    assert!(layer.observe(&frame, Scene::Equipment, now));
     assert!(layer.marks.points.is_empty());
-    assert!(!layer.observe(&frame, Scene::Unknown, false, now));
+    assert!(!layer.observe(&frame, Scene::WorldMap, now));
     assert!(finish(&mut layer, &frame));
     let blank = vec![0; width * height * 4];
     assert!(layer.observe(
@@ -559,8 +558,7 @@ fn clear_on_occlusion_scene_change_and_disabling() {
             width,
             height
         },
-        Scene::Unknown,
-        false,
+        Scene::WorldMap,
         now
     ));
     assert!(layer.marks.points.is_empty());
@@ -570,15 +568,14 @@ fn clear_on_occlusion_scene_change_and_disabling() {
             width,
             height
         },
-        Scene::Unknown,
-        false,
+        Scene::WorldMap,
         now
     ));
     layer.set_options(Options {
         minimap: true,
         world: false,
     });
-    assert!(!layer.observe(&frame, Scene::Unknown, false, now));
+    assert!(!layer.observe(&frame, Scene::WorldMap, now));
     assert!(layer.options.minimap);
     assert!(!layer.options.world);
     layer.set_options(Options {
@@ -594,6 +591,8 @@ fn clear_on_occlusion_scene_change_and_disabling() {
 fn replay_external_map_samples() {
     let path = std::env::var_os("D4_HELLWYRM_REPLAY").expect("missing sample directory");
     let path = PathBuf::from(path);
+    let mut detect = crate::capture::replay_whispers();
+    let mut detect_hud = crate::capture::gpu_reader();
     for entry in fs::read_dir(path).unwrap().flatten() {
         let file = entry.path();
         if !matches!(
@@ -607,6 +606,7 @@ fn replay_external_map_samples() {
         if raw.height() < 360 {
             continue;
         }
+        let world_map = detect(&raw);
         for pixel in raw.pixels_mut() {
             pixel.0.swap(0, 2);
         }
@@ -623,20 +623,19 @@ fn replay_external_map_samples() {
             .starts_with("mini");
         let mut layer = layer();
         let start = Instant::now();
-        let class = crate::character_class::ClassFrame::new(frame.pixels, width, height).unwrap();
+        let mut class = crate::character_class::ClassFrame::new(frame.pixels, width, height).unwrap();
+        class.gpu = Some(crate::capture::Evidence { world_map, ..detect_hud(frame.pixels,(width,height)) });
         let scene = crate::scene::classify(&frame, class);
-        let hud = scene == Scene::Idle && class.hud_center().is_some();
         let live = matches!(
             file.file_name().unwrap().to_str(),
             Some("world-real.jpg" | "mini-real.jpg")
         );
         layer.observe(
             &frame,
-            if live { scene } else { Scene::Idle },
-            if live { hud } else { mini },
+            if live { scene } else if mini { Scene::GameplayHud } else { Scene::WorldMap },
             start,
         );
-        eprintln!("{scene:?} hud={hud} posted in {:?}", start.elapsed());
+        eprintln!("{scene:?} posted in {:?}", start.elapsed());
         finish(&mut layer, &frame);
         let name = file.file_name().unwrap().to_string_lossy();
         eprintln!(
@@ -753,7 +752,7 @@ fn stationary_terrain_with_changing_edge_pixels() {
                 width: w,
                 height: h,
             };
-            l.observe(&frame, Scene::Idle, map == Map::Mini, Instant::now());
+            l.observe(&frame, map_scene(map), Instant::now());
             assert_eq!(l.marks, expected, "{map:?}");
         }
         let moved = Pose {
@@ -766,7 +765,7 @@ fn stationary_terrain_with_changing_edge_pixels() {
             width: w,
             height: h,
         };
-        assert!(l.observe(&frame, Scene::Idle, map == Map::Mini, Instant::now()));
+        assert!(l.observe(&frame, map_scene(map), Instant::now()));
         assert!(l.marks.visible());
         assert_ne!(l.marks, expected);
     }
@@ -808,8 +807,7 @@ fn check_world_pan(scale: f32, low_contrast: bool) {
         assert!(l.drag());
         let redraw = l.observe(
             &frame,
-            Scene::Unknown,
-            false,
+            Scene::WorldMap,
             now + Duration::from_millis(16),
         );
         let tracked = l.lock.unwrap().1;
@@ -819,8 +817,7 @@ fn check_world_pan(scale: f32, low_contrast: bool) {
         assert_ne!(l.marks, project(base, vp, height));
         assert!(!l.observe(
             &frame,
-            Scene::Unknown,
-            false,
+            Scene::WorldMap,
             now + Duration::from_millis(500)
         ));
         assert_eq!(l.marks, project(tracked, vp, height));
@@ -909,8 +906,7 @@ fn quiet_frames_skip_tracking_and_activity_wakes_capture() {
         for i in 1..=6 {
             assert!(!l.observe(
                 &frame,
-                Scene::Idle,
-                map == Map::Mini,
+                map_scene(map),
                 now + Duration::from_millis(i * 32)
             ));
         }
@@ -921,7 +917,7 @@ fn quiet_frames_skip_tracking_and_activity_wakes_capture() {
         );
         assert!(!l.fast_poll());
         let later = now + Duration::from_millis(450);
-        l.observe(&frame, Scene::Idle, map == Map::Mini, later);
+        l.observe(&frame, map_scene(map), later);
         assert_eq!(l.verified, Some(later));
         assert_eq!(l.drag(), map == Map::World);
         if map == Map::World {
@@ -958,28 +954,25 @@ fn search_returns_crop_capacity_for_reuse() {
         height: h,
     };
     let mut l = layer();
-    l.observe(&frame, Scene::Idle, true, Instant::now());
+    l.observe(&frame, Scene::GameplayHud, Instant::now());
     finish(&mut l, &frame);
     let buffer = l.scratch.lock().unwrap();
     assert!(buffer.capacity() > 0 && buffer.capacity() < pixels.len());
 }
 
+
+fn map_scene(map: Map) -> Scene {
+    if map == Map::Mini { Scene::GameplayHud } else { Scene::WorldMap }
+}
+
 #[test]
-fn world_tab_overrides_parchment_in_minimap_corner() {
-    let (w, h) = (1920usize, 1080usize);
-    let (mut pixels, _) = replay(Map::Mini, 0, 4, 2.2, w, h);
-    for (index, cx) in [w - 25, w / 2 - 166].into_iter().enumerate() {
-        for y in 15..48 {
-            for x in cx - 15..cx + 16 {
-                let k = (y * w + x) * 4;
-                pixels[k..k + 4].copy_from_slice(&[18, 20, 110, 255]);
-            }
-        }
-        let frame = Frame {
-            width: w,
-            height: h,
-            pixels: &pixels,
-        };
-        assert_eq!(Viewport::world_header(&frame), index == 1);
+fn terrain_alone_never_opens_world_map() {
+    let (width, height) = (1280, 720);
+    let (pixels, _) = replay(Map::World, 0, 4, 0.997, width, height);
+    let frame = Frame { pixels: &pixels, width, height };
+    let mut layer = layer();
+    for scene in [Scene::Idle, Scene::Unknown] {
+        layer.observe(&frame, scene, Instant::now());
+        assert_ne!(layer.view.map(|vp| vp.map), Some(Map::World));
     }
 }

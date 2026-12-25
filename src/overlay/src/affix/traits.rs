@@ -3,6 +3,7 @@
 use super::{affix_name, AffixView, BuildData, Line, RectI, ScanJob};
 use crate::build_data::{equipment::item_type, BuildVariant};
 use serde_json::Value;
+use super::gutter::{contains, Grid};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Observed {
@@ -49,72 +50,34 @@ fn quality(s: &str) -> Option<(u32, Option<u32>)> {
     (bonus <= total).then_some((total, Some(bonus)))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Badge {
-    Greater,
-    Defense,
+mod badges;
+use badges::{badge, Badge};
+
+#[cfg(test)]
+pub(super) fn probe(job: &ScanJob, left: i32, line: &Line) -> Option<(String, i32, i32)> {
+    line.number_x?;
+    badge(job, left, line.rect).map(|(icon, x, y)| (format!("{icon:?}"), x, y))
 }
 
-// WGC 1440p. Sample the actual gutter, never the title stars, the numeric
-// range or the legendary bullet. The two star treatments share a contour
-// but have different centers. Require the silhouette AND the color pattern.
-fn badge(job: &ScanJob, left: i32, row: RectI) -> Option<Badge> {
-    let crop = job.crop;
-    let mid = row.y + row.h / 2;
-    let rgb = |x: i32, y: i32| {
-        let k = ((y - crop.y) * crop.w + x - crop.x) as usize * 4;
-        let p = &job.pixels[k..];
-        (p[2], p[1], p[0])
-    };
-    for y in mid - 2..=mid + 5 {
-        for x in left + 7..=left + 14 {
-            if x - 7 < crop.x
-                || x + 7 >= crop.x + crop.w
-                || y - 7 < crop.y
-                || y + 7 >= crop.y + crop.h
-                || rgb(x, y).0 < 175
-                || rgb(x - 1, y - 1).0 < 180
-                || rgb(x + 1, y + 1).0 < 180
-            {
-                continue;
-            }
-            let (mut lit, mut red, mut silver) = (0u64, 0u64, 0u64);
-            for j in 0..8 {
-                for i in 0..8 {
-                    let (r, g, b) = rgb(x - 7 + 2 * i, y - 7 + 2 * j);
-                    let bit = 1u64 << (8 * j + i);
-                    if r.max(g).max(b) >= 116 {
-                        lit |= bit;
-                    }
-                    if r >= 110 && r.saturating_sub(g.max(b)) >= 38 {
-                        red |= bit;
-                    }
-                    if r.min(g).min(b) >= 110 && r.max(g).max(b) - r.min(g).min(b) < 55 {
-                        silver |= bit;
-                    }
-                }
-            }
-            let near = |a: u64, b: u64| (a ^ b).count_ones() <= 2;
-            if (near(lit, 0x00041c7e3c7e1c00) && near(red, 0x0000084c10540800))
-                || (near(lit, 0x003c007a3e7f1c04) && near(red, 0x001400583e1d1004))
-            {
-                return Some(Badge::Greater);
-            }
-            if near(lit, 0x0010383c3c3c1c08) && near(silver, 0x0010383c3c3c1c08) {
-                return Some(Badge::Defense);
-            }
-        }
-    }
-    None
+#[cfg(test)]
+pub(super) fn check_temper(job: &ScanJob, left: i32, line: &Line, name: &str, value: &str) {
+    let mut seen = Observed::default();
+    let raw = super::roll_text(&line.text);
+    let observed = super::label(raw);
+    assert_eq!(observed, name);
+    let icon = seen.read_roll(job, left, line, &observed).expect("missing roll");
+    assert_eq!(icon, Roll::Tempered);
+    assert!(!seen.uncertain_temper);
+    assert!(seen.marks.contains(&format!("本件回火 · {name} {value}")));
 }
 
 // A colored number does not disclose its exact critLevel. In particular
 // distinguish orange from the yellow +141 and from the tempering icon.
-fn orange_number(job: &ScanJob, row: RectI) -> bool {
+fn orange_number(job: &ScanJob, grid: Grid, row: RectI) -> bool {
     let crop = job.crop;
     let mut ink = 0;
-    for y in (row.y + 3..row.y + row.h - 3).step_by(2) {
-        for x in (row.x + 8..row.x + 55).step_by(2) {
+    for y in (row.y + grid.px(3)..row.y + row.h - grid.px(3)).step_by(2) {
+        for x in (row.x + grid.px(8)..row.x + grid.px(55)).step_by(2) {
             let k = ((y - crop.y) * crop.w + x - crop.x) as usize * 4;
             let p = &job.pixels[k..];
             if p[2] >= 200
@@ -124,7 +87,7 @@ fn orange_number(job: &ScanJob, row: RectI) -> bool {
                 && p[1].saturating_sub(p[0]) >= 67
             {
                 ink += 1;
-                if ink >= 16 {
+                if ink >= grid.area(16) {
                     return true;
                 }
             }
@@ -153,35 +116,66 @@ fn temper_range(name: &str, text: &str) -> Option<bool> {
     }
 }
 
+fn roll_box(grid: Grid, left: i32, r: RectI) -> bool {
+    // Require text to reach the value column, even when OCR merged the icon.
+    r.x <= left + grid.px(46) && r.x + r.w >= left + grid.px(65)
+        && grid.within(r.h, 20, 40) && r.w >= grid.px(65)
+}
+
+// Only a category from the client and an exact localized name/unit can
+// corroborate each other. A recipe tier or target value is not inferred.
+fn confirms_temper(icon: Badge, name: &str, body: &str, value: &str) -> bool {
+    let range = temper_range(name, body);
+    if matches!(name, "生命上限" | "护甲值") {
+        return matches!(icon, Badge::Defense | Badge::TemperGreater)
+            && !value.contains(['%', '.']) && range == Some(true);
+    }
+    // Ordinary and tempered greater stars can look almost identical.
+    let Some(group) = icon.category() else { return false };
+    if range == Some(false) { return false; }
+    static LABELS: std::sync::LazyLock<Vec<(&str, &str, bool)>> = std::sync::LazyLock::new(|| {
+        serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/temper-labels.json")))
+            .expect("compiled temper labels")
+    });
+    LABELS.iter().any(|&(label, category, percent)| {
+        label == name && group == category && value.ends_with('%') == percent
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Roll {
+    Greater,
+    Tempered,
+    Unconfirmed,
+}
+
 impl Observed {
     // Bind this number to this exact resolved name. Neither a loose OCR
     // match nor the upper bound of a range is an observed roll.
-    fn read_roll(&mut self, job: &ScanJob, left: i32, line: &Line, name: &str) -> Option<Badge> {
+    fn read_roll(&mut self, job: &ScanJob, left: i32, line: &Line, name: &str) -> Option<Roll> {
         let r = line.rect;
-        let c = job.crop;
-        if job.height != 1440
-            || line.number_x.is_none()
-            || !(18..=46).contains(&(r.x - left))
-            || !(20..=40).contains(&r.h)
-            || r.w < 65
-            || c.w <= 0
-            || c.h <= 0
-            || r.x < c.x
-            || r.x + r.w > c.x + c.w
-            || r.y < c.y
-            || r.y + r.h > c.y + c.h
-            || job.pixels.len() != c.w as usize * c.h as usize * 4
-        {
+        let grid = Grid::new(job)?;
+        if line.number_x.is_none() || !roll_box(grid, left, r) || !contains(job.crop, r) {
             return None;
         }
-        let body = line.text.trim().strip_prefix('+')?;
-        let icon = badge(job, left, r);
-        let orange = self.quality.is_some() && orange_number(job, r);
+        let icon = badge(job, left, r).map(|v| v.0);
+        // Orange belongs to the number, not to a star included in the OCR box.
+        let orange = self.quality.is_some() && r.x >= left + grid.px(18) && orange_number(job, grid, r);
         if icon.is_none() && !orange {
             return None;
         }
+        let fallback = icon.filter(|kind| kind.is_category()).map(|_| Roll::Unconfirmed);
+        self.classify_roll(icon, orange, &line.text, name).or(fallback)
+    }
+
+    fn classify_roll(&mut self, icon: Option<Badge>, orange: bool, text: &str, name: &str) -> Option<Roll> {
+        let raw = super::roll_text(text);
+        let body = raw.strip_prefix('+').unwrap_or(raw);
         let short = body.split(['[', '［', '【', '(', '（']).next()?.trim();
         let prefix = short.strip_suffix(name)?.trim();
+        if !raw.starts_with('+') && !(prefix.ends_with('%') && icon.is_some_and(Badge::is_category)) {
+            return None;
+        }
         let n = prefix.strip_suffix('%').unwrap_or(prefix);
         if let Some((whole, fraction)) = n.split_once('.') {
             if !(1..=2).contains(&fraction.len()) || !fraction.bytes().all(|b| b.is_ascii_digit()) {
@@ -191,20 +185,25 @@ impl Observed {
         } else {
             amount(n)?;
         }
-        let value = prefix.replace(',', "");
-        if icon == Some(Badge::Greater) {
-            self.marks.push(format!("本件强效 · {name} +{value}"));
+        let sign = if raw.starts_with('+') { "+" } else { "" };
+        let value = format!("{sign}{}", prefix.replace(',', ""));
+        if matches!(icon, Some(Badge::Greater | Badge::TemperGreater)) {
+            self.marks.push(format!("本件强效 · {name} {value}"));
         }
         if orange {
-            self.marks.push(format!("强化待核 · {name} +{value}（橙字）"));
+            self.marks.push(format!("强化待核 · {name} {value}（橙字）"));
         }
-        if icon == Some(Badge::Defense) {
-            if prefix.ends_with('%') || n.contains('.') || temper_range(name, body) != Some(true) {
-                return None;
-            }
-            self.marks.push(format!("本件回火 · {name} +{value}"));
+        let kind = icon?;
+        if confirms_temper(kind, name, body, prefix) {
+            self.marks.push(format!("本件回火 · {name} {value}"));
+            return Some(Roll::Tempered);
         }
-        icon
+        if kind.is_category() {
+            // Never spend a regular target on a recognized category icon.
+            // Without a compatible entry keep the roll explicitly unconfirmed.
+            return Some(Roll::Unconfirmed);
+        }
+        Some(Roll::Greater)
     }
 }
 
@@ -269,49 +268,9 @@ fn missing_text(label: &str) -> String {
     }
 }
 
-// 25Cq, 1600p. Ordinary rows carry a small grey, hollow diamond immediately
-// to the left of their values. Require a ring, a dark centre and dark corners.
-// Unobserved scales or an obscured diamond return no evidence either way.
+// A hollow ring can veto a temper-only assignment, never prove a match.
 fn ordinary_diamond(job: &ScanJob, left: i32, row: RectI) -> bool {
-    if !(1152..=1600).contains(&job.height) || job.pixels.is_empty() {
-        return false;
-    }
-    let pixel = |x: i32, y: i32| -> Option<(u8, u8)> {
-        let (x, y) = (x - job.crop.x, y - job.crop.y);
-        if x < 0 || y < 0 || x >= job.crop.w || y >= job.crop.h {
-            return None;
-        }
-        let ix = ((y * job.crop.w + x) * 4) as usize;
-        let c = job.pixels.get(ix..ix + 3)?;
-        Some((*c.iter().min()?, *c.iter().max()?))
-    };
-    let scale = job.height as f32 / 1600.;
-    let p = |n: i32| (n as f32 * scale).round() as i32;
-    let cx = left + p(14);
-    let cy = row.y + row.h / 2;
-    for y in cy - 5..=cy + 5 {
-        for x in cx - 3..=cx + 3 {
-            let Some((_, center)) = pixel(x, y) else { continue };
-            if center > 70 {
-                continue;
-            }
-            let bright = [(0, 3), (3, 0), (0, -3), (-3, 0), (2, 2), (-2, 2), (2, -2), (-2, -2)]
-                .into_iter()
-                .filter(|(a, b)| {
-                    pixel(x + p(*a), y + p(*b))
-                        .is_some_and(|(min, max)| min >= 85 && min >= center + 30 && max - min <= 24)
-                })
-                .count();
-            if bright >= 7
-                && [(4, 4), (-4, 4), (4, -4), (-4, -4)]
-                    .into_iter()
-                    .all(|(a, b)| pixel(x + p(a), y + p(b)).is_some_and(|(_, max)| max < 80))
-            {
-                return true;
-            }
-        }
-    }
-    false
+    super::attribute_bullet::locate(job, left, row).is_some()
 }
 
 impl Observed {
@@ -331,13 +290,17 @@ impl Observed {
         let mut candidates = normalized.iter().enumerate().filter(|(i, v)| !found[*i] && *v == name);
         let ordinary = candidates.clone().find(|(i, _)| !temper_label(&labels[*i])).map(|(i, _)| i);
         let temper = candidates.find(|(i, _)| temper_label(&labels[*i])).map(|(i, _)| i);
-        let icon = self.read_roll(job, left, line, name);
-        if temper_label(&line.text) || icon == Some(Badge::Defense) {
+        let roll = self.read_roll(job, left, line, name);
+        if roll == Some(Roll::Unconfirmed) {
+            self.uncertain_temper |= temper.is_some();
+            return None;
+        }
+        if temper_label(&line.text) || roll == Some(Roll::Tempered) {
             return temper;
         }
         // A rerolled regular affix and an orange masterwork can lose
         // their hollow diamond. Neither satisfies a temper-only request.
-        match temper_range(name, &line.text) {
+        match temper_range(name, super::roll_text(&line.text)) {
             Some(false) => return ordinary,
             Some(true) => {
                 self.uncertain_temper |= temper.is_some();
@@ -516,6 +479,19 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn temper_category_must_agree_with_name_unit_and_known_range() {
+        // Original OCR rows from the comparison, axe, and wing cases.
+        let armor = "2,326护甲值[1,250-2,000]";
+        assert!(confirms_temper(Badge::Defense, "护甲值", armor, "2,326"));
+        assert!(!confirms_temper(Badge::Offensive, "护甲值", armor, "2,326"));
+        assert!(!confirms_temper(Badge::Defense, "护甲值", "1,711护甲值[780-980]", "1,711"));
+        assert!(confirms_temper(Badge::Offensive, "物理伤害", "8%物理伤害[7-12]%", "8%"));
+        assert!(confirms_temper(Badge::Mobility, "移动速度", "8%移动速度[7-10]%", "8%"));
+        assert!(!confirms_temper(Badge::Resource, "移动速度", "50%移动速度", "50%"));
+        assert!(!confirms_temper(Badge::Greater, "护甲值", armor, "2,326"));
+    }
+
+    #[test]
     fn only_the_base_column_above_the_modifier_list_counts() {
         let header = RectI { x: 1320, y: 449, w: 174, h: 71 };
         let at = |x, y, text: &str| Line {
@@ -546,10 +522,20 @@ mod tests {
 
     #[test]
     fn known_regular_diamond_never_satisfies_a_temper_only_target() {
-        for (file, y, h, name) in
-            [("25cq-helm.png", 449, 31, "生命上限"), ("25cq-pants.png", 637, 31, "护甲值")]
-        {
-            let mut img = image::open(Path::new("../../test/fixtures").join(file)).unwrap().into_rgba8();
+        for (file, x, y, w, name, printed) in [
+            (
+                "25cq-helm.png",
+                1328,
+                449,
+                237,
+                "生命上限",
+                "+1,080 生命上限",
+            ),
+            ("25cq-pants.png", 1353, 637, 183, "护甲值", "+1,760 护甲值"),
+        ] {
+            let mut img = image::open(Path::new("../../test/fixtures").join(file))
+                .unwrap()
+                .into_rgba8();
             for pixel in img.pixels_mut() {
                 pixel.0.swap(0, 2);
             }
@@ -557,7 +543,12 @@ mod tests {
                 core: vec![],
                 card: 0,
                 generation: 0,
-                crop: RectI { x: 0, y: 0, w: 2560, h: 1600 },
+                crop: RectI {
+                    x: 0,
+                    y: 0,
+                    w: 2560,
+                    h: 1600,
+                },
                 height: 1600,
                 pixels: img.into_raw(),
                 targets: vec![],
@@ -565,18 +556,27 @@ mod tests {
                 timing: None,
             };
             let row = Line {
-                text: format!("+1080 {name}"),
-                rect: RectI { x: 1328, y, w: 237, h },
-                number_x: Some(1328),
+                text: printed.into(),
+                rect: RectI { x, y, w, h: 31 },
+                number_x: Some(x),
             };
             let labels = [format!("{name}（回火）"), name.into()];
             let norms = [name.to_owned(), name.to_owned()];
             let mut seen = Observed::default();
             assert!(ordinary_diamond(&job, 1320, row.rect), "{file}");
-            assert_eq!(seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, false]), Some(1));
-            assert_eq!(seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, true]), None);
+            assert_eq!(
+                seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, false]),
+                Some(1)
+            );
+            assert_eq!(
+                seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, true]),
+                None
+            );
             job.pixels.clear();
-            assert_eq!(seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, true]), Some(0));
+            assert_eq!(
+                seen.pick(&job, 1320, &row, name, &labels, &norms, &[false, true]),
+                Some(0)
+            );
             assert!(seen.uncertain_temper);
         }
     }
@@ -600,44 +600,71 @@ mod tests {
         let build: BuildData = serde_json::from_value(session["build"].clone()).unwrap();
         let build = build.with_item_power();
         let variant = &build.variants[3];
-        let mut scanner = AffixScanner::new(Path::new("../../data"), false);
-        scanner.set_build(&build, vec![]);
-        for (file, base, expected, stat_count) in
-            [("25cq-helm.png", 1275, "生命上限", 3), ("25cq-pants.png", 1594, "护甲值", 2)]
-        {
-            let mut image = image::open(Path::new("../../test/fixtures").join(file)).unwrap().into_rgba8();
+        use crate::affix::{finish_scan, tests::empty_job, CardLocator, OcrWorker};
+        let mut ocr = OcrWorker::start(Path::new("../../data/assets/ocr")).unwrap();
+        for (file, base, expected, stat_count) in [
+            ("25cq-helm.png", 1275, "生命上限", 3),
+            ("25cq-pants.png", 1594, "护甲值", 2),
+        ] {
+            let mut image = image::open(Path::new("../../test/fixtures").join(file))
+                .unwrap()
+                .into_rgba8();
             for p in image.pixels_mut() {
                 p.0.swap(0, 2);
             }
-            let now = Instant::now();
-            scanner.clear();
-            loop {
-                scanner.update(image.as_raw(), (2560, 1600), &variant.gear_affixes, true, 1930, true, None);
-                if let Some(view) = scanner.views()[0] {
-                    let lines = view.trait_lines(&build, variant);
-                    println!("{file} {lines:?} {:?}", view.stats);
-                    assert_eq!(view.traits.base, Some(("基础护甲", base)));
-                    assert_eq!(view.stats.len(), stat_count);
-                    if file == "25cq-helm.png" {
-                        assert!(view.effect_details[0].contains("路西昂之冠 6.0%"), "{:?}", view.effect_details);
-                        assert_eq!(view.rows.len(), stat_count + 4);
-                        for y in [582, 617, 651, 686] {
-                            assert_eq!(view.rows.iter().filter(|r| r.y <= y && y < r.y+r.h).count(), 1);
-                        }
-                        assert!(view.rows.iter().all(|r| r.x < 1340 && r.w > 100));
-                    } else {
-                        assert_eq!(view.rows.len(), stat_count);
-                        assert!(!view.effect_details.iter().any(|line| line.contains("已读")));
-                    }
-                    assert_eq!(view.stats.iter().filter(|(_, name, _)| name == expected).count(), 1);
-                    assert!(lines.contains(&"制作候选 · 老练持久".to_string()));
-                    assert!(lines.contains(&"攻略回火 · 生命上限 1500".to_string()));
-                    assert!(view.missing.contains(&"生命上限（回火）".to_string()));
-                    break;
-                }
-                assert!(now.elapsed() < Duration::from_millis(1200), "{:?}", scanner.issue());
-                std::thread::sleep(Duration::from_millis(30));
+            // Static screenshots have no hover timeline. Read each card once
+            // and use the normal matching code without inventing mouse events.
+            let size = (image.width() as usize, image.height() as usize);
+            let crop = CardLocator::default()
+                .find::<false>(image.as_raw(), size, size.0 as i32 / 2)
+                .unwrap()
+                .hovered;
+            let mut job = empty_job(size.1);
+            job.crop = crop;
+            job.targets = variant.gear_affixes.clone();
+            for y in crop.y..crop.y + crop.h {
+                let start = (y as usize * size.0 + crop.x as usize) * 4;
+                job.pixels
+                    .extend_from_slice(&image.as_raw()[start..start + 4 * crop.w as usize]);
             }
+            let response = ocr.read_crop(crop, size.1, &job.pixels, true).unwrap();
+            let result = finish_scan(&job, response).unwrap().expect(file);
+            let view = &result.views[0];
+            let lines = view.trait_lines(&build, variant);
+            println!("{file} {lines:?} {:?}", view.stats);
+            assert_eq!(view.traits.base, Some(("基础护甲", base)));
+            assert_eq!(view.stats.len(), stat_count);
+            if file == "25cq-helm.png" {
+                assert!(
+                    view.effect_details[0].contains("路西昂之冠 6.0%"),
+                    "{:?}",
+                    view.effect_details
+                );
+                assert_eq!(view.rows.len(), stat_count + 4);
+                for y in [582, 617, 651, 686] {
+                    assert_eq!(
+                        view.rows
+                            .iter()
+                            .filter(|r| r.y <= y && y < r.y + r.h)
+                            .count(),
+                        1
+                    );
+                }
+                assert!(view.rows.iter().all(|r| r.x < 1340 && r.w > 100));
+            } else {
+                assert_eq!(view.rows.len(), stat_count);
+                assert!(!view.effect_details.iter().any(|line| line.contains("已读")));
+            }
+            assert_eq!(
+                view.stats
+                    .iter()
+                    .filter(|(_, name, _)| name == expected)
+                    .count(),
+                1
+            );
+            assert!(lines.contains(&"制作候选 · 老练持久".to_string()));
+            assert!(lines.contains(&"攻略回火 · 生命上限 1500".to_string()));
+            assert!(view.missing.contains(&"生命上限（回火）".to_string()));
         }
     }
 
@@ -1043,11 +1070,11 @@ mod eternal_tests {
         };
         assert_eq!(
             seen.read_roll(&job, 1445, &line("+720点力量", 1477, 659, 140, 30), "点力量"),
-            Some(Badge::Greater)
+            Some(Roll::Greater)
         );
         assert_eq!(
             seen.read_roll(&job, 1445, &line("+7.5%暴击几率", 1477, 803, 180, 28), "暴击几率"),
-            Some(Badge::Greater)
+            Some(Roll::Greater)
         );
         let before = seen.marks.clone();
         // The legendary bullet, the blue circular icon and the property dice

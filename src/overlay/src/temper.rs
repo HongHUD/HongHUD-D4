@@ -128,8 +128,7 @@ impl Plan {
 }
 
 fn pixel(frame: &Frame<'_>, x: usize, y: usize) -> [u16; 3] {
-    let i = (y * frame.width + x) * 4;
-    [frame.pixels[i + 2] as u16, frame.pixels[i + 1] as u16, frame.pixels[i] as u16]
+    crate::ui_layout::Anchor::Left.rgb(frame,x,y).map(u16::from)
 }
 
 // Four side-by-side 8×8 samples. The masks are reproduced in the WGC tests.
@@ -154,9 +153,7 @@ fn distance(a: Mask, b: Mask) -> u32 {
 pub(crate) fn page(f: &Frame<'_>) -> bool {
     // The left modal has its own heading and a red close button. Neither
     // the generic blacksmith title nor a bag icon authorizes this reader.
-    f.width == 2560
-        && f.height == 1440
-        && f.pixels.len() == f.width * f.height * 4
+    crate::ui_layout::valid(f)
         && [394, 406, 536].into_iter().all(|x| {
             let [r, g, b] = pixel(f, x, 1248);
             r >= 70 && r > g + 42 && r > b + 42

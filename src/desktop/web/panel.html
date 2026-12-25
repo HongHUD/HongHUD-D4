@@ -136,6 +136,7 @@
       <button type="button" class="quiet" id="boss-preview">预览提醒</button>
     </div>
     <label class="check-option"><input type="checkbox" disabled id="boss-pinned">游戏内常驻倒计时</label>
+    <label class="check-option"><input type="checkbox" disabled id="boss-gameplay-only">仅正常游戏时显示倒计时</label>
     <p id="boss-error" role="alert" hidden>设置保存失败，已恢复原设置。</p>
     <p class="settings-detail">开启高亮后，小地图时钟下方会显示提醒，最后一分钟持续发光。常驻倒计时在本场开始时切到下一场。提示音每场只响一次。每 3 小时 30 分推算一次，以游戏地图为准。</p>
   </form>
@@ -161,6 +162,19 @@
       </div>
       <p id="hellwyrm-unavailable" class="settings-detail">内置地图数据缺失或损坏，请重新完整解压或修复安装后重启助手。</p>
       <p hidden id="hellwyrm-help" class="settings-detail">金圈标出蠕虫候选点。视野内没有点时，小地图边缘的金色箭头指向最近的候选点。F9 控制地图和配装高亮。</p>
+    </fieldset>
+    <fieldset class="map-options">
+      <legend>误检诊断</legend>
+      <label class="settings-select" for="snapshot-hotkey">保存快捷键
+        <select id="snapshot-hotkey" disabled>
+          <option value="0">关闭</option>
+          <option value="1">F1</option><option value="2">F2</option><option value="3">F3</option>
+          <option value="4">F4</option><option value="5">F5</option><option value="6">F6</option>
+          <option value="7" selected>F7</option><option value="11">F11</option>
+        </select>
+      </label>
+      <p class="settings-detail">在游戏中按快捷键，保存原图、定位标记和最近的场景判断。仅保存在本机，分享前请检查聊天和角色信息。</p>
+      <button type="button" class="quiet" id="open-scene-reports">打开诊断目录</button>
     </fieldset>
     <label class="check-option"><input id="diagnostics-enabled" type="checkbox" aria-describedby="diagnostics-log" disabled>记录诊断日志（含运行日志与性能）</label>
     <label class="settings-select" for="diagnostics-max-mb">日志大小上限

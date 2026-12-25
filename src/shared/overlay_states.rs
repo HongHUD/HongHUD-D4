@@ -2,6 +2,7 @@ macro_rules! overlay_states {
     ($define:ident) => {
         $define! {
             WaitingGame => "waiting_game", "neutral", "等待游戏切到前台";
+            ResolutionTooLow => "resolution_too_low", "neutral", "识别已暂停，请将游戏画面高度调至 1080 像素或以上";
             Idle => "idle", "idle", "待机 · 等待打开游戏面板";
             WaitingTemper => "waiting_temper", "idle", "回火配方 · 未确认可见的制作候选";
             TemperCandidates => "temper_candidates", "active", "回火配方 · 已标出攻略制作候选";
@@ -31,7 +32,7 @@ macro_rules! overlay_states {
             Locked => "locked", "active", "技能树 · 已定位";
             WaitingParagon => "waiting_paragon", "idle", "巅峰盘 · 正在定位";
             ParagonLocked => "paragon_locked", "active", "巅峰盘 · 已定位";
-            WaitingParagonClass => "waiting_paragon_class", "idle", "巅峰盘 · 请先打开角色面板确认职业";
+            WaitingParagonClass => "waiting_paragon_class", "idle", "请切到技能页确认职业，再返回巅峰盘";
             CaptureError => "capture_error", "error", "画面捕获失败，请检查游戏显示模式";
             RenderError => "render_error", "error", "高亮提交失败，已隐藏旧标记，正在重试";
             ClassMismatch => "class_mismatch", "error", "游戏职业与配装不符，请切换角色或配装";

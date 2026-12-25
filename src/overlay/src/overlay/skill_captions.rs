@@ -16,10 +16,9 @@ fn overlaps(r: RectI, s: RectI) -> bool {
 }
 
 pub(super) fn covered(rim: IconRim, rect: RectI) -> bool {
-    rim.x + rim.rx >= rect.x as f32
-        && rim.x - rim.rx <= (rect.x + rect.w) as f32
-        && rim.y + rim.ry >= rect.y as f32
-        && rim.y - rim.ry <= (rect.y + rect.h) as f32
+    // Include the outer edge of the stroke and the diamond's miter join.
+    let pad = if rim.shape == RimShape::Diamond { rim.stroke_width() } else { rim.stroke_width() * 0.5 };
+    crate::skill_progress::drawer::intersects(rect,rim.x,rim.y,rim.rx+pad,rim.ry+pad)
 }
 
 impl Captions {
@@ -154,8 +153,19 @@ impl Captions {
         Some((layout, self.place(rim, w, h)?))
     }
 
-    pub(super) unsafe fn draw(&mut self, layer: &Direct2DOverlay, rim: IconRim, label: &str) {
-        let Some((layout, r)) = self.layout(layer, rim, label) else {
+    pub(super) unsafe fn draw(
+        &mut self,
+        layer: &Direct2DOverlay,
+        rim: IconRim,
+        label: &str,
+        brush: &ID2D1SolidColorBrush,
+    ) {
+        let Some((layout, r)) = self.layout(layer, rim, label).or_else(|| {
+            // A long localized name can be wider than a gap between nodes.
+            // Retain the count without sacrificing the game's own number.
+            let (_, count) = label.rsplit_once(' ')?;
+            self.layout(layer, rim, count)
+        }) else {
             return;
         };
         let pill = D2D1_ROUNDED_RECT {
@@ -171,16 +181,14 @@ impl Captions {
         layer
             .d2d_rt
             .FillRoundedRectangle(&pill, &layer.brushes.badge_bg);
-        layer
-            .d2d_rt
-            .DrawRoundedRectangle(&pill, &layer.brushes.gold_ring, 1., None);
+        layer.d2d_rt.DrawRoundedRectangle(&pill, brush, 1., None);
         layer.d2d_rt.DrawTextLayout(
             D2D_POINT_2F {
                 x: r.x as f32,
                 y: r.y as f32,
             },
             &layout,
-            &layer.brushes.text_gold,
+            brush,
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
         );
     }
@@ -190,72 +198,18 @@ impl Captions {
 mod tests {
     use super::*;
 
+    // End-to-end rendering on original frames is checked by real_frames::replay.
+    // This test isolates the half-open boundary and the extra ink at the miter.
     #[test]
-    fn captured_drawer_hides_rims_and_titles_then_restores_them() {
-        use windows::Win32::Graphics::Gdi::GetPixel;
-        let build = BuildData::load(std::path::Path::new("../../data/build_25BM.json")).unwrap();
-        let mut layer = Direct2DOverlay::layer(
-            2560,
-            1440,
-            build.variants.iter().map(|v| v.name.clone()).collect(),
-        )
-        .unwrap();
-        let target = WindowTarget {
-            hwnd: layer.hwnd,
-            left: -30000,
-            top: -30000,
-            width: 2560,
-            height: 1440,
-        };
-        // Same tree pose before and after expanding the game control. The crop
-        // includes the underlying square and circle and excludes player details.
-        let pose = MatchResult {
-            locked: true,
-            scale: 0.88656,
-            tx: 156.5365,
-            ty: -241.0604,
-            view: ViewKind::Fullscreen,
-            ..Default::default()
-        };
-        for (state, open) in [("closed", false), ("open", true), ("closed", false)] {
-            let mut frame = image::RgbaImage::new(2560, 1440);
-            let mut crop = image::open(format!(
-                "../../test/fixtures/class/skill-drawer-{state}.png"
-            ))
-            .unwrap()
-            .into_rgba8();
-            for pixel in crop.pixels_mut() {
-                pixel.0.swap(0, 2);
-            }
-            image::imageops::replace(&mut frame, &crop, 1140, 1060);
-            assert!(layer.render(
-                &build,
-                &pose,
-                target,
-                Some(frame.as_raw()),
-                None,
-                None,
-                None,
-                [None, None],
-                Feedback::default(),
-                None
-            ));
-            for id in [396, 663] {
-                let node = layer.rim_records.iter().find(|r| r.id == id).unwrap();
-                assert_eq!(
-                    (node.visible, node.rim.is_some()),
-                    (!open, !open),
-                    "{id}: {state}"
-                );
-            }
-            let painted = |top, bottom| {
-                (top..bottom)
-                    .any(|y| (1140..1360).any(|x| unsafe { GetPixel(layer.mem_dc, x, y).0 != 0 }))
-            };
-            assert_eq!(painted(1140, 1199), !open, "title and circle: {state}");
-            assert_eq!(painted(1200, 1260), !open, "skill: {state}");
+    fn rim_stroke_must_fit_before_the_mask_starts() {
+        let mask=RectI {x:0,y:100,w:200,h:80};
+        for shape in [RimShape::Diamond,RimShape::Circle,RimShape::Square] {
+            let mut rim=shape.nominal_rim(90.,50.,0.89);
+            rim.y=mask.y as f32 - rim.ry - 0.25*rim.stroke_width();
+            assert!(covered(rim,mask));
+            rim.y-=rim.stroke_width();
+            assert!(!covered(rim,mask));
         }
-        layer.set_window_active(false);
     }
 
     #[test]
@@ -396,6 +350,7 @@ fn real_eternal_captions_follow_the_tree_and_leave_its_rank_unpainted() {
         width: 2560,
         height: 1440,
     };
+    let mut first_offset = None;
     for (file, x, y, a, b) in [
         ("eternal-tree-start", 2039, 1231, 1944, 720),
         ("eternal-tree-pan", 2118, 972, 2024, 461),
@@ -428,13 +383,23 @@ fn real_eternal_captions_follow_the_tree_and_leave_its_rank_unpainted() {
         }
         let ink = |x, y| unsafe { GetPixel(layer.mem_dc, x, y) }.0 != 0;
         let painted = |cx, start, end| (start..end).filter(|y| ink(cx, *y)).count();
-        println!(
-            "{file} lunge={} whirlwind={}",
-            painted(a, b - 75, b - 32),
-            painted(x, y + 56, y + 100)
-        );
+        // The compact spent/goal label fits above the icon on this tree.
+        // A longer label may have to go below its in-game rank instead.
+        let above = painted(x, y - 75, y - 32);
+        let below = painted(x, y + 56, y + 100);
         assert!(painted(a, b - 75, b - 32) >= 20);
-        assert!(painted(x, y + 56, y + 100) >= 20);
+        assert!(
+            matches!((above, below), (20.., 0) | (0, 20..)),
+            "{file}: {above}, {below}"
+        );
+        let span = if above > 0 { -75..-32 } else { 56..100 };
+        let offset = span.into_iter().find(|dy| ink(x, y + dy)).unwrap();
+        if let Some(first) = first_offset.replace(offset) {
+            assert!(
+                offset.abs_diff(first) <= 2,
+                "caption must move with the tree"
+            );
+        }
         assert_eq!(painted(a, b - 29, b - 27), 0);
         assert!((y + 32..y + 46).all(|j| (x - 9..x + 31).all(|i| !ink(i, j))));
         assert!((y - 61..y - 49).all(|j| (x + 58..x + 70).all(|i| !ink(i, j))));

@@ -160,7 +160,7 @@ fn missing_title_broken_wire_and_inconsistent_source_fail_closed() {
     );
     b = b.with_class_hints();
     let seen = Plan::new(&b, 0).unwrap().read(&frame(&p), class).unwrap();
-    assert!(seen.matched() && seen.summary(&b, 0).contains("残片待核对"));
+    assert!(seen.matched() && seen.summary(&b, 0).contains("残片已选"));
     for keys in [
         json!([]),
         json!(["Warlock_ClassMechanic_Ritualist_A"]),
@@ -199,4 +199,30 @@ fn missing_title_broken_wire_and_inconsistent_source_fail_closed() {
         assert!(!tab(&frame(&other)));
         assert!(plan.read(&frame(&other), class).is_none());
     }
+}
+
+#[test]
+fn wire_endpoint_and_actual_fragment_icon_must_agree_across_client_sizes() {
+    let mut b=sample();
+    let p=image(Path::new("../../test/fixtures/class"),"warlock-shards");
+    let input=image::RgbaImage::from_raw(2560,1440,p).unwrap();
+    let class=Some(CharacterClass::Warlock);
+    let goals=["_A","_B","_C"].map(|suffix|{
+        b.variants[0].source.as_mut().unwrap().fields.insert("expertise".into(),
+            json!(["Warlock_ClassMechanic_Vanguard",format!("Warlock_ClassMechanic_Vanguard{suffix}")]));
+        Plan::new(&b,0).unwrap()
+    });
+    for (w,h) in [(2560,1440),(1280,720),(1366,768),(1600,900),(1920,1080),(2560,1351),(3440,1440),(3840,2160)]{
+        let scaled=crate::ui_layout::scaled_panel(&input,Anchor::Right,w,h);
+        let f=Frame{width:w as usize,height:h as usize,pixels:scaled.as_raw()};
+        let visible=SHARDS.each_ref().map(|s|s.visible(&f));
+        let views=goals.map(|p|p.read(&f,class));
+        assert_eq!(views.map(|v|v.and_then(|v|v.fragment)),[Some(false),Some(false),Some(true)],"{w}x{h}");
+        assert!(visible.into_iter().all(|v|v),"{w}x{h}");
+    }
+    let mut blocked=input.clone();
+    for x in 2214..2260{for y in 1232..1275 {blocked.put_pixel(x,y,image::Rgba([0;4]));}}
+    let v=goals[2].read(&frame(&blocked),class).unwrap();
+    assert!(v.matched());
+    assert!(v.fragment_line().is_none());
 }

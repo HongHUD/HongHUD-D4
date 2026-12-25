@@ -10,19 +10,19 @@ use crate::{
     matcher::MatchResult,
     paragon::ParagonView,
     scene::SceneTracker,
-    talisman, warplan,
+    warplan,
 };
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Display<'a> {
     pub pose: MatchResult,
-    pub skill_drawer: Option<crate::matcher::RectI>,
+    pub skill_drawer: Option<crate::skill_progress::drawer::Drawer>,
     pub paragon: Option<&'a ParagonView>,
     pub warplan: Option<&'a warplan::WarplanView>,
     pub expertise: Option<expertise::View>,
     pub affixes: [Option<&'a AffixView>; 2],
     pub feedback: Feedback,
-    pub talisman_plan: Option<&'a talisman::Plan>,
+    pub plans: Option<&'a Plans>,
 }
 
 pub(crate) struct Publication<'a> {
@@ -47,7 +47,9 @@ impl<'a> Publication<'a> {
             && page.mode != WorkMode::Idle
             && WorkMode::select(authorized, true, false) == page.mode
             && page.warplan_departure.is_none()
-            && (page.mode != WorkMode::Expertise || page.expertise_view.is_some())
+            && (page.mode != WorkMode::Expertise
+                || page.expertise_view.is_some()
+                || page.panels.mechanic.is_some())
             && feedback.visible_in(authorized, show, wrong_class);
         let content = if guidance {
             Display {
@@ -58,7 +60,7 @@ impl<'a> Publication<'a> {
                 paragon: page.paragon_view.as_ref(),
                 warplan: page.warplan_view.as_ref(),
                 expertise: page.expertise_view,
-                talisman_plan: plans.talisman.as_deref(),
+                plans: Some(plans),
             }
         } else {
             Display::default()
@@ -69,6 +71,41 @@ impl<'a> Publication<'a> {
             content,
         }
     }
+    /// Keep the underlying page alive. An ordinary tooltip replaces page
+    /// guidance except for the independent wheel and rune grid markers.
+    pub(crate) fn global_card(&mut self, scanner: &'a crate::affix::AffixScanner) {
+        if !self.show {
+            return;
+        }
+        let read = scanner.readings();
+        let Some(focus) = read.views[0] else { return };
+        if focus.talisman_slot.is_some() || read.status[0] == crate::affix::CardStatus::NoTarget {
+            return;
+        }
+        self.guidance = true;
+        self.content = Display {
+            affixes: read.views,
+            feedback: Feedback {
+                cards: read.status,
+                bounds: scanner.card_bounds(),
+                opens_right: scanner.opens_right,
+                body_edges: scanner.body_edges,
+                runes: self.content.feedback.runes,
+                talisman: self.content.feedback.talisman,
+                ..Default::default()
+            },
+            plans: self.content.plans,
+            ..Default::default()
+        };
+    }
+
+    pub(crate) fn crafting(&mut self, view: Option<crate::artisan::View>) {
+        if self.show && self.content.affixes.iter().all(Option::is_none) && view.is_some() {
+            self.guidance = true;
+            self.content.feedback.artisan = view;
+        }
+    }
+
     pub(crate) fn status(
         &self,
         page: &Page,
@@ -95,7 +132,7 @@ impl<'a> Publication<'a> {
             } else {
                 OverlayState::ParagonLocked
             }
-        } else if scanning_affixes {
+        } else if scanning_affixes || self.content.affixes[0].is_some() {
             self.content.feedback.state()
         } else if self.content.pose.locked {
             OverlayState::Locked
@@ -110,7 +147,9 @@ impl<'a> Publication<'a> {
                 WorkMode::SkillCandidate if !matcher_available => OverlayState::TreeUnavailable,
                 WorkMode::SkillCandidate => OverlayState::WaitingTree,
                 WorkMode::Paragon => OverlayState::WaitingParagon,
-                WorkMode::Expertise if page.expertise_view.is_some() => {
+                WorkMode::Expertise
+                    if page.expertise_view.is_some() || page.panels.mechanic.is_some() =>
+                {
                     OverlayState::ExpertiseTarget
                 }
                 WorkMode::Expertise => OverlayState::WaitingExpertise,
@@ -265,7 +304,6 @@ impl Page {
         &mut self,
         scanner: &'a crate::affix::AffixScanner,
         scanning_cards: bool,
-        hover_x: i32,
         request_help: bool,
         now: std::time::Instant,
     ) -> (
@@ -281,6 +319,13 @@ impl Page {
             Default::default()
         };
         let cards = readings.status;
+        if scanning_affixes
+            && (cards[0] == crate::affix::CardStatus::NoTarget
+                || scanner.issue() == Some(crate::affix::AffixIssue::NoTarget))
+        {
+            self.affix_help_until = None;
+            return (Default::default(), self.panels, None);
+        }
         if !scanning_affixes || cards != [crate::affix::CardStatus::Absent; 2] {
             self.affix_help_until = None;
         } else if request_help {
@@ -298,9 +343,10 @@ impl Page {
             feedback::Feedback {
                 cards,
                 bounds: scanner.card_bounds(),
-                hover_x: Some(hover_x),
+                opens_right: scanner.opens_right,
                 body_edges: scanner.body_edges,
                 issue: affix_issue,
+                runes: self.panels.runes,
                 ..Default::default()
             }
         } else {

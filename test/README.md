@@ -2,6 +2,10 @@
 
 从仓库根目录运行。desktop 和 overlay 分别验证桌面与悬浮层，integration 验证跨端导入与工作区选择，performance 保存性能回放，Rust 模块单测跟随源码。普通贡献检查不依赖游戏客户端。
 
+游戏画面实验与回放先按[游戏画面证据规范](../docs/scene-detection.md#游戏画面证据规范)逐项核实来源。只选真实游戏截图或客户反馈图，缺少对应画面就记录待补。历史夹具、基线和测试脚本可能含改图、合成或模拟输入，不得直接整批用于画面验证。常规代码测试结果与实图验收分开报告。正式支持范围从游戏客户区高度 1080 像素起。低于此高度只检查暂停和恢复规则，不使用缩放画面验证。运行悬浮层测试前核对每个用例，不按模块批跑含改图的历史测试。
+
+界面检测方案按[游戏界面识别与定位规范](../docs/scene-detection.md#游戏界面识别与定位规范)在获准的管线上对照。正式分支用[同一套产品入口逐帧回放](../docs/scene-detection.md#真实原图逐帧回放)，清单、原图、诊断、攻略和输出保存在本机，均不加入构建资源。两组使用相同原图，允许缩放模板。分别报告识别与误检、定位与绘制误差、GPU 耗时。缺少原图标注或实测计时时注明缺项。
+
 | 范围 | 入口与输入 |
 | --- | --- |
 | 攻略库拖拽 | 本机可用 playwright-core 和 Chromium 时，设置 `$env:D4_SHELF_DRAG='1'` 并执行 `node --test test/desktop/shelf_drag.test.cjs`。桌面端 Rust 单测另用独立进程验证重启后的顺序和收藏状态。 |
@@ -17,7 +21,8 @@ node --test $tests.FullName
 node scripts/assets/panel-assets.mjs --check
 ./test/integration/Test-ReleasePayload.ps1
 cargo test --locked --manifest-path src/desktop/Cargo.toml
-cargo test --locked --manifest-path src/overlay/Cargo.toml
+cargo test --locked --manifest-path src/overlay/Cargo.toml --no-run
+cargo test --locked --manifest-path src/overlay/Cargo.toml -- capture::tests:: tests::window_change_during_draw tests::failed_submission_stays desktop_session::tests:: runtime::page::invalidation runtime::schedule::
 ```
 
 悬浮层完整测试需按[发布流程](../.github/workflows/release.yml)准备 ONNX Runtime DLL。

@@ -101,9 +101,9 @@ fn offscreen_warplan_feedback() {
         }
         let expected = match file {
             "tactics-755" => (755, "0/3"),
-            "tactics-771" => (771, "✓1"),
-            "whispers-choice" => (712, "锁"),
-            "undercity" => (563, "✓1"),
+            "tactics-771" => (771, "1/1"),
+            "whispers-choice" => (712, "?/1"),
+            "undercity" => (563, "1/1"),
             "undercity-tip" => (549, "0/1"),
             _ => (562, "1/3"),
         };

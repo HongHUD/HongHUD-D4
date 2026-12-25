@@ -5,7 +5,7 @@ use crate::{
     affix::AffixScanner,
     build_data::GearAffixes,
     capture::{CapturePace, CaptureStatus},
-    character_class::ClassFrame,
+    character_class::{ClassFrame, ClassTracker},
     paragon::Frame,
     talisman,
 };
@@ -20,12 +20,22 @@ use std::{
 #[derive(Default)]
 pub(crate) struct Observations {
     pub scenes: crate::scene::SceneTracker,
+    pub classes: ClassTracker,
     ready: bool,
 }
 impl Observations {
+    pub(crate) fn remember_canvas(&mut self, frame: &Frame<'_>) {
+        if self.ready {
+            self.classes
+                .remember_canvas(frame, self.scenes.actionable());
+        }
+    }
+
     pub(crate) fn reset_context(&mut self, surface_changed: bool) {
         if surface_changed {
-            *self = Self::default();
+            self.scenes = Default::default();
+            self.classes.interrupt_sampling();
+            self.ready = false;
         }
     }
 
@@ -34,8 +44,9 @@ impl Observations {
         status: CaptureStatus,
         dimensions_match: bool,
     ) -> (bool, bool) {
-        if !dimensions_match || matches!(status, CaptureStatus::Error) {
-            *self = Self::default();
+        if self.ready && (!dimensions_match || matches!(status, CaptureStatus::Error)) {
+            // Never combine a vote from before a capture fault with one after it.
+            self.reset_context(true);
         }
         let fresh = dimensions_match && matches!(status, CaptureStatus::NewFrame);
         self.ready |= fresh;
@@ -46,15 +57,17 @@ impl Observations {
 pub(crate) enum CardTask<'a> {
     Skip,
     Equipment(&'a [GearAffixes]),
+    // Same worker and OCR checks as inventory. No bag pointer, cell cache,
+    // scene inference or pre-warming just because gameplay is visible.
+    Global(&'a [GearAffixes]),
     Talisman(&'a Arc<talisman::Plan>),
 }
 
 #[derive(Default)]
 pub(crate) struct CardUpdate {
     pub changed: bool,
-    pub hover_x: i32,
     pub recovered: bool,
-    pub comparison_due: bool,
+    pub card_due: bool,
 }
 
 impl<'a> CardTask<'a> {
@@ -70,6 +83,32 @@ impl<'a> CardTask<'a> {
         }
     }
 
+    /// A visible bag or wheel is not itself a card owner. A chat link can
+    /// be opened beside either. Only a specific equipped or wheel slot
+    /// should take priority over the strict global equipment reader.
+    pub(crate) fn at_pointer(self, frame: &Frame<'_>, pointer: (i32, i32)) -> Self {
+        match self {
+            Self::Talisman(plan) if plan.focus(frame, pointer).is_none() => Self::Skip,
+            Self::Equipment(_) if AffixScanner::loose_socketable(frame, pointer) => Self::Skip,
+            _ => self,
+        }
+    }
+
+    pub(crate) fn with_global(
+        self,
+        active: bool,
+        scene: crate::scene::Scene,
+        targets: &'a [GearAffixes],
+    ) -> Self {
+        if !active || scene.ends_character() {
+            return Self::Skip;
+        }
+        if matches!(self, Self::Skip) && !targets.is_empty() {
+            return Self::Global(targets);
+        }
+        self
+    }
+
     pub(crate) fn run(
         self,
         scanner: &mut AffixScanner,
@@ -83,23 +122,28 @@ impl<'a> CardTask<'a> {
         let size = (frame.width, frame.height);
         let before = scanner.scans_started();
         let equipment = matches!(self, Self::Equipment(_));
-        let (changed, hover_x) = match self {
+        let changed = match self {
             Self::Skip => {
+                // A class conflict, capture loss or visibility change can
+                // interrupt the global scanner without changing page mode.
+                let changed = scanner.clear();
                 scanner.retire_cancelled();
-                return CardUpdate::default();
+                return CardUpdate {
+                    changed,
+                    ..Default::default()
+                };
             }
-            Self::Talisman(plan) => (
-                scanner.update_talisman(frame.pixels, size, plan, pointer.0, fresh, trace_hover),
-                pointer.0,
-            ),
+            Self::Talisman(plan) => {
+                scanner.update_talisman(frame.pixels, size, plan, pointer, fresh, trace_hover)
+            }
+            Self::Global(targets) => {
+                scanner.update_global_at(frame.pixels, size, targets, pointer.0, fresh, trace_hover)
+            }
             Self::Equipment(targets) => {
                 let (x, y) = ClassFrame::new(frame.pixels, frame.width, frame.height)
                     .map_or(pointer, |class| class.equipment_pointer(pointer));
                 scanner.set_inventory_y(y);
-                (
-                    scanner.update(frame.pixels, size, targets, true, x, fresh, trace_hover),
-                    x,
-                )
+                scanner.update(frame.pixels, size, targets, true, x, fresh, trace_hover)
             }
         };
         let recovered = fresh
@@ -112,18 +156,23 @@ impl<'a> CardTask<'a> {
                 .and_then(|hover| scanner.hovered_card_ocr_ready(hover))
             {
                 pace.observe_equipment_hover(now, ready);
-            } else if changed || scanner.capture_activity(now) {
+            } else if !matches!(self, Self::Global(_)) && (changed || scanner.capture_activity(now))
+            {
                 pace.equipment_scan_activity(now);
             }
         }
-        let comparison_due = equipment
-            && before != scanner.scans_started()
-            && scanner.comparison_waiting_for_frame();
+        // A fresh global opening has no bag pointer to trigger confirmation.
+        // Request only the next sample, capped by the scanner's opening
+        // window. Do not rearm an active tree or speed up empty gameplay.
+        let opening = fresh && matches!(self, Self::Global(_)) && scanner.capture_activity(now);
+        let card_due = opening
+            || (!matches!(self, Self::Talisman(_))
+                && before != scanner.scans_started()
+                && scanner.comparison_waiting_for_frame());
         CardUpdate {
             changed,
-            hover_x,
             recovered,
-            comparison_due,
+            card_due,
         }
     }
 }
@@ -132,9 +181,10 @@ impl<'a> CardTask<'a> {
 /// consume the fresh-frame allowance for a tooltip that is still opening.
 #[derive(Default)]
 pub(crate) struct CaptureHints {
-    pub comparison_due: bool,
+    pub card_due: bool,
     pub map_interval: Option<Duration>,
     pub confirm_scene: bool,
+    pub class_delay: Option<Duration>,
 }
 impl CaptureHints {
     pub(crate) fn apply(
@@ -145,7 +195,7 @@ impl CaptureHints {
         mode: WorkMode,
     ) {
         pace.sampled(now, status, mode.capture_scene());
-        if self.comparison_due && mode == WorkMode::Equipment {
+        if self.card_due {
             pace.expedite(now, Duration::from_millis(34));
         }
         if let Some(interval) = self.map_interval.filter(|_| mode == WorkMode::Idle) {
@@ -153,6 +203,9 @@ impl CaptureHints {
         }
         if self.confirm_scene {
             pace.expedite_confirmation(now);
+        }
+        if let Some(delay) = self.class_delay {
+            pace.expedite(now, delay);
         }
     }
 }
@@ -181,7 +234,7 @@ mod tests {
         let now = Instant::now();
         for (mode, comparison, map, confirm, ms) in [
             (WorkMode::Idle, false, None, false, 96),
-            (WorkMode::Idle, true, None, false, 96),
+            (WorkMode::Idle, true, None, false, 34),
             (WorkMode::Idle, false, Some(42), true, 16),
             (WorkMode::Idle, false, Some(6), true, 6),
             (WorkMode::Equipment, false, Some(2), false, 70),
@@ -190,9 +243,10 @@ mod tests {
         ] {
             let mut pace = CapturePace::default();
             CaptureHints {
-                comparison_due: comparison,
+                card_due: comparison,
                 map_interval: map.map(Duration::from_millis),
                 confirm_scene: confirm,
+                class_delay: None,
             }
             .apply(&mut pace, now, CaptureStatus::NewFrame, mode);
             assert!(
@@ -220,12 +274,39 @@ mod tests {
     }
 
     #[test]
-    fn an_unrelated_page_or_empty_plan_cannot_start_ocr() {
+    fn global_cards_can_run_beside_panels_but_never_in_lobby_or_on_disconnect() {
         let gear: GearAffixes = serde_json::from_value(serde_json::json!({
             "slot":"护符","name":"测试","labels":[],"unresolved":0
         }))
         .unwrap();
         let targets = std::slice::from_ref(&gear);
+        use crate::scene::Scene;
+        for scene in [
+            Scene::Idle,
+            Scene::Unknown,
+            Scene::Assignment,
+            Scene::Warplan,
+            Scene::Talisman,
+        ] {
+            assert!(matches!(
+                CardTask::Skip.with_global(true, scene, targets),
+                CardTask::Global(_)
+            ));
+            assert!(matches!(
+                CardTask::Skip.with_global(false, scene, targets),
+                CardTask::Skip
+            ));
+            assert!(matches!(
+                CardTask::Skip.with_global(true, scene, &[]),
+                CardTask::Skip
+            ));
+        }
+        for scene in [Scene::Disconnected, Scene::CharacterSelection] {
+            assert!(matches!(
+                CardTask::Skip.with_global(true, scene, targets),
+                CardTask::Skip
+            ));
+        }
         assert!(matches!(
             CardTask::select(WorkMode::Equipment, targets, None),
             CardTask::Equipment(_)

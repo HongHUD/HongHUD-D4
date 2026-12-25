@@ -2,6 +2,7 @@
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
+mod shaders;
 mod skill_canvas;
 #[path = "../build-support/windows_brand.rs"]
 mod windows_brand;
@@ -24,6 +25,64 @@ fn peer(edge: &Value, index: usize) -> Option<usize> {
 
 fn main() {
     windows_brand::embed();
+    shaders::build();
+    // Share the versioned tooltip glyphs without linking the desktop pack.
+    let index = "../../data/panel-index.json";
+    let pack = "../../data/panel.pack";
+    println!("cargo:rerun-if-changed={index}");
+    println!("cargo:rerun-if-changed={pack}");
+    let assets: Value = serde_json::from_slice(&fs::read(index).unwrap()).unwrap();
+    let bytes = fs::read(pack).unwrap();
+    for (key, atlas, frame) in [
+        ("card-greater", 48990, 2484882547u32),
+        ("card-enhanced", 48990, 3898583345),
+        ("card-temper-defensive", 48990, 724651577),
+        ("card-temper-offensive", 48990, 416022053),
+        ("card-temper-weapon", 48990, 3717525770),
+        ("card-temper-resource", 48990, 591027816),
+        ("card-temper-mobility", 48990, 1604205673),
+        ("card-temper-utility", 48990, 432698484),
+        ("card-temper-greater", 48990, 968938351),
+        // Item_Gem_Ruby_07 and _08 corroborate a socket, not a grade.
+        ("gem-2593128735", 339765, 2593128735),
+        ("gem-2593128736", 339765, 2593128736),
+    ] {
+        let entry = &assets[key];
+        assert_eq!(entry[2], format!("client/74542_Win64Client_3_3_1/{atlas}/{frame}"));
+        let start = entry[0].as_u64().unwrap() as usize;
+        let len = entry[1].as_u64().unwrap() as usize;
+        fs::write(
+            PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(key),
+            &bytes[start..start + len],
+        )
+        .unwrap();
+    }
+    // Extract only the data needed for recognition. Avoid embedding
+    // the desktop artwork metadata, item descriptions and roll tables twice.
+    let panel = "../../data/panel-meta.json";
+    println!("cargo:rerun-if-changed={panel}");
+    let meta: Value = serde_json::from_slice(&fs::read(panel).unwrap()).unwrap();
+    // Join the client's unambiguous recipe memberships to exact single-value
+    // labels. The planner's placeholder rows (|~|) are not usable evidence.
+    let mut temper_labels = std::collections::BTreeSet::new();
+    for (key, group) in meta["temperGroups"].as_object().expect("temper groups") {
+        let Some(tpl) = meta["rolls"][key]["tpl"].as_str() else { continue };
+        let Some((value, label)) = tpl.trim_start_matches('+').split_once(']') else { continue };
+        if !value.starts_with("[{VALUE") || value.contains("|~|") || label.contains('{') { continue; }
+        let name: String = label.chars().filter(|c| c.is_alphabetic()).collect();
+        if !name.is_empty() {
+            temper_labels.insert((name, group.as_str().expect("recipe category"), value.contains('%')));
+        }
+    }
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("temper-labels.json"),
+        serde_json::to_vec(&temper_labels).unwrap(),
+    ).unwrap();
+    let mercenaries = meta.get("mercenaryCatalog").expect("mercenary catalog");
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("mercenaries.json"),
+        serde_json::to_vec(mercenaries).unwrap(),
+    ).unwrap();
     let src = "../../data/skilltree_zhCN.json";
     println!("cargo:rerun-if-changed={src}");
     println!("cargo:rerun-if-changed=skill_canvas.rs");

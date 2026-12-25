@@ -6,15 +6,20 @@
 
 ## 当前接入方式
 
+游戏前台只通过 WGC 捕获游戏窗口。GPU 按客户区裁剪，坐标不含标题栏。捕获失败立即撤销失效帧并退避重建，正常没有新帧时沿用有效缓存。窗口、面板和独立识别任务的约束见[场景识别规则与回放范围](scene-detection.md)。
+
 共用一次抓屏，由[主循环](../src/overlay/src/main.rs)依次处理输入、失效、页面判断、识别、展示和回报。各环节的依赖如下。
 
 | 需要改什么 | 入口 | 约束 |
 |---|---|---|
 | 显隐或方案能力 | [Visibility、Plans](../src/overlay/src/runtime.rs) | 首次启动默认开启。运行期间省略 `Selection.visible` 表示保留意愿，明确的布尔值仍有效。状态文件中的 `visible` 是有效开关，`visibility_requested` 是用户意愿。两者都不能证明绘制已成功。 |
 | 新页面或页面切换 | [SceneTracker](../src/overlay/src/scene.rs)、[WorkMode](../src/overlay/src/runtime.rs)、[Observations](../src/overlay/src/runtime/schedule.rs) | 先看画面能否确认，再判定是否允许执行。冲突先撤销，缓存帧不增加确认次数。只换攻略时可以保留有效的同窗口页面观察，不能保留旧攻略结论。 |
+| 职业与角色切换 | [ClassTracker](../src/overlay/src/character_class.rs)、[职业确认状态机](scene-detection.md#职业确认状态机) | 职业跟随游戏窗口。锁定后根据画面变化复核，候选只提前下一次抓屏。失焦或捕获中断清除未完成的读数，复核和冲突期间暂停攻略，选角和断线清空职业。 |
 | 新的页面结果 | [Page、Jobs、Boundary](../src/overlay/src/runtime/page.rs)、[页面读取](../src/overlay/src/runtime/panels.rs) | 页面级短期结果放进 Page。后台执行器可复用，工作模式或会话变化时作废在途任务。同步页面只执行当前分支。技能、巅峰等持续跟踪仍由各自的识别器处理。 |
-| 共享卡片内容 | [CardTask、CaptureHints](../src/overlay/src/runtime/schedule.rs)、[CardReadings](../src/overlay/src/affix.rs) | 每轮最多选择一种卡片业务。需要同一读数的功能只借用结果，不持有扫描器。核心词条改变要作废双侧旧结论，样式变化保留已读结果。等待时长和下一次抓屏期限分开处理。 |
+| 共享卡片内容 | [CardTask、CaptureHints](../src/overlay/src/runtime/schedule.rs)、[CardReadings](../src/overlay/src/affix.rs) | 每轮最多选择一种卡片业务。普通装备卡可在页面模式之外识别，护身符盘上只读当前插槽。选角和断线禁止发起卡片任务。需要同一读数的功能只借用结果，不持有扫描器。核心词条改变要作废双侧旧结论，样式变化保留已读结果。等待时长和下一次抓屏期限分开处理。 |
 | 增加标记、详情或状态 | [Publication、Display](../src/overlay/src/runtime/display.rs)、[渲染](../src/overlay/src/overlay.rs) | 对失去权限的页面只允许必要的状态提示。渲染及其降级重试使用同一份内容，提交前重查窗口。涉及覆盖层时，同时检查节点、标题和原有界面控件。 |
+
+**异步与诊断**。技能加成、工匠词条等通过[页面文字识别](../src/overlay/src/panel_text.rs)在后台处理。按帧验证当前区域，避免旧页面回复污染新结果。独立的[本地诊断](../src/overlay/src/scene_report.rs)仅在快捷键请求时复制客户区画面，交给后台保存。日常历史只存最近 12 帧的判断。
 
 **配置刷新**。启动和运行中都通过 [AffixScanner::apply_selection](../src/overlay/src/affix.rs) 更新读数与镶嵌目标。仅版本号改变时保留双侧读数、重复访问历史和已显示的详情，不重启技能与巅峰任务。[目标图卡](../src/overlay/src/overlay/target_card.rs)复用同一选择已显示的内容，拒绝旧版本迟到的文件。切换攻略或方案、从错误恢复时重新建立上下文。核心词条以当前选择为准，变化时重算双侧。
 
@@ -44,7 +49,9 @@ flowchart TD
     H[热键与托盘] --> S
     S --> W{游戏在前台?}
     W -->|否| Z[撤下窗口并回报等待游戏]
-    W -->|是| C[指针输入与抓屏节奏]
+    W -->|是| Ht{游戏客户区高度至少 1080 像素?}
+    Ht -->|否| Pause[撤下指引并暂停捕获，提示调整游戏画面]
+    Ht -->|是| C[指针输入与抓屏节奏]
     C --> F{画面状态}
     F -->|新帧且尺寸匹配| O[页面观察与职业更新]
     F -->|沿用有效画面| P[检查已有判断和返回结果]
@@ -75,7 +82,7 @@ flowchart TD
 | 阶段 | 当前行为及边界 | 源码入口和主循环行号 |
 |---|---|---|
 | 选择与设置 | 桌面先写选择再启动，悬浮层按版本和方案更新计划。读失败暂停旧选择，状态快照按版本、方案等隔离 | [desktop_session.rs](../src/overlay/src/desktop_session.rs) 的 `poll`、`Snapshot::next`、`publish`，491–696 |
-| 游戏窗口 | 失焦隐藏并回报等待。只移动窗口与换窗口、改变尺寸分别处理 | [capture.rs](../src/overlay/src/capture.rs) 的 `same_surface`、`attach_window`、`grab`，697–835 |
+| 游戏窗口 | 失焦隐藏并回报等待。前台客户区低于 1080 像素时回报 resolution_too_low，暂停识别。恢复后重新捕获。单纯移动不改变尺寸 | [capture.rs](../src/overlay/src/capture.rs) 的 `same_surface`、`attach_window`、`grab`，697–835 |
 | 页面与职业 | 规则分优先级，首个命中层内部有不同结论时返回未知。职业独立追踪，未确认和已知不符分别处理 | [scene.rs](../src/overlay/src/scene.rs) 的 `RULES`、`classify`、`SceneTracker` 和 [character_class.rs](../src/overlay/src/character_class.rs)，836–913 |
 | 主业务 | 同时只有一个主模式。模式切换要清理旧视图和搜索，并唤醒抓屏。地图、提醒、目标卡另有更新入口 | 914–1023，另见[地图规则](hellwyrm.md) |
 | 卡片与技能 | 卡片可分别完成，技能搜索和跟踪交替进行。没有新帧也能收取某些完成结果 | [affix.rs](../src/overlay/src/affix.rs) 的 `update_cards`、[skill_search.rs](../src/overlay/src/skill_search.rs) 的 `poll`、`submit`，1024–1175 |

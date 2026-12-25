@@ -6,8 +6,6 @@ use super::{
 use crate::background::{Background, SearchBackoff};
 use crate::native_ocr::OcrWorker;
 use crate::build_data::{ParagonBoard, ParagonConnection};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::Arc;
@@ -24,11 +22,39 @@ struct NameJob {
     pixels: Vec<u8>,
 }
 
+// Keep the original OCR input as the reference. Tiny fluctuations must not
+// accumulate across frames until a different title is accepted as the old one.
+struct TitleStamp {
+    size: (usize, usize),
+    crop: RectI,
+    board: String,
+    controller: bool,
+    levels: Vec<u8>,
+}
+
+impl TitleStamp {
+    fn levels<'a>(frame: &'a Frame<'_>, crop: RectI) -> impl Iterator<Item = u8> + 'a {
+        (crop.y..crop.y + crop.h).flat_map(move |y| {
+            let i = (y as usize * frame.width + crop.x as usize) * 4;
+            frame.pixels[i..i + crop.w as usize * 4].chunks_exact(4)
+                .map(|p| p[0].max(p[1]).max(p[2]))
+        })
+    }
+
+    fn agrees(&self, frame: &Frame<'_>, crop: RectI, board: &str, controller: bool) -> bool {
+        self.size == (frame.width, frame.height) && self.crop == crop
+            && self.board == board && self.controller == controller
+            && Self::levels(frame, crop).zip(&self.levels)
+                .filter(|&(now, &old)| (now > 121) != (old > 121) && now.abs_diff(old) > 12)
+                .take(3).count() < 3
+    }
+}
+
 struct NameReader {
     input: SyncSender<NameJob>,
     output: Receiver<(u64, Option<String>)>,
     generation: u64,
-    stamp: Option<u64>,
+    stamp: Option<TitleStamp>,
     running: bool,
     changed: bool,
     last: Option<(Option<String>, Instant)>,
@@ -57,7 +83,8 @@ impl NameReader {
                         .lines
                         .into_iter()
                         .map(|line| line.text)
-                        .collect::<String>()
+                        .collect::<Vec<_>>().join("
+")
                 });
                 if results.send((job.generation, text)).is_err() {
                     break;
@@ -111,18 +138,12 @@ impl NameReader {
     }
 
     fn title(&mut self, frame: &Frame<'_>, crop: RectI, board: &str, controller: bool) -> Option<&str> {
-        let mut stamp = DefaultHasher::new();
-        (frame.width, frame.height, crop.x, crop.y, crop.w, crop.h, board, controller).hash(&mut stamp);
-        for y in crop.y..crop.y + crop.h {
-            for x in crop.x..crop.x + crop.w {
-                let (r, g, b) = frame.rgb(x as usize, y as usize);
-                (r.min(g).min(b) > 121.0).hash(&mut stamp);
-            }
-        }
-        let stamp = stamp.finish();
-        if self.stamp != Some(stamp) {
+        if !self.stamp.as_ref().is_some_and(|s| s.agrees(frame, crop, board, controller)) {
             self.invalidate();
-            self.stamp = Some(stamp);
+            self.stamp = Some(TitleStamp {
+                size: (frame.width, frame.height), crop, board: board.to_owned(), controller,
+                levels: TitleStamp::levels(frame, crop).collect(),
+            });
         }
         self.changed = false;
         if !self.running && (self.last.is_none() || self.retry_due()) {
@@ -777,6 +798,8 @@ pub struct ParagonGuide {
     left_pressed: bool,
     refund_pressed: bool,
     reader: NameReader,
+    reading_glyph: bool,
+    confirmed_glyphs: Vec<super::evidence::GlyphProof>,
     last_portals: Vec<Portal>,
     last_cursor: (f32, f32),
     source: Option<Portal>,
@@ -801,6 +824,8 @@ impl ParagonGuide {
             left_pressed: false,
             refund_pressed: false,
             reader,
+            reading_glyph: false,
+            confirmed_glyphs: Vec::new(),
             last_portals: Vec::new(),
             last_cursor: (0.0, 0.0),
             source: None,
@@ -833,6 +858,7 @@ impl ParagonGuide {
                 search.invalidate();
                 search.build = build.clone();
                 search.variant = variant;
+                self.invalidate_glyphs();
                 self.clear_modal();
             }
         }
@@ -845,7 +871,44 @@ impl ParagonGuide {
         }
     }
 
+    fn invalidate_glyphs(&mut self) {
+        self.confirmed_glyphs.clear();
+        if self.reading_glyph {
+            self.reader.invalidate();
+            self.reading_glyph = false;
+        }
+    }
+
+    fn check_glyph(&mut self, frame: &Frame<'_>, cursor: (f32, f32), view: &mut ParagonView) {
+        use super::evidence::{glyph_matches, GlyphProof};
+        self.confirmed_glyphs.retain(|proof| view.marks.iter().any(|m| proof.matches(m, frame)));
+        let mut reading = false;
+        for mark in view.marks.iter_mut().filter(|m| m.kind == super::MarkKind::Glyph) {
+            mark.glyph_matched = self.confirmed_glyphs.iter().any(|proof| proof.matches(mark, frame));
+            let Some(card) = view.hover_rect.filter(|_| mark.glyph_under_pointer(frame, cursor)) else {continue};
+            let Some(name) = mark.label.as_deref() else {continue};
+            // Read only the title. The body can mention another glyph or a bonus.
+            let x = card.x.max(0);
+            let y = card.y.max(0);
+            let w = (card.x + card.w).min(frame.width as i32) - x;
+            let h = (card.y + card.h).min(frame.height as i32).min(y + frame.height as i32 / 16) - y;
+            if w <= 0 || h <= 0 {continue;}
+            reading = true;
+            let crop = RectI {x, y, w, h};
+            if let Some(text) = self.reader.title(frame, crop, name, false) {
+                self.confirmed_glyphs.retain(|proof| !proof.matches(mark, frame));
+                mark.glyph_matched = glyph_matches(text, name);
+                if mark.glyph_matched {
+                    self.confirmed_glyphs.push(GlyphProof::new(mark, frame));
+                }
+            }
+        }
+        if !reading && self.reading_glyph { self.reader.invalidate(); }
+        self.reading_glyph = reading;
+    }
+
     pub fn invalidate_background(&mut self) {
+        self.invalidate_glyphs();
         self.reader.invalidate();
         if let Some(search) = self.search.as_mut().filter(|search| search.scene.is_some()) {
             search.invalidate();
@@ -861,7 +924,7 @@ impl ParagonGuide {
     }
 
     fn clear_modal(&mut self) {
-        self.reader.invalidate();
+        if !self.reading_glyph { self.reader.invalidate(); }
         self.last_portals.clear();
         self.source = None;
         self.modal_open = false;
@@ -930,13 +993,13 @@ impl ParagonGuide {
         cursor: (f32, f32),
         left_pressed: bool,
     ) -> ParagonView {
-        if !confirmed || !build.paragon_catalog_complete || !(variant.paragon_topology_complete || variant.paragon_partial) {
+        if !confirmed {
             self.clear();
-            return ParagonView {
-                clip: field.clip,
-                needs_class_confirmation: !confirmed && !variant.paragon.is_empty(),
-                ..ParagonView::default()
-            };
+            return ParagonView::waiting_for_class(field);
+        }
+        if !build.paragon_catalog_complete || !(variant.paragon_topology_complete || variant.paragon_partial) {
+            self.clear();
+            return ParagonView { clip: field.clip, ..ParagonView::default() };
         }
         if left_pressed && !self.left_pressed {
             let (w, h) = (frame.width as f32, frame.height as f32);
@@ -946,7 +1009,8 @@ impl ParagonGuide {
         }
         self.left_pressed = left_pressed;
         let mode = modal(frame, field);
-        if !matches!(mode, Some(Modal::Picker { .. })) {
+        if mode.is_some() || left_pressed { self.invalidate_glyphs(); }
+        if !self.reading_glyph && !matches!(mode, Some(Modal::Picker { .. })) {
             self.reader.invalidate();
         }
         if let Some(search) = &mut self.search {
@@ -970,7 +1034,12 @@ impl ParagonGuide {
             let pitch = grid.alignment.pitch();
             for &(x, y, ref id, rotation, score) in &grid.matches {
                 if grid.matches.iter().filter(|m| m.2 == *id).count() != 1 { continue; }
-                let Some(board) = variant.paragon.iter().find(|b| b.id == *id && b.rotation == rotation) else { continue };
+                let Some(board) = variant.paragon.iter().find(|b| b.id == *id) else { continue };
+                if board.rotation != rotation {
+                    result.instruction = Some(super::rotation_hint(&build.paragon_boards[id].name,
+                        (board.rotation + 4 - rotation) % 4));
+                    continue;
+                }
                 let Some(model) = models.iter().find(|m| m.id == id && m.rotation == rotation) else { continue };
                 let matched = Match { x, y, board: model, score };
                 let before = result.marks.len();
@@ -981,6 +1050,8 @@ impl ParagonGuide {
                     result.boards.push(build.paragon_boards[id].name.clone());
                 }
             }
+            result.hover_rect = (!result.marks.is_empty()).then(|| hover_card(frame, cursor)).flatten();
+            self.check_glyph(frame, cursor, &mut result);
             return result;
         }
         let Some(mode) = mode else {
@@ -1014,6 +1085,7 @@ impl ParagonGuide {
                 }
             }
             self.last_cursor = cursor;
+            if !left_pressed { self.check_glyph(frame, cursor, &mut result); }
             return result;
         };
         self.missing_since = None;
@@ -1143,7 +1215,12 @@ impl ParagonGuide {
                         |x, y, _| !preview_title_covers(frame, x, y), |_, _, _, _| None);
                 };
                 if turns == 0 {
+                    result.orientation_ok = Some(rotate);
                     highlight(target, &Match { x: 0, y: 0, board: model, score: 0.0 });
+                }
+                if turns != 0 {
+                    result.controls.push(rotate);
+                    result.instruction = Some(super::rotation_hint(name, turns));
                 }
                 // For a board with multiple entrances use only the observed
                 // source portal. Selecting the first link can suggest a wrong gate.
@@ -1166,11 +1243,7 @@ impl ParagonGuide {
                 if let Some((board, matched)) = &existing {
                     highlight(board, matched);
                 }
-                if turns > 0 {
-                    result.controls.push(rotate);
-                    result.instruction = Some(format!("「{name}」还需旋转面板 {turns} 次"));
-                    return result;
-                }
+                if turns > 0 { return result; }
                 let [dx, dy] = SIDES[side];
                 let (gx, gy) = gate_cell((side + 2) % SIDES.len());
                 let gate = (x + (gx - dx) as f32 * pitch, y + (gy - dy) as f32 * pitch);
@@ -1249,6 +1322,28 @@ mod tests {
         let (input, jobs) = mpsc::sync_channel(1);
         let (results, output) = mpsc::sync_channel(1);
         (ParagonGuide::with_reader(NameReader::with_channels(input, output)), jobs, results)
+    }
+
+    #[test]
+    fn title_ignores_sparkles_but_invalidates_a_changed_stroke() {
+        let (mut guide, jobs, results) = delayed_picker();
+        let mut pixels = [119; 16 * 8 * 4];
+        let read = |pixels: &[u8], guide: &mut ParagonGuide| {
+            let frame = Frame { pixels, width: 16, height: 8 };
+            guide.reader.title(&frame, TITLE, "board", false).map(str::to_owned)
+        };
+        assert!(read(&pixels, &mut guide).is_none());
+        let job = jobs.try_recv().unwrap();
+        pixels.fill(124);
+        pixels[17 * 4] = 250;
+        assert!(read(&pixels, &mut guide).is_none());
+        results.send((job.generation, Some("同盘".into()))).unwrap();
+        guide.poll_background();
+        assert_eq!(read(&pixels, &mut guide).as_deref(), Some("同盘"));
+        assert!(jobs.try_recv().is_err());
+        pixels[18 * 4..22 * 4].fill(224);
+        assert!(read(&pixels, &mut guide).is_none());
+        assert_ne!(jobs.try_recv().unwrap().generation, job.generation);
     }
 
     #[test]
@@ -1508,7 +1603,7 @@ mod tests {
             }
         }
         let frame = Frame { pixels: &pixels, width: w, height: h };
-        assert!(matches!(frame.tree_tab(true), Some(crate::paragon::CharacterTab::Skills(_))));
+        assert!(frame.tree_tab(true).is_none());
         let class = crate::character_class::ClassFrame::new(&pixels, w, h).unwrap();
         let field = ParagonGuide::modal_field(&frame).unwrap();
         assert_eq!(crate::scene::classify(&frame, class), crate::scene::Scene::Paragon(field));

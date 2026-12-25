@@ -58,7 +58,7 @@ impl WorkMode {
             Scene::Temper => WorkMode::Temper,
             Scene::Equipment => WorkMode::Equipment,
             Scene::Warplan => WorkMode::Warplan,
-            Scene::Expertise => WorkMode::Expertise,
+            Scene::Expertise | Scene::Mechanic(_) => WorkMode::Expertise,
             Scene::SoulShards => WorkMode::SoulShards,
             Scene::Mercenary => WorkMode::Mercenary,
             Scene::Talisman => WorkMode::Talisman,
@@ -67,7 +67,7 @@ impl WorkMode {
             Scene::Paragon(_) => WorkMode::Paragon,
 
             Scene::Idle | Scene::Unknown if keep_paragon => Self::Paragon,
-            Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => {
+            Scene::GameplayHud | Scene::WorldMap | Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => {
                 Self::Idle
             }
         }
@@ -114,7 +114,10 @@ impl Visibility {
 /// re-reading a guide on each frame.
 pub(crate) struct Plans {
     pub(crate) has_targets: bool,
+    pub(crate) mechanics: crate::expertise::mechanics::Plan,
     pub(crate) recipes: crate::temper::Plan,
+    pub(crate) artisan: crate::artisan::Plan,
+    pub(crate) runes: Option<crate::rune_bag::Plan>,
     pub(crate) shards: Option<crate::expertise::soul_shards::Plan>,
     pub(crate) mercenary: Option<crate::mercenary_panel::Plan>,
     pub(crate) talisman: Option<std::sync::Arc<crate::talisman::Plan>>,
@@ -123,18 +126,23 @@ pub(crate) struct Plans {
 impl Plans {
     pub(crate) fn new(build: &crate::BuildData, index: usize) -> Self {
         let variant = &build.variants[index];
+        let mechanics = crate::expertise::mechanics::Plan::new(build, index);
+        let runes = crate::rune_bag::Plan::new(build, index);
         let recipes = crate::temper::Plan::new(build, variant);
         let shards = crate::expertise::soul_shards::Plan::new(build, index);
         let mercenary = crate::mercenary_panel::Plan::new(build, index);
         let talisman = crate::talisman::Plan::new(build, index).map(std::sync::Arc::new);
-        let has_targets = build.has_guidance(variant)
+        let has_targets = build.has_guidance(variant) || runes.is_some() || !mechanics.goals.is_empty()
             || shards.is_some()
             || mercenary.is_some()
             || talisman.is_some()
             || crate::skill_progress::assignment::available(variant);
         Self {
             has_targets,
+            mechanics,
             recipes,
+            artisan: crate::artisan::Plan::new(build, variant),
+            runes,
             shards,
             mercenary,
             talisman,

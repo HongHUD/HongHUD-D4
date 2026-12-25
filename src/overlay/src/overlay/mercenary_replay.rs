@@ -61,13 +61,17 @@ fn offscreen_home() {
             HTTRANSPARENT as i32 as isize
         );
         let color = |x, y| unsafe { GetPixel(layer.mem_dc, x, y) }.0;
-        let cyan = |x, y| color(x, y) & 255 < 20 && (color(x, y) >> 16) & 255 > 180;
-        assert!(cyan(2030, 415));
+        let gold = |x, y| color(x, y) & 255 > 180 && (color(x, y) >> 8) & 255 > 120 && (color(x, y) >> 16) & 255 < 150;
+        let white = |x, y| (0..3).all(|channel| (color(x,y) >> (channel * 8)) & 255 > 180);
+        for cy in [356,848] {
+            assert!((-37..=37).any(|dy| (-37..=37).any(|dx|color(1460+dx,cy+dy)!=0)), "missing roster portrait {cy}");
+        }
+        assert!(gold(2030, 415));
         if index == variant {
-            assert!(color(1945, 869) & 255 > 180);
+            assert!(white(1945, 869));
             assert_eq!(color(2030, 907), 0);
         } else {
-            assert!(cyan(2030, 907));
+            assert!(gold(2030, 907));
             assert_eq!(color(1945, 869), 0);
         }
         for (x, y) in [
@@ -126,7 +130,7 @@ fn offscreen_home() {
             assert_eq!(color(x, y), 0);
         }
         if right {
-            assert!((0..3).any(|d| (color(2302 + d, 595) >> 16) & 255 > 180));
+            assert!((0..3).any(|d| color(2302 + d, 595) & 255 > 170 && (color(2302 + d,595)>>16)&255 < 155));
             assert_eq!(color(1991, 595), 0);
         } else {
             assert!((0..3).any(|d| color(1990 + d, 595) & 255 > 180));

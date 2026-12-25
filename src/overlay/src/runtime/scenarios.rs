@@ -14,7 +14,7 @@ fn legacy_select(actionable: Scene, active: bool, keep_paragon: bool) -> WorkMod
         Scene::Temper => WorkMode::Temper,
         Scene::Equipment => WorkMode::Equipment,
         Scene::Warplan => WorkMode::Warplan,
-        Scene::Expertise => WorkMode::Expertise,
+        Scene::Expertise | Scene::Mechanic(_) => WorkMode::Expertise,
         Scene::SoulShards => WorkMode::SoulShards,
         Scene::Mercenary => WorkMode::Mercenary,
         Scene::Talisman => WorkMode::Talisman,
@@ -22,7 +22,7 @@ fn legacy_select(actionable: Scene, active: bool, keep_paragon: bool) -> WorkMod
         Scene::SkillTree(_) => WorkMode::SkillCandidate,
         Scene::Paragon(_) => WorkMode::Paragon,
         _ if active && keep_paragon => WorkMode::Paragon,
-        Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => {
+        Scene::GameplayHud | Scene::WorldMap | Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => {
             WorkMode::Idle
         }
     }
@@ -86,6 +86,7 @@ fn all_scenes() -> Vec<Scene> {
         match scene {
             Scene::Equipment
             | Scene::Expertise
+            | Scene::Mechanic(_)
             | Scene::SoulShards
             | Scene::Mercenary
             | Scene::Talisman
@@ -97,6 +98,8 @@ fn all_scenes() -> Vec<Scene> {
             | Scene::Idle
             | Scene::CharacterSelection
             | Scene::Disconnected
+            | Scene::GameplayHud
+            | Scene::WorldMap
             | Scene::Unknown => {}
         }
     }
