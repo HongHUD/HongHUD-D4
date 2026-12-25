@@ -3,6 +3,7 @@
 use super::{affix_name, AffixView, BuildData, Line, RectI, ScanJob};
 use crate::build_data::{equipment::item_type, BuildVariant};
 use serde_json::Value;
+use super::gutter::{contains, Grid};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Observed {
@@ -55,10 +56,75 @@ enum Badge {
     Defense,
 }
 
-// WGC 1440p. Sample the actual gutter, never the title stars, the numeric
-// range or the legendary bullet. The two star treatments share a contour
-// but have different centers. Require the silhouette AND the color pattern.
-fn badge(job: &ScanJob, left: i32, row: RectI) -> Option<Badge> {
+// 74542 UIFontIcons in the existing panel archive. Scale the reference
+// ink only. Mean removal discounts different tooltip backgrounds.
+struct Glyph {
+    kind: Badge,
+    enhanced: bool,
+    side: i32,
+    weights: Vec<f32>,
+}
+
+fn glyphs(grid: Grid) -> Vec<Glyph> {
+    let mut glyphs = Vec::new();
+    for (kind, enhanced, bytes) in [
+        (
+            Badge::Greater,
+            false,
+            include_bytes!(concat!(env!("OUT_DIR"), "/card-greater")).as_slice(),
+        ),
+        (
+            Badge::Greater,
+            true,
+            include_bytes!(concat!(env!("OUT_DIR"), "/card-enhanced")).as_slice(),
+        ),
+        (
+            Badge::Defense,
+            false,
+            include_bytes!(concat!(env!("OUT_DIR"), "/card-temper-defensive")).as_slice(),
+        ),
+    ] {
+        let art = image::load_from_memory(bytes).unwrap().into_rgba8();
+        let red = image::GrayImage::from_fn(art.width(), art.height(), |x, y| {
+            let p = art.get_pixel(x, y);
+            image::Luma([((p[0] as u16 * p[3] as u16) / 255) as u8])
+        });
+        for side in grid.px(14)..=grid.px(18) {
+            let size = side as u32;
+            let ink =
+                image::imageops::resize(&red, size, size, image::imageops::FilterType::Triangle);
+            let mean = ink.iter().map(|&v| v as f32).sum::<f32>() / (side * side) as f32;
+            let mut weights: Vec<_> = ink.iter().map(|&v| v as f32 - mean).collect();
+            let norm = weights.iter().map(|v| v * v).sum::<f32>().sqrt();
+            for w in &mut weights {
+                *w /= norm;
+            }
+            glyphs.push(Glyph {
+                kind,
+                enhanced,
+                side,
+                weights,
+            });
+        }
+    }
+    glyphs
+}
+
+thread_local! {
+    static GLYPHS: std::cell::RefCell<(usize,Vec<Glyph>)> = const { std::cell::RefCell::new((0,Vec::new())) };
+}
+
+#[cfg(test)]
+pub(super) fn probe(job: &ScanJob, left: i32, row: RectI) -> Option<(String, i32, i32)> {
+    let grid = Grid::new(job)?;
+    if !roll_box(grid, left, row) {
+        return None;
+    }
+    badge(job, left, row).map(|(icon, x, y)| (format!("{icon:?}"), x, y))
+}
+
+fn badge(job: &ScanJob, left: i32, row: RectI) -> Option<(Badge, i32, i32)> {
+    let grid = Grid::new(job)?;
     let crop = job.crop;
     let mid = row.y + row.h / 2;
     let rgb = |x: i32, y: i32| {
@@ -66,55 +132,86 @@ fn badge(job: &ScanJob, left: i32, row: RectI) -> Option<Badge> {
         let p = &job.pixels[k..];
         (p[2], p[1], p[0])
     };
-    for y in mid - 2..=mid + 5 {
-        for x in left + 7..=left + 14 {
-            if x - 7 < crop.x
-                || x + 7 >= crop.x + crop.w
-                || y - 7 < crop.y
-                || y + 7 >= crop.y + crop.h
-                || rgb(x, y).0 < 175
-                || rgb(x - 1, y - 1).0 < 180
-                || rgb(x + 1, y + 1).0 < 180
-            {
-                continue;
-            }
-            let (mut lit, mut red, mut silver) = (0u64, 0u64, 0u64);
-            for j in 0..8 {
-                for i in 0..8 {
-                    let (r, g, b) = rgb(x - 7 + 2 * i, y - 7 + 2 * j);
-                    let bit = 1u64 << (8 * j + i);
-                    if r.max(g).max(b) >= 116 {
-                        lit |= bit;
+    GLYPHS.with_borrow_mut(|bank| {
+        if bank.0 != job.height {
+            *bank = (job.height, glyphs(grid));
+        }
+        let mut best = 0.80;
+        let mut hit = None;
+        for y in mid - grid.px(2)..=mid + grid.px(5) {
+            for x in left + grid.px(7)..=left + grid.px(14) {
+                if !contains(
+                    crop,
+                    RectI {
+                        x: x - 1,
+                        y: y - 1,
+                        w: 3,
+                        h: 3,
+                    },
+                ) || rgb(x, y).0 < 155
+                {
+                    continue;
+                }
+                for glyph in &bank.1 {
+                    let n = glyph.side;
+                    let (u, v) = (x - n / 2, y - n / 2);
+                    if !contains(
+                        crop,
+                        RectI {
+                            x: u,
+                            y: v,
+                            w: n,
+                            h: n,
+                        },
+                    ) {
+                        continue;
                     }
-                    if r >= 110 && r.saturating_sub(g.max(b)) >= 38 {
-                        red |= bit;
+                    let (mut sum, mut sq, mut dot) = (0., 0., 0.);
+                    let (mut red, mut silver) = (0, 0);
+                    for (j, weights) in glyph.weights.chunks_exact(n as usize).enumerate() {
+                        for (i, weight) in weights.iter().enumerate() {
+                            let (r, g, b) = rgb(u + i as i32, v + j as i32);
+                            red += i32::from(r >= 110 && r.saturating_sub(g.max(b)) >= 38);
+                            silver += i32::from(
+                                r.min(g).min(b) >= 110 && r.max(g).max(b) - r.min(g).min(b) < 55,
+                            );
+                            let value = r as f32;
+                            sum += value;
+                            sq += value * value;
+                            dot += weight * value;
+                        }
                     }
-                    if r.min(g).min(b) >= 110 && r.max(g).max(b) - r.min(g).min(b) < 55 {
-                        silver |= bit;
+                    let area = n * n;
+                    let color = match glyph.kind {
+                        // Masterworked stars have a red core, sometimes only a few
+                        // neutral pixels. Require the enhanced template and dense red ink.
+                        Badge::Greater if glyph.enhanced => red * 10 >= area && silver >= 1,
+                        Badge::Greater => red * 25 >= area && silver * 25 >= area,
+                        Badge::Defense => silver * 5 >= area && red == 0,
+                    };
+                    let variance = sq - sum * sum / area as f32;
+                    if !color || variance < 625. * area as f32 {
+                        continue;
+                    }
+                    let score = dot / variance.sqrt();
+                    if score > best {
+                        best = score;
+                        hit = Some((glyph.kind, x, y));
                     }
                 }
             }
-            let near = |a: u64, b: u64| (a ^ b).count_ones() <= 2;
-            if (near(lit, 0x00041c7e3c7e1c00) && near(red, 0x0000084c10540800))
-                || (near(lit, 0x003c007a3e7f1c04) && near(red, 0x001400583e1d1004))
-            {
-                return Some(Badge::Greater);
-            }
-            if near(lit, 0x0010383c3c3c1c08) && near(silver, 0x0010383c3c3c1c08) {
-                return Some(Badge::Defense);
-            }
         }
-    }
-    None
+        hit
+    })
 }
 
 // A colored number does not disclose its exact critLevel. In particular
 // distinguish orange from the yellow +141 and from the tempering icon.
-fn orange_number(job: &ScanJob, row: RectI) -> bool {
+fn orange_number(job: &ScanJob, grid: Grid, row: RectI) -> bool {
     let crop = job.crop;
     let mut ink = 0;
-    for y in (row.y + 3..row.y + row.h - 3).step_by(2) {
-        for x in (row.x + 8..row.x + 55).step_by(2) {
+    for y in (row.y + grid.px(3)..row.y + row.h - grid.px(3)).step_by(2) {
+        for x in (row.x + grid.px(8)..row.x + grid.px(55)).step_by(2) {
             let k = ((y - crop.y) * crop.w + x - crop.x) as usize * 4;
             let p = &job.pixels[k..];
             if p[2] >= 200
@@ -124,7 +221,7 @@ fn orange_number(job: &ScanJob, row: RectI) -> bool {
                 && p[1].saturating_sub(p[0]) >= 67
             {
                 ink += 1;
-                if ink >= 16 {
+                if ink >= grid.area(16) {
                     return true;
                 }
             }
@@ -153,30 +250,22 @@ fn temper_range(name: &str, text: &str) -> Option<bool> {
     }
 }
 
+fn roll_box(grid: Grid, left: i32, r: RectI) -> bool {
+    grid.within(r.x - left, 18, 46) && grid.within(r.h, 20, 40) && r.w >= grid.px(65)
+}
+
 impl Observed {
     // Bind this number to this exact resolved name. Neither a loose OCR
     // match nor the upper bound of a range is an observed roll.
     fn read_roll(&mut self, job: &ScanJob, left: i32, line: &Line, name: &str) -> Option<Badge> {
         let r = line.rect;
-        let c = job.crop;
-        if job.height != 1440
-            || line.number_x.is_none()
-            || !(18..=46).contains(&(r.x - left))
-            || !(20..=40).contains(&r.h)
-            || r.w < 65
-            || c.w <= 0
-            || c.h <= 0
-            || r.x < c.x
-            || r.x + r.w > c.x + c.w
-            || r.y < c.y
-            || r.y + r.h > c.y + c.h
-            || job.pixels.len() != c.w as usize * c.h as usize * 4
-        {
+        let grid = Grid::new(job)?;
+        if line.number_x.is_none() || !roll_box(grid, left, r) || !contains(job.crop, r) {
             return None;
         }
         let body = line.text.trim().strip_prefix('+')?;
-        let icon = badge(job, left, r);
-        let orange = self.quality.is_some() && orange_number(job, r);
+        let icon = badge(job, left, r).map(|v| v.0);
+        let orange = self.quality.is_some() && orange_number(job, grid, r);
         if icon.is_none() && !orange {
             return None;
         }
@@ -196,7 +285,8 @@ impl Observed {
             self.marks.push(format!("本件强效 · {name} +{value}"));
         }
         if orange {
-            self.marks.push(format!("强化待核 · {name} +{value}（橙字）"));
+            self.marks
+                .push(format!("强化待核 · {name} +{value}（橙字）"));
         }
         if icon == Some(Badge::Defense) {
             if prefix.ends_with('%') || n.contains('.') || temper_range(name, body) != Some(true) {

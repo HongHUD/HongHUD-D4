@@ -8,15 +8,20 @@ pub(crate) fn measure(
     (width, height): (usize, usize),
     id: &str,
     expected: &[(i32, i32, bool)],
+    markers: &[(i32, i32, String)],
 ) -> Vec<serde_json::Value> {
     let mut results = Vec::new();
+    let mut matched = vec![0; markers.len()];
     let mut seen = vec![0usize; expected.len()];
     // No cursor was recorded for older screenshots. Keep both candidates,
     // without claiming which card was equipped or under the cursor.
     let Some(cards) =
         CardLocator::default().find::<false>(pixels, (width, height), width as i32 / 2)
     else {
-        assert!(expected.is_empty(), "{id}: annotated card not found");
+        assert!(
+            expected.is_empty() && markers.is_empty(),
+            "{id}: annotated card not found"
+        );
         return results;
     };
     for crop in [Some(cards.hovered), cards.equipped].into_iter().flatten() {
@@ -55,7 +60,27 @@ pub(crate) fn measure(
                         seen[i] += 1;
                     }
                 }
+                let start = Instant::now();
+                let badge = traits::probe(&job, x, line.rect);
+                let socket = gems::probe(&job, x, line.rect);
+                let special_us = start.elapsed().as_micros();
+                for (i, (x, y, kind)) in markers.iter().enumerate() {
+                    let r = line.rect;
+                    if (r.x..r.x + r.w).contains(x) && (r.y..r.y + r.h).contains(y) {
+                        assert!(
+                            !(badge.is_some() && socket.is_some()),
+                            "{id}: conflicting markers"
+                        );
+                        let detected = badge
+                            .as_ref()
+                            .or(socket.as_ref())
+                            .map_or("None", |v| v.0.as_str());
+                        assert_eq!(detected, kind, "{id}: marker at text ({x},{y})");
+                        matched[i] += 1;
+                    }
+                }
                 Some(serde_json::json!({
+                    "badge":badge,"socket":socket,"special_us":special_us,
                     "rect":rect(line.rect), "ordinary":hit.is_some(), "hit":hit, "us":us
                 }))
             })
@@ -63,6 +88,9 @@ pub(crate) fn measure(
         results.push(serde_json::json!({"bounds":rect(crop),"left":left,"rows":rows}));
     }
     // A missing or overlapping OCR row must not pass as a negative sample.
+    for (n, label) in matched.into_iter().zip(markers) {
+        assert_eq!(n, 1, "{id}: expected just one marker row for {label:?}");
+    }
     for (n, label) in seen.into_iter().zip(expected) {
         assert_eq!(n, 1, "{id}: expected just one OCR row for {label:?}");
     }

@@ -26,6 +26,28 @@ fn peer(edge: &Value, index: usize) -> Option<usize> {
 fn main() {
     windows_brand::embed();
     shaders::build();
+    // Share the versioned tooltip glyphs without linking the desktop pack.
+    let index = "../../data/panel-index.json";
+    let pack = "../../data/panel.pack";
+    println!("cargo:rerun-if-changed={index}");
+    println!("cargo:rerun-if-changed={pack}");
+    let assets: Value = serde_json::from_slice(&fs::read(index).unwrap()).unwrap();
+    let bytes = fs::read(pack).unwrap();
+    for (key, frame) in [
+        ("card-greater", 2484882547u32),
+        ("card-enhanced", 3898583345),
+        ("card-temper-defensive", 724651577),
+    ] {
+        let entry = &assets[key];
+        assert_eq!(entry[2], format!("client/74542_Win64Client_3_3_1/48990/{frame}"));
+        let start = entry[0].as_u64().unwrap() as usize;
+        let len = entry[1].as_u64().unwrap() as usize;
+        fs::write(
+            PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(key),
+            &bytes[start..start + len],
+        )
+        .unwrap();
+    }
     // Only the mercenary catalog is needed by the overlay. Avoid embedding
     // the desktop artwork metadata, item descriptions and roll tables twice.
     let panel = "../../data/panel-meta.json";

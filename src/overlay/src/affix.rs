@@ -17,6 +17,7 @@ pub(crate) mod gems;
 pub(crate) mod sockets;
 mod traits;
 mod attribute_bullet;
+mod gutter;
 pub(crate) mod prisms;
 mod rune_item;
 mod slot_selection;

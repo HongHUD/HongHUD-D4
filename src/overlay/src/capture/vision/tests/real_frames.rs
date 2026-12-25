@@ -22,6 +22,9 @@ struct Input {
     // hollow diamond, independent of the OCR rectangle or its card order.
     #[serde(default)]
     bullet_rows: Vec<(i32, i32, bool)>,
+    // Manually reviewed gutter only. No inference of affix, grade or slot.
+    #[serde(default)]
+    marker_rows: Vec<(i32, i32, String)>,
 }
 
 fn classify(p: &[u8], (w, h): (usize, usize), evidence: Evidence) -> String {
@@ -68,6 +71,7 @@ fn replay() {
         check_tree,
         tree_lock,
         bullet_rows,
+        marker_rows,
     } in inputs
     {
         let (p, source) = load(&path);
@@ -228,12 +232,12 @@ fn replay() {
             .and_then(|p| crate::artisan::replay_labels(&page, p));
         let expertise = crate::expertise::replay_rows(&page);
         assert!(
-            bullet_rows.is_empty() || cards.is_some(),
-            "{id}: bullet_rows requires D4_REAL_OCR"
+            (bullet_rows.is_empty() && marker_rows.is_empty()) || cards.is_some(),
+            "{id}: row checks require D4_REAL_OCR"
         );
-        let equipment = cards
-            .as_mut()
-            .map(|ocr| crate::affix::real_cards::measure(ocr, &pixels, size, &id, &bullet_rows));
+        let equipment = cards.as_mut().map(|ocr| {
+            crate::affix::real_cards::measure(ocr, &pixels, size, &id, &bullet_rows, &marker_rows)
+        });
         // A manually assigned page label need not guess an exact clip rect.
         if scene.as_ref().is_some_and(|expected| {
             expected != &observed && observed.split('(').next() != Some(expected.as_str())
