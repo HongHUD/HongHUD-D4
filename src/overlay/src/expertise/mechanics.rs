@@ -15,6 +15,7 @@ pub(crate) struct Goal {
     key: String,
     pub name: String,
     pub art: Option<String>,
+    enchant_node: Option<u32>,
 }
 
 #[derive(Default)]
@@ -52,10 +53,22 @@ impl Plan {
                     format!("{} · {}", choice.group, choice.name)
                 };
                 let art = art(build, choice.key).filter(|k| scene_symbols::bytes(k).is_some());
+                // keywordSkillId identifies the power, not the node. The
+                // upgrades can share its display name but have different IDs.
+                let enchant_node = choice.enchantment.and_then(|id| {
+                    let skills = &build.class_catalog["skills"];
+                    let row = definition(skills, "Sorcerer", choice.key)?;
+                    let node = u32::try_from(row["node"].as_u64()?).ok()?;
+                    let mut owners = skills.as_array()?.iter().filter(|s| {
+                        s["char"] == "Sorcerer" && (s["id"] == id || s["node"] == node)
+                    });
+                    (row["id"] == id && owners.nth(1).is_none()).then_some(node)
+                });
                 Goal {
                     name,
                     art,
                     key: choice.key.to_owned(),
+                    enchant_node,
                 }
             })
             .collect();
@@ -63,6 +76,13 @@ impl Plan {
             goals: std::sync::Arc::new(goals),
         }
     }
+
+    pub fn enchant_target(&self, node: &crate::build_data::SkillNode) -> bool {
+        node.kind == "skill"
+            && node.points > 0
+            && self.goals.iter().any(|g| g.enchant_node == Some(node.id))
+    }
+
     pub fn visible(&self, f: &Frame<'_>, class: Option<CharacterClass>) -> Option<CharacterClass> {
         if self.goals.is_empty() {
             return None;
@@ -105,6 +125,53 @@ mod tests {
             assert_eq!(Plan::default().visible(&f, expected), None);
         }
     }
+    #[test]
+    #[ignore = "requires D4_IMPORT_EXPORT"]
+    fn enchantments_only_light_selected_base_skills() {
+        let mut total = 0;
+        let mut sorcerer = 0;
+        let dir = std::env::var_os("D4_IMPORT_EXPORT").unwrap();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|s| s != "json") {
+                continue;
+            }
+            let sel: crate::desktop_session::Selection =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let build = sel.build;
+            let plan = Plan::new(&build, sel.variant);
+            let variant = &build.variants[sel.variant];
+            let mut actual: Vec<_> = variant
+                .nodes
+                .iter()
+                .filter(|n| plan.enchant_target(n))
+                .map(|n| (n.kind.as_str(), n.name.as_str()))
+                .collect();
+            let mut expected = Vec::new();
+            if build.class_name == "Sorcerer" {
+                sorcerer += 1;
+                for key in variant.source.as_ref().unwrap().fields["expertise"]
+                    .as_array()
+                    .unwrap()
+                {
+                    let skill = definition(
+                        &build.class_catalog["skills"],
+                        "Sorcerer",
+                        key.as_str().unwrap(),
+                    )
+                    .unwrap();
+                    expected.push(("skill", skill["name"].as_str().unwrap()));
+                }
+            }
+            actual.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(actual, expected);
+            total += 1;
+        }
+        println!("Sorcerer {sorcerer} / {total}");
+        assert!(sorcerer > 0 && total > sorcerer);
+    }
+
     #[test]
     #[ignore = "requires D4_IMPORT_EXPORT"]
     fn exported_goals_have_verified_artwork_for_their_class() {

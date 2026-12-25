@@ -124,6 +124,7 @@ struct CachedBrushes {
     badge_bg: ID2D1SolidColorBrush,
     text_gold: ID2D1SolidColorBrush,
     cyan_ring: ID2D1SolidColorBrush,
+    enchant_glow: ID2D1SolidColorBrush,
     green_ring: ID2D1SolidColorBrush,
     hud_bg: ID2D1SolidColorBrush,
     hud_border: ID2D1SolidColorBrush,
@@ -541,6 +542,9 @@ impl Direct2DOverlay {
                     a: 1.0,
                 },
                 None,
+            )?,
+            enchant_glow: rt.CreateSolidColorBrush(
+                &D2D1_COLOR_F { r: 0.51, g: 0.22, b: 1., a: 0.48 }, None,
             )?,
             cyan_ring: rt.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
@@ -1363,7 +1367,7 @@ impl Direct2DOverlay {
                     let fragment = feedback.shards.and_then(|view|view.fragment_line());
                     if let Some(plan)=plans {
                         let picked = u8::from(matched) | (u8::from(fragment.is_some_and(|v|v.3)) << 1);
-                        self.draw_mechanic(&plan.mechanics, picked, false);
+                        self.draw_mechanic(&plan.mechanics, picked);
                     }
                     if let Some((x,y,width,met)) = fragment {
                         self.d2d_rt.FillRectangle(&D2D_RECT_F {
@@ -1428,15 +1432,18 @@ impl Direct2DOverlay {
                     let mut labels = skill_captions::Captions::new(build, self.variant_idx, m, target);
                     for &rect in &controls { labels.reserve(rect); }
                     let clear = |rim| !controls.iter().any(|&rect| skill_captions::covered(rim, rect));
+                    let enchants = plans.filter(|_| feedback.enchant_slots == Some(false)
+                        && game_class == Some(CharacterClass::Sorcerer));
                     for node in variant.nodes.iter().filter(|n| n.points > 0) {
                         let shape = RimShape::for_node(node);
+                        let enchant = enchants.is_some_and(|p| p.mechanics.enchant_target(node));
                         let (x, y) = m.canvas_to_screen(node.x, node.y);
                         let nominal = shape.nominal_rim(x, y, m.scale);
                         let visible = node_in_view(nominal, m.clip_rect, target)
                             && clear(nominal);
                         let located = if visible {
                             frame.locate_skill(shape, x, y, m.scale).or_else(|| {
-                                progress.as_ref()?.recover_square(&frame, node, x, y, m.scale)
+                                progress.as_ref()?.recover_square(&frame, node, x, y, m.scale, enchant)
                             })
                         } else {
                             None
@@ -1459,6 +1466,9 @@ impl Direct2DOverlay {
                         if let Some(rim) = rim {
                             let spent = progress.as_mut().and_then(|p| p.inspect(&frame, node, rim, cursor));
                             let brush = self.rank_brush(spent.and_then(|rank| rank.for_color(node.points)), node.points);
+                            if enchant {
+                                self.draw_enchant(rim.x, rim.y, rim.rx, rim.ry, false);
+                            }
                             self.draw_rim(rim, brush);
                             let count = spent.map_or_else(|| "?".to_owned(), |rank| rank.to_string());
                             let label = if rim.shape == RimShape::Square {
@@ -1494,12 +1504,21 @@ impl Direct2DOverlay {
             }
 
 
-            if self.visibility.enabled() && (feedback.mechanic.is_some() || feedback.enchant_slots.is_some()) {
-                if let Some(plan) = plans {
-                    let centered = feedback.enchant_slots == Some(true);
-                    let evidence = feedback.mechanic_marks;
+            if self.visibility.enabled() && game_class == Some(CharacterClass::Sorcerer) {
+                if let Some(centered) = feedback.enchant_slots {
                     self.with_panel(if centered { Anchor::Center } else { Anchor::Right }, || {
-                        self.draw_mechanic(&plan.mechanics, evidence.matches(), centered);
+                        for mark in feedback.mechanic_marks.marks.into_iter().flatten().filter(|m| m.matched) {
+                            let r = mark.rect;
+                            let (rx, ry) = (r.w as f32 * 0.5, r.h as f32 * 0.5);
+                            self.draw_enchant(r.x as f32 + rx, r.y as f32 + ry, rx, ry, true);
+                        }
+                    });
+                }
+            } else if self.visibility.enabled() && feedback.mechanic.is_some() {
+                if let Some(plan) = plans {
+                    let evidence = feedback.mechanic_marks;
+                    self.with_panel(Anchor::Right, || {
+                        self.draw_mechanic(&plan.mechanics, evidence.matches());
                         for mark in evidence.marks.into_iter().flatten() {
                             let r = mark.rect;
                             let y = (r.y + r.h + 4) as f32;

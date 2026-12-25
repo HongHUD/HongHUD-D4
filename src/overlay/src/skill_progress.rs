@@ -875,19 +875,23 @@ impl<'a> SkillFeedback<'a> {
         x: f32,
         y: f32,
         scale: f32,
+        enchant: bool,
     ) -> Option<(IconRim, f32)> {
-        if node.kind != "skill" || frame.height != 1440 || !(0.85..=0.92).contains(&scale) {
+        if node.kind != "skill" {
             return None;
         }
         let target = self.plan.reward(node)?;
-        if self.bar.binding(target.icon) != Binding::Absent
-            || !self
-                .plan
-                .slots
-                .iter()
-                .flatten()
-                .any(|s| s.icon == target.icon)
-            || !supported(&self.plan.class, target.icon)
+        // An enchantment can be the only reason to learn a skill. Its
+        // absence from the six requested bindings is entirely normal.
+        if !(enchant && self.plan.class == "Sorcerer")
+            && (frame.height != 1440
+                || !(0.85..=0.92).contains(&scale)
+                || self.bar.binding(target.icon) != Binding::Absent
+                || !self.plan.slots.iter().flatten().any(|s| s.icon == target.icon))
+        {
+            return None;
+        }
+        if !supported(&self.plan.class, target.icon)
             || icon_at(frame, templates(&self.plan.class)?, x, y, 50. * scale) != Some(target.icon)
         {
             return None;
@@ -1583,7 +1587,7 @@ mod tests {
                 let lunge = b.variants[4].nodes.iter().find(|n| n.id == 487).unwrap();
                 let (x, y) = m.canvas_to_screen(lunge.x, lunge.y);
                 assert!(f.locate_skill(RimShape::Square, x, y, m.scale).is_none());
-                let (rim, score) = feedback.recover_square(&f, lunge, x, y, m.scale).unwrap();
+                let (rim, score) = feedback.recover_square(&f, lunge, x, y, m.scale, false).unwrap();
                 println!(
                     "lunge ({x:.2}, {y:.2}) -> ({:.2}, {:.2}) {score:.1}",
                     rim.x, rim.y
@@ -1604,14 +1608,14 @@ mod tests {
                         }
                     }
                     assert!(feedback
-                        .recover_square(&frame(&covered), lunge, x, y, m.scale)
+                        .recover_square(&frame(&covered), lunge, x, y, m.scale, false)
                         .is_none());
                 }
                 assert!(feedback
-                    .recover_square(&f, lunge, 2118., 839., m.scale)
+                    .recover_square(&f, lunge, 2118., 839., m.scale, false)
                     .is_none());
                 feedback.bar.0[4] = None;
-                assert!(feedback.recover_square(&f, lunge, x, y, m.scale).is_none());
+                assert!(feedback.recover_square(&f, lunge, x, y, m.scale, false).is_none());
             }
         }
     }

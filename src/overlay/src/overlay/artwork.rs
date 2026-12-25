@@ -119,18 +119,47 @@ impl Direct2DOverlay {
             );
         }
     }
+    // Light just the corners. The centre, rank badge and regular progress
+    // stroke remain readable. The gold core requires actual slot evidence.
+    pub(super) unsafe fn draw_enchant(&self, x: f32, y: f32, rx: f32, ry: f32, equipped: bool) {
+        let unit = (rx.min(ry) / 32.).clamp(0.6, 2.);
+        let core = if equipped { &self.brushes.gold_ring } else { &self.brushes.cyan_ring };
+        for sx in [-1., 1.] {
+            for sy in [-1., 1.] {
+                let corner = D2D_POINT_2F {
+                    x: x + sx * (rx + 4. * unit),
+                    y: y + sy * (ry + 4. * unit),
+                };
+                for (ink, width, length) in [
+                    (&self.brushes.enchant_glow, 8., 17.),
+                    (&self.brushes.enchant_glow, 5., 16.),
+                    (core, 2.8, 15.),
+                    (&self.brushes.white_ring, 1.2, 8.),
+                ] {
+                    let dx = sx * length * unit;
+                    let dy = sy * length * unit;
+                    let stroke = width * unit;
+                    self.d2d_rt.DrawLine(
+                        D2D_POINT_2F { x: corner.x + sx * stroke * 0.5, ..corner },
+                        D2D_POINT_2F { x: corner.x - dx, ..corner }, ink, stroke, None,
+                    );
+                    self.d2d_rt.DrawLine(
+                        corner, D2D_POINT_2F { y: corner.y - dy, ..corner }, ink, stroke, None,
+                    );
+                }
+            }
+        }
+    }
+
     // Keep the goal alongside the class panel. Relative to the right edge,
     // this space follows window moves and ultrawide resizes.
     pub(super) unsafe fn draw_mechanic(
         &self,
         plan: &crate::expertise::mechanics::Plan,
         matches: u8,
-        centered: bool,
     ) {
         let (scale, left) = crate::ui_layout::Anchor::Right.mapping(self.width, self.height);
-        let x = if centered {
-            816
-        } else if left + 1316. * scale >= 0. {
+        let x = if left + 1316. * scale >= 0. {
             1464
         } else {
             1830

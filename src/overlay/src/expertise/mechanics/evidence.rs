@@ -517,6 +517,7 @@ mod tests {
     fn goal(key: &str) -> Goal {
         Goal {
             key: key.to_string(),
+            enchant_node: None,
             name: String::new(),
             art: Some(if key.starts_with("sorcerer_") {
                 "skill-1899926082".to_string()

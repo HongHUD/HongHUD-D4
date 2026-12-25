@@ -38,6 +38,32 @@ fn classify(p: &[u8], (w, h): (usize, usize), evidence: Evidence) -> crate::scen
     crate::scene::classify(&frame, class)
 }
 
+// A player screenshot can show the complete skill panel without carrying
+// measured WGC client metadata. Keep this separate from client-size checks.
+#[test]
+#[ignore = "requires an original Sorcerer panel image, real guide and reviewed visible goal IDs"]
+fn enchant_panel() {
+    let (pixels, size) = load(&std::env::var("D4_ENCHANT_IMAGE").unwrap());
+    let guide = PathBuf::from(std::env::var_os("D4_REAL_TREE_GUIDE").unwrap());
+    let expected: Vec<u32> =
+        serde_json::from_str(&std::env::var("D4_ENCHANT_VISIBLE").unwrap()).unwrap();
+    let mut gpu = Hardware::new();
+    let src = gpu.upload(&pixels, size);
+    let view = crate::matcher::ViewKind::Panel;
+    assert_eq!(classify(&pixels, size, gpu.run(&src, size)), crate::scene::Scene::SkillTree(view));
+    let frame = crate::icon_rim::RimFrame { pixels: &pixels, width: size.0, height: size.1 };
+    let draw = crate::overlay::real_tree::inspect(&frame, &guide, view);
+    println!("{draw}");
+    assert_eq!(draw["locked"], true);
+    assert_eq!(draw["control_ink"], serde_json::json!([0]));
+    let mut found: Vec<(u32, [bool; 4])> =
+        serde_json::from_value(draw["enchant_corners"].clone()).unwrap();
+    found.sort_unstable();
+    let mut wanted: Vec<_> = expected.into_iter().map(|id| (id, [true; 4])).collect();
+    wanted.sort_unstable();
+    assert_eq!(found, wanted);
+}
+
 #[test]
 #[ignore = "requires a verified D4_REAL_FRAMES manifest and D3D11 hardware"]
 fn replay() {
@@ -195,6 +221,7 @@ fn replay() {
                     height: h,
                 },
                 &guide,
+                crate::matcher::ViewKind::Fullscreen,
             );
             let expected_lock = tree_lock.unwrap_or(true);
             if draw["locked"] != expected_lock
