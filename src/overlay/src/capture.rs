@@ -208,6 +208,12 @@ pub struct WindowTarget {
 }
 
 impl WindowTarget {
+    // Measure the physical client area before attaching WGC. Keep smaller
+    // foreground windows available to position the pause notice.
+    pub(crate) fn supports_guidance(self) -> bool {
+        self.height >= 1080
+    }
+
     pub fn local_pointer(self, x: i32, y: i32) -> (i32, i32) {
         (x - self.left, y - self.top)
     }
@@ -313,6 +319,15 @@ fn window_pool(hwnd: HWND) -> windows::core::Result<wgc::FramePool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guidance_uses_client_height_not_desktop_or_window_position() {
+        let target = WindowTarget { hwnd: HWND::default(), left: 0, top: 0, width: 1920, height: 1080 };
+        assert!(target.supports_guidance());
+        assert!(WindowTarget { left: -2560, width: 2560, height: 1351, ..target }.supports_guidance());
+        assert!(!WindowTarget { height: 1079, ..target }.supports_guidance());
+        assert!(!WindowTarget { width: 1024, height: 576, ..target }.supports_guidance());
+    }
 
     #[test]
     fn moving_to_a_negative_monitor_preserves_only_window_local_coordinates() {

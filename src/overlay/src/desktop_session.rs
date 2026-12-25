@@ -121,6 +121,11 @@ impl Snapshot {
         if current.reset_character {
             return Self { current, last_match: None, last_problem: None };
         }
+        if current.state == OverlayState::ResolutionTooLow {
+            // Keep the reason visible when the player tabs back to the panel.
+            let reason = current.state.label().to_owned();
+            return Self { current, last_match: None, last_problem: Some(reason) };
+        }
         // A background status may show where the player left off. On
         // return the same HWND need not belong to the same character.
         let previous = previous.filter(|old| current.state == OverlayState::WaitingGame
@@ -485,6 +490,17 @@ mod tests {
         update.build.source.as_mut().unwrap().channel = Some("B".into());
         assert!(update.prepare_update(&current, "a", 1, 1).unwrap());
         assert_eq!((update.variant, update.visible), (0, Some(false)));
+    }
+
+    #[test]
+    fn resolution_pause_discards_old_match_and_clears_on_recovery() {
+        let matched = Snapshot::next(status(OverlayState::Locked), None);
+        let paused = Snapshot::next(status(OverlayState::ResolutionTooLow), Some(&matched));
+        assert!(paused.last_match.is_none());
+        let background = Snapshot::next(status(OverlayState::WaitingGame), Some(&paused));
+        assert_eq!(background.last_problem.as_deref(), Some(OverlayState::ResolutionTooLow.label()));
+        let resumed = Snapshot::next(status(OverlayState::Idle), Some(&background));
+        assert!(resumed.last_problem.is_none() && resumed.last_match.is_none());
     }
 
     #[test]

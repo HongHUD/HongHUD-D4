@@ -47,6 +47,7 @@ mod tests {
         let entries: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(json).unwrap();
         assert_eq!(entries.len(), SYMBOLS.len());
+        assert_eq!(entries["ResolutionTooLow"][2], "识别已暂停，请将游戏画面高度调至 1080 像素或以上");
         assert_eq!(entries["WaitingParagonClass"][2], "请切到技能页确认职业，再返回巅峰盘");
         let ids: std::collections::HashSet<_> = entries
             .values()

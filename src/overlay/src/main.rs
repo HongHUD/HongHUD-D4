@@ -688,7 +688,8 @@ fn run_overlay(
         }
         let previous_target = active_target;
         let surface_changed = update_foreground(&mut active_target, foreground) || reattach || game_exited;
-        if !overlay.set_snapshot_key(if foreground.is_some() && map_dir.is_some() { settings.snapshot_key } else { 0 }) {
+        let capture_target = foreground.filter(|t| t.supports_guidance());
+        if !overlay.set_snapshot_key(if capture_target.is_some() && map_dir.is_some() { settings.snapshot_key } else { 0 }) {
             reports.notify("诊断快捷键已被占用，请在设置中更换");
         }
         let snapshot = std::mem::take(&mut overlay.snapshot_requested);
@@ -721,9 +722,43 @@ fn run_overlay(
             observations.reset_context(surface_changed);
             need_redraw = true;
         }
-        let Some(target) = foreground else {
-            if surface_changed { capturer.detach(); }
-            note_state(&mut last_state, OverlayState::WaitingGame);
+        let Some(target) = capture_target else {
+            if surface_changed {
+                capturer.detach();
+                capture_failed = false;
+            }
+            let state = if let Some(window) = foreground {
+                // A small window is still the game. Never submit its pixels to
+                // a detector or reuse a match after an unobserved interval.
+                if surface_changed {
+                    observations = runtime::schedule::Observations::default();
+                    mismatch_since = None;
+                    overlay.update_target_card(desktop_dir.as_deref(), revision, None);
+                }
+                let paused = OverlayState::ResolutionTooLow;
+                if !visible {
+                    overlay.set_window_active(false);
+                } else if (need_redraw || previous_target != foreground) && presentation.ready(Instant::now()) {
+                    // Draw only the notice, once per position or visibility change.
+                    overlay.boss_notice = None;
+                    overlay.report_notice = Some(paused.label());
+                    let banner = WindowTarget {
+                        width: window.width.min(512), height: window.height.min(64), ..window
+                    };
+                    let submitted = overlay.render_if(
+                        &build, banner, None, &runtime::Display::default(), None,
+                        || presentation.authorize(window, windows.foreground()),
+                    );
+                    overlay.report_notice = None;
+                    presentation.record(submitted, Instant::now());
+                    if !submitted { overlay.set_window_active(false); }
+                    need_redraw = !submitted;
+                }
+                paused
+            } else {
+                OverlayState::WaitingGame
+            };
+            note_state(&mut last_state, state);
             if let Some(desktop) = &mut desktop {
                 desktop.publish(DesktopStatus {
                     revision,
@@ -731,11 +766,11 @@ fn run_overlay(
                     variant: overlay.variant_idx,
                     visible,
                     visibility_requested: overlay.visibility.requested(),
-                    state: OverlayState::WaitingGame,
+                    state,
                     error: selection_error.clone(),
                     game_class: observations.classes.background_class().map(|class| class.id()),
                     reset_character: game_exited,
-                    affix_issue: jobs.cards.issue().filter(|_| has_affix_targets)
+                    affix_issue: jobs.cards.issue().filter(|_| has_affix_targets && foreground.is_none())
                         .map(affix::AffixIssue::message),
                 });
             }

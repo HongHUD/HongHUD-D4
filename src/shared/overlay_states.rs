@@ -2,6 +2,7 @@ macro_rules! overlay_states {
     ($define:ident) => {
         $define! {
             WaitingGame => "waiting_game", "neutral", "等待游戏切到前台";
+            ResolutionTooLow => "resolution_too_low", "neutral", "识别已暂停，请将游戏画面高度调至 1080 像素或以上";
             Idle => "idle", "idle", "待机 · 等待打开游戏面板";
             WaitingTemper => "waiting_temper", "idle", "回火配方 · 未确认可见的制作候选";
             TemperCandidates => "temper_candidates", "active", "回火配方 · 已标出攻略制作候选";

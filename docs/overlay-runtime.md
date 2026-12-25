@@ -49,7 +49,9 @@ flowchart TD
     H[热键与托盘] --> S
     S --> W{游戏在前台?}
     W -->|否| Z[撤下窗口并回报等待游戏]
-    W -->|是| C[指针输入与抓屏节奏]
+    W -->|是| Ht{游戏客户区高度至少 1080 像素?}
+    Ht -->|否| Pause[撤下指引并暂停捕获，提示调整游戏画面]
+    Ht -->|是| C[指针输入与抓屏节奏]
     C --> F{画面状态}
     F -->|新帧且尺寸匹配| O[页面观察与职业更新]
     F -->|沿用有效画面| P[检查已有判断和返回结果]
@@ -80,7 +82,7 @@ flowchart TD
 | 阶段 | 当前行为及边界 | 源码入口和主循环行号 |
 |---|---|---|
 | 选择与设置 | 桌面先写选择再启动，悬浮层按版本和方案更新计划。读失败暂停旧选择，状态快照按版本、方案等隔离 | [desktop_session.rs](../src/overlay/src/desktop_session.rs) 的 `poll`、`Snapshot::next`、`publish`，491–696 |
-| 游戏窗口 | 失焦隐藏并回报等待。只移动窗口与换窗口、改变尺寸分别处理 | [capture.rs](../src/overlay/src/capture.rs) 的 `same_surface`、`attach_window`、`grab`，697–835 |
+| 游戏窗口 | 失焦隐藏并回报等待。前台客户区低于 1080 像素时回报 resolution_too_low，暂停识别。恢复后重新捕获。单纯移动不改变尺寸 | [capture.rs](../src/overlay/src/capture.rs) 的 `same_surface`、`attach_window`、`grab`，697–835 |
 | 页面与职业 | 规则分优先级，首个命中层内部有不同结论时返回未知。职业独立追踪，未确认和已知不符分别处理 | [scene.rs](../src/overlay/src/scene.rs) 的 `RULES`、`classify`、`SceneTracker` 和 [character_class.rs](../src/overlay/src/character_class.rs)，836–913 |
 | 主业务 | 同时只有一个主模式。模式切换要清理旧视图和搜索，并唤醒抓屏。地图、提醒、目标卡另有更新入口 | 914–1023，另见[地图规则](hellwyrm.md) |
 | 卡片与技能 | 卡片可分别完成，技能搜索和跟踪交替进行。没有新帧也能收取某些完成结果 | [affix.rs](../src/overlay/src/affix.rs) 的 `update_cards`、[skill_search.rs](../src/overlay/src/skill_search.rs) 的 `poll`、`submit`，1024–1175 |

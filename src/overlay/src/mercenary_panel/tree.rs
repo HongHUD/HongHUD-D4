@@ -51,7 +51,6 @@ pub(super) struct Target {
     y: usize,
     square: bool,
     art: Symbol,
-    small: Symbol,
 }
 impl Target {
     pub(super) fn new(n: &Node) -> Option<Self> {
@@ -66,12 +65,6 @@ impl Target {
             y,
             square: n.skill.active,
             art,
-            small: Symbol::filtered(
-                &format!("merc-{}", n.skill.icon),
-                0.68,
-                28,
-                if n.skill.active { 36 } else { 30 },
-            )?,
         })
     }
     fn visible(&self, f: &Frame<'_>) -> bool {
@@ -81,10 +74,7 @@ impl Target {
         } else {
             [60., 57., 63.]
         };
-        sizes.into_iter().any(|size| {
-            self.art.score(f, Side::Right, x, y, size) >= 0.61
-                || (f.height < 1080 && self.small.score(f, Side::Right, x, y, size) >= 0.61)
-        })
+        sizes.into_iter().any(|size| self.art.score(f, Side::Right, x, y, size) >= 0.61)
     }
     // Inspect four different rim sectors. A red progression line or an
     // exclusion cross can touch one sector without proving investment.

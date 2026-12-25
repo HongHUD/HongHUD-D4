@@ -115,7 +115,7 @@ fn selection_path(f: &Frame<'_>) -> Option<(usize, usize)> {
     // one lower socket. The endpoint identifies a socket, never its name.
     let red = |x, y| {
         let [r, g, b] = pixel(f, x, y);
-        r.saturating_sub(g.max(b)) >= if f.height < 1000 { 65 } else { 95 }
+        r.saturating_sub(g.max(b)) >= 95
     };
     let mut top = SHARDS
         .iter()
