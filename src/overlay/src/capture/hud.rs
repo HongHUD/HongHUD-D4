@@ -180,8 +180,8 @@ pub(super) fn append(height: usize, words: &mut Vec<u32>) {
     append_masks(height, words, 0..PARTS.len());
     // Along each edge, remove the local background independently for each
     // normal. The parchment darkens the terrain, hence the reversed polarity.
-    // Minimap 4016: 390 x 300 with 27-unit insets. Its stack's Y is
-    // only a search seed; bNoSnap does not imply a universal rounding rule.
+    // Minimap 4016: 390 x 300 with 27-unit insets. Use the stack's Y
+    // only as a starting point for the local edge search.
     let (w, h, left, top) = (scale(336), scale(246), scale(-355), scale(46));
     for edge in 0..4 {
         let (length, depth) = if edge < 2 { (w, h) } else { (h, w) };
