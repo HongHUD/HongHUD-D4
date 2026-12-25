@@ -50,159 +50,25 @@ fn quality(s: &str) -> Option<(u32, Option<u32>)> {
     (bonus <= total).then_some((total, Some(bonus)))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Badge {
-    Greater,
-    Defense,
-}
+mod badges;
+use badges::{badge, Badge};
 
-// 74542 UIFontIcons in the existing panel archive. Scale the reference
-// ink only. Mean removal discounts different tooltip backgrounds.
-struct Glyph {
-    kind: Badge,
-    enhanced: bool,
-    side: i32,
-    weights: Vec<f32>,
-}
-
-fn glyphs(grid: Grid) -> Vec<Glyph> {
-    let mut glyphs = Vec::new();
-    for (kind, enhanced, bytes) in [
-        (
-            Badge::Greater,
-            false,
-            include_bytes!(concat!(env!("OUT_DIR"), "/card-greater")).as_slice(),
-        ),
-        (
-            Badge::Greater,
-            true,
-            include_bytes!(concat!(env!("OUT_DIR"), "/card-enhanced")).as_slice(),
-        ),
-        (
-            Badge::Defense,
-            false,
-            include_bytes!(concat!(env!("OUT_DIR"), "/card-temper-defensive")).as_slice(),
-        ),
-    ] {
-        let art = image::load_from_memory(bytes).unwrap().into_rgba8();
-        let red = image::GrayImage::from_fn(art.width(), art.height(), |x, y| {
-            let p = art.get_pixel(x, y);
-            image::Luma([((p[0] as u16 * p[3] as u16) / 255) as u8])
-        });
-        for side in grid.px(14)..=grid.px(18) {
-            let size = side as u32;
-            let ink =
-                image::imageops::resize(&red, size, size, image::imageops::FilterType::Triangle);
-            let mean = ink.iter().map(|&v| v as f32).sum::<f32>() / (side * side) as f32;
-            let mut weights: Vec<_> = ink.iter().map(|&v| v as f32 - mean).collect();
-            let norm = weights.iter().map(|v| v * v).sum::<f32>().sqrt();
-            for w in &mut weights {
-                *w /= norm;
-            }
-            glyphs.push(Glyph {
-                kind,
-                enhanced,
-                side,
-                weights,
-            });
-        }
-    }
-    glyphs
-}
-
-thread_local! {
-    static GLYPHS: std::cell::RefCell<(usize,Vec<Glyph>)> = const { std::cell::RefCell::new((0,Vec::new())) };
+#[cfg(test)]
+pub(super) fn probe(job: &ScanJob, left: i32, line: &Line) -> Option<(String, i32, i32)> {
+    line.number_x?;
+    badge(job, left, line.rect).map(|(icon, x, y)| (format!("{icon:?}"), x, y))
 }
 
 #[cfg(test)]
-pub(super) fn probe(job: &ScanJob, left: i32, row: RectI) -> Option<(String, i32, i32)> {
-    let grid = Grid::new(job)?;
-    if !roll_box(grid, left, row) {
-        return None;
-    }
-    badge(job, left, row).map(|(icon, x, y)| (format!("{icon:?}"), x, y))
-}
-
-fn badge(job: &ScanJob, left: i32, row: RectI) -> Option<(Badge, i32, i32)> {
-    let grid = Grid::new(job)?;
-    let crop = job.crop;
-    let mid = row.y + row.h / 2;
-    let rgb = |x: i32, y: i32| {
-        let k = ((y - crop.y) * crop.w + x - crop.x) as usize * 4;
-        let p = &job.pixels[k..];
-        (p[2], p[1], p[0])
-    };
-    GLYPHS.with_borrow_mut(|bank| {
-        if bank.0 != job.height {
-            *bank = (job.height, glyphs(grid));
-        }
-        let mut best = 0.80;
-        let mut hit = None;
-        for y in mid - grid.px(2)..=mid + grid.px(5) {
-            for x in left + grid.px(7)..=left + grid.px(14) {
-                if !contains(
-                    crop,
-                    RectI {
-                        x: x - 1,
-                        y: y - 1,
-                        w: 3,
-                        h: 3,
-                    },
-                ) || rgb(x, y).0 < 155
-                {
-                    continue;
-                }
-                for glyph in &bank.1 {
-                    let n = glyph.side;
-                    let (u, v) = (x - n / 2, y - n / 2);
-                    if !contains(
-                        crop,
-                        RectI {
-                            x: u,
-                            y: v,
-                            w: n,
-                            h: n,
-                        },
-                    ) {
-                        continue;
-                    }
-                    let (mut sum, mut sq, mut dot) = (0., 0., 0.);
-                    let (mut red, mut silver) = (0, 0);
-                    for (j, weights) in glyph.weights.chunks_exact(n as usize).enumerate() {
-                        for (i, weight) in weights.iter().enumerate() {
-                            let (r, g, b) = rgb(u + i as i32, v + j as i32);
-                            red += i32::from(r >= 110 && r.saturating_sub(g.max(b)) >= 38);
-                            silver += i32::from(
-                                r.min(g).min(b) >= 110 && r.max(g).max(b) - r.min(g).min(b) < 55,
-                            );
-                            let value = r as f32;
-                            sum += value;
-                            sq += value * value;
-                            dot += weight * value;
-                        }
-                    }
-                    let area = n * n;
-                    let color = match glyph.kind {
-                        // Masterworked stars have a red core, sometimes only a few
-                        // neutral pixels. Require the enhanced template and dense red ink.
-                        Badge::Greater if glyph.enhanced => red * 10 >= area && silver >= 1,
-                        Badge::Greater => red * 25 >= area && silver * 25 >= area,
-                        Badge::Defense => silver * 5 >= area && red == 0,
-                    };
-                    let variance = sq - sum * sum / area as f32;
-                    if !color || variance < 625. * area as f32 {
-                        continue;
-                    }
-                    let score = dot / variance.sqrt();
-                    if score > best {
-                        best = score;
-                        hit = Some((glyph.kind, x, y));
-                    }
-                }
-            }
-        }
-        hit
-    })
+pub(super) fn check_temper(job: &ScanJob, left: i32, line: &Line, name: &str, value: &str) {
+    let mut seen = Observed::default();
+    let raw = super::roll_text(&line.text);
+    let observed = super::label(raw);
+    assert_eq!(observed, name);
+    let icon = seen.read_roll(job, left, line, &observed).expect("missing roll");
+    assert_eq!(icon, Roll::Tempered);
+    assert!(!seen.uncertain_temper);
+    assert!(seen.marks.contains(&format!("本件回火 · {name} {value}")));
 }
 
 // A colored number does not disclose its exact critLevel. In particular
@@ -251,26 +117,65 @@ fn temper_range(name: &str, text: &str) -> Option<bool> {
 }
 
 fn roll_box(grid: Grid, left: i32, r: RectI) -> bool {
-    grid.within(r.x - left, 18, 46) && grid.within(r.h, 20, 40) && r.w >= grid.px(65)
+    // Require text to reach the value column, even when OCR merged the icon.
+    r.x <= left + grid.px(46) && r.x + r.w >= left + grid.px(65)
+        && grid.within(r.h, 20, 40) && r.w >= grid.px(65)
+}
+
+// Only a category from the client and an exact localized name/unit can
+// corroborate each other. A recipe tier or target value is not inferred.
+fn confirms_temper(icon: Badge, name: &str, body: &str, value: &str) -> bool {
+    let range = temper_range(name, body);
+    if matches!(name, "生命上限" | "护甲值") {
+        return matches!(icon, Badge::Defense | Badge::TemperGreater)
+            && !value.contains(['%', '.']) && range == Some(true);
+    }
+    // Ordinary and tempered greater stars can look almost identical.
+    let Some(group) = icon.category() else { return false };
+    if range == Some(false) { return false; }
+    static LABELS: std::sync::LazyLock<Vec<(&str, &str, bool)>> = std::sync::LazyLock::new(|| {
+        serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/temper-labels.json")))
+            .expect("compiled temper labels")
+    });
+    LABELS.iter().any(|&(label, category, percent)| {
+        label == name && group == category && value.ends_with('%') == percent
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Roll {
+    Greater,
+    Tempered,
+    Unconfirmed,
 }
 
 impl Observed {
     // Bind this number to this exact resolved name. Neither a loose OCR
     // match nor the upper bound of a range is an observed roll.
-    fn read_roll(&mut self, job: &ScanJob, left: i32, line: &Line, name: &str) -> Option<Badge> {
+    fn read_roll(&mut self, job: &ScanJob, left: i32, line: &Line, name: &str) -> Option<Roll> {
         let r = line.rect;
         let grid = Grid::new(job)?;
         if line.number_x.is_none() || !roll_box(grid, left, r) || !contains(job.crop, r) {
             return None;
         }
-        let body = line.text.trim().strip_prefix('+')?;
         let icon = badge(job, left, r).map(|v| v.0);
-        let orange = self.quality.is_some() && orange_number(job, grid, r);
+        // Orange belongs to the number, not to a star included in the OCR box.
+        let orange = self.quality.is_some() && r.x >= left + grid.px(18) && orange_number(job, grid, r);
         if icon.is_none() && !orange {
             return None;
         }
+        let fallback = icon.filter(|kind| kind.is_category()).map(|_| Roll::Unconfirmed);
+        self.classify_roll(icon, orange, &line.text, name).or(fallback)
+    }
+
+    fn classify_roll(&mut self, icon: Option<Badge>, orange: bool, text: &str, name: &str) -> Option<Roll> {
+        let raw = super::roll_text(text);
+        let body = raw.strip_prefix('+').unwrap_or(raw);
         let short = body.split(['[', '［', '【', '(', '（']).next()?.trim();
         let prefix = short.strip_suffix(name)?.trim();
+        if !raw.starts_with('+') && !(prefix.ends_with('%') && icon.is_some_and(Badge::is_category)) {
+            return None;
+        }
         let n = prefix.strip_suffix('%').unwrap_or(prefix);
         if let Some((whole, fraction)) = n.split_once('.') {
             if !(1..=2).contains(&fraction.len()) || !fraction.bytes().all(|b| b.is_ascii_digit()) {
@@ -280,21 +185,25 @@ impl Observed {
         } else {
             amount(n)?;
         }
-        let value = prefix.replace(',', "");
-        if icon == Some(Badge::Greater) {
-            self.marks.push(format!("本件强效 · {name} +{value}"));
+        let sign = if raw.starts_with('+') { "+" } else { "" };
+        let value = format!("{sign}{}", prefix.replace(',', ""));
+        if matches!(icon, Some(Badge::Greater | Badge::TemperGreater)) {
+            self.marks.push(format!("本件强效 · {name} {value}"));
         }
         if orange {
-            self.marks
-                .push(format!("强化待核 · {name} +{value}（橙字）"));
+            self.marks.push(format!("强化待核 · {name} {value}（橙字）"));
         }
-        if icon == Some(Badge::Defense) {
-            if prefix.ends_with('%') || n.contains('.') || temper_range(name, body) != Some(true) {
-                return None;
-            }
-            self.marks.push(format!("本件回火 · {name} +{value}"));
+        let kind = icon?;
+        if confirms_temper(kind, name, body, prefix) {
+            self.marks.push(format!("本件回火 · {name} {value}"));
+            return Some(Roll::Tempered);
         }
-        icon
+        if kind.is_category() {
+            // Never spend a regular target on a recognized category icon.
+            // Without a compatible entry keep the roll explicitly unconfirmed.
+            return Some(Roll::Unconfirmed);
+        }
+        Some(Roll::Greater)
     }
 }
 
@@ -381,13 +290,17 @@ impl Observed {
         let mut candidates = normalized.iter().enumerate().filter(|(i, v)| !found[*i] && *v == name);
         let ordinary = candidates.clone().find(|(i, _)| !temper_label(&labels[*i])).map(|(i, _)| i);
         let temper = candidates.find(|(i, _)| temper_label(&labels[*i])).map(|(i, _)| i);
-        let icon = self.read_roll(job, left, line, name);
-        if temper_label(&line.text) || icon == Some(Badge::Defense) {
+        let roll = self.read_roll(job, left, line, name);
+        if roll == Some(Roll::Unconfirmed) {
+            self.uncertain_temper |= temper.is_some();
+            return None;
+        }
+        if temper_label(&line.text) || roll == Some(Roll::Tempered) {
             return temper;
         }
         // A rerolled regular affix and an orange masterwork can lose
         // their hollow diamond. Neither satisfies a temper-only request.
-        match temper_range(name, &line.text) {
+        match temper_range(name, super::roll_text(&line.text)) {
             Some(false) => return ordinary,
             Some(true) => {
                 self.uncertain_temper |= temper.is_some();
@@ -564,6 +477,19 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn temper_category_must_agree_with_name_unit_and_known_range() {
+        // Original OCR rows from the comparison, axe, and wing cases.
+        let armor = "2,326护甲值[1,250-2,000]";
+        assert!(confirms_temper(Badge::Defense, "护甲值", armor, "2,326"));
+        assert!(!confirms_temper(Badge::Offensive, "护甲值", armor, "2,326"));
+        assert!(!confirms_temper(Badge::Defense, "护甲值", "1,711护甲值[780-980]", "1,711"));
+        assert!(confirms_temper(Badge::Offensive, "物理伤害", "8%物理伤害[7-12]%", "8%"));
+        assert!(confirms_temper(Badge::Mobility, "移动速度", "8%移动速度[7-10]%", "8%"));
+        assert!(!confirms_temper(Badge::Resource, "移动速度", "50%移动速度", "50%"));
+        assert!(!confirms_temper(Badge::Greater, "护甲值", armor, "2,326"));
+    }
 
     #[test]
     fn only_the_base_column_above_the_modifier_list_counts() {
@@ -1144,11 +1070,11 @@ mod eternal_tests {
         };
         assert_eq!(
             seen.read_roll(&job, 1445, &line("+720点力量", 1477, 659, 140, 30), "点力量"),
-            Some(Badge::Greater)
+            Some(Roll::Greater)
         );
         assert_eq!(
             seen.read_roll(&job, 1445, &line("+7.5%暴击几率", 1477, 803, 180, 28), "暴击几率"),
-            Some(Badge::Greater)
+            Some(Roll::Greater)
         );
         let before = seen.marks.clone();
         // The legendary bullet, the blue circular icon and the property dice

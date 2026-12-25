@@ -61,7 +61,7 @@ pub(crate) fn measure(
                     }
                 }
                 let start = Instant::now();
-                let badge = traits::probe(&job, x, line.rect);
+                let badge = traits::probe(&job, x, line);
                 let socket = gems::probe(&job, x, line.rect);
                 let special_us = start.elapsed().as_micros();
                 for (i, (x, y, kind)) in markers.iter().enumerate() {
@@ -75,7 +75,15 @@ pub(crate) fn measure(
                             .as_ref()
                             .or(socket.as_ref())
                             .map_or("None", |v| v.0.as_str());
-                        assert_eq!(detected, kind, "{id}: marker at text ({x},{y})");
+                        // Optional name/value are independently read annotations,
+                        // not OCR inputs. Verify the same roll used by the HUD.
+                        let mut fields = kind.split(':');
+                        assert_eq!(detected, fields.next().unwrap(), "{id}: marker at text ({x},{y})");
+                        if let Some(name) = fields.next() {
+                            let value = fields.next().expect("missing tempered value");
+                            assert!(fields.next().is_none());
+                            traits::check_temper(&job, left.unwrap(), line, name, value);
+                        }
                         matched[i] += 1;
                     }
                 }

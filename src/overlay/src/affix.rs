@@ -1920,6 +1920,24 @@ fn text_edge(frame: &[u8], width: usize, x: i32, y: i32, step: i32) -> u8 {
     gray(x, y).saturating_sub(neighbors / 4) as u8
 }
 
+fn roll_text(text: &str) -> &str {
+    let mut raw = text
+        .trim_start_matches(|c: char| !c.is_alphanumeric() && c != '×' && c != '+');
+    if !raw.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | 'x' | 'X' | '×')) {
+        // The affix icon can be recognized as a letter or a Chinese
+        // character directly before the value (for example "I。+6,565").
+        if let Some(sign) = raw.char_indices().take(3).find_map(|(index, ch)| {
+            let icon = || raw[..index].chars().filter(|c| c.is_alphanumeric()).count() == 1;
+            ((ch == '+' || (matches!(ch, 'x' | 'X' | '×') && icon()))
+                && raw[index + ch.len_utf8()..].starts_with(|c: char| c.is_ascii_digit()))
+                .then_some(index)
+        }) {
+            raw = &raw[sign..];
+        }
+    }
+    raw
+}
+
 fn letters(text: &str) -> String {
     text.chars().filter(|c| c.is_alphabetic()).collect()
 }
@@ -2507,21 +2525,7 @@ fn match_core_rows(
             || effect_rows.contains(&line.rect.y) {
             continue;
         }
-        let mut raw = line
-            .text
-            .trim_start_matches(|c: char| !c.is_alphanumeric() && c != '×' && c != '+');
-        if !raw.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | 'x' | 'X' | '×')) {
-            // The affix icon can be recognized as a letter or a Chinese
-            // character directly before the value (for example "I。+6,565").
-            if let Some(sign) = raw.char_indices().take(3).find_map(|(index, ch)| {
-                let icon = || raw[..index].chars().filter(|c| c.is_alphanumeric()).count() == 1;
-                ((ch == '+' || (matches!(ch, 'x' | 'X' | '×') && icon()))
-                    && raw[index + ch.len_utf8()..].starts_with(|c: char| c.is_ascii_digit()))
-                    .then_some(index)
-            }) {
-                raw = &raw[sign..];
-            }
-        }
+        let raw = roll_text(&line.text);
         let numeric = raw.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | 'x' | 'X' | '×'));
         let explicit = raw.starts_with(['+', 'x', 'X', '×'])
             || raw

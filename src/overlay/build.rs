@@ -37,6 +37,12 @@ fn main() {
         ("card-greater", 2484882547u32),
         ("card-enhanced", 3898583345),
         ("card-temper-defensive", 724651577),
+        ("card-temper-offensive", 416022053),
+        ("card-temper-weapon", 3717525770),
+        ("card-temper-resource", 591027816),
+        ("card-temper-mobility", 1604205673),
+        ("card-temper-utility", 432698484),
+        ("card-temper-greater", 968938351),
     ] {
         let entry = &assets[key];
         assert_eq!(entry[2], format!("client/74542_Win64Client_3_3_1/48990/{frame}"));
@@ -48,11 +54,27 @@ fn main() {
         )
         .unwrap();
     }
-    // Only the mercenary catalog is needed by the overlay. Avoid embedding
+    // Extract only the data needed for recognition. Avoid embedding
     // the desktop artwork metadata, item descriptions and roll tables twice.
     let panel = "../../data/panel-meta.json";
     println!("cargo:rerun-if-changed={panel}");
     let meta: Value = serde_json::from_slice(&fs::read(panel).unwrap()).unwrap();
+    // Join the client's unambiguous recipe memberships to exact single-value
+    // labels. The planner's placeholder rows (|~|) are not usable evidence.
+    let mut temper_labels = std::collections::BTreeSet::new();
+    for (key, group) in meta["temperGroups"].as_object().expect("temper groups") {
+        let Some(tpl) = meta["rolls"][key]["tpl"].as_str() else { continue };
+        let Some((value, label)) = tpl.trim_start_matches('+').split_once(']') else { continue };
+        if !value.starts_with("[{VALUE") || value.contains("|~|") || label.contains('{') { continue; }
+        let name: String = label.chars().filter(|c| c.is_alphabetic()).collect();
+        if !name.is_empty() {
+            temper_labels.insert((name, group.as_str().expect("recipe category"), value.contains('%')));
+        }
+    }
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("temper-labels.json"),
+        serde_json::to_vec(&temper_labels).unwrap(),
+    ).unwrap();
     let mercenaries = meta.get("mercenaryCatalog").expect("mercenary catalog");
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("mercenaries.json"),
