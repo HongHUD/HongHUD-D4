@@ -33,19 +33,22 @@ fn main() {
     println!("cargo:rerun-if-changed={pack}");
     let assets: Value = serde_json::from_slice(&fs::read(index).unwrap()).unwrap();
     let bytes = fs::read(pack).unwrap();
-    for (key, frame) in [
-        ("card-greater", 2484882547u32),
-        ("card-enhanced", 3898583345),
-        ("card-temper-defensive", 724651577),
-        ("card-temper-offensive", 416022053),
-        ("card-temper-weapon", 3717525770),
-        ("card-temper-resource", 591027816),
-        ("card-temper-mobility", 1604205673),
-        ("card-temper-utility", 432698484),
-        ("card-temper-greater", 968938351),
+    for (key, atlas, frame) in [
+        ("card-greater", 48990, 2484882547u32),
+        ("card-enhanced", 48990, 3898583345),
+        ("card-temper-defensive", 48990, 724651577),
+        ("card-temper-offensive", 48990, 416022053),
+        ("card-temper-weapon", 48990, 3717525770),
+        ("card-temper-resource", 48990, 591027816),
+        ("card-temper-mobility", 48990, 1604205673),
+        ("card-temper-utility", 48990, 432698484),
+        ("card-temper-greater", 48990, 968938351),
+        // Item_Gem_Ruby_07 and _08 corroborate a socket, not a grade.
+        ("gem-2593128735", 339765, 2593128735),
+        ("gem-2593128736", 339765, 2593128736),
     ] {
         let entry = &assets[key];
-        assert_eq!(entry[2], format!("client/74542_Win64Client_3_3_1/48990/{frame}"));
+        assert_eq!(entry[2], format!("client/74542_Win64Client_3_3_1/{atlas}/{frame}"));
         let start = entry[0].as_u64().unwrap() as usize;
         let len = entry[1].as_u64().unwrap() as usize;
         fs::write(

@@ -186,7 +186,7 @@ pub(super) fn empty_rows(
         {
             return Vec::new();
         }
-        let Some((x, y, None)) = socket(job, header.x, r) else {
+        let Some((x, y, None)) = socket(job, header.x, line) else {
             return Vec::new();
         };
         if rows.len() == 2
@@ -243,12 +243,13 @@ impl GemTarget {
 }
 
 #[cfg(test)]
-pub(super) fn probe(job: &ScanJob, left: i32, row: RectI) -> Option<(String, i32, i32)> {
+pub(super) fn probe(job: &ScanJob, left: i32, line: &Line) -> Option<(String, i32, i32)> {
+    let row = line.rect;
     let grid = Grid::new(job)?;
     if row.w < grid.px(60) || !grid.within(row.h, 19, 46) {
         return None;
     }
-    socket(job, left, row)
+    socket(job, left, line)
         .map(|(x, y, icon)| (icon.map_or("Rim".to_string(), |i| format!("{i:?}")), x, y))
 }
 
@@ -256,7 +257,9 @@ pub(super) fn probe(job: &ScanJob, left: i32, row: RectI) -> Option<(String, i32
 // The four metal tips distinguish the socket rim from a regular bullet, star,
 // blue tempering glyph or stray red text. Only the two measured native icons
 // have a positive test for their interior. Other interiors stay unverified.
-fn socket(job: &ScanJob, left: i32, line: RectI) -> Option<(i32, i32, Option<Icon>)> {
+fn socket(job: &ScanJob, left: i32, row: &Line) -> Option<(i32, i32, Option<Icon>)> {
+    let line = row.rect;
+    let mut partial = None;
     let crop = job.crop;
     let grid = Grid::new(job)?;
     let mid = line.y + line.h / 2;
@@ -276,8 +279,8 @@ fn socket(job: &ScanJob, left: i32, line: RectI) -> Option<(i32, i32, Option<Ico
                 let p = &job.pixels[k..];
                 (p[2], p[1], p[0])
             };
-            // Large gems cover the inner arcs. Both silver ends and both
-            // copper edges with a dark outline must survive on the same ring.
+            // A complete ring has silver tips and two copper edges on dark ink.
+            // A weak copper edge needs additional evidence below.
             // Minimize displacement from the reference grid. A one-pixel
             // horizontal phase change can move the copper edge outwards.
             let silver = |dx, dy| {
@@ -310,14 +313,10 @@ fn socket(job: &ScanJob, left: i32, line: RectI) -> Option<(i32, i32, Option<Ico
             let Some(cost) = [(-3, -16), (2, -16), (-3, 15), (2, 15)]
                 .into_iter()
                 .map(|(dx, dy)| silver(dx, dy))
-                .chain([-15, 14].into_iter().map(copper))
                 .sum::<Option<usize>>()
             else {
                 continue;
             };
-            if best.is_some_and(|(c, _)| c <= cost) {
-                continue;
-            }
             let rgb = |dx, dy| pixel(grid.rim(dx), grid.rim(dy));
             let red = [-6, -3, 0, 3, 6]
                 .into_iter()
@@ -326,6 +325,20 @@ fn socket(job: &ScanJob, left: i32, line: RectI) -> Option<(i32, i32, Option<Ico
                     r > 90 && r.saturating_sub(g.max(b)) > 45
                 })
                 .count();
+            let sides = [copper(-15), copper(14)];
+            let [Some(l), Some(r)] = sides else {
+                if best.is_none() && red >= 4 && row.number_x.is_some()
+                    && partial.is_none_or(|(c, _, _)| cost < c)
+                    && partial_ruby(job, grid, row, x, pixel)
+                {
+                    partial = Some((cost, x, y));
+                }
+                continue;
+            };
+            let cost = cost + l + r;
+            if best.is_some_and(|(c, _)| c <= cost) {
+                continue;
+            }
             let bone = [-6, -3, 0, 3, 6]
                 .into_iter()
                 .filter(|&dx| {
@@ -348,7 +361,39 @@ fn socket(job: &ScanJob, left: i32, line: RectI) -> Option<(i32, i32, Option<Ico
             best = Some((cost, (x, y, icon)));
         }
     }
-    best.map(|(_, hit)| hit)
+    best.map(|(_, hit)| hit).or_else(|| partial.map(|(_, x, y)| (x, y, Some(Icon::Ruby))))
+}
+
+mod ruby;
+
+fn partial_ruby(
+    job: &ScanJob,
+    grid: Grid,
+    row: &Line,
+    x: i32,
+    pixel: impl Fn(i32, i32) -> (u8, u8, u8),
+) -> bool {
+    // JPEG chroma bleed can erase the copper hue. At least one side still
+    // needs a bright edge over a dark outline, plus a red interior.
+    let outline = [-15, 14].into_iter().any(|dx| {
+        let u = grid.rim(dx);
+        let v = grid.rim(2);
+        (-1..=1).any(|a| pixel(u + a, v).1 >= 80 && pixel(u + a, v + 1).1 < 32)
+    });
+    let Some(effect) = row.text.trim().strip_prefix(['+', 'x', 'X', '×']) else {
+        return false;
+    };
+    let text = effect_rect(grid, x, row.rect);
+    outline && effect.trim_start().starts_with(|c: char| c.is_ascii_digit())
+        && effect.chars().any(char::is_alphabetic)
+        && !effect.contains(['[', '［', '【'])
+        && text.w >= grid.px(60) && visible(job, text)
+        && ruby::similarity(grid, pixel) >= 0.80
+}
+
+fn effect_rect(grid: Grid, x: i32, r: RectI) -> RectI {
+    let overlap = (x + grid.rim(14) + 1 - r.x).max(0);
+    RectI { x: r.x + overlap, w: r.w - overlap, ..r }
 }
 
 // Don't revive a stale OCR label under a pointer, a lost line or a red
@@ -410,7 +455,7 @@ pub(super) fn inspect(job: &ScanJob, lines: &[Line], header: RectI, end: Option<
         {
             continue;
         }
-        let Some((x, y, icon)) = socket(job, header.x, r) else {
+        let Some((x, y, icon)) = socket(job, header.x, line) else {
             continue;
         };
         // Stop ordinary affix/aspect matching even if the grade is unreadable.
@@ -428,12 +473,7 @@ pub(super) fn inspect(job: &ScanJob, lines: &[Line], header: RectI, end: Option<
         // text box. Only after all four rim tips and the interior
         // agree, exclude that ring from text-color and ink checks. Keep
         // the original OCR string, right edge, row identity and cache stamp.
-        let overlap = (x + grid.rim(14) + 1 - r.x).max(0);
-        let text = RectI {
-            x: r.x + overlap,
-            w: r.w - overlap,
-            ..r
-        };
+        let text = effect_rect(grid, x, r);
         if text.w < grid.px(60) || !visible(job, text) {
             continue;
         }

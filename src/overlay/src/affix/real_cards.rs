@@ -62,7 +62,7 @@ pub(crate) fn measure(
                 }
                 let start = Instant::now();
                 let badge = traits::probe(&job, x, line);
-                let socket = gems::probe(&job, x, line.rect);
+                let socket = gems::probe(&job, x, line);
                 let special_us = start.elapsed().as_micros();
                 for (i, (x, y, kind)) in markers.iter().enumerate() {
                     let r = line.rect;
@@ -80,9 +80,13 @@ pub(crate) fn measure(
                         let mut fields = kind.split(':');
                         assert_eq!(detected, fields.next().unwrap(), "{id}: marker at text ({x},{y})");
                         if let Some(name) = fields.next() {
-                            let value = fields.next().expect("missing tempered value");
+                            if detected == "Ruby" {
+                                assert_eq!(line.text, name, "{id}: socket effect at ({x},{y})");
+                            } else {
+                                let value = fields.next().expect("missing tempered value");
+                                traits::check_temper(&job, left.unwrap(), line, name, value);
+                            }
                             assert!(fields.next().is_none());
-                            traits::check_temper(&job, left.unwrap(), line, name, value);
                         }
                         matched[i] += 1;
                     }
