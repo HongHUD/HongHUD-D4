@@ -2,6 +2,8 @@
 
 日常使用先读玩家说明，修改代码从开发与启动开始。验收、性能和回放记录反映文中标记的版本、设备与时间，不能替代当前版本的回归结果。
 
+继续 PR #36 的游戏画面检测工作，先看[下一步与开发顺序](scene-review-roadmap.md)和[03 遗留项](scene-review-roadmap.md#03-遗留项)。
+
 ## 玩家与运行
 
 - [洪哥暗黑4助手使用说明](player-guide.md)（含最低分辨率、巫师附魔角框、巅峰盘职业确认、装备对照、快捷键和误检诊断）
@@ -32,6 +34,7 @@
 
 ## 计划与验收
 
+- [游戏画面检测 · 52 项审查总表](scene-review-roadmap.md#52-项审查总表) · [五阶段开发顺序](scene-review-roadmap.md#五阶段开发顺序) · [7 项技术待办](scene-review-roadmap.md#技术待办) · [人工验收与回归基线](scene-review-roadmap.md#验收与回归基线)
 - [HongHUD 暗黑核高亮执行总清单](highlight-roadmap.md)
 - [装备卡逐项验收](equipment-highlight-todo.md)
 - [游戏内统一合成、装备目标卡、重复悬停复用、淡入文字恢复与 OCR 分段实测](card-composition.md)
