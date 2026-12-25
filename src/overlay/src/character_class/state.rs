@@ -10,7 +10,7 @@ const VOTE_WINDOW: Duration = Duration::from_secs(1);
 pub(super) enum Evidence {
     Missing,
     Conflict,
-    /// A complete weapon layout, stable class-only page, or independently solved canvas.
+    /// A complete weapon layout, stable class-only page, or independently solved skill tree.
     Unique(CharacterClass),
     Icon(CharacterClass),
 }

@@ -1531,6 +1531,8 @@ impl Direct2DOverlay {
                 if self.mismatch_notice {
                     format!("游戏角色是{}，当前配装适用于{}", class_label(class.id()), build.class_label())
                 } else { String::new() }
+            } else if paragon.is_some_and(|v| v.needs_class_confirmation) {
+                crate::desktop_session::OverlayState::WaitingParagonClass.label().to_owned()
             } else if game_class.is_none() {
                 "未能识别到职业".to_owned()
             } else if self.visibility.enabled() && worms.visible() {
@@ -1548,12 +1550,7 @@ impl Direct2DOverlay {
                 format!("{}  |  {} · {}", view.summary(build), guide, variant.name)
             } else if let Some(view) = paragon {
                 let count = view.visible_marks(self.width, self.height).count();
-                let mut line = if view.needs_class_confirmation {
-                    format!(
-                        "{} · {} | 显示技能栏或打开装备栏确认职业",
-                        guide, variant.name
-                    )
-                } else if let Some(instruction) = &view.instruction {
+                let mut line = if let Some(instruction) = &view.instruction {
                     format!("{} · {} | {instruction}", guide, variant.name)
                 } else if count == 0 {
                     format!("{} · {} | 巅峰盘定位中 · 缩小视野，露出盘边或接门", guide, variant.name)

@@ -8,8 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod evidence;
-mod identity;
-pub(crate) use identity::identify as identify_class;
 pub(crate) use evidence::glyph_art;
 mod guide;
 pub use guide::ParagonGuide;
@@ -59,6 +57,10 @@ pub struct ParagonView {
 }
 
 impl ParagonView {
+    pub(crate) fn waiting_for_class(field: Field) -> Self {
+        Self { clip: field.clip, needs_class_confirmation: true, ..Self::default() }
+    }
+
     pub fn visible_marks(
         &self,
         width: i32,
@@ -1508,7 +1510,7 @@ impl ParagonTracking {
     ) -> ParagonView {
         let mut result = ParagonView {
             clip: field.clip,
-            needs_class_confirmation: !confirmed && !variant.paragon.is_empty(),
+            needs_class_confirmation: !confirmed,
             ..ParagonView::default()
         };
         if !confirmed || !build.paragon_catalog_complete || !variant.paragon_topology_complete {
@@ -1998,8 +2000,10 @@ mod tests {
         };
         let mut guide = ParagonGuide::new(std::path::Path::new("../../data"));
         let mut solve = |confirmed| guide.update(&f, field, build, variant, confirmed, (2094.,636.), false);
-        assert!(solve(false).marks.is_empty());
+        let waiting = solve(false);
+        assert!(waiting.needs_class_confirmation && waiting.marks.is_empty());
         let view = solve(true);
+        assert!(!view.needs_class_confirmation);
         let shown: Vec<_> = view.visible_marks(2560, 1440).collect();
         let glyphs: Vec<_> = shown.iter().filter(|(m, _)| m.kind == MarkKind::Glyph).collect();
         assert_eq!(glyphs.len(), 1);

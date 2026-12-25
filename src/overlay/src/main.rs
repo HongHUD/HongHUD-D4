@@ -1064,6 +1064,16 @@ fn run_overlay(
             && matches!(page.mode, WorkMode::Idle | WorkMode::Equipment | WorkMode::Temper)
             && jobs.cards.card_bounds().iter().all(Option::is_none);
         publication.crafting(crafting.update(&plans.artisan, &frame, craft_active, new_frame, now));
+        // A recheck suspends page jobs. Publish the same instruction as a
+        // cold start without authorizing a board search or exposing old marks.
+        let waiting_board;
+        if publication.show && game_class.is_none() && class_tracker.suspended() {
+            if let Scene::Paragon(field) = scene_tracker.actionable() {
+                waiting_board = paragon::ParagonView::waiting_for_class(field);
+                publication.content.paragon = Some(&waiting_board);
+                publication.guidance = true;
+            }
+        }
         // The sorcerer's enchant slots belong to Skills, not a separate
         // character tab. Don't mistake the same spell in the action bar for
         // a chosen enchantment or draw over a newly opened item tooltip.

@@ -41,6 +41,9 @@ macro_rules! status_enum {
             pub fn id(self) -> &'static str {
                 match self { $(Self::$state => $wire),* }
             }
+            pub(crate) fn label(self) -> &'static str {
+                match self { $(Self::$state => $label),* }
+            }
         }
 
         #[cfg(test)]
@@ -137,7 +140,7 @@ impl Snapshot {
                 OverlayState::CaptureError => Some("画面捕获失败，请检查游戏显示模式"),
                 OverlayState::RenderError => Some("高亮提交失败，已隐藏旧标记"),
                 OverlayState::ClassMismatch => Some("游戏职业与配装不符，请切换角色或配装"),
-                OverlayState::WaitingParagonClass => Some("尚未确认职业，打开角色面板后再回到巅峰盘"),
+                OverlayState::WaitingParagonClass => Some(current.state.label()),
                 OverlayState::WaitingParagon => Some("巅峰盘定位中，可缩小视野露出盘边或接门"),
                 OverlayState::WaitingTree if current.game_class.is_none() =>
                     Some("尚未确认职业，打开角色面板后再回到技能树"),

@@ -4,7 +4,7 @@
 
 ## 玩家与运行
 
-- [洪哥暗黑4助手使用说明](player-guide.md)（含装备对照、快捷键和误检诊断）
+- [洪哥暗黑4助手使用说明](player-guide.md)（含巅峰盘职业确认、装备对照、快捷键和误检诊断）
 - [Mobalytics 第 16 赛季 79 条字段核验明细](mobalytics-s16-audit.md)
 - [五平台构筑导入、部分配置、第 16 赛季多职业原文实测与 74542 回放](import-platforms.md)
 - [地狱狂潮蠕虫候选点](hellwyrm.md)

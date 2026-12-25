@@ -1,10 +1,10 @@
-//! At most one cold identity search per stationary canvas. A result from
+//! At most one identity search per stationary skill tree. A result from
 //! before a drag, resize, page switch or capture loss cannot be published.
 use super::CharacterClass;
 use crate::{
     background::Background,
     matcher,
-    paragon::{self, Frame, ParagonGuide},
+    paragon::Frame,
     scene::Scene,
 };
 use std::hash::{DefaultHasher, Hasher};
@@ -167,11 +167,9 @@ impl PanelReader {
             }
         }
     }
-    fn poll(&mut self, frame: &Frame<'_>, scene: Scene) -> Option<CharacterClass> {
+    fn poll(&mut self, frame: &Frame<'_>) -> Option<CharacterClass> {
         let result = self.worker.as_mut()?.poll()??;
-        if result.still_visible(frame)
-            && (!matches!(scene, Scene::Paragon(_)) || ParagonGuide::modal_field(frame).is_none())
-        {
+        if result.still_visible(frame) {
             return Some(result.hero);
         }
         self.clear();
@@ -184,6 +182,12 @@ impl PanelReader {
         scene: Scene,
         fresh: bool,
     ) -> Option<CharacterClass> {
+        // A board may restore an already known class via PausedCanvas, but
+        // must never start a search or accept a late skill-tree result.
+        let Scene::SkillTree(view) = scene else {
+            self.clear();
+            return None;
+        };
         // Cached WGC pixels are identical. A pending job can finish while the
         // canvas is stationary, but it must not trigger another stamp or search.
         if !fresh
@@ -192,7 +196,7 @@ impl PanelReader {
                 .as_ref()
                 .is_some_and(|previous| previous.same_view(scene, frame))
         {
-            return self.poll(frame, scene);
+            return self.poll(frame);
         }
         let Some(canvas) = Canvas::capture(frame, scene) else {
             self.clear();
@@ -208,14 +212,11 @@ impl PanelReader {
         if self.worker.is_none() {
             self.worker = Background::new("panel-class").ok();
         }
-        if let Some(hero) = self.poll(frame, scene) {
+        if let Some(hero) = self.poll(frame) {
             return Some(hero);
         }
         let worker = self.worker.as_mut()?;
-        if self.source.is_none()
-            && worker.ready()
-            && (!matches!(scene, Scene::Paragon(_)) || ParagonGuide::modal_field(frame).is_none())
-        {
+        if self.source.is_none() && worker.ready() {
             self.source = Some(canvas);
             let (width, height, pixels) = (frame.width, frame.height, frame.pixels.to_vec());
             worker.submit(move |ticket| {
@@ -224,13 +225,7 @@ impl PanelReader {
                     width,
                     height,
                 };
-                match scene {
-                    Scene::Paragon(field) => paragon::identify_class(&frame, field),
-                    Scene::SkillTree(view) => {
-                        matcher::identify_class(&frame, view, || ticket.cancelled())
-                    }
-                    _ => None,
-                }
+                matcher::identify_class(&frame, view, || ticket.cancelled())
             });
         }
         None
@@ -242,6 +237,26 @@ mod tests {
     use super::*;
     use crate::matcher::ViewKind;
     use std::time::{Duration, Instant};
+    #[test]
+    fn board_does_not_create_a_class_worker() {
+        for file in ["paragon/eternal-zoom.png", "paragon/root.jpg"] {
+            let mut img = image::open(std::path::Path::new("../../test/fixtures").join(file))
+                .unwrap().into_rgba8();
+            for p in img.pixels_mut() {
+                p.0.swap(0, 2);
+            }
+            let f = Frame {
+                pixels: img.as_raw(), width: img.width() as usize, height: img.height() as usize,
+            };
+            let class = crate::character_class::ClassFrame::new(f.pixels, f.width, f.height).unwrap();
+            let scene = crate::scene::classify(&f, class);
+            assert!(matches!(scene, Scene::Paragon(_)), "{file}");
+            let mut reader = PanelReader::default();
+            assert!(reader.observe(&f, scene, true).is_none());
+            assert!(reader.worker.is_none() && reader.source.is_none());
+        }
+    }
+
     #[test]
     fn closing_a_tree_cancels_even_a_ready_answer_and_stationary_pixels_can_restart() {
         let mut img = image::RgbaImage::new(2560, 1440);

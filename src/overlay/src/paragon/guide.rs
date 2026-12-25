@@ -993,13 +993,13 @@ impl ParagonGuide {
         cursor: (f32, f32),
         left_pressed: bool,
     ) -> ParagonView {
-        if !confirmed || !build.paragon_catalog_complete || !(variant.paragon_topology_complete || variant.paragon_partial) {
+        if !confirmed {
             self.clear();
-            return ParagonView {
-                clip: field.clip,
-                needs_class_confirmation: !confirmed && !variant.paragon.is_empty(),
-                ..ParagonView::default()
-            };
+            return ParagonView::waiting_for_class(field);
+        }
+        if !build.paragon_catalog_complete || !(variant.paragon_topology_complete || variant.paragon_partial) {
+            self.clear();
+            return ParagonView { clip: field.clip, ..ParagonView::default() };
         }
         if left_pressed && !self.left_pressed {
             let (w, h) = (frame.width as f32, frame.height as f32);

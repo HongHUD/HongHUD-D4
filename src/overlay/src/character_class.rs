@@ -159,7 +159,7 @@ impl ClassTracker {
     }
 
     /// Called only for a usable surface. A cached frame may receive an
-    /// independently solved tree or board, but cannot advance a two-frame vote.
+    /// independently solved skill tree, but cannot advance a two-frame vote.
     pub(crate) fn observe(
         &mut self,
         frame: &crate::paragon::Frame<'_>,
@@ -173,6 +173,13 @@ impl ClassTracker {
             if let Some(mut class) = ClassFrame::new(frame.pixels, frame.width, frame.height) {
                 class.gpu = scenes.gpu;
                 let resumed = self.resume_canvas(frame, scenes.observed());
+                // Suppress direct votes even on the first board frame, before
+                // the scene is stable. A confirmed class still checks conflicts.
+                if self.trusted().is_none() && matches!(scenes.observed(), Scene::Paragon(_)) {
+                    self.interrupt_sampling();
+                    self.last_event = Some("waiting_paragon_class");
+                    return;
+                }
                 self.observe_scene(class, now, scenes.actionable());
                 // Direct evidence on this frame can still veto the resume.
                 if resumed.is_some() && resumed == self.trusted() {

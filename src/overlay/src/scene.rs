@@ -385,6 +385,15 @@ mod tests {
             ), "{name}: {scene:?}");
             let mut tracker = ClassTracker::default();
             let now = Instant::now();
+            if name == "board" {
+                let mut scenes = SceneTracker::default();
+                scenes.observe_frame(scene, Some(frame));
+                let board = Frame { pixels: &pixels, width: 2560, height: 1351 };
+                tracker.observe(&board, &scenes, true, true, now);
+                assert_eq!(tracker.trusted(), None);
+                assert_eq!(tracker.confirmation_delay(now), None);
+                continue;
+            }
             tracker.update(frame, now, false);
             tracker.update(frame, now + Duration::from_millis(110), false);
             assert_eq!(tracker.confirmed(), Some(CharacterClass::Barbarian), "{name}");

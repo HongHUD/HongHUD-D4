@@ -4,18 +4,10 @@ use super::{Field, Frame, Mark, MarkKind};
 use std::{collections::HashMap, sync::LazyLock};
 
 #[derive(serde::Deserialize)]
-pub(super) struct Catalog {
+struct Catalog {
     glyphs: HashMap<String, HashMap<String, u32>>,
-    pub(super) boards: HashMap<String, HashMap<String, Board>>,
 }
-#[derive(serde::Deserialize)]
-pub(super) struct Board {
-    #[serde(flatten)]
-    pub(super) definition: super::ParagonDefinition,
-    pub(super) art: String,
-    pub(super) attributes: Vec<u16>,
-}
-pub(super) static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../../data/scene-paragon.json"))
         .expect("board and glyph catalog")
 });

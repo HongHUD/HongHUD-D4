@@ -27,7 +27,7 @@ struct Input {
     marker_rows: Vec<(i32, i32, String)>,
 }
 
-fn classify(p: &[u8], (w, h): (usize, usize), evidence: Evidence) -> String {
+fn classify(p: &[u8], (w, h): (usize, usize), evidence: Evidence) -> crate::scene::Scene {
     let mut class = ClassFrame::new(p, w, h).unwrap();
     class.gpu = Some(evidence);
     let frame = crate::paragon::Frame {
@@ -35,7 +35,7 @@ fn classify(p: &[u8], (w, h): (usize, usize), evidence: Evidence) -> String {
         width: w,
         height: h,
     };
-    format!("{:?}", crate::scene::classify(&frame, class))
+    crate::scene::classify(&frame, class)
 }
 
 #[test]
@@ -172,7 +172,8 @@ fn replay() {
             }),
             "{id}: changed client bytes"
         );
-        let observed = classify(&pixels, size, found);
+        let detected = classify(&pixels, size, found);
+        let observed = format!("{detected:?}");
         let mut f = ClassFrame::new(&pixels, w, h).unwrap();
         f.gpu = Some(found);
         let inventory = serde_json::json!({"bag":f.equipment_visible(),"stash":f.stash_visible(),
@@ -225,6 +226,21 @@ fn replay() {
             width: w,
             height: h,
         };
+        // One actual input, one new tracker. No invented second capture or
+        // assumption about which character owns this board.
+        let board_start = if matches!(detected, crate::scene::Scene::Paragon(_)) {
+            let mut scenes = crate::scene::SceneTracker::default();
+            scenes.observe_frame(detected, Some(f));
+            let mut tracker = crate::character_class::ClassTracker::default();
+            tracker.observe(&page, &scenes, true, true, Instant::now());
+            assert_eq!(tracker.trusted(), None, "{id}: cold board locked a class");
+            let status = serde_json::to_value(tracker.status()).unwrap();
+            assert!(status["candidate"].is_null(), "{id}: cold board voted");
+            assert_eq!(status["event"], "waiting_paragon_class", "{id}");
+            Some(status)
+        } else {
+            None
+        };
         let war = crate::warplan::replay_evidence(&page);
         let crafting = crate::artisan::replay_sheet(&page);
         let labels = panels
@@ -269,7 +285,7 @@ fn replay() {
             }
         }
         writeln!(log, "{}", serde_json::json!({
-            "id":id, "size":size,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
+            "id":id, "size":size,"board_start":board_start,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
             "world_map":found.world_map,"whispers":found.whispers, "hud":found.hud, "scores":found.hud_scores,
             "equipment":equipment,"war":war,"crafting":crafting,"craft_labels":labels,"expertise":expertise,"controls":controls,"bar":found.bar_pose, "vote":format!("{:?}",found.vote), "scene":observed, "wall_us":wall
         })).unwrap();
@@ -311,7 +327,7 @@ fn foreground_client() {
         {
             let size = (grab.width, grab.height);
             let result = grab.evidence();
-            eprintln!("{size:?}: {} {result:?}", classify(&pixels, size, result));
+            eprintln!("{size:?}: {:?} {result:?}", classify(&pixels, size, result));
             for pixel in pixels.chunks_exact_mut(4) {
                 pixel.swap(0, 2);
             }

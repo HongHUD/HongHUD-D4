@@ -297,7 +297,6 @@ fn external_scene_candidates() {
                 scene::Scene::SkillTree(view) => {
                     crate::matcher::identify_class(&frame, view, || false)
                 }
-                scene::Scene::Paragon(field) => paragon::identify_class(&frame, field),
                 _ => None,
             }
         } else {
