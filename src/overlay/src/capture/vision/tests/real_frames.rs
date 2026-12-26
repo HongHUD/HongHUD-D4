@@ -4,6 +4,8 @@ use super::*;
 use crate::capture::{whispers, CaptureStatus, GameWindows, ScreenCapturer};
 use std::{fs, io::Write, path::PathBuf, time::Duration};
 
+mod sequence;
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
@@ -13,6 +15,9 @@ struct Input {
     client: [usize; 4],
     scene: Option<String>,
     vote: Option<String>,
+    // Each optional label comes from a reviewed original, never the detector.
+    tabs: Option<TabExpectations>,
+    step: Option<sequence::Expected>,
     #[serde(default)]
     check_tree: bool,
     // A manually inspected edge view with no reliable anchors may explicitly
@@ -27,6 +32,28 @@ struct Input {
     marker_rows: Vec<(i32, i32, String)>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TabExpectations {
+    panel_input: Option<crate::scene::PanelInput>,
+    controller_source_left: Option<bool>,
+    nav: Option<StripLabel>,
+    bag: Option<StripLabel>,
+    tree: Option<StripLabel>,
+    vendor: Option<StripLabel>,
+    equipment_tab: Option<bool>,
+    bag_confirmed: Option<bool>,
+    bag_selected: Option<u8>,
+    skills_panel: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+enum StripLabel {
+    Uncertain,
+    #[serde(untagged)]
+    Visible(bool),
+}
+
 fn classify(p: &[u8], (w, h): (usize, usize), evidence: Evidence) -> crate::scene::Scene {
     let mut class = ClassFrame::new(p, w, h).unwrap();
     class.gpu = Some(evidence);
@@ -36,6 +63,69 @@ fn classify(p: &[u8], (w, h): (usize, usize), evidence: Evidence) -> crate::scen
         height: h,
     };
     crate::scene::classify(&frame, class)
+}
+
+// Measure a resident, verified original at its recorded client origin. Each
+// iteration is independent. Never feed repetitions to the scene tracker.
+fn input_cost(
+    gpu: &mut Hardware,
+    src: &ID3D11Texture2D,
+    origin: (usize, usize),
+    pixels: &[u8],
+    size: (usize, usize),
+    id: &str,
+) {
+    use std::hint::black_box;
+    let frequency = gpu.query(D3D11_QUERY_TIMESTAMP_DISJOINT);
+    let start = gpu.query(D3D11_QUERY_TIMESTAMP);
+    let end = gpu.query(D3D11_QUERY_TIMESTAMP);
+    let mut samples = [const { Vec::new() }; 4];
+    let mut last = None;
+    let detect = |gpu: &mut Hardware| {
+        assert!(gpu.detector.dispatch(&gpu.dev, &gpu.ctx, src, origin, size).unwrap());
+    };
+    for round in 0..220 {
+        unsafe {
+            gpu.ctx.Begin(&frequency);
+            gpu.ctx.End(&start);
+            detect(gpu);
+            gpu.ctx.End(&end);
+            gpu.ctx.End(&frequency);
+        }
+        let expected = gpu.detector.read(&gpu.ctx).unwrap();
+        let freq: D3D11_QUERY_DATA_TIMESTAMP_DISJOINT = unsafe { gpu.result(&frequency) };
+        let a: u64 = unsafe { gpu.result(&start) };
+        let b: u64 = unsafe { gpu.result(&end) };
+        let t = Instant::now();
+        detect(gpu);
+        let mut evidence = gpu.detector.read(&gpu.ctx).unwrap();
+        let wall = t.elapsed();
+        assert_eq!(evidence, expected, "{id}: inconsistent GPU observations");
+        let t = Instant::now();
+        evidence.refine(black_box(pixels), size);
+        let refinement = t.elapsed();
+        let scene = classify(pixels, size, evidence);
+        let mut class = ClassFrame::new(pixels, size.0, size.1).unwrap();
+        class.gpu = Some(evidence);
+        let input = crate::scene::PanelInput::detect(scene, class);
+        let panel = (scene == crate::scene::Scene::Equipment)
+            .then(|| crate::scene::EquipmentPanel::detect(class));
+        let observation = black_box((scene, input, panel, evidence.prompts));
+        let cpu = t.elapsed();
+        if let Some(previous) = last.replace(observation) {
+            assert_eq!(observation, previous, "{id}: inconsistent panel observations");
+        }
+        if round >= 20 && !freq.Disjoint.as_bool() && freq.Frequency > 0 && b >= a {
+            samples[0].push((b - a) as f64 * 1e6 / freq.Frequency as f64);
+            for (bucket, time) in samples[1..].iter_mut().zip([wall, refinement, cpu]) {
+                bucket.push(time.as_secs_f64() * 1e6);
+            }
+        }
+    }
+    for (name, values) in ["gpu", "host", "refine", "panel"].into_iter().zip(samples) {
+        assert!(!values.is_empty(), "{id}: no valid GPU timestamps");
+        stats(&format!("input {id} {name}"), values);
+    }
 }
 
 // A player screenshot can show the complete skill panel without carrying
@@ -71,6 +161,7 @@ fn replay() {
         serde_json::from_slice(&fs::read(std::env::var_os("D4_REAL_FRAMES").unwrap()).unwrap())
             .unwrap();
     assert!(!inputs.is_empty());
+    let mut sequence = sequence::Recording::open(&inputs);
     if inputs.iter().any(|i| i.check_tree) {
         let guide =
             std::env::var_os("D4_REAL_TREE_GUIDE").expect("check_tree requires D4_REAL_TREE_GUIDE");
@@ -94,6 +185,8 @@ fn replay() {
         client: [x, y, w, h],
         scene,
         vote,
+        tabs,
+        step,
         check_tree,
         tree_lock,
         bullet_rows,
@@ -106,7 +199,7 @@ fn replay() {
             "duplicate or empty id {id}"
         );
         assert!(
-            w >= 320 && h >= 240 && w <= source.0 && h <= source.1,
+            w >= 320 && h >= 1080 && w <= source.0 && h <= source.1,
             "{id}: invalid dimensions"
         );
         assert!(
@@ -153,6 +246,8 @@ fn replay() {
         } else {
             Evidence::default()
         };
+        let seeds = found.prompts;
+        found.refine(&pixels, size);
         found.set_whispers(if map {
             world.bounds(&gpu.ctx, size).unwrap()
         } else {
@@ -198,6 +293,9 @@ fn replay() {
             }),
             "{id}: changed client bytes"
         );
+        if std::env::var_os("D4_REAL_INPUT_TIMING").is_some() {
+            input_cost(&mut gpu, &src, (x, y), &pixels, size, &id);
+        }
         let detected = classify(&pixels, size, found);
         let observed = format!("{detected:?}");
         let mut f = ClassFrame::new(&pixels, w, h).unwrap();
@@ -253,6 +351,67 @@ fn replay() {
             width: w,
             height: h,
         };
+        let panel_input = crate::scene::PanelInput::detect(detected, f);
+        let trace = sequence.as_mut().map(|s| s.observe(detected, f, source, step, &mut errors));
+        let controller_source_left = match (detected, panel_input) {
+            (crate::scene::Scene::Equipment | crate::scene::Scene::Talisman, crate::scene::PanelInput::Xbox) =>
+                f.controller_card_source_left(),
+            _ => None,
+        };
+        let input_tabs = serde_json::json!({
+            "panel_input": panel_input,
+            "controller_source_left": controller_source_left,
+            "equipment_tab":page.equipment_tab(found.prompts.nav).is_some(),
+            "class_tab":f.class_tab().map(|c| c.id()),
+            "selected_mechanic":f.selected_mechanic().map(|c| c.id()),
+            "bag_shift":found.bag.map(|t| t.shift),"bag_scores":f.bag_scores(),
+            "bag_selected":found.bag.and_then(|t| t.selected),
+            "bag_confirmed":f.has_bag_art(),
+            "skills_panel":matches!(page.tree_tab_at(false, found.prompts.tree),
+                Some(crate::paragon::CharacterTab::Skills(_))),
+        });
+        if let Some(tabs) = tabs {
+            use crate::capture::prompts::Strip;
+            if let Some(expected) = tabs.panel_input {
+                if panel_input != expected {
+                    errors.push(format!("{id}: panel input expected {expected:?}, got {panel_input:?}"));
+                }
+            }
+            let prompts = found.prompts;
+            for (name, label, strip) in [
+                ("nav", tabs.nav, prompts.nav),
+                ("bag", tabs.bag, prompts.bag),
+                ("tree", tabs.tree, prompts.tree),
+                ("vendor", tabs.vendor, prompts.vendor),
+            ] {
+                if let Some(expected) = label {
+                    if !matches!((&expected, strip),
+                        (StripLabel::Uncertain, Strip::Uncertain)
+                        | (StripLabel::Visible(true), Strip::Xbox(_))
+                        | (StripLabel::Visible(false), Strip::Absent)) {
+                        errors.push(format!("{id}: {name} Xbox pair expected {expected:?}, got {strip:?}"));
+                    }
+                }
+            }
+            if let Some(want) = tabs.bag_selected {
+                assert!((1..=5).contains(&want));
+                if input_tabs["bag_selected"] != want {
+                    errors.push(format!("{id}: selected icon expected {want}, got {}", input_tabs["bag_selected"]));
+                }
+            }
+            for (name, label) in [
+                ("controller_source_left", tabs.controller_source_left),
+                ("equipment_tab", tabs.equipment_tab),
+                ("bag_confirmed", tabs.bag_confirmed),
+                ("skills_panel", tabs.skills_panel),
+            ] {
+                if let Some(expected) = label {
+                    if input_tabs[name] != expected {
+                        errors.push(format!("{id}: {name} expected {expected}, got {}", input_tabs[name]));
+                    }
+                }
+            }
+        }
         // One actual input, one new tracker. No invented second capture or
         // assumption about which character owns this board.
         let board_start = if matches!(detected, crate::scene::Scene::Paragon(_)) {
@@ -312,7 +471,7 @@ fn replay() {
             }
         }
         writeln!(log, "{}", serde_json::json!({
-            "id":id, "size":size,"board_start":board_start,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
+            "sequence":trace,"prompt_seeds":seeds, "prompts":found.prompts, "input_tabs":input_tabs, "id":id, "size":size,"board_start":board_start,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
             "world_map":found.world_map,"whispers":found.whispers, "hud":found.hud, "scores":found.hud_scores,
             "equipment":equipment,"war":war,"crafting":crafting,"craft_labels":labels,"expertise":expertise,"controls":controls,"bar":found.bar_pose, "vote":format!("{:?}",found.vote), "scene":observed, "wall_us":wall
         })).unwrap();

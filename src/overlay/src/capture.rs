@@ -1,13 +1,16 @@
 use crate::telemetry::{self, Level};
 mod game_window;
+mod input;
+pub(crate) use input::InputWake;
 pub(crate) use game_window::GameWindows;
 mod readback;
 mod wgc;
 mod whispers;
 mod hud;
+pub(crate) mod prompts;
 pub(crate) use hud::locate_bar;
 mod vision;
-pub(crate) use vision::{BarPose, Evidence};
+pub(crate) use vision::{BarPose, Evidence, SlotObservation};
 #[cfg(test)]
 pub(crate) use vision::tests::gpu_reader;
 #[cfg(test)]
@@ -86,6 +89,24 @@ impl CapturePace {
             CaptureScene::Tree | CaptureScene::Warplan => 100,
         };
         self.start_burst(now, Duration::from_millis(ms));
+    }
+
+    // A physical input edge requests a new observation, never a mode change.
+    // Keep the capture rate bounded even during rapid alternating inputs.
+    pub(crate) fn input_activity(&mut self, now: Instant, scene: CaptureScene) {
+        // A hint cannot cancel a live mouse hover. Layout changes reset it
+        // only after the game has actually repainted the panel.
+        if matches!(scene, CaptureScene::Equipment)
+            && self.active(now) && self.equipment_hover_started().is_some()
+        {
+            self.expedite_confirmation(now);
+            return;
+        }
+        if matches!(scene, CaptureScene::Idle) {
+            self.start_burst(now, Duration::from_millis(64));
+        } else {
+            self.activity(now, scene);
+        }
     }
 
     pub fn equipment_hover(&mut self, now: Instant) {
@@ -169,7 +190,8 @@ impl CapturePace {
         // only scene or input activity keeps an active scene in its burst.
         let interval = match (status, scene, self.active(now)) {
             (CaptureStatus::Error, _, _) => Duration::from_millis(30),
-            (_, CaptureScene::Idle, _) => Duration::from_millis(96),
+            (_, CaptureScene::Idle, true) => Duration::from_millis(16),
+            (_, CaptureScene::Idle, false) => Duration::from_millis(96),
             // Only a located card gets fast reads, bounded by the original
             // 100 ms window. Blank space remains at 30 ms.
             (_, CaptureScene::Equipment, true) if matches!(
@@ -342,6 +364,27 @@ mod tests {
         assert!(!old.same_surface(WindowTarget { hwnd: HWND(std::ptr::dangling_mut()), ..old }));
     }
 
+
+    #[test]
+    fn input_hint_wakes_a_waiting_capture_without_resetting_a_live_hover() {
+        let now = Instant::now();
+        for scene in [CaptureScene::Idle, CaptureScene::Equipment, CaptureScene::Tree, CaptureScene::Warplan] {
+            let mut pace = CapturePace {
+                next: Some(now + Duration::from_millis(70)),
+                ..Default::default()
+            };
+            pace.input_activity(now, scene);
+            assert!(pace.ready(now));
+            assert!(pace.active(now));
+            assert!(pace.equipment_hover_started().is_none());
+        }
+        let mut pace = CapturePace::default();
+        pace.equipment_hover(now);
+        let until = pace.active_until;
+        pace.input_activity(now, CaptureScene::Equipment);
+        assert_eq!(pace.equipment_hover_started(), Some(now));
+        assert_eq!(pace.active_until, until);
+    }
 
     #[test]
     fn idle_readbacks_stay_at_96_ms_and_wake_resumes_immediately() {
@@ -693,6 +736,17 @@ impl ScreenCapturer {
         self.evidence
     }
 
+    pub(crate) fn request_slot(&mut self, enabled: bool) {
+        if let Some(detector) = self.vision.as_mut() {
+            detector.request_slot = enabled;
+            detector.slot = SlotObservation::Uncertain;
+        }
+    }
+
+    pub(crate) fn observed_slot(&self) -> SlotObservation {
+        self.vision.as_ref().map(|v| v.slot).unwrap_or_default()
+    }
+
     pub fn grab(&mut self, out_bgra: &mut Vec<u8>) -> CaptureStatus {
         let (Some(w), Some(target)) = (&mut self.wgc, self.target) else {
             return CaptureStatus::Error;
@@ -713,6 +767,7 @@ impl ScreenCapturer {
                     .and_then(|detector| detector.read(&w.ctx).map_err(|error| {
                         telemetry::event(Level::Warn, "scene_gpu_read", format_args!("{error}"));
                     }).ok()).unwrap_or_default();
+                self.evidence.refine(out_bgra, size);
                 self.evidence.set_whispers(w.whispers);
                 (self.width, self.height) = (target.width, target.height);
                 self.recovery = Recovery::default();

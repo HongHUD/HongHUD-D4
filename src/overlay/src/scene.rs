@@ -1,3 +1,5 @@
+mod input;
+pub(crate) use input::PanelInput;
 use crate::character_class::ClassFrame;
 use crate::matcher::ViewKind;
 use crate::paragon::{CharacterTab, Field, Frame, ParagonGuide};
@@ -45,7 +47,7 @@ type Signal = fn(ClassFrame<'_>) -> bool;
 struct Rule {
     any: &'static [Signal],
     exclude: &'static [Signal],
-    detect: fn(&Frame<'_>) -> Option<Scene>,
+    detect: fn(&Frame<'_>, ClassFrame<'_>) -> Option<Scene>,
 }
 
 impl Rule {
@@ -53,7 +55,7 @@ impl Rule {
         if (self.any.is_empty() || self.any.iter().any(|signal| signal(class)))
             && !self.exclude.iter().any(|signal| signal(class))
         {
-            (self.detect)(frame)
+            (self.detect)(frame, class)
         } else {
             None
         }
@@ -66,47 +68,47 @@ const RULES: &[&[Rule]] = &[
     &[Rule {
         any: &[|class| class.disconnected()],
         exclude: &[],
-        detect: |_| Some(Scene::Disconnected),
+        detect: |_, _| Some(Scene::Disconnected),
     }],
     &[Rule {
         // This modal covers the blacksmith and can coexist with a visible
         // inventory column. Do not dispatch equipment OCR from the list.
         any: &[],
         exclude: &[],
-        detect: |frame| crate::temper::page(frame).then_some(Scene::Temper),
+        detect: |frame, _| crate::temper::page(frame).then_some(Scene::Temper),
     }, Rule {
         any: &[],
         exclude: &[],
         // A tall weapon card covers the category emblems and part of the bar.
-        detect: |frame| (crate::skill_progress::assignment::page(frame) || crate::arsenal::page(frame))
+        detect: |frame, _| (crate::skill_progress::assignment::page(frame) || crate::arsenal::page(frame))
             .then_some(Scene::Assignment),
     }, Rule {
         any: &[|class| class.character_selection()],
         exclude: &[],
-        detect: |_| Some(Scene::CharacterSelection),
+        detect: |_, _| Some(Scene::CharacterSelection),
     }],
     &[Rule {
         any: &[|class| class.gpu.is_some_and(|gpu| gpu.world_map)],
         exclude: &[],
-        detect: |_| Some(Scene::WorldMap),
+        detect: |_, _| Some(Scene::WorldMap),
     }],
     &[Rule {
         // Equipment's edge probe also matches the vertical row decorations
         // on this page. The active tab and both text masks are specific.
         any: &[],
         exclude: &[],
-        detect: |frame| crate::expertise::page(frame).then_some(Scene::Expertise),
+        detect: |frame, _| crate::expertise::page(frame).then_some(Scene::Expertise),
     }, Rule {
         any: &[],
         exclude: &[],
-        detect: |frame| crate::expertise::mechanics::page(frame).map(Scene::Mechanic),
+        detect: |frame, _| crate::expertise::mechanics::page(frame).map(Scene::Mechanic),
     }, Rule {
         // The active tab and the red background on the shards page can
         // also satisfy the weaker bag-category probe.
         // A visible shard tab alone suppresses OCR but cannot mark anything.
         any: &[],
         exclude: &[],
-        detect: |frame| {
+        detect: |frame, _| {
             use crate::expertise::soul_shards;
             soul_shards::tab(frame).then(|| {
                 if soul_shards::page(frame) { Scene::SoulShards } else { Scene::Unknown }
@@ -117,8 +119,8 @@ const RULES: &[&[Rule]] = &[
         // The tab alone cannot authorize any wheel-slot guidance.
         any: &[],
         exclude: &[],
-        detect: |frame| {
-            let selected = crate::talisman::tab(frame);
+        detect: |frame, class| {
+            let selected = crate::talisman::selected_tab(class.bag());
             if crate::talisman::page(frame, selected) { Some(Scene::Talisman) }
             else { selected.then_some(Scene::Unknown) }
         },
@@ -126,7 +128,7 @@ const RULES: &[&[Rule]] = &[
         // An unrecognised tab body must not fall through to gear-column OCR.
         any: &[],
         exclude: &[],
-        detect: |frame| crate::mercenary_panel::tab(frame).then(|| {
+        detect: |frame, _| crate::mercenary_panel::tab(frame).then(|| {
             if crate::mercenary_panel::page(frame) { Scene::Mercenary } else { Scene::Unknown }
         }),
     }],
@@ -134,51 +136,51 @@ const RULES: &[&[Rule]] = &[
         // The right-side equipment column can remain open beside an activity.
         any: &[
             |class| class.equipment_visible(),
-            |class| class.socketables_visible() && class.has_bag_art(),
+            |class| class.socketables_visible(),
             |class| class.stash_visible(),
             |class| class.gear_column_visible(),
         ],
         exclude: &[],
-        detect: |_| Some(Scene::Equipment),
+        detect: |_, _| Some(Scene::Equipment),
     }],
     &[Rule {
         any: &[],
         exclude: &[],
-        detect: |frame| crate::warplan::page(frame).then_some(Scene::Warplan),
+        detect: |frame, _| crate::warplan::page(frame).then_some(Scene::Warplan),
     }],
     &[Rule {
         any: &[|class| class.activity_panel_visible()],
         exclude: &[],
-        detect: |_| Some(Scene::Idle),
+        detect: |_, _| Some(Scene::Idle),
     }],
     // A board attachment dialog can cover the normal tab strip.
     &[Rule {
         any: &[],
         exclude: &[],
-        detect: |frame| ParagonGuide::modal_field(frame).map(Scene::Paragon),
+        detect: |frame, _| ParagonGuide::modal_field(frame).map(Scene::Paragon),
     }],
     &[
         Rule {
             any: &[],
             exclude: &[],
-            detect: |frame| frame.tree_tab(true).map(Scene::from),
+            detect: |frame, _| frame.tree_tab(true).map(Scene::from),
         },
         Rule {
             any: &[],
             exclude: &[],
-            detect: |frame| frame.tree_tab(false).map(Scene::from),
+            detect: |frame, class| frame.tree_tab_at(false, class.prompts().tree).map(Scene::from),
         },
     ],
     &[Rule {
         any: &[],
         exclude: &[],
-        detect: |frame| frame.equipment_tab().filter(|_| crate::ui_layout::bag_confirmed(frame)).map(Scene::from),
+        detect: |frame, class| frame.equipment_tab(class.prompts().nav).filter(|_| class.has_bag_art()).map(Scene::from),
     }],
     &[Rule {
         // A panel can leave the bar and parchment visible behind it.
         any: &[|class| class.gpu.is_some_and(|g| g.hud.is_some())],
         exclude: &[|class| class.character_panel_visible()],
-        detect: |_| Some(Scene::GameplayHud),
+        detect: |_, _| Some(Scene::GameplayHud),
     }],
 ];
 
@@ -203,11 +205,20 @@ pub(crate) enum EquipmentPanel {
     Inventory,
     Stash,
     Activity,
+    Paired,
     Unspecified,
 }
 
 impl EquipmentPanel {
     pub(crate) fn detect(class: ClassFrame<'_>) -> Self {
+        // Both panes can dim while the same central navigation is active.
+        // Do not alternate between activity and stash as the title fades.
+        use crate::capture::prompts::Strip;
+        match class.prompts().vendor {
+            Strip::Xbox(_) => return Self::Paired,
+            Strip::Uncertain => return Self::Unspecified,
+            Strip::Absent => {}
+        }
         if class.activity_panel_visible() {
             Self::Activity
         } else if class.equipment_visible() || class.socketables_visible() {
@@ -222,29 +233,55 @@ impl EquipmentPanel {
 
 #[derive(Default)]
 pub(crate) struct SceneTracker {
+    pub(crate) input: PanelInput,
     pub(crate) gpu: Option<crate::capture::Evidence>,
     stable: Scene,
     pending: Option<Scene>,
     panel: Option<EquipmentPanel>,
+    category: Option<u8>,
+    source_left: Option<bool>,
 }
 
 impl SceneTracker {
-    // Only positive evidence of a different subpanel invalidates card
-    // identity. A tooltip can temporarily cover the tab or the sort button.
-    pub(crate) fn observe_frame(&mut self, scene: Scene, class: Option<ClassFrame<'_>>) {
-        if scene == Scene::Equipment {
-            let panel = class.map(EquipmentPanel::detect).unwrap_or(EquipmentPanel::Unspecified);
-            if panel != EquipmentPanel::Unspecified {
-                if self.panel.is_some_and(|old| old != panel) {
-                    *self = Self::default();
-                }
-                self.panel = Some(panel);
+    // Return the revocation decision before any old job is polled. These
+    // remembered observations can invalidate an identity, never supply one.
+    pub(crate) fn observe_frame(&mut self, scene: Scene, class: Option<ClassFrame<'_>>) -> bool {
+        let previous = self.input;
+        self.input = if scene == Scene::Unknown && self.input.masks_mouse() {
+            // An obscured controller panel cannot revive the desktop cursor.
+            PanelInput::Uncertain
+        } else {
+            class.map_or(PanelInput::Outside, |c| PanelInput::detect(scene, c))
+        };
+        self.gpu = class.and_then(|c| c.gpu);
+        let mut changed = false;
+        if matches!(scene, Scene::Equipment | Scene::Talisman) {
+            let panel = class.map(EquipmentPanel::detect)
+                .filter(|&p| p != EquipmentPanel::Unspecified);
+            let tabs = class.and_then(ClassFrame::bag);
+            let category = tabs.and_then(|t| t.selected);
+            let source = class.filter(|c| c.prompts().vendor.center().is_some())
+                .and_then(ClassFrame::controller_card_source_left);
+            // Moving a white focus frame never changes any of these values.
+            // A covered strip cannot vote. If the strip itself remains visible
+            // but the selected plate is no longer unique, revoke the old one.
+            changed = self.panel.zip(panel).is_some_and(|(a, b)| a != b)
+                || (tabs.is_some() && self.category.is_some() && self.category != category)
+                || self.source_left.zip(source).is_some_and(|(a, b)| a != b);
+            if changed {
+                self.stable = Scene::Unknown;
+                self.pending = None;
             }
+            self.panel = panel.or(self.panel.filter(|_| !changed));
+            self.category = category.or(self.category.filter(|_| !changed));
+            self.source_left = source.or(self.source_left.filter(|_| !changed && self.input == previous));
         } else {
             self.panel = None;
+            self.category = None;
+            self.source_left = None;
         }
-        self.gpu = class.and_then(|c| c.gpu);
         self.observe(scene);
+        changed || self.input != previous
     }
 
     /// The historical stable page cannot authorize a job or its result on a

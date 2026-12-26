@@ -3,7 +3,7 @@ use super::{AffixScanner, RectI};
 use crate::character_class::ClassFrame;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Focus {
+pub(crate) enum Focus {
     #[default]
     Equipment,
     Empty,
@@ -74,13 +74,27 @@ pub(super) fn highlighted(frame: &[u8], size: (usize, usize), (x, y): (i32, i32)
 }
 
 impl Focus {
+    #[cfg(test)]
     pub(super) fn detect(
         frame: &[u8],
         (width, height): (usize, usize),
         x: i32,
         y: Option<i32>,
     ) -> Self {
-        if !ClassFrame::new(frame, width, height).is_some_and(ClassFrame::socketables_visible) {
+        Self::detect_with(frame, (width, height), x, y, None)
+    }
+
+    pub(crate) fn detect_with(
+        frame: &[u8],
+        (width, height): (usize, usize),
+        x: i32,
+        y: Option<i32>,
+        gpu: Option<crate::capture::Evidence>,
+    ) -> Self {
+        if !ClassFrame::new(frame, width, height).is_some_and(|mut class| {
+            class.gpu = gpu;
+            class.socketables_visible()
+        }) {
             return Self::Equipment;
         }
         let scale = height as f32 / 1440.;
@@ -148,10 +162,6 @@ impl Focus {
 }
 
 impl AffixScanner {
-    pub(crate) fn loose_socketable(frame: &crate::paragon::Frame<'_>, (x, y): (i32, i32)) -> bool {
-        Focus::detect(frame.pixels, (frame.width, frame.height), x, Some(y)) == Focus::Empty
-    }
-
     pub(crate) fn set_inventory_y(&mut self, y: i32) {
         self.inventory_y = Some(y);
     }
@@ -343,8 +353,8 @@ mod tests {
                         width: 2560,
                         height: 1440,
                     };
-                    let task = CardTask::Equipment(targets)
-                        .at_pointer(&frame, (x, y))
+                    let task = CardTask::Equipment(targets, Focus::default())
+                        .at_pointer(&frame, (x, y), None)
                         .with_global(true, crate::scene::Scene::Equipment, targets);
                     assert!(matches!(task, CardTask::Global(_)));
                     scanner.update_global(&image, (2560, 1440), targets, true, None);

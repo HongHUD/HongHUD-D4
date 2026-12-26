@@ -38,6 +38,10 @@ def charm_members():
 # UITexture frame IDs from the 74542 atlases. The class tab uses the
 # 128px art, distinct from character selection and party-frame variants.
 ART = {
+    # InventoryGrid and Enchant_Item-Box use SelectionRectangleInset (585031).
+    "2DUITiled_SelectionHighlight": [2514112120, 1368581419, 3933316525, 2982282938],
+    # ButtonNames (59090): l1_xb1, r1_xb1, l2_xb1, r2_xb1.
+    "2DUIFontIcons_XB1": [4288280551, 228125613, 4289466472, 229311534],
     "2DUI_ClassIcons": [3701249709, 770678670, 2606136205, 1847844600,
                         3440944301, 465144194, 1197188751, 1349815433],
     "2DUI_MercPortraits": [4012941160, 368947344, 3642488718, 2084470855],

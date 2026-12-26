@@ -157,13 +157,13 @@ pub(crate) fn tab_shift(f: &Frame<'_>) -> usize {
 
 /// Verify both small tabs together. A red patch alone also occurs on
 /// combat frames, the blacksmith and several activity panels.
-pub(crate) fn tree_tabs(frame: &Frame<'_>, full: bool, skills: bool) -> bool {
+pub(crate) fn tree_tabs(frame: &Frame<'_>, full: bool, skills: bool, mid: f32) -> bool {
     let (w, h) = (frame.width as f32, frame.height as f32);
     let s = h / 1440.;
     let (cx, cy) = if full {
         (w * 0.5, h * 0.04)
     } else {
-        (w - h * 0.32, h * 0.101)
+        (mid, h * 0.101)
     };
     let label = |x: f32, y: f32, half: f32, active: bool| {
         let start = 5 * 17 * 17 + if active { 0 } else { 3 };
@@ -263,53 +263,17 @@ fn locked_paragon_tab(f: &Frame<'_>, full: bool) -> bool {
         && matches(x + 94, y - 10, &TREE_LABELS[720..], 0.36, true)
 }
 
-/// Validate individual emblems at the measured bag pitch. Search only a
-/// small local area; no allocation, image resize or full-frame scan.
+mod bag;
+pub(crate) use bag::BagTabs;
+
+#[cfg(test)]
 pub(crate) fn bag_scores(f: &Frame<'_>) -> [Option<f32>; 5] {
-    if !valid(f) {
-        return [None; 5];
-    }
-    let shift = if shoulder_tabs(f) { 47. } else { 0. };
-    bag_scores_at(f, shift)
+    BagTabs::locate(f).map_or([None; 5], |tabs| tabs.scores)
 }
 
-pub(crate) fn bag_scores_at(f: &Frame<'_>, shift: f32) -> [Option<f32>; 5] {
-    if !valid(f) {
-        return [None; 5];
-    }
-    let s = f.height as f32 / 1440.;
-    std::array::from_fn(|index| {
-        let x = f.width as f32 - (347. + shift - 66. * index as f32) * s;
-        let y = 927. * s;
-        let template = &TABS[index * 289..(index + 1) * 289];
-        let mut best = None;
-        for dy in [-1., 0., 1.] {
-            for dx in [-1., 0., 1.] {
-                let mut patch = [0; 289];
-                for (i, px) in patch.iter_mut().enumerate() {
-                    let u = (x + dx + ((i % 17) as f32 - 8.) * 2.86 * s).floor() as i32;
-                    let v = (y + dy + ((i / 17) as f32 - 8.) * 2.86 * s).floor() as i32;
-                    if u < 0 || v < 0 || u >= f.width as i32 || v >= f.height as i32 {
-                        return None;
-                    }
-                    *px = f.pixels[4 * (v as usize * f.width + u as usize) + 1];
-                }
-                if let Some(value) = correlation(template, &patch) {
-                    best = Some(best.map_or(value, |old: f32| old.max(value)));
-                }
-            }
-        }
-        best
-    })
-}
-
+#[cfg(test)]
 pub(crate) fn bag_confirmed(f: &Frame<'_>) -> bool {
-    bag_scores(f)
-        .into_iter()
-        .flatten()
-        .filter(|&s| s >= 0.57)
-        .count()
-        >= 2
+    BagTabs::locate(f).is_some()
 }
 
 #[cfg(test)]

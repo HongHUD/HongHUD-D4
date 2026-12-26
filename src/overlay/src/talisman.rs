@@ -107,11 +107,21 @@ impl Plan {
             self.slots[i].is_some() && (x - cx).abs() <= radius && (y - cy).abs() <= radius
         })
     }
+    #[cfg(test)]
     pub(crate) fn focus(&self, frame: &Frame<'_>, pointer: (i32, i32)) -> Option<usize> {
-        if !crate::ui_layout::valid(frame) {
+        self.focus_for(frame, pointer, crate::scene::PanelInput::Outside)
+    }
+
+    pub(crate) fn focus_for(
+        &self, frame: &Frame<'_>, pointer: (i32, i32), input: crate::scene::PanelInput,
+    ) -> Option<usize> {
+        use crate::scene::PanelInput;
+        if !crate::ui_layout::valid(frame) || input == PanelInput::Uncertain {
             return None;
         }
-        let index = if crate::ui_layout::shoulder_tabs(frame) {
+        let index = if input == PanelInput::Xbox
+            || (input == PanelInput::Outside && crate::ui_layout::shoulder_tabs(frame))
+        {
             // A resting Windows pointer must never authorize a bag tooltip
             // on controller. Two outlined slots are not a unique selection.
             controller_focus(frame)?
@@ -123,8 +133,16 @@ impl Plan {
         (index == 0 || !locked(frame, x, y)).then_some(index)
     }
 
+    #[cfg(test)]
     pub(crate) fn read(&self, frame: &Frame<'_>) -> Option<View> {
-        if !page(frame, tab(frame)) {
+        self.read_with_evidence(frame, None)
+    }
+
+    pub(crate) fn read_with_evidence(
+        &self, frame: &Frame<'_>, gpu: Option<crate::capture::Evidence>,
+    ) -> Option<View> {
+        let tabs = gpu.map_or_else(|| crate::ui_layout::BagTabs::locate(frame), |g| g.bag);
+        if !page(frame, selected_tab(tabs)) {
             return None;
         }
         let mut locks = 0;
@@ -261,20 +279,14 @@ fn artwork(f: &Frame<'_>, piece: usize, [x, y, w, h]: [i32; 4]) -> f32 {
         .fold(0., f32::max)
 }
 
+#[cfg(test)]
 pub(crate) fn tab(frame: &Frame<'_>) -> bool {
-    if !crate::ui_layout::valid(frame) {
-        return false;
-    }
-    // The upper shoulder buttons can be hidden by the equipped tooltip.
-    // Verify the actual bag emblem at either RT or mouse position instead.
-    [0, 47].into_iter().any(|shift| {
-        [(2303, 902), (2303, 943), (2268, 902)]
-            .into_iter()
-            .all(|(x, y)| {
-                let [r, g, b] = Anchor::Right.sample(frame, x - shift, y);
-                r >= 78 && r.saturating_sub(g.max(b)) >= 54
-            })
-            && crate::ui_layout::bag_scores_at(frame, shift as f32)[1].is_some_and(|s| s >= 0.60)
+    selected_tab(crate::ui_layout::BagTabs::locate(frame))
+}
+
+pub(crate) fn selected_tab(tabs: Option<crate::ui_layout::BagTabs>) -> bool {
+    tabs.is_some_and(|tabs| {
+        tabs.selected == Some(2) && tabs.scores[1].is_some_and(|s| s >= 0.60)
     })
 }
 

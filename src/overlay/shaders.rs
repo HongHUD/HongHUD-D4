@@ -25,9 +25,11 @@ pub fn build() {
                 "alignBar",
                 "rails",
                 "skills",
+                "xboxPrompts",
             ][..],
         ),
         ("whispers", &["main"][..]),
+        ("slot_probe", &["slotEdges", "slotCorners"][..]),
     ] {
         let path = format!("src/capture/{file}.hlsl");
         println!("cargo:rerun-if-changed={path}");

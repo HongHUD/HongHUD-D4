@@ -4,6 +4,7 @@ use std::time::Instant;
 use windows::{core::Interface, Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE};
 
 mod real_frames;
+pub(super) mod slot_probe;
 
 struct Hardware {
     dev: ID3D11Device,
@@ -99,7 +100,9 @@ pub(crate) fn gpu_reader() -> impl FnMut(&[u8], (usize, usize)) -> Evidence {
     let mut gpu = Hardware::new();
     move |p, size| {
         let src = gpu.upload(p, size);
-        gpu.run(&src, size)
+        let mut evidence = gpu.run(&src, size);
+        evidence.refine(p, size);
+        evidence
     }
 }
 
@@ -113,6 +116,8 @@ fn cpu(r: &mut Reader, p: &[u8], (w, h): (usize, usize)) -> Evidence {
         hud: None,
         bar_pose: None,
         hud_scores: [0.; 4],
+        prompts: Default::default(),
+        bag: None,
         vote: r.read(p, w, h),
         world_map: false,
         whispers: None,
@@ -154,6 +159,7 @@ fn gpu_controls() {
                 hud: None,
                 bar_pose: None,
                 hud_scores: [0.; 4],
+                prompts: Default::default(),
                 ..found
             },
             expected,
@@ -214,7 +220,9 @@ fn gpu_compare() {
         counts[4] += usize::from(found.vote != Vote::NoIcon);
         let scene = found.hud.and_then(|_| {
             let mut class = ClassFrame::new(&p, size.0, size.1)?;
-            class.gpu = Some(found);
+            let mut evidence = found;
+            evidence.refine(&p, size);
+            class.gpu = Some(evidence);
             Some(crate::scene::classify(
                 &crate::paragon::Frame {
                     pixels: &p,
@@ -233,6 +241,7 @@ fn gpu_compare() {
                 hud: None,
                 bar_pose: None,
                 hud_scores: [0.; 4],
+                prompts: Default::default(),
                 ..found
             })
         {
@@ -275,6 +284,7 @@ fn gpu_performance() {
                 hud: None,
                 bar_pose: None,
                 hud_scores: [0.; 4],
+                prompts: Default::default(),
                 ..expected
             }
         );

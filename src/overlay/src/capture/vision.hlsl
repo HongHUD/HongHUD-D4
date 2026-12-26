@@ -7,7 +7,7 @@ StructuredBuffer<uint> icons : register(t2);
 RWStructuredBuffer<uint> result : register(u0);
 // Each (slot, sampling phase) owns its 256 samples and eight class winners.
 RWStructuredBuffer<uint> previous : register(u1);
-cbuffer Layout : register(b0) { int2 size; int2 origin; uint iconCount; uint4 hints; };
+cbuffer Layout : register(b0) { int2 size; int2 origin; uint iconCount; uint promptOffset; uint4 hints; };
 int px(int x) { return (size.y*x+720)/1440; }
 int2 unpackXY(uint xy) { return int2(xy&65535, xy>>16); }
 int3 rgb(int2 p) { return int3(round(frame[origin+p].rgb*255)); }
@@ -16,6 +16,56 @@ int mono(int2 p) { int3 v=rgb(p); return (77*v.r+150*v.g+29*v.b+128)>>8; }
 float ncc(float n,float a,float b,float aa,float bb,float ab,float minVar) {
     float va=aa-a*a/n, vb=bb-b*b/n;
     return va>=minVar && va>0 && vb>0 ? (ab-a*b/n)*rsqrt(va*vb) : 0;
+}
+
+// 04. Search each inline prompt independently. A weak first pass skips
+// unstructured background. Only the full correlation can publish a center.
+[numthreads(32,4,1)]
+void xboxPrompts(uint3 id:SV_DispatchThreadID) {
+    uint zone=id.z, offset=promptOffset+4*zone;
+    int2 radius=int2(art[offset+2],art[offset+3]);
+    if(any(int2(id.xy)>2*radius)) return;
+    int anchor=zone<6 ? size.x : size.x/2;
+    int2 center=int2(anchor-int(art[offset]),art[offset+1])+int2(id.xy)-radius;
+    // Cheap necessary condition for a pale keycap. Probe relative to each
+    // candidate, never to a single expected UI position.
+    int d=max(1,px(9)), outer=px(24);
+    int2 margin=int2(outer,d);
+    if(any(center-margin<0) || any(center+margin>=size)) return;
+    uint light=0, dim=0;
+    [unroll] for(int k=0;k<4;k++) {
+        int2 side=int2((k&1)?1:-1,(k&2)?1:-1);
+        int3 c=rgb(center+side*d);
+        // Reject flat light scenery before the five scale searches.
+        int background=rgb(center+side*margin).g;
+        bool neutral=c.g-background>=24 && abs(c.r-c.g)<42 && abs(c.b-c.g)<48;
+        light+=neutral && c.g>=80;
+        // The inactive inventory can be shaded with both triggers intact.
+        // Require local contrast and tighter chroma for that strip only.
+        dim+=neutral && c.g>=2*background && abs(c.r-c.g)<16 && abs(c.b-c.g)<20;
+    }
+    if(light<2 && !((zone==2 || zone==3) && dim>=2)) return;
+    uint glyph=(zone==0 || zone==1 || zone>=6 ? 0 : 2)+(zone&1);
+    float best=0;
+    [loop] for(uint variant=0;variant<5;variant++) {
+        uint start=promptOffset+32+(5*glyph+variant)*129;
+        int2 extent=unpackXY(art[start]);
+        int2 p=center-extent/2;
+        if(any(p<0)||any(p+extent>size)) continue;
+        int a=0,b=0,aa=0,bb=0,ab=0;
+        [loop] for(uint row=0;row<8;row++) {
+            [unroll] for(uint j=0;j<16;j++) {
+                uint cell=art[start+1+row*16+j];
+                int2 xy=int2(cell&4095,(cell>>12)&4095);
+                int v=int(round(frame[origin+p+xy].g*255)), t=int(cell>>24);
+                a+=v;b+=t;aa+=v*v;bb+=t*t;ab+=v*t;
+            }
+            if(row==0 && ncc(16,a,b,aa,bb,ab,16*64)<.25) break;
+            if(row==7) best=max(best,ncc(128,a,b,aa,bb,ab,128*64));
+        }
+    }
+    if(best>=(light>=2 ? .72 : .85)) InterlockedMax(result[140+zone],
+        (uint(round(saturate(best)*1000))<<18)|(id.y<<10)|id.x);
 }
 
 // 03.1 Broad red areas only schedule the real texture searches.

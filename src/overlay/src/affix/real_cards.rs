@@ -1,6 +1,50 @@
-//! Optional diagnostics on original, verified client pixels. No guide or
-//! synthetic player input. Examine row geometry without making a gear claim.
+//! Diagnostics on verified originals. Row measurement is guide-independent.
 use super::*;
+
+impl AffixScanner {
+    // One original. Read the observed bounds synchronously, without
+    // advancing the capture clock, the stability vote or the retry budget.
+    pub(crate) fn inspect_cards(
+        &mut self,
+        ocr: &mut OcrWorker,
+        frame: &crate::paragon::Frame<'_>,
+        build: &BuildData,
+        variant: usize,
+        focus: EquipmentFocus,
+        (x, y): (i32, i32),
+    ) {
+        self.clear();
+        self.focus = focus;
+        self.set_inventory_y(y);
+        let size = (frame.width, frame.height);
+        self.bag_hover.cell = rune_item::bag_cells(size, x, Some(y)).next();
+        self.observe_frame(frame.pixels, size, true, x, Instant::now(), false);
+        let plan = &build.variants[variant];
+        for (card, crop) in self.card_bounds().into_iter().enumerate() {
+            let Some(crop) = crop else { continue };
+            let mut job = ScanJob {
+                card,
+                generation: self.cards[card].generation,
+                crop,
+                height: frame.height,
+                pixels: Vec::with_capacity((crop.w * crop.h * 4) as usize),
+                targets: plan.gear_affixes.clone(),
+                vocabulary: self.vocabulary.clone(),
+                core: self.core.clone(),
+                timing: None,
+            };
+            for y in crop.y..crop.y + crop.h {
+                let i = 4 * (y as usize * frame.width + crop.x as usize);
+                job.pixels
+                    .extend_from_slice(&frame.pixels[i..i + 4 * crop.w as usize]);
+            }
+            let response = ocr.read_crop(crop, frame.height, &job.pixels, true).unwrap();
+            self.cards[card].apply_scan(finish_scan(&job, response), frame.pixels, size, Instant::now());
+        }
+        // No Alt trace. Check default selection with actual worn-slot evidence.
+        self.select_live_slot(plan, &build.class_name, frame, false);
+    }
+}
 
 pub(crate) fn measure(
     ocr: &mut OcrWorker,

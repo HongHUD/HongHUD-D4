@@ -1,0 +1,100 @@
+diff --git a/src/overlay/src/main.rs b/src/overlay/src/main.rs
+--- a/src/overlay/src/main.rs
++++ b/src/overlay/src/main.rs
+@@ -1,4 +1,5 @@
+ #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
++mod live_capture;
+ mod native_ocr;
+ mod panel_text;
+@@ -555,4 +556,5 @@ fn run_overlay(
+     let mut last_hud_tick = Instant::now();
+     let mut capture_pace = CapturePace::default();
++    let mut probe = live_capture::Probe::new();
+     let mut input_wake = capture::InputWake::new();
+     let mut capture_failed = false;
+@@ -713,3 +715,4 @@ fn run_overlay(
+         if reset_context || surface_changed {
++            probe.stop();
+             crafting.clear();
+             investment.clear();
+@@ -801,5 +804,7 @@ fn run_overlay(
+             && (button_changed || page.drag_settle.cursor != Some((x, y)));
+         let now = Instant::now();
+-        if visible && !capture_failed && input_wake.activity(now, previous_input.masks_mouse()) {
++        let trace_wake = visible && !capture_failed && input_wake.activity(now, previous_input.masks_mouse());
++        let trace_began = live_capture::us(now);
++        if trace_wake {
+             capture_pace.input_activity(now, page.mode.capture_scene());
+         }
+@@ -857,4 +861,5 @@ fn run_overlay(
+             (status, None)
+         };
++        let trace_grabbed = live_capture::us(Instant::now());
+         let dimensions_match = (target.width, target.height) == (capturer.width, capturer.height);
+         let previous_class = observations.classes.trusted();
+@@ -895,4 +901,6 @@ fn run_overlay(
+             }
+         }
++        let trace_detected = live_capture::us(Instant::now());
++        if !visible || !usable { probe.stop(); }
+         let input = scene_tracker.input;
+         let (x, y) = input.pointer(mouse);
+@@ -1182,4 +1188,5 @@ fn run_overlay(
+             need_redraw = false;
+         }
++        let mut trace_submitted = None;
+         if dirty && presentation.ready(Instant::now()) {
+             let _render = telemetry::span("render");
+@@ -1189,4 +1196,5 @@ fn run_overlay(
+                 || presentation.authorize(target, windows.foreground()),
+             );
++            trace_submitted = Some((submitted, live_capture::us(Instant::now())));
+             if std::mem::take(&mut presentation.cancelled) {
+                 // A target change is not a graphics failure. Never publish
+@@ -1283,4 +1291,25 @@ fn run_overlay(
+             });
+         }
++        if visible && usable && (sampled || trace_wake || trace_submitted.is_some() || !show) {
++            let trace_end = live_capture::us(Instant::now());
++            let game = scene_tracker.observed();
++            probe.record(&format!("{game:?}"), new_frame, &frame_bgra, || serde_json::json!({
++                "start":trace_began, "grab":trace_grabbed, "detect":trace_detected, "end":trace_end,
++                "source":if new_frame {capturer.trace_source_time().map(live_capture::us)}else{None},
++                "pad":live_capture::last_pad(),"wake":trace_wake,"pointer":mouse,"down":mouse_down,
++                "effective":[x,y],"sampled":sampled,"fresh":new_frame,
++                "size":[target.width,target.height],"scene":format!("{game:?}"),
++                "pending":scene_tracker.needs_confirmation(),"mode":format!("{:?}",page.mode),
++                "input":input,"changed":input!=previous_input,"prompts":scene_tracker.gpu.map(|g|g.prompts),
++                "blocked":blocked, "guidance":guidance, "show":show,"dirty":dirty,
++                "scans":jobs.cards.scans_started(),"global":global,"submitted":trace_submitted,
++                "cards":format!("{:?}",feedback.cards),
++                "views":affix_views.map(|v|v.map(|v|serde_json::json!({"slot":v.slot,
++                    "index":v.target_index,"rect":[v.card.x,v.card.y,v.card.w,v.card.h],
++                    "rows":v.rows.iter().map(|r|[r.x,r.y,r.w,r.h]).collect::<Vec<_>>(),
++                    "matches":v.stats.iter().map(|s|s.0).collect::<Vec<_>>()}))),
++                "locked":display.locked
++            }));
++        }
+         if sampled {
+             let hints = runtime::schedule::CaptureHints {
+diff --git a/src/overlay/src/capture/input.rs b/src/overlay/src/capture/input.rs
+--- a/src/overlay/src/capture/input.rs
++++ b/src/overlay/src/capture/input.rs
+@@ -90,5 +90,6 @@ impl InputWake {
+                             .map_or_else(|| controls != Controls::default(), |old| old != &controls)
+                         {
++                            crate::live_capture::pad();
+                             signal.store(true, Ordering::Release);
+                         }
+                         *slot = Some(controls);
+diff --git a/src/overlay/src/capture/wgc.rs b/src/overlay/src/capture/wgc.rs
+--- a/src/overlay/src/capture/wgc.rs
++++ b/src/overlay/src/capture/wgc.rs
+@@ -86,5 +86,5 @@ impl FramePool {
+                     .ok(),
+                 whispers: None,
+-                trace_frames: std::env::var_os("D4_AFFIX_TRACE").is_some(),
++                trace_frames: true,
+                 source_time: None,
+                 device,

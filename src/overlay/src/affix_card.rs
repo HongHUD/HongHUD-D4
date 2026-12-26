@@ -405,14 +405,19 @@ impl CardLocator {
             (other, strongest)
         };
         // A controller can move focus without moving the Windows pointer.
-        // Prefer a unique equipped banner, otherwise keep the mouse rule.
+        // Prefer a unique equipped banner. A hidden pointer without a
+        // confirmed pane is not evidence for the leftmost tooltip.
         let top = left.top.min(right.top);
-        let banners = (self.equipped_banner(left, top), self.equipped_banner(right, top));
+        let mut banners = (self.equipped_banner(left, top), self.equipped_banner(right, top));
+        if banners == (false, false) {
+            banners = (self.translucent_banner(left, top), self.translucent_banner(right, top));
+        }
         let left = self.crop(left, (width, height));
         let right = self.crop(right, (width, height));
         let focus_left = match banners {
             (true, false) => false,
             (false, true) => true,
+            _ if cursor_x < 0 || cursor_x >= width as i32 => return None,
             _ => cursor_x < (left.x + left.w + right.x) / 2,
         };
         let (hovered, equipped) = if focus_left {
@@ -467,6 +472,16 @@ impl CardLocator {
     }
 
     fn equipped_banner(&self, card: Candidate, top: usize) -> bool {
+        self.banner::<false>(card, top)
+    }
+
+    // Only use relative contrast to break an unresolved pair. A bright scene
+    // can show through the lettering and part of the metal trim.
+    fn translucent_banner(&self, card: Candidate, top: usize) -> bool {
+        self.banner::<true>(card, top)
+    }
+
+    fn banner<const RELATIVE: bool>(&self, card: Candidate, top: usize) -> bool {
         // The pale "已装备" strip spans the card above its body. Check both
         // flanks against the dark trim and require lettering in the middle.
         // Work in the existing sample grid, including when a rail starts late.
@@ -483,10 +498,27 @@ impl CardLocator {
                 let border = self.gray[i - trim * cols].max(self.gray[i + trim * cols]);
                 wing >= 105 && wing.saturating_sub(border) >= 35
             }).count();
-            if bright < 5 {
+            // Four of six samples still require contrast on both sides.
+            let required = if RELATIVE { 4 } else { 5 };
+            if bright < required {
                 return false;
             }
-            let center = &self.gray[row + width * 2 / 5..row + width * 3 / 5];
+            let center = |r: usize| &self.gray[r + width * 2 / 5..r + width * 3 / 5];
+            if RELATIVE {
+                // Estimate the pale backing without averaging in dark strokes.
+                let lettering = |&r: &usize| {
+                    let line = center(r);
+                    let pale = line.iter().copied().filter(|&v| v >= 115);
+                    let count = pale.clone().count();
+                    if count < 4 || count * 2 < line.len() {
+                        return false;
+                    }
+                    let backing = pale.map(usize::from).sum::<usize>() / count;
+                    line.iter().filter(|&&v| usize::from(v) + 35 <= backing).count() >= 3
+                };
+                return [row - cols, row, row + cols].into_iter().filter(lettering).count() >= 2;
+            }
+            let center = center(row);
             center.iter().filter(|&&v| v < 95).count() >= 3
                 && center.iter().filter(|&&v| v >= 115).count() >= 4
         })

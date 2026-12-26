@@ -29,6 +29,7 @@ impl Page {
         index: usize,
         plans: &Plans,
         class: Option<CharacterClass>,
+        gpu: Option<crate::capture::Evidence>,
         now: Instant,
     ) -> Change {
         match self.mode {
@@ -80,7 +81,7 @@ impl Page {
                 let _probe = telemetry::span("talisman_probe");
                 Change::update(
                     &mut self.panels.talisman,
-                    plans.talisman.as_ref().and_then(|p| p.read(frame)),
+                    plans.talisman.as_ref().and_then(|p| p.read_with_evidence(frame, gpu)),
                     false,
                 )
             }
@@ -105,7 +106,7 @@ impl Page {
             }
             WorkMode::Equipment => Change::update(
                 &mut self.panels.runes,
-                plans.runes.as_ref().and_then(|p| p.read(frame)),
+                plans.runes.as_ref().and_then(|p| p.read_with_evidence(frame, gpu)),
                 false,
             ),
             WorkMode::Idle | WorkMode::SkillCandidate | WorkMode::Paragon => Change::default(),

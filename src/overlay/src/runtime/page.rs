@@ -48,6 +48,37 @@ pub(crate) enum Boundary {
 }
 
 impl Page {
+    // An input handoff need not change WorkMode. Revoke results before
+    // polling workers or reading panels, including on a return to the same slot.
+    pub(crate) fn input_changed(
+        &mut self,
+        jobs: &mut Jobs,
+        pace: &mut CapturePace,
+        now: Instant,
+        within_panel: bool,
+    ) {
+        jobs.cards.revoke_input();
+        self.affix_help_until = None;
+        self.equipment_pointer = None;
+        self.was_dragging = false;
+        self.drag_settle = DragSettle::default();
+        if self.mode == WorkMode::SkillCandidate {
+            jobs.skills.reset();
+            if let Some(matcher) = &mut jobs.matcher {
+                matcher.reset();
+            }
+            self.current = MatchResult::idle(0.0);
+        }
+        // Fullscreen pickers own their gate history. Only invalidate a
+        // sidebar handoff, not a move into the attachment dialog.
+        if within_panel && self.mode == WorkMode::Paragon {
+            jobs.paragon.clear();
+            self.paragon_view = None;
+        }
+        pace.wake();
+        pace.activity(now, self.mode.capture_scene());
+    }
+
     pub(crate) fn reset(
         &mut self,
         boundary: Boundary,
@@ -79,6 +110,38 @@ impl Page {
             self.mode = next;
             pace.activity(now, next.capture_scene());
         }
+    }
+}
+
+#[test]
+fn input_handoff_revokes_pointer_and_jobs_without_leaving_the_page() {
+    let dir = std::path::Path::new("../../data");
+    let mut jobs = Jobs {
+        matcher: None,
+        skills: SkillSearch::new().unwrap(),
+        paragon: paragon::ParagonGuide::new(dir),
+        cards: AffixScanner::new(dir, false),
+        warplan_trace: None,
+    };
+    let now = Instant::now();
+    for mode in [WorkMode::Equipment, WorkMode::Talisman, WorkMode::Paragon, WorkMode::SkillCandidate] {
+        let mut pace = CapturePace::default();
+        pace.equipment_hover(now);
+        let mut page = Page {
+            mode,
+            equipment_pointer: Some((45, 80)),
+            was_dragging: true,
+            affix_help_until: Some(now),
+            ..Default::default()
+        };
+        page.current.locked = mode == WorkMode::SkillCandidate;
+        page.paragon_view = (mode == WorkMode::Paragon).then(Default::default);
+        page.input_changed(&mut jobs, &mut pace, now, true);
+        assert_eq!(page.mode, mode);
+        assert!(!page.was_dragging && !page.current.locked);
+        assert!(page.paragon_view.is_none() && page.equipment_pointer.is_none());
+        assert!(page.affix_help_until.is_none() && pace.equipment_hover_started().is_none());
+        assert!(pace.ready(now));
     }
 }
 

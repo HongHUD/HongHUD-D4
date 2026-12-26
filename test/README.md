@@ -8,6 +8,9 @@
 
 | 范围 | 入口与输入 |
 | --- | --- |
+| 04 单帧回放 | [real_frames::replay](../docs/scene-detection.md#真实原图逐帧回放) 逐张检查实测客户区、页面和局部输入证据。[slot_probe::compare](../docs/scene-input-review.md#复跑按需路径) 设置同修订 `D4_SLOT_GUIDE` 和 `D4_SLOT_PAINT=1` 可验证单帧读卡和离屏绘制。人工断言用 `expected`、`expect_panel` 和 `expect_icon`，过渡帧单列。均为显式运行的忽略测试 |
+| 04 原始顺序 | 在同轮 WGC 片段上用 `D4_REAL_SEQUENCE` 对照原始元数据与 `step`。对携带事件的连续采集先校验清单，再按[连续回放](../docs/scene-input-review.md#连续记录与提交时刻)运行 `slot_probe::demand`。`D4_SLOT_RESTART` 仅填写已确认断档后的首帧文件名，多个用逗号分隔 |
+| 游戏客户区连续采集 | [准备隔离副本与校验原帧](../docs/scene-live-capture.md)。`test/overlay/live-capture/Prepare-LiveCapture.ps1` 只构建测试副本，`check.cjs` 离线校验指定轮次。均不随常规测试启动游戏采集 |
 | 攻略库拖拽 | 本机可用 playwright-core 和 Chromium 时，设置 `$env:D4_SHELF_DRAG='1'` 并执行 `node --test test/desktop/shelf_drag.test.cjs`。桌面端 Rust 单测另用独立进程验证重启后的顺序和收藏状态。 |
 | 自动化 | 下方 Node 和 Rust 命令。贡献 CI 校验资源和桌面端、编译悬浮层测试并执行 matcher，发布流程准备 DLL 后扩大覆盖 |
 | 固定样例 | fixtures/ 保存识别截图与结构化输入。双端 Rust 单元测试也会编译引用这里的文件 |
