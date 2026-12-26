@@ -554,6 +554,7 @@ fn run_overlay(
     let mut need_redraw = false;
     let mut last_hud_tick = Instant::now();
     let mut capture_pace = CapturePace::default();
+    let mut input_wake = capture::InputWake::new();
     let mut capture_failed = false;
     let mut selection_error = None;
     // Report rejected revisions to the desktop without marking them applied.
@@ -781,8 +782,11 @@ fn run_overlay(
 
         capturer.attach_window(target);
 
-        let (x, y, pressed) = get_mouse_state();
-        let (x, y) = target.local_pointer(x, y);
+        let (screen_x, screen_y, mouse_down) = get_mouse_state();
+        let mouse = target.local_pointer(screen_x, screen_y);
+        let previous_input = observations.scenes.input;
+        let (x, y) = previous_input.pointer(mouse);
+        let pressed = mouse_down && !previous_input.masks_mouse();
         let button_changed = pressed != page.drag_settle.pressed;
         if page.mode == WorkMode::Warplan && button_changed && pressed {
             if let Some(trace) = &mut jobs.warplan_trace { trace.press(); }
@@ -796,6 +800,9 @@ fn run_overlay(
         let moved_during_drag = (pressed || page.drag_settle.pressed)
             && (button_changed || page.drag_settle.cursor != Some((x, y)));
         let now = Instant::now();
+        if visible && !capture_failed && input_wake.activity(now, previous_input.masks_mouse()) {
+            capture_pace.input_activity(now, page.mode.capture_scene());
+        }
         if page.mode == WorkMode::Warplan && page.drag_settle.cursor != Some((x, y)) {
             capture_pace.expedite_confirmation(now);
         }
@@ -805,7 +812,7 @@ fn run_overlay(
             else { capture_pace.expedite_confirmation(now); }
         }
         page.drag_settle.update((x, y), pressed, now);
-        if matches!(page.mode, WorkMode::Equipment | WorkMode::Talisman) {
+        if !previous_input.masks_mouse() && matches!(page.mode, WorkMode::Equipment | WorkMode::Talisman) {
             if button_changed || page.equipment_pointer.is_none_or(|(px, py)| x.abs_diff(px).max(y.abs_diff(py)) > 5) {
                 page.equipment_pointer = Some((x, y));
                 if (page.mode == WorkMode::Equipment && has_affix_targets) || page.panels.talisman.is_some() {
@@ -821,6 +828,8 @@ fn run_overlay(
             }
         }
         let sampled = snapshot || capture_pace.ready(now);
+        let slot_request = (sampled && page.mode == WorkMode::Equipment && overlay.affix_details)
+            .then(|| jobs.cards.slot_request(previous_input)).flatten();
         let (status, grab_timing) = if sampled {
             let grab_start = (affix_trace.is_some() || jobs.warplan_trace.is_some()).then(Instant::now);
             let _grab = telemetry::span(if page.mode == WorkMode::Idle {
@@ -828,6 +837,7 @@ fn run_overlay(
             } else {
                 "capture_grab_active"
             });
+            capturer.request_slot(slot_request.is_some());
             let status = capturer.grab(&mut frame_bgra);
             let failed = matches!(status, CaptureStatus::Error);
             if failed && !capture_failed {
@@ -849,7 +859,6 @@ fn run_overlay(
             let status = if capture_failed { CaptureStatus::Error } else { CaptureStatus::Unchanged };
             (status, None)
         };
-        let cursor = (x as f32, y as f32);
         let dimensions_match = (target.width, target.height) == (capturer.width, capturer.height);
         let previous_class = observations.classes.trusted();
         let was_suspended = observations.classes.suspended();
@@ -864,6 +873,7 @@ fn run_overlay(
         if !usable || !visible {
             need_redraw |= overlay.hellwyrm.clear();
         }
+        let mut input_changed = false;
         if usable && !new_frame && visible && overlay.hellwyrm.enabled() {
             // WGC may deliver no more pixels while the map stays stationary.
             if map_options_changed || matches!(event, OverlayEvent::Changed) {
@@ -881,12 +891,24 @@ fn run_overlay(
                 let _page = telemetry::span("page_probe");
                 class_frame.map_or(Scene::Unknown, |class| scene::classify(&frame, class))
             };
-            scene_tracker.observe_frame(observed, class_frame);
+            input_changed = scene_tracker.observe_frame(observed, class_frame);
             gameplay = observed == Scene::GameplayHud;
             if visible && overlay.hellwyrm.enabled() {
                 let _maps = telemetry::span("hellwyrm_map");
                 need_redraw |= overlay.hellwyrm.observe(&frame, observed, now);
             }
+        }
+        let input = scene_tracker.input;
+        let (x, y) = input.pointer(mouse);
+        let cursor = (x as f32, y as f32);
+        let pressed = mouse_down && !input.masks_mouse();
+        let button_changed = !input.masks_mouse() && (button_changed || pressed != page.drag_settle.pressed);
+        if input_changed {
+            use scene::PanelInput::Outside;
+            page.input_changed(&mut jobs, &mut capture_pace, now, input != Outside && previous_input != Outside);
+            overlay.affix_details = false;
+            if let Some(trace) = &mut affix_trace { trace.end_hover(); }
+            need_redraw = true;
         }
         if usable {
             class_tracker.observe(&frame, scene_tracker, new_frame, visible, now);
@@ -947,7 +969,7 @@ fn run_overlay(
                 }
             }
             let had_wheel = page.panels.talisman.is_some();
-            let panel = page.read_panel(&frame, &build, overlay.variant_idx, &plans, game_class, now);
+            let panel = page.read_panel(&frame, &build, overlay.variant_idx, &plans, game_class, scene_tracker.gpu, now);
             if had_wheel && page.panels.talisman.is_none() {
                 jobs.cards.clear();
             }
@@ -972,23 +994,29 @@ fn run_overlay(
                 }
             }
         }
-        let card_task = runtime::schedule::CardTask::select(page.mode, &variant.gear_affixes,
-            plans.talisman.as_ref().filter(|_| page.panels.talisman.is_some()))
-            .at_pointer(&frame, (x, y))
-            .with_global(visible && usable && !blocked && selection_error.is_none(),
-                scene_tracker.observed(), &variant.gear_affixes);
+        let card_task = runtime::schedule::CardTask::route(
+            page.mode, &variant.gear_affixes,
+            plans.talisman.as_ref().filter(|_| page.panels.talisman.is_some()),
+            &frame, (x, y), scene_tracker,
+            visible && usable && !blocked && selection_error.is_none(),
+        );
         let global = matches!(card_task, runtime::schedule::CardTask::Global(_));
-        let scanning_affixes = matches!(card_task, runtime::schedule::CardTask::Equipment(_));
+        let scanning_affixes = matches!(card_task, runtime::schedule::CardTask::Equipment(..));
         let scanning_cards = !matches!(card_task, runtime::schedule::CardTask::Skip);
         let had_affix = affix_trace.is_some() && jobs.cards.views().iter().any(Option::is_some);
         let trace_hover = affix_trace.as_mut().and_then(|trace| {
-            trace.observe_pointer(cursor, (target.width, target.height), scanning_cards, now)
+            trace.observe_pointer(cursor, (target.width, target.height), scanning_cards && !input.masks_mouse(), now)
         });
-        let card_update = card_task.run(&mut jobs.cards, &frame, (x, y), new_frame, trace_hover, &mut capture_pace, now);
+        let card_update = card_task.run(&mut jobs.cards, scene_tracker.gpu, &frame, (x, y), new_frame, trace_hover, &mut capture_pace, now);
         if scanning_affixes || global {
             use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
             let alternate = unsafe { GetAsyncKeyState(VK_MENU.0.into()) < 0 };
             need_redraw |= jobs.cards.select_live_slot(variant, &build.class_name, &frame, alternate);
+        }
+        if scanning_affixes && new_frame {
+            if let Some(request) = slot_request {
+                need_redraw |= jobs.cards.accept_slot(request, input, capturer.observed_slot(), &frame);
+            }
         }
         if card_update.recovered {
             if let (Some(trace), Some(hover)) = (&mut affix_trace, trace_hover) {

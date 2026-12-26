@@ -99,7 +99,12 @@ impl Symbol {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn emblem(f: &Frame<'_>) -> Option<(CharacterClass, f32)> {
+    emblem_at(f, 2293. - ui_layout::tab_shift(f) as f32)
+}
+
+pub(crate) fn emblem_at(f: &Frame<'_>, center: f32) -> Option<(CharacterClass, f32)> {
     use CharacterClass::*;
     type Entries = Vec<(CharacterClass, [Symbol; 2])>;
     static CLASSES: LazyLock<Entries> = LazyLock::new(|| {
@@ -132,7 +137,6 @@ pub(crate) fn emblem(f: &Frame<'_>) -> Option<(CharacterClass, f32)> {
     let mut best = 0f32;
     let mut second = 0f32;
     let mut owner = None;
-    let center = 2293. - ui_layout::tab_shift(f) as f32;
     for (class, symbols) in CLASSES.iter() {
         let score = symbols
             .iter()

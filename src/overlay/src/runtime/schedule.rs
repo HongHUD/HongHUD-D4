@@ -2,7 +2,7 @@
 //! Additional consumers use CardReadings and cannot submit duplicate work.
 use super::WorkMode;
 use crate::{
-    affix::AffixScanner,
+    affix::{AffixScanner, EquipmentFocus},
     build_data::GearAffixes,
     capture::{CapturePace, CaptureStatus},
     character_class::{ClassFrame, ClassTracker},
@@ -56,11 +56,11 @@ impl Observations {
 
 pub(crate) enum CardTask<'a> {
     Skip,
-    Equipment(&'a [GearAffixes]),
+    Equipment(&'a [GearAffixes], EquipmentFocus),
     // Same worker and OCR checks as inventory. No bag pointer, cell cache,
     // scene inference or pre-warming just because gameplay is visible.
     Global(&'a [GearAffixes]),
-    Talisman(&'a Arc<talisman::Plan>),
+    Talisman(&'a Arc<talisman::Plan>, usize),
 }
 
 #[derive(Default)]
@@ -71,14 +71,44 @@ pub(crate) struct CardUpdate {
 }
 
 impl<'a> CardTask<'a> {
+    pub(crate) fn route(
+        mode: WorkMode,
+        targets: &'a [GearAffixes],
+        plan: Option<&'a Arc<talisman::Plan>>,
+        frame: &Frame<'_>,
+        pointer: (i32, i32),
+        tracker: &crate::scene::SceneTracker,
+        active: bool,
+    ) -> Self {
+        use crate::scene::{PanelInput, Scene};
+        let scene = tracker.observed();
+        let input = tracker.input;
+        // First frame of a page or category change cannot reuse the previous
+        // target via the otherwise independent global reader.
+        if !active || scene.ends_character() || input == PanelInput::Uncertain
+            || (tracker.needs_confirmation()
+                && (input.masks_mouse() || matches!(scene, Scene::Equipment | Scene::Talisman)))
+        {
+            return Self::Skip;
+        }
+        let pointer = input.pointer(pointer);
+        let wheel = plan.and_then(|p| p.focus_for(frame, pointer, input).map(|slot| (p, slot)));
+        let task = Self::select(mode, targets, wheel).at_pointer(frame, pointer, tracker.gpu);
+        // No unique controller focus must not fall through to global OCR.
+        if input == PanelInput::Xbox && matches!(mode, WorkMode::Talisman | WorkMode::Equipment) {
+            return task;
+        }
+        task.with_global(true, scene, targets)
+    }
+
     pub(crate) fn select(
         mode: WorkMode,
         targets: &'a [GearAffixes],
-        wheel: Option<&'a Arc<talisman::Plan>>,
+        wheel: Option<(&'a Arc<talisman::Plan>, usize)>,
     ) -> Self {
         match mode {
-            WorkMode::Equipment if !targets.is_empty() => Self::Equipment(targets),
-            WorkMode::Talisman => wheel.map_or(Self::Skip, Self::Talisman),
+            WorkMode::Equipment if !targets.is_empty() => Self::Equipment(targets, EquipmentFocus::default()),
+            WorkMode::Talisman => wheel.map_or(Self::Skip, |(plan, slot)| Self::Talisman(plan, slot)),
             _ => Self::Skip,
         }
     }
@@ -86,11 +116,13 @@ impl<'a> CardTask<'a> {
     /// A visible bag or wheel is not itself a card owner. A chat link can
     /// be opened beside either. Only a specific equipped or wheel slot
     /// should take priority over the strict global equipment reader.
-    pub(crate) fn at_pointer(self, frame: &Frame<'_>, pointer: (i32, i32)) -> Self {
-        match self {
-            Self::Talisman(plan) if plan.focus(frame, pointer).is_none() => Self::Skip,
-            Self::Equipment(_) if AffixScanner::loose_socketable(frame, pointer) => Self::Skip,
-            _ => self,
+    pub(crate) fn at_pointer(
+        self, frame: &Frame<'_>, (x, y): (i32, i32), gpu: Option<crate::capture::Evidence>,
+    ) -> Self {
+        let Self::Equipment(targets, _) = self else { return self };
+        match EquipmentFocus::detect_with(frame.pixels, (frame.width, frame.height), x, Some(y), gpu) {
+            EquipmentFocus::Empty => Self::Skip,
+            focus => Self::Equipment(targets, focus),
         }
     }
 
@@ -112,6 +144,7 @@ impl<'a> CardTask<'a> {
     pub(crate) fn run(
         self,
         scanner: &mut AffixScanner,
+        gpu: Option<crate::capture::Evidence>,
         frame: &Frame<'_>,
         pointer: (i32, i32),
         fresh: bool,
@@ -121,7 +154,7 @@ impl<'a> CardTask<'a> {
     ) -> CardUpdate {
         let size = (frame.width, frame.height);
         let before = scanner.scans_started();
-        let equipment = matches!(self, Self::Equipment(_));
+        let equipment = matches!(self, Self::Equipment(..));
         let changed = match self {
             Self::Skip => {
                 // A class conflict, capture loss or visibility change can
@@ -133,17 +166,19 @@ impl<'a> CardTask<'a> {
                     ..Default::default()
                 };
             }
-            Self::Talisman(plan) => {
-                scanner.update_talisman(frame.pixels, size, plan, pointer, fresh, trace_hover)
+            Self::Talisman(plan, slot) => {
+                scanner.update_talisman_slot(frame.pixels, size, plan, Some(slot), fresh, trace_hover)
             }
             Self::Global(targets) => {
                 scanner.update_global_at(frame.pixels, size, targets, pointer.0, fresh, trace_hover)
             }
-            Self::Equipment(targets) => {
-                let (x, y) = ClassFrame::new(frame.pixels, frame.width, frame.height)
-                    .map_or(pointer, |class| class.equipment_pointer(pointer));
-                scanner.set_inventory_y(y);
-                scanner.update(frame.pixels, size, targets, true, x, fresh, trace_hover)
+            Self::Equipment(targets, focus) => {
+                let origin = ClassFrame::new(frame.pixels, frame.width, frame.height)
+                    .map_or(pointer, |mut class| {
+                        class.gpu = gpu;
+                        class.equipment_pointer(pointer)
+                    });
+                scanner.update_equipment(frame, targets, focus, origin, fresh, trace_hover)
             }
         };
         let recovered = fresh
@@ -166,7 +201,7 @@ impl<'a> CardTask<'a> {
         // window. Do not rearm an active tree or speed up empty gameplay.
         let opening = fresh && matches!(self, Self::Global(_)) && scanner.capture_activity(now);
         let card_due = opening
-            || (!matches!(self, Self::Talisman(_))
+            || (!matches!(self, Self::Talisman(..))
                 && before != scanner.scans_started()
                 && scanner.comparison_waiting_for_frame());
         CardUpdate {
@@ -309,7 +344,7 @@ mod tests {
         }
         assert!(matches!(
             CardTask::select(WorkMode::Equipment, targets, None),
-            CardTask::Equipment(_)
+            CardTask::Equipment(..)
         ));
         assert!(matches!(
             CardTask::select(WorkMode::Equipment, &[], None),

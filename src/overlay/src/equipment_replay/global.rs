@@ -95,6 +95,7 @@ fn a_power_line_needs_only_a_short_confirmation_and_cannot_be_replaced_by_plain_
         CardTask::Global(&targets)
             .run(
                 &mut scanner,
+                None,
                 &f,
                 (-1, -1),
                 fresh,
@@ -129,6 +130,7 @@ fn a_power_line_needs_only_a_short_confirmation_and_cannot_be_replaced_by_plain_
         !CardTask::Global(&targets)
             .run(
                 &mut scanner,
+                None,
                 &f,
                 (-1, -1),
                 true,

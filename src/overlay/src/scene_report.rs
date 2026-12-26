@@ -22,6 +22,7 @@ struct Sample {
     at: Instant,
     observed: Scene,
     gpu: Option<crate::capture::Evidence>,
+    input: crate::scene::PanelInput,
     stable: Scene,
     pending: bool,
     identity: ClassStatus,
@@ -53,6 +54,7 @@ impl Reporter {
             at,
             observed,
             gpu: tracker.gpu,
+            input: tracker.input,
             stable: tracker.stable(),
             pending: tracker.needs_confirmation(),
             identity,
@@ -365,7 +367,7 @@ impl Reporter {
                 json!({
                     "age_ms":now.saturating_duration_since(s.at).as_millis() as u64,
                     "observed":format!("{:?}",s.observed), "stable":format!("{:?}",s.stable),
-                    "pending":s.pending, "class":s.identity.class, "identity":s.identity,
+                    "panel_input":s.input, "pending":s.pending, "class":s.identity.class, "identity":s.identity,
                 })
             })
             .collect();
@@ -398,6 +400,12 @@ impl Reporter {
                     // The gear-column conflict check must use the same HUD
                     // evidence as the scene router on this capture.
                     c.gpu = gpu;
+                    meta["xbox_prompts"] = json!(c.prompts());
+                    meta["bag_icon_confidence"] = json!(c.bag_scores());
+                    meta["bag_shift_1440"] = json!(c.bag().map(|tabs| tabs.shift));
+                    meta["bag_selected"] = json!(c.bag().and_then(|tabs| tabs.selected));
+                    meta["class_emblem"] = json!(c.emblem()
+                        .map(|(class,score)|json!({"class":class.id(),"correlation":score})));
                     meta["evidence"] = json!({"bag":c.equipment_visible(),"stash":c.stash_visible(),
                         "gear_column":c.gear_column_visible(),"socketables":c.socketables_visible(),
                         "activity":c.activity_panel_visible(),"hud_center_1152":gpu.and_then(|g|g.hud),
@@ -409,9 +417,6 @@ impl Reporter {
                         }),
                         "character_panel":c.character_panel_visible()});
                 }
-                meta["bag_icon_confidence"] = json!(crate::ui_layout::bag_scores(&Frame { pixels:&pixels,width:w,height:h }));
-                meta["class_emblem"] = json!(crate::scene_symbols::emblem(&crate::paragon::Frame{pixels:&pixels,width:w,height:h})
-                    .map(|(class,score)|json!({"class":class.id(),"correlation":score})));
                 meta["skill_icon_confidence"] = json!(crate::skill_progress::identity::scores(&pixels,w,h,gpu.and_then(|g|g.bar_pose)));
                 for p in pixels.chunks_exact_mut(4) { p.swap(0,2); p[3] = 255; }
                 let save = |name: &str, data: &[u8]| image::save_buffer(dir.join(name), data, w as u32, h as u32,

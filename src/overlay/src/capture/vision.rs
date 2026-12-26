@@ -43,6 +43,8 @@ impl BarPose {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Evidence {
+    pub prompts: super::prompts::Prompts,
+    pub bag: Option<crate::ui_layout::BagTabs>,
     pub selection: bool,
     pub disconnect: bool,
     pub hud: Option<f32>,
@@ -53,6 +55,15 @@ pub(crate) struct Evidence {
     pub whispers: Option<super::whispers::Bounds>,
 }
 impl Evidence {
+    /// Complete the GPU candidates from the same client readback once. All
+    /// panel, input and scanner consumers share this frame's tab measurement.
+    pub(super) fn refine(&mut self, pixels: &[u8], size: (usize, usize)) {
+        self.bag = crate::ui_layout::BagTabs::locate(&crate::paragon::Frame {
+            pixels, width: size.0, height: size.1,
+        });
+        self.prompts.refine(pixels, size, self.bag);
+    }
+
     pub(super) fn set_whispers(&mut self, bounds: Option<super::whispers::Bounds>) {
         self.whispers = bounds;
         self.world_map = bounds.is_some();
@@ -61,6 +72,8 @@ impl Evidence {
 impl Default for Evidence {
     fn default() -> Self {
         Self {
+            prompts: Default::default(),
+            bag: None,
             selection: false,
             disconnect: false,
             hud: None,
@@ -73,7 +86,7 @@ impl Default for Evidence {
     }
 }
 
-const WORDS: usize = 140;
+const WORDS: usize = 148;
 const ICON_WORDS: usize = 258;
 const EMPTY: [u32; WORDS] = [0; WORDS];
 
@@ -111,12 +124,16 @@ fn table(dev: &ID3D11Device, data: &[u32]) -> Result<ID3D11ShaderResourceView> {
 }
 
 struct Layout {
+    prompt_offset: u32,
     size: (usize, usize),
     hints: [u32; 4],
     art: ID3D11ShaderResourceView,
     copy: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
 }
 pub(super) struct Detector {
+    slot_probe: Option<slot::Probe>,
+    pub(super) request_slot: bool,
+    pub(super) slot: SlotObservation,
     shaders: Vec<ID3D11ComputeShader>,
     icons: ID3D11ShaderResourceView,
     owners: Vec<(CharacterClass, u32)>,
@@ -152,6 +169,7 @@ impl Detector {
             shader!("alignBar"),
             shader!("rails"),
             shader!("skills"),
+            shader!("xboxPrompts"),
         ] {
             let mut cs = None;
             unsafe {
@@ -186,6 +204,9 @@ impl Detector {
             )?;
         }
         Ok(Self {
+            slot_probe: None,
+            request_slot: false,
+            slot: SlotObservation::Uncertain,
             indirect: indirect.unwrap(),
             cache: cache.unwrap(),
             shaders,
@@ -212,14 +233,15 @@ impl Detector {
             return Ok(false);
         }
         if self.layout.as_ref().map(|l| l.size.1) != Some(h) {
+            let mut data = ClassFrame::gpu_templates(w, h);
+            super::hud::append(h, &mut data);
+            let prompt_offset = data.len() as u32;
+            super::prompts::append(h, &mut data);
             self.layout = Some(Layout {
                 size,
                 hints: [0; 4],
-                art: {
-                    let mut data = ClassFrame::gpu_templates(w, h);
-                    super::hud::append(h, &mut data);
-                    table(dev, &data)?
-                },
+                prompt_offset,
+                art: table(dev, &data)?,
                 copy: None,
             });
         }
@@ -268,7 +290,7 @@ impl Detector {
                 left as u32,
                 top as u32,
                 self.owners.len() as u32,
-                0,
+                layout.prompt_offset,
                 0,
                 0,
                 0,
@@ -310,6 +332,7 @@ impl Detector {
                 (1, 1, 1),
                 (25, 6, 4),
                 (6, 10, 1),
+                super::prompts::groups(h),
             ];
             for (cs, (a, b, c)) in self.shaders.iter().zip(dims) {
                 ctx.CSSetShader(cs, None);
@@ -337,6 +360,15 @@ impl Detector {
                     ctx.DispatchIndirect(&self.indirect, 0);
                 } else {
                     ctx.Dispatch(a, b, c);
+                }
+            }
+            self.slot = SlotObservation::Uncertain;
+            if self.request_slot {
+                if self.slot_probe.is_none() {
+                    self.slot_probe = slot::Probe::new(dev).ok();
+                }
+                if let Some(probe) = &self.slot_probe {
+                    probe.dispatch(ctx, size);
                 }
             }
             ctx.CSSetShaderResources(0, Some(&[None, None, None]));
@@ -399,6 +431,11 @@ impl Detector {
             ctx.Unmap(&self.staging, 0);
             words
         };
+        if self.request_slot {
+            if let Some(probe) = &self.slot_probe {
+                self.slot = probe.read(ctx).map(|words| slot::unique(&words)).unwrap_or_default();
+            }
+        }
         let layout = self.layout.as_mut().unwrap();
         layout.hints.copy_from_slice(&words[108..112]);
         let (w, h) = layout.size;
@@ -446,6 +483,8 @@ impl Detector {
             (edges[1] + edges[2]) * 0.5,
         ];
         Ok(Evidence {
+            prompts: super::prompts::decode(&words[140..], (w, h)),
+            bag: None,
             selection: words[1] & 3 == 3 && words[1] & 12 != 0,
             disconnect: words[4] == 1022,
             hud,
@@ -458,5 +497,7 @@ impl Detector {
     }
 }
 
+mod slot;
+pub(crate) use slot::SlotObservation;
 #[cfg(test)]
 pub(crate) mod tests;

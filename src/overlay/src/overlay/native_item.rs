@@ -538,7 +538,8 @@ impl Item {
         }
         // The metal surround is a single continuous frame with a crossbar.
         let f = FRAME_SIZE;
-        // The outside two pixels of the UV are transparent shadow bleed.
+        // The UV extends two pixels past each side. Both rendering paths
+        // clip the partially opaque fringe to the actual card rectangle.
         let left = -2.;
         let right = width + 2. - f;
         let mid = left + f;
@@ -691,6 +692,8 @@ mod tests {
             screen = Some((
                 Feedback {
                     bounds,
+                    // D4_CARD_SCREEN uses the right inventory as the source.
+                    opens_right: Some(false),
                     body_edges: edges,
                     ..Default::default()
                 },

@@ -345,12 +345,13 @@ fn ordinary_chat_card_reader_is_available_away_from_the_selected_charm() {
     let background = wheel("");
     let image = frame(&background);
     let route = |pointer| {
-        CardTask::Talisman(&plan)
-            .at_pointer(&image, pointer)
+        let wheel = plan.focus(&image, pointer).map(|slot| (&plan, slot));
+        CardTask::select(crate::runtime::WorkMode::Talisman, targets, wheel)
+            .at_pointer(&image, pointer, None)
             .with_global(true, Scene::Talisman, targets)
     };
     assert!(matches!(route((160, 880)), CardTask::Global(_)));
-    assert!(matches!(route(SLOTS[1]), CardTask::Talisman(_)));
+    assert!(matches!(route(SLOTS[1]), CardTask::Talisman(..)));
     assert!(matches!(route(SLOTS[4]), CardTask::Global(_)));
 }
 

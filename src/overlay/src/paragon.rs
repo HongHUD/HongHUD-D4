@@ -118,7 +118,7 @@ pub struct Frame<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
     pub clip: RectI,
-    full: bool,
+    pub(crate) full: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -244,19 +244,30 @@ impl Frame<'_> {
     pub fn character_tab(&self) -> Option<CharacterTab> {
         self.tree_tab(true)
             .or_else(|| self.tree_tab(false))
-            .or_else(|| self.equipment_tab())
+            .or_else(|| self.equipment_tab(Default::default()))
     }
 
     // The selected red tab remains fixed while the canvas moves or zooms.
     pub fn tree_tab(&self, full: bool) -> Option<CharacterTab> {
+        self.tree_tab_at(full, crate::capture::prompts::Strip::Absent)
+    }
+
+    pub(crate) fn tree_tab_at(
+        &self,
+        full: bool,
+        strip: crate::capture::prompts::Strip,
+    ) -> Option<CharacterTab> {
         if !crate::ui_layout::valid(self) {
             return None;
         }
         let (w, h) = (self.width as f32, self.height as f32);
+        // SkillTree_Paragon_Tabs is centered between its own triggers.
+        // Do not move its labels by the main navigation's shoulder offset.
+        let mid = strip.center().map_or(w - h * 0.32, |p| p.0);
         let (paragon_x, skills_x, y) = if full {
             (w * 0.5 + h * 0.044, w * 0.5 - h * 0.035, h * 0.040)
         } else {
-            (w - h * 0.280, w - h * 0.360, h * 0.101)
+            (mid + h * 0.040, mid - h * 0.040, h * 0.101)
         };
         let tab_highlight = |x| {
             let edge = h * 0.028;
@@ -267,10 +278,10 @@ impl Frame<'_> {
         let paragon = tab_highlight(paragon_x);
         let skills = tab_highlight(skills_x);
         if skills >= 35.0 && skills - paragon >= 27.0 {
-            return crate::ui_layout::tree_tabs(self, full, true).then_some(CharacterTab::Skills(
+            return crate::ui_layout::tree_tabs(self, full, true, mid).then_some(CharacterTab::Skills(
                 if full { ViewKind::Fullscreen } else { ViewKind::Panel }));
         }
-        if paragon < 35.0 || paragon - skills < 27.0 || !crate::ui_layout::tree_tabs(self, full, false) {
+        if paragon < 35.0 || paragon - skills < 27.0 || !crate::ui_layout::tree_tabs(self, full, false, mid) {
             return None;
         }
         let (left, top, right, bottom) = if full {
@@ -289,14 +300,49 @@ impl Frame<'_> {
         }))
     }
 
-    pub fn equipment_tab(&self) -> Option<CharacterTab> {
-        if self.width < 300 || self.height < 220 || self.pixels.len() != self.width * self.height * 4 {
+    pub(crate) fn equipment_tab(
+        &self,
+        nav: crate::capture::prompts::Strip,
+    ) -> Option<CharacterTab> {
+        use crate::capture::prompts::Strip;
+        if self.width < 300
+            || self.height < 220
+            || self.pixels.len() != self.width * self.height * 4
+        {
             return None;
         }
         let (w, h) = (self.width as f32, self.height as f32);
-        let equipment = self.tab_red(w - h * 0.237, h * 0.028);
-        let next_tab = self.tab_red(w - h * 0.185, h * 0.028);
+        let (first, second, y) = match nav {
+            Strip::Xbox([lb, rb]) => {
+                let s = h / 1200.;
+                let first = nav.first_icon(self.height)?;
+                (
+                    first,
+                    first + 63. * s,
+                    (lb.center().1 + rb.center().1) * 0.5,
+                )
+            }
+            Strip::Uncertain => return None,
+            Strip::Absent => (w - h * 0.237, w - h * 0.185, h * 0.028),
+        };
+        let equipment = self.tab_red(first, y);
+        let next_tab = self.tab_red(second, y);
         (equipment >= 35.0 && equipment - next_tab >= 27.0).then_some(CharacterTab::Equipment)
+    }
+
+    // CraftingBannerStack and StashBannerStack both place the local action
+    // before InventoryJump. Their widths vary with the labels. Only a
+    // selected plate can establish which pane owns the controller focus.
+    pub(crate) fn controller_source_left(&self, strip: crate::capture::prompts::Strip) -> Option<bool> {
+        let crate::capture::prompts::Strip::Xbox([lb, rb]) = strip else { return None };
+        let (left, ly) = lb.center();
+        let (right, ry) = rb.center();
+        let inset = (right - left) * 0.25;
+        let y = (ly + ry) * 0.5;
+        let action = self.tab_red(left + inset, y);
+        let inventory = self.tab_red(right - inset, y);
+        (action.max(inventory) >= 35. && (action - inventory).abs() >= 27.)
+            .then_some(action > inventory)
     }
 
     fn tab_red(&self, x: f32, y: f32) -> f32 {

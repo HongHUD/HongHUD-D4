@@ -28,7 +28,8 @@ pub(crate) struct Feedback {
     pub mechanic_marks: crate::expertise::mechanics::Evidence,
     pub enchant_slots: Option<bool>,
     pub bounds: [Option<RectI>; 2],
-    pub opens_right: bool,
+    // A masked pointer gives no direction for a single tooltip.
+    pub opens_right: Option<bool>,
     pub body_edges: Option<crate::affix_card::BodyEdges>,
     pub issue: Option<AffixIssue>,
     pub runes: Option<crate::rune_bag::Matches>,
@@ -237,7 +238,7 @@ impl Feedback {
     // captured source side. Neither direction depends on screen margins.
     pub(crate) fn expands_right(self) -> Option<bool> {
         let focus = self.bounds[0]?;
-        Some(self.bounds[1].map_or(self.opens_right, |peer| peer.x > focus.x))
+        self.bounds[1].map(|peer| peer.x > focus.x).or(self.opens_right)
     }
 
     fn outer_edge(self) -> Option<(i32, bool)> {
@@ -246,18 +247,24 @@ impl Feedback {
         Some((if rightward { right } else { left }, rightward))
     }
 
+    const CARD_GAP: i32 = 12;
+
+    pub(crate) fn outer_space(self, width: i32) -> Option<i32> {
+        let (edge, rightward) = self.outer_edge()?;
+        if !(0..=width).contains(&edge) { return None; }
+        let available = if rightward { width - edge } else { edge };
+        Some((available - Self::CARD_GAP).max(0))
+    }
+
     pub(crate) fn beside_cards(self, (width,height):(i32,i32), (w,h):(i32,i32), top:i32) -> Option<RectI> {
         let (edge, rightward) = self.outer_edge()?;
-        if w <= 0 || h <= 0 || height <= 0 || w > width { return None; }
-        let x = if rightward { (edge + 12).min(width - w) } else { (edge - w - 12).max(0) };
-        if (rightward && x < edge) || (!rightward && x + w > edge) { return None; }
+        if w <= 0 || h <= 0 || height <= 0 || w > self.outer_space(width)? { return None; }
+        let x = if rightward { edge + Self::CARD_GAP } else { edge - w - Self::CARD_GAP };
         Some(RectI { x, y: top.clamp(0, (height-h).max(0)), w, h })
     }
 
     pub fn detail_space(self, (width,height):(i32,i32)) -> Option<(i32,i32)> {
-        let (edge, rightward) = self.outer_edge()?;
-        let available = if rightward { width - edge } else { edge };
-        let w = (height / 4).clamp(276,320).min(available - 12);
+        let w = (height / 4).clamp(276,320).min(self.outer_space(width)?);
         (w >= 192 && height >= 60).then_some((w,height))
     }
 
@@ -355,7 +362,7 @@ mod tests {
 
     #[test]
     fn stationary_text_keeps_its_panel_until_a_card_reaches_it() {
-        let mut f = Feedback::default();
+        let mut f = Feedback { opens_right: Some(false), ..Default::default() };
         f.bounds[0] = Some(RectI {
             x: 580,
             y: 130,
@@ -457,6 +464,7 @@ mod tests {
     #[test]
     fn inventory_divider_across_the_hovered_slot_cannot_reverse_expansion() {
         let mut feedback = Feedback {
+            opens_right: Some(false),
             bounds: [Some(RectI { x: 1395, y: 412, w: 532, h: 830 }), None],
             body_edges: Some(crate::affix_card::BodyEdges {
                 left: 1393, right: 2469, left_top: 526, right_top: 885,

@@ -91,12 +91,14 @@ fn run(
             observed.scenes.observe_frame(scene, Some(class));
             page.mode = page.mode.next(&observed.scenes, usable, || false);
         }
-        let task = CardTask::select(page.mode, &build.variants[0].gear_affixes, None);
-        let active = matches!(task, CardTask::Equipment(_));
+        let task = CardTask::select(page.mode, &build.variants[0].gear_affixes, None)
+            .at_pointer(frame, (case.cursor_x, 0), None);
+        let active = matches!(task, CardTask::Equipment(..));
         assert_eq!(active, frames >= 2);
         // Historical fixtures contain X only. Use a neutral Y outside bag cells.
         task.run(
             scanner,
+            None,
             frame,
             (case.cursor_x, 0),
             fresh,

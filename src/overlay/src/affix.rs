@@ -20,7 +20,9 @@ mod attribute_bullet;
 mod gutter;
 pub(crate) mod prisms;
 mod rune_item;
+pub(crate) use rune_item::Focus as EquipmentFocus;
 mod slot_selection;
+mod slot_icon;
 mod talisman_card;
 
 const LOCATE_WHILE_TRACKING: Duration = Duration::from_millis(100);
@@ -343,7 +345,8 @@ pub struct AffixScanner {
     locator: CardLocator,
     wheel_slot: Option<usize>,
     lone_worn: bool,
-    pub(crate) opens_right: bool,
+    pub(crate) opens_right: Option<bool>,
+    checked_slot: Option<SlotRequest>,
     pub(crate) body_edges: Option<crate::affix_card::BodyEdges>,
     focus: rune_item::Focus,
     inventory_y: Option<i32>,
@@ -518,7 +521,8 @@ impl AffixScanner {
             locator: CardLocator::default(),
             wheel_slot: None,
             lone_worn: false,
-            opens_right: false,
+            opens_right: None,
+            checked_slot: None,
             body_edges: None,
             focus: rune_item::Focus::Equipment,
             inventory_y: None,
@@ -613,6 +617,24 @@ impl AffixScanner {
         })
     }
 
+    // A comparison already gives the direction. Only a recognized, current
+    // single item can own the optional search on the next captured frame.
+    pub(crate) fn slot_request(&self, input: crate::scene::PanelInput) -> Option<SlotRequest> {
+        let target = self.views()[0]?.target_index;
+        let request = SlotRequest::new(self.cards[0].generation, target, input, self.card_bounds())?;
+        (self.checked_slot != Some(request)).then_some(request)
+    }
+
+    pub(crate) fn accept_slot(&mut self, request: SlotRequest, input: crate::scene::PanelInput,
+                              slot: crate::capture::SlotObservation, frame: &crate::paragon::Frame<'_>) -> bool {
+        if self.slot_request(input) != Some(request) { return false; }
+        self.checked_slot = Some(request);
+        let previous = self.opens_right;
+        let anchor = self.body_edges.zip(self.card_bounds()[0]);
+        self.opens_right = request.resolve(slot, previous, frame, anchor).0;
+        previous != self.opens_right
+    }
+
     #[cfg(test)]
     pub fn cycle_comparison(&mut self) -> bool {
         let index = usize::from(self.cards[0].active().is_none());
@@ -620,6 +642,13 @@ impl AffixScanner {
         if track.views.len() < 2 { return false; }
         track.selected = (track.selected + 1) % track.views.len();
         true
+    }
+
+    pub(crate) fn revoke_input(&mut self) {
+        self.inventory_y = None;
+        self.focus = rune_item::Focus::default();
+        self.clear();
+        self.retire_cancelled();
     }
 
     pub fn clear(&mut self) -> bool {
@@ -630,7 +659,8 @@ impl AffixScanner {
 
     fn clear_cards(&mut self) -> (bool, Option<CachedCard>) {
         self.next_locate = Instant::now();
-        self.opens_right = false;
+        self.opens_right = None;
+        self.checked_slot = None;
         self.body_edges = None;
         self.lone_worn = false;
         let [hovered, equipped] = &mut self.cards;
@@ -702,6 +732,7 @@ impl AffixScanner {
         })
     }
 
+    #[cfg(test)]
     pub fn update(
         &mut self,
         frame: &[u8],
@@ -712,7 +743,16 @@ impl AffixScanner {
         new_frame: bool,
         trace_hover: Option<Instant>,
     ) -> bool {
-        self.update_cards(frame, size, targets, equipment_tab, cursor_x, new_frame, trace_hover, None)
+        let focus = equipment_tab.then(|| EquipmentFocus::detect(frame, size, cursor_x, self.inventory_y));
+        self.update_cards(frame, size, targets, focus, cursor_x, new_frame, trace_hover, None)
+    }
+
+    pub(crate) fn update_equipment(
+        &mut self, frame: &crate::paragon::Frame<'_>, targets: &[GearAffixes],
+        focus: EquipmentFocus, (x, y): (i32, i32), fresh: bool, hover: Option<Instant>,
+    ) -> bool {
+        self.set_inventory_y(y);
+        self.update_cards(frame.pixels, (frame.width, frame.height), targets, Some(focus), x, fresh, hover, None)
     }
 
     #[cfg(test)]
@@ -726,9 +766,10 @@ impl AffixScanner {
         let revoked = self.wheel_slot.is_some() && self.clear();
         self.inventory_y = None;
         // The source orders the cards but never restricts the global search.
-        revoked | self.update_cards(frame, size, targets, false, source_x, fresh, hover, None)
+        revoked | self.update_cards(frame, size, targets, None, source_x, fresh, hover, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn update_talisman(
         &mut self,
         frame: &[u8],
@@ -739,7 +780,18 @@ impl AffixScanner {
         trace_hover: Option<Instant>,
     ) -> bool {
         let image = crate::paragon::Frame { pixels: frame, width: size.0, height: size.1 };
-        let next = plan.focus(&image, pointer);
+        self.update_talisman_slot(frame, size, plan, plan.focus(&image, pointer), new_frame, trace_hover)
+    }
+
+    pub(crate) fn update_talisman_slot(
+        &mut self,
+        frame: &[u8],
+        size: (usize, usize),
+        plan: &Arc<crate::talisman::Plan>,
+        next: Option<usize>,
+        new_frame: bool,
+        trace_hover: Option<Instant>,
+    ) -> bool {
         let revoked = self.wheel_slot != next && self.clear();
         self.wheel_slot = next;
         let Some(index) = next else {
@@ -750,7 +802,7 @@ impl AffixScanner {
         // pending read of the very same charm in the previous socket.
         let (x, y) = crate::talisman::SLOTS[index];
         let (cx, _) = crate::ui_layout::Anchor::Right.xy(size.0 as i32, size.1 as i32, x, y);
-        revoked | self.update_cards(frame, size, &[], false, cx, new_frame, trace_hover, Some((plan, index)))
+        revoked | self.update_cards(frame, size, &[], None, cx, new_frame, trace_hover, Some((plan, index)))
     }
 
     /// Release completed work even if the current page has no OCR tasks. No
@@ -806,7 +858,7 @@ impl AffixScanner {
         frame: &[u8],
         size: (usize, usize),
         targets: &[GearAffixes],
-        equipment_tab: bool,
+        equipment: Option<EquipmentFocus>,
         cursor_x: i32,
         new_frame: bool,
         trace_hover: Option<Instant>,
@@ -817,6 +869,7 @@ impl AffixScanner {
         }
         // The scene router only enters this path on confirmed equipment
         // pages. A warm session has no card identity: keep it across clear.
+        let equipment_tab = equipment.is_some();
         if new_frame && equipment_tab && !self.prepare_sent {
             match self.request.try_send(ScanRequest::Prepare) {
                 Ok(()) => self.prepare_sent = true,
@@ -860,12 +913,9 @@ impl AffixScanner {
             self.focus = rune_item::Focus::Empty;
         }
         if new_frame {
-            let focus = if wheel.is_some() || !equipment_tab {
-                // Wheel cards have full paired rails even at the bag grid.
-                rune_item::Focus::Equipment
-            } else {
-                rune_item::Focus::detect(frame, size, cursor_x, self.inventory_y)
-            };
+            // Use the exact focus that authorized this task. Never rescan
+            // the tab strip without this capture's GPU evidence.
+            let focus = equipment.unwrap_or_default();
             if focus != self.focus {
                 changed |= self.clear();
                 self.wheel_slot = wheel.map(|(_, index)| index);
@@ -1112,6 +1162,7 @@ impl AffixScanner {
             [timing.located, timing.equipped] = bounds.map(|rect| rect.map(|r| [r.x, r.y, r.w, r.h]));
         }
         let previous = self.card_bounds();
+        let previous_generation = self.cards[0].generation;
         let mut changed = false;
         for ((track, bounds), verified) in self.cards.iter_mut().zip(bounds).zip(verified) {
             changed |= track.observe(frame, size, bounds, verified, now);
@@ -1121,13 +1172,20 @@ impl AffixScanner {
         let tracked = self.card_bounds();
         // Freeze the source side while the same tooltip is open. In particular
         // moving the pointer over a pinned chat link must not flip its guide.
-        if let [Some(item), peer] = tracked {
-            if let Some(other) = peer {
-                self.opens_right = other.x > item.x;
-            } else if previous[0] != Some(item) || !verified[0] && changed {
-                self.opens_right = cursor_x >= 0 && cursor_x < item.x + item.w / 2;
+        self.opens_right = match tracked {
+            [Some(item), Some(other)] => {
+                self.checked_slot = None;
+                Some(other.x > item.x)
             }
-        }
+            [Some(item), None] if self.checked_slot.is_some_and(|r|
+                r.generation == self.cards[0].generation && r.span == (item.x, item.x + item.w)) =>
+                self.opens_right,
+            [Some(_), None] if previous[0].is_some()
+                && previous_generation == self.cards[0].generation && self.opens_right.is_some() =>
+                self.opens_right,
+            [Some(item), None] => single_card_direction(item, cursor_x, size.0),
+            _ => None,
+        };
         let mut edges = crate::affix_card::body_edges(frame, size, tracked);
         if previous == tracked && verified[0] {
             if let (Some(old), Some(new)) = (self.body_edges, edges.as_mut()) {
@@ -1148,6 +1206,71 @@ impl AffixScanner {
             Duration::from_millis(34)
         };
         changed
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SlotRequest {
+    generation: u64,
+    target: usize,
+    input: crate::scene::PanelInput,
+    span: (i32, i32),
+}
+
+impl SlotRequest {
+    pub(crate) fn new(generation: u64, target: usize, input: crate::scene::PanelInput,
+                      bounds: [Option<RectI>; 2]) -> Option<Self> {
+        use crate::scene::PanelInput::{KeyboardMouse, Xbox};
+        let [Some(item), None] = bounds else { return None };
+        matches!(input, KeyboardMouse | Xbox).then_some(Self {
+            generation, target, input, span: (item.x, item.x + item.w),
+        })
+    }
+
+    pub(crate) fn direction(self, [x, _, w, _]: [i32; 4]) -> Option<bool> {
+        if x + w <= self.span.0 { Some(true) }
+        else if x >= self.span.1 { Some(false) }
+        else { None }
+    }
+
+    pub(crate) fn matching_icon(self, frame: &crate::paragon::Frame<'_>,
+                                anchor: Option<(crate::affix_card::BodyEdges, RectI)>) -> Option<slot_icon::Match> {
+        let (rails, card) = anchor?;
+        if (card.x, card.x + card.w) != self.span { return None; }
+        slot_icon::find(frame, rails, card)
+    }
+
+    pub(crate) fn resolve(self, slot: crate::capture::SlotObservation, previous: Option<bool>,
+                          frame: &crate::paragon::Frame<'_>, anchor: Option<(crate::affix_card::BodyEdges, RectI)>)
+                          -> (Option<bool>, Option<slot_icon::Match>) {
+        use crate::capture::SlotObservation;
+        match slot {
+            // A focus rectangle identifies a slot, not which tooltip belongs
+            // to it. With no independent source, require a measured single
+            // body before using the slot to order the cards.
+            SlotObservation::Found(_) if previous.is_none() && !anchor.is_some_and(|(rails, card)|
+                slot_icon::single_body(frame.height, rails, card)) => (None, None),
+            SlotObservation::Found(rect) => (self.direction(rect), None),
+            SlotObservation::Absent if previous.is_none() => {
+                let icon = self.matching_icon(frame, anchor);
+                (icon.and_then(|m| self.direction(m.bounds)), icon)
+            }
+            _ => (previous, None),
+        }
+    }
+}
+
+// The locator pads its crop by four samples per side. Only an origin
+// outside the card body can establish the expansion direction.
+pub(crate) fn single_card_direction(item: RectI, source_x: i32, width: usize) -> Option<bool> {
+    if source_x < 0 || source_x as usize >= width { return None; }
+    let padding = item.w / 32;
+    if source_x <= item.x + padding {
+        Some(true)
+    } else if source_x >= item.x + item.w - padding {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -2587,6 +2710,33 @@ pub(crate) mod real_cards;
 mod tests {
     use super::*;
 
+    #[test]
+    fn slot_probe_only_belongs_to_one_recognized_single() {
+        use crate::scene::PanelInput::{Xbox, KeyboardMouse, Uncertain};
+        let item = RectI { x: 1065, y: 142, w: 540, h: 1298 };
+        let one = [Some(item), None];
+        let request = SlotRequest::new(7, 11, Xbox, one).unwrap();
+        assert_eq!(request.direction([2232, 743, 83, 124]), Some(false));
+        assert_eq!(request.direction([394, 364, 90, 125]), Some(true));
+        assert_eq!(request.direction([1020, 364, 90, 125]), None);
+        assert_ne!(Some(request), SlotRequest::new(8, 11, Xbox, one));
+        assert_ne!(Some(request), SlotRequest::new(7, 6, Xbox, one));
+        assert_ne!(Some(request), SlotRequest::new(7, 11, KeyboardMouse, one));
+        assert!(SlotRequest::new(7, 11, Uncertain, one).is_none());
+        assert!(SlotRequest::new(7, 11, Xbox, [Some(item), Some(item)]).is_none());
+        assert!(SlotRequest::new(7, 11, Xbox, [None, Some(item)]).is_none());
+    }
+
+    #[test]
+    fn single_card_needs_a_source_outside_the_body() {
+        let item = RectI { x: 663, y: 0, w: 540, h: 1338 };
+        assert_eq!(single_card_direction(item, -1, 2560), None);
+        assert_eq!(single_card_direction(item, 900, 2560), None);
+        assert_eq!(single_card_direction(item, 2560, 2560), None);
+        assert_eq!(single_card_direction(item, 439, 2560), Some(true));
+        assert_eq!(single_card_direction(item, 1813, 2560), Some(false));
+    }
+
     pub(super) fn empty_job(height: usize) -> ScanJob {
         ScanJob {
             card: 0, generation: 0, crop: RectI { x: 0, y: 0, w: 0, h: 0 },
@@ -2632,6 +2782,24 @@ mod tests {
             labels: labels.iter().map(|label| (*label).into()).collect(),
             unresolved: 0,
         }
+    }
+
+    #[test]
+    fn input_handoff_forgets_card_ownership_and_drains_cancelled_work() {
+        let mut scanner = AffixScanner::new(Path::new(""), false);
+        let (reply, responses) = mpsc::channel();
+        scanner.response = responses;
+        scanner.in_flight = Some((0, 2));
+        scanner.wheel_slot = Some(1);
+        scanner.inventory_y = Some(750);
+        scanner.cards[1].issue = Some(AffixIssue::NoTarget);
+        reply.send(ScanReply { fresh: None, card: 0, generation: 2, outcome: Err(AffixIssue::NoTarget),
+            pixels: vec![], timing: None }).unwrap();
+        scanner.revoke_input();
+        assert!(scanner.inventory_y.is_none() && scanner.wheel_slot.is_none());
+        assert!(scanner.in_flight.is_none());
+        assert!(scanner.cards.iter().all(|track| track.issue.is_none()));
+        assert_eq!(scanner.card_status(), [CardStatus::Absent; 2]);
     }
 
     #[test]

@@ -442,39 +442,197 @@ impl<'a> ClassFrame<'a> {
         })
     }
 
+    fn panel(self) -> crate::paragon::Frame<'a> {
+        crate::paragon::Frame {
+            pixels: self.pixels,
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    pub(crate) fn prompts(self) -> crate::capture::prompts::Prompts {
+        self.gpu.map(|g| g.prompts).unwrap_or_default()
+    }
+
+    // When GPU evidence is available, never turn a single visible shoulder
+    // into an unshifted emblem. Closing X is independent keyboard evidence.
+    fn emblem_x(self) -> Option<usize> {
+        use crate::capture::prompts::Strip;
+        match self.prompts().nav {
+            nav @ Strip::Xbox(_) => {
+                let inset =
+                    (self.width as f32 - nav.first_icon(self.height)?) * 1440. / self.height as f32;
+                Some((2560. - inset + 63. * 1.2).round() as usize)
+            }
+            Strip::Uncertain => None,
+            Strip::Absent
+                if self.gpu.is_none() && crate::ui_layout::shoulder_tabs(&self.panel()) =>
+            {
+                Some(2293 - 55)
+            }
+            Strip::Absent => self.character_panel_visible().then_some(2293),
+        }
+    }
+
+    pub(crate) fn bag(self) -> Option<crate::ui_layout::BagTabs> {
+        self.gpu.map_or_else(|| crate::ui_layout::BagTabs::locate(&self.panel()), |g| g.bag)
+    }
+
+    pub(crate) fn bag_scores(self) -> [Option<f32>; 5] {
+        self.bag().map_or([None; 5], |tabs| tabs.scores)
+    }
+
     pub(crate) fn has_bag_art(self) -> bool {
-        crate::ui_layout::bag_confirmed(&crate::paragon::Frame {pixels:self.pixels,width:self.width,height:self.height})
+        self.bag().is_some()
     }
 
     pub(crate) fn socketables_visible(self) -> bool {
-        // The selected socketables tab has two red rails and a light
-        // diamond. A tooltip can obscure the bag sort button and the
-        // character tabs above it, so require both sides of this control.
-        let f=crate::paragon::Frame{pixels:self.pixels,width:self.width,height:self.height};
-        let cx = self.width as f32 / self.scale - 172.0 - if crate::ui_layout::shoulder_tabs(&f){37.6}else{0.};
-        let red = |x, y| {
-            let [r, g, b] = self.rgb(x, y);
-            r >= 70 && r - g >= 52 && r - b >= 52
-        };
-        [724., 731., 740., 750., 754.].into_iter()
-            .filter(|&y| red(cx - 19., y) && red(cx + 19., y)).count() >= 4
-            && [-3., 0., 3.].into_iter().any(|dx| self.luma(cx + dx, 741.) >= 115)
+        use crate::capture::prompts::Strip;
+        let Some(tabs) = self.bag() else { return false };
+        // The dim, inactive pane in a two-panel view can still show the
+        // selected category. Require its diamond as well as both red rails.
+        if tabs.selected != Some(3) || self.prompts().bag == Strip::Uncertain
+            || (self.prompts().vendor != Strip::Absent && self.controller_card_source_left() != Some(false))
+        {
+            return false;
+        }
+        let cx = self.width as f32 / self.scale - (215. + tabs.shift) * 0.8;
+        [-3., 0., 3.].into_iter().any(|dx| self.luma(cx + dx, 741.) >= 115)
     }
 
-    fn bag_category(self, inset: f32) -> bool {
-        let center = self.width as f32 / self.scale - inset;
-        [731.0, 740.0, 747.0].into_iter().filter(|&y| {
-            [-18.0, 18.0].into_iter().all(|dx| {
-                let [r, g, b] = self.rgb(center + dx, y);
-                r >= 65 && r - g >= 45 && r - b >= 45
+    // On a dim panel the curved red rim can fall below the usual threshold.
+    // Require both arms of the X to contrast with the red plate in all four
+    // quadrants. Only use this after independent panel classification.
+    pub(crate) fn mouse_close_visible(self) -> bool {
+        if self.character_panel_visible() {
+            return true;
+        }
+        let center = self.width as f32 / self.scale - 21.;
+        // Standalone panels and the shared menu have different side insets.
+        [0., -1., 1., -2., 2., -3., 3.].into_iter()
+            .any(|dx| self.close_cross(center + dx, 80.))
+    }
+
+    fn close_cross(self, cx: f32, cy: f32) -> bool {
+        let at = |x, y| self.rgb(cx + x, cy + y);
+        let backdrop = [(-6., 0.), (6., 0.), (0., -6.), (0., 6.)].map(|(x, y)| at(x, y));
+        let red_plate = backdrop.iter().filter(|&&[r, g, b]| {
+            let red = r - g.max(b);
+            red >= 8 && red * 3 >= r
+        }).count();
+        if red_plate < 3 {
+            return false;
+        }
+        let green = backdrop.iter().map(|p| p[1]).sum::<i16>() / 4;
+        let [r, g, b] = at(0., 0.);
+        let contrast = g - green;
+        if contrast < 25 || r < g || b <= green {
+            return false;
+        }
+        let cross = [-1., 1.].into_iter().all(|dx| {
+            [-1., 1.].into_iter().all(|dy| {
+                [3., 4., 5., 6.].into_iter().filter(|&d| {
+                    let [r, g, b] = at(dx * d, dy * d);
+                    (g - green) * 2 >= contrast && r >= g && (b - green) * 3 >= contrast
+                }).count() >= 3
             })
-        }).count() >= 2
+        });
+        cross && (contrast >= 55 || self.title_keycap())
     }
 
-    // In controller mode the tooltip opens outside the character panel.
-    // Use its inner edge as the source, never a stale mouse position in the bag.
+    // Pale key with an inked interior and four darker edges. Search for the
+    // actual rim, since the scenery immediately outside can itself be bright.
+    // All offsets in this probe are 1200-high UI units, not key codes.
+    fn keycap(self, cx: f32, cy: f32) -> bool {
+        let unit = 1152. / 1200.;
+        let at = |x: f32, y: f32| self.rgb((cx + x) * unit, (cy + y) * unit);
+        let edge = |x, y| {
+            let [r, g, b] = at(x, y);
+            g >= 95 && (r - g).abs() <= 30 && (b - g).abs() <= 36
+                && [1.2, 1.35, 1.5, 1.7].into_iter().any(|k| g - at(x * k, y * k)[1] >= 45)
+        };
+        if ![-1., 1.].into_iter().all(|side| {
+            [-4., 0., 4.].into_iter().filter(|&v| {
+                edge(side * 7., v) && edge(v, side * 7.5)
+            }).count() >= 2
+        }) {
+            return false;
+        }
+        let level = at(0., -7.5)[1];
+        let ink = (-2..=2).flat_map(|j| (-2..=2).map(move |i| (i, j)))
+            .filter(|&(x, y)| level - at(2. * x as f32, 2. * y as f32)[1] >= 45)
+            .count();
+        (3..=18).contains(&ink)
+    }
+
+    pub(crate) fn title_keycap(self) -> bool {
+        // MenuTitle_Prompt follows the localized title in a 280-unit container.
+        let right = self.width as f32 * 1200. / self.height as f32;
+        (400..=680).step_by(2).any(|inset| {
+            [29., 31., 33.].into_iter().any(|cy| self.keycap(right - inset as f32, cy))
+        })
+    }
+
+    // A hover label can hide the close button. Check the sidebar's own
+    // Legend/KBM_Stack button rails and corroborate with ActionBar keycaps.
+    // Neither the HUD nor the legend alone can identify the active panel.
+    pub(crate) fn tree_mouse_controls(self) -> bool {
+        let Some(bar) = self.gpu.and_then(|g| g.bar_pose) else { return false };
+        if bar.client != [self.width, self.height] { return false; }
+        let unit = 1152. / 1200.;
+        let mid = self.width as f32 / self.scale - 384. * unit;
+        // The centered legend may show one or two buttons (min width 150).
+        let red = |dx: f32, bottom: f32| {
+            let [r, g, b] = self.rgb(mid + dx * unit, 1152. - bottom * unit);
+            r - g.max(b) >= 32
+        };
+        let button = (-14..=14).filter(|&i| {
+            let x = i as f32 * 4.;
+            [15., 45.].into_iter().all(|y| [-2., 0., 2.].into_iter().any(|d| red(x, y + d)))
+                && !red(x, 6.) && !red(x, 55.)
+        }).count() >= 20;
+        let s = 1200. / self.height as f32;
+        button && bar.slot_bounds[..4].iter().flatten().filter(|&&[x, y, w, h]| {
+            let cx = (x as f32 + w as f32 * 0.5) * s;
+            let cy = (y + h) as f32 * s + 19.;
+            (-2..=2).any(|dy| (-2..=2).any(|dx| self.keycap(cx + dx as f32, cy + dy as f32)))
+        }).count() >= 3
+    }
+
+    pub(crate) fn mouse_bag_visible(self) -> bool {
+        self.bag().is_some_and(|tabs| tabs.mouse_layout())
+    }
+
+    pub(crate) fn equipment_tab_selected(self) -> bool {
+        self.panel().equipment_tab(self.prompts().nav).is_some()
+    }
+
+    pub(crate) fn controller_card_source_left(self) -> Option<bool> {
+        use crate::capture::prompts::Strip;
+        let prompts = self.prompts();
+        // Both panes contain items. The presence of the bag does not
+        // identify the source of a crafting or stash tooltip.
+        if prompts.vendor != Strip::Absent {
+            return self.panel().controller_source_left(prompts.vendor);
+        }
+        (matches!(prompts.nav, Strip::Xbox(_)) && self.equipment_visible()).then_some(false)
+    }
+
+    // The runtime already masks the Xbox pointer. A controller source is
+    // only an ordering hint for the rail search, never a hovered bag cell.
     pub(crate) fn equipment_pointer(self, cursor: (i32, i32)) -> (i32, i32) {
-        if self.bag_category(316.0) && self.equipment_visible() {
+        if self.gpu.is_some() {
+            if cursor.0 >= 0 { return cursor; }
+            return match self.controller_card_source_left() {
+                Some(true) => (0, -1),
+                Some(false) => (self.width as i32 - 1, -1),
+                None => (-1, -1),
+            };
+        }
+        // Legacy CPU-only callers have no strip evidence.
+        if self.bag().is_some_and(|t| t.selected == Some(1) && !t.mouse_layout())
+            && self.equipment_visible()
+        {
             (self.width as i32 - (711.0 * self.scale).round() as i32, -1)
         } else {
             cursor
@@ -494,17 +652,20 @@ impl<'a> ClassFrame<'a> {
             .flat_map(|y| [-10.0, -6.0, 0.0, 6.0, 10.0].map(|x| (x, y)))
             .filter(|&(x, y)| red(right - 711.0 + x, y))
             .count();
-        let tab_is_red = [214.0, 274.0, 320.0].into_iter().any(|x| {
-            [21.0, 26.0, 31.0]
-                .into_iter()
-                .filter(|&y| red(right - x - 14.0, y) && red(right - x + 14.0, y))
-                .count()
-                >= 2
-        });
-        // A side-by-side comparison can cover the sort control while the
-        // selected bag category and the character tab are still exposed.
-        // Controller mode shifts the active tab and bag category left for RB/RT.
-        let category = self.bag_category(280.0) || self.bag_category(316.0);
+        let tab_is_red = if self.gpu.is_some() {
+            self.equipment_tab_selected()
+        } else {
+            [214.0, 274.0, 320.0].into_iter().any(|x| {
+                [21.0, 26.0, 31.0]
+                    .into_iter()
+                    .filter(|&y| red(right - x - 14.0, y) && red(right - x + 14.0, y))
+                    .count()
+                    >= 2
+            })
+        };
+        // A comparison may cover the sort control. The active gear category
+        // is independent of the top strip and of the current focus rectangle.
+        let category = self.bag().is_some_and(|tabs| tabs.selected == Some(1));
         (red_sort >= 6 || category) && tab_is_red
     }
 
@@ -521,8 +682,8 @@ impl<'a> ClassFrame<'a> {
                 .filter(|dy| red(x - spread, y + dy) && red(x + spread, y + dy))
                 .count() >= 2
         };
-        let bag = red_edges(right - 715.0, 739.0, 10.0)
-            && red_edges(right - 280.0, 739.0, 20.0);
+        let gear = self.bag().filter(|tabs| tabs.selected == Some(1));
+        let bag = red_edges(right - 715.0, 739.0, 10.0) && gear.is_some();
         let chest = red_edges(90.0, 253.0, 10.0)
             && (0..7).any(|i| red_edges(175.0 + 66.0 * i as f32, 181.0, 23.0));
         // Controller stash replaces the sort circle with a top-center LB/RB
@@ -536,16 +697,7 @@ impl<'a> ClassFrame<'a> {
                 .count()
                 >= 2
         });
-        let controller_bag = [734.0, 740.0, 746.0]
-            .into_iter()
-            .filter(|&y| {
-                [-18.0, 18.0].into_iter().all(|dx| {
-                    let [r, g, b] = self.rgb(right - 316.0 + dx, y);
-                    r >= 24 && r - g >= 20 && r - b >= 20
-                })
-            })
-            .count()
-            >= 2;
+        let controller_bag = gear.is_some_and(|tabs| !tabs.mouse_layout());
         bag || chest || (controller_top && controller_bag)
     }
 
@@ -591,9 +743,8 @@ impl<'a> ClassFrame<'a> {
             return rings;
         }
         self.character_panel_visible() || self.has_bag_art()
-            || crate::ui_layout::shoulder_tabs(&crate::paragon::Frame {
-                pixels: self.pixels, width: self.width, height: self.height,
-            })
+            || self.prompts().nav.center().is_some()
+            || (self.gpu.is_none() && crate::ui_layout::shoulder_tabs(&self.panel()))
     }
 
     // Only sample after confirming the equipment controls.
@@ -613,32 +764,27 @@ impl<'a> ClassFrame<'a> {
         }
     }
 
-    // Mouse panels are anchored to the right client edge. With an
-    // empty bar, opening these panels hides the resource globe but leaves
-    // the class emblem visible, even on an inactive tab.
+    pub(crate) fn emblem(self) -> Option<(CharacterClass, f32)> {
+        crate::scene_symbols::emblem_at(&self.panel(), self.emblem_x()? as f32)
+    }
+
     pub(crate) fn class_tab(self) -> Option<CharacterClass> {
-        let frame=crate::paragon::Frame{pixels:self.pixels,width:self.width,height:self.height};
-        if !self.character_panel_visible() && !crate::ui_layout::shoulder_tabs(&frame) { return None; }
-        crate::scene_symbols::emblem(&frame).map(|(class,_)| class)
+        self.emblem().map(|(class, _)| class)
     }
 
     fn emblem_stamp(self) -> Option<[u8; 64]> {
-        let frame = crate::paragon::Frame { pixels: self.pixels, width: self.width, height: self.height };
-        let shift = crate::ui_layout::tab_shift(&frame);
-        if shift == 0 && !self.character_panel_visible() {
-            return None;
-        }
+        let frame = self.panel();
+        let x = self.emblem_x()?;
         // Same right-anchored emblem as scene_symbols::emblem, including controller tabs.
         Some(std::array::from_fn(|i| crate::ui_layout::Anchor::Right.sample(
-            &frame, 2293 - shift - 18 + i % 8 * 5, 22 + i / 8 * 5,
+            &frame, x - 18 + i % 8 * 5, 22 + i / 8 * 5,
         )[1]))
     }
 
     pub(crate) fn selected_mechanic(self) -> Option<CharacterClass> {
-        let frame=crate::paragon::Frame{pixels:self.pixels,width:self.width,height:self.height};
-        let right=self.width as f32/self.scale-crate::ui_layout::tab_shift(&frame) as f32*0.8;
+        let center = self.width as f32 / self.scale - (2560. - self.emblem_x()? as f32) * 0.8;
         if ![14.,28.,44.].into_iter().all(|y|[-17.,17.].into_iter().all(|dx| {
-            let [r,g,b]=self.rgb(right-213.6+dx,y);
+            let [r,g,b]=self.rgb(center+dx,y);
             r>=76 && r-g.max(b)>=55
         })) {return None;}
         self.class_tab()

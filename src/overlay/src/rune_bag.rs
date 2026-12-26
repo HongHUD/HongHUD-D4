@@ -100,11 +100,22 @@ impl Plan {
         (!wanted.is_empty()).then_some(Self { wanted })
     }
 
+    #[cfg(test)]
     pub fn read(&self, f: &Frame<'_>) -> Option<Matches> {
-        if !ui_layout::valid(f)
-            || !ClassFrame::new(f.pixels, f.width, f.height)?.socketables_visible()
-            || !ui_layout::bag_confirmed(f)
-        {
+        self.read_with_evidence(f, None)
+    }
+
+    pub(crate) fn read_with_evidence(
+        &self,
+        f: &Frame<'_>,
+        gpu: Option<crate::capture::Evidence>,
+    ) -> Option<Matches> {
+        if !ui_layout::valid(f) {
+            return None;
+        }
+        let mut class = ClassFrame::new(f.pixels, f.width, f.height)?;
+        class.gpu = gpu;
+        if !class.socketables_visible() {
             return None;
         }
         let _probe = crate::telemetry::span("rune_bag");

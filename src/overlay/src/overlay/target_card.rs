@@ -209,7 +209,8 @@ fn stable_panel(old: Option<RectI>, next: RectI, feedback: Feedback) -> RectI {
     {
         return next;
     }
-    if feedback.body_edges.is_some_and(|b| old.x < b.right && old.x + old.w > b.left) {
+    // A small shift towards the cards can consume the reserved gap.
+    if feedback.expands_right().is_some_and(|right| if right { old.x < next.x } else { old.x > next.x }) {
         return next;
     }
     old
@@ -223,7 +224,11 @@ pub(super) fn target_bounds(
 ) -> Option<RectI> {
     let base = super::native_item::WIDTH as i32;
     if width <= 0 || height <= 0 || card_height == 0 { return None; }
-    let w = ((base * height + 720) / 1440).max(1);
+    let native = ((base * height + 720) / 1440).max(1);
+    // Keep the game's expansion side, including the gap to the outer rail.
+    // Below 75% of the normal UI size use the existing readable text layout.
+    let w = native.min(feedback.outer_space(width)?);
+    if w * 4 < native * 3 { return None; }
     let h = i32::try_from((i64::from(w) * i64::from(card_height) + i64::from(base - 1)) / i64::from(base)).ok()?;
     let (_, _, top, _) = feedback.card_edges()?;
     let align = feedback.body_edges.map_or(top, |edges| {
@@ -242,6 +247,105 @@ pub(super) fn target_bounds(
 }
 
 impl Direct2DOverlay {
+    // Static replay: measure the matching export with the product layout, without
+    // creating an overlay window or drawing onto the input image.
+    #[cfg(test)]
+    pub(crate) fn replay_target_bounds(
+        dir: &Path,
+        key: Key,
+        feedback: Feedback,
+        (width, height): (i32, i32),
+    ) -> Option<RectI> {
+        feedback.expands_right()?;
+        let bytes = fs::read(dir.join(format!("target-{}.card", key.2))).ok()?;
+        let item = Atlas::default().read(&bytes, key)?;
+        let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok()?;
+        let layout = unsafe { item.layout(&factory) }?;
+        target_bounds(feedback, width, height, layout.height)
+    }
+
+    // Static D2D replay. Use the actual OCR view, selection and export. The
+    // layer is never presented or composited into the original game pixels.
+    #[cfg(test)]
+    pub(crate) fn inspect_target_paint(
+        dir: &Path,
+        (revision, variant, index): Key,
+        build: &BuildData,
+        affixes: [Option<&AffixView>; 2],
+        feedback: Feedback,
+        frame: &crate::paragon::Frame<'_>,
+        panel: RectI,
+        source: Option<[i32; 4]>,
+    ) -> serde_json::Value {
+        use windows::Win32::Graphics::Gdi::{GetObjectW, BITMAP};
+        let view = affixes[0].unwrap();
+        assert_eq!(view.target_index, index);
+        let (width, height) = (frame.width, frame.height);
+        let mut layer = Self::layer(
+            width as i32, height as i32,
+            build.variants.iter().map(|v| v.name.clone()).collect(),
+        ).unwrap();
+        layer.variant_idx = variant;
+        layer.affix_details = true;
+        let started = Instant::now();
+        while !layer.card_ready() {
+            assert!(started.elapsed() < Duration::from_secs(5), "missing matching export");
+            layer.update_target_card(Some(dir), revision, Some(view));
+            if !layer.card_ready() { std::thread::sleep(Duration::from_millis(1)); }
+        }
+        let target = WindowTarget { hwnd: layer.hwnd, left: 0, top: 0, width, height };
+        let display = crate::runtime::Display {
+            affixes, feedback, ..Default::default()
+        };
+        let mut finished = false;
+        assert!(!layer.render_if(build, target, Some(frame.pixels), &display, None, || {
+            finished = true;
+            false
+        }));
+        assert!(finished && !layer.board_target_active);
+        assert_eq!(layer.detail_panel, Some(panel));
+        assert_eq!(layer.target_card.placement.get(), Some(panel), "text fallback");
+
+        // Isolate just this draw call from intentional strokes on the game
+        // tooltip itself. This is a render-target check, not a second capture.
+        let mut bitmap = BITMAP::default();
+        let n = std::mem::size_of::<BITMAP>() as i32;
+        let pixels = unsafe {
+            let rt = &layer.d2d_rt;
+            rt.BeginDraw();
+            rt.Clear(None);
+            let drawn = layer.draw_target_card(view, feedback, &build.variants[variant]);
+            rt.EndDraw(None, None).unwrap();
+            assert_eq!(drawn, Some(panel));
+            assert_eq!(GetObjectW(layer.bitmap, n, Some(std::ptr::addr_of_mut!(bitmap).cast())), n);
+            assert_eq!(bitmap.bmWidthBytes as usize, width * 4);
+            assert_eq!(bitmap.bmHeight.unsigned_abs() as usize, height);
+            assert!(!bitmap.bmBits.is_null());
+            // The top-down DIB belongs to layer and drawing has finished.
+            std::slice::from_raw_parts(bitmap.bmBits.cast::<u8>(), width * height * 4)
+        };
+        let (mut x0, mut y0, mut x1, mut y1) = (width as i32, height as i32, 0, 0);
+        let mut ink = 0;
+        for (i, px) in pixels.chunks_exact(4).enumerate() {
+            if px[3] == 0 { continue; }
+            let (x, y) = ((i % width) as i32, (i / width) as i32);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x + 1);
+            y1 = y1.max(y + 1);
+            ink += 1;
+        }
+        assert!(ink > 0, "guide did not paint");
+        let bounds = RectI { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+        assert!(!feedback.overlaps(bounds), "paint crossed a game tooltip");
+        if let Some([x, y, w, h]) = source {
+            assert!(x1 <= x || x0 >= x + w || y1 <= y || y0 >= y + h, "paint crossed source");
+        }
+        let inset = [x0 - panel.x, y0 - panel.y, panel.x + panel.w - x1, panel.y + panel.h - y1];
+        assert!(inset.iter().all(|&v| v >= 0), "ink outside panel: {inset:?}");
+        serde_json::json!({"ink":ink, "bounds":[x0,y0,bounds.w,bounds.h], "inset":inset})
+    }
+
     pub(crate) fn republish_target_cards(&mut self, previous: u64, next: u64) {
         self.target_card.republish(previous, next, self.variant_idx);
     }
@@ -360,6 +464,9 @@ impl Direct2DOverlay {
         if !staged {
             let mut previous = Matrix3x2::default();
             rt.GetTransform(&mut previous);
+            // The atlas surround includes shadow bleed outside the item canvas.
+            // Match the bounds of the fixed-size composition surface on the DC.
+            rt.PushAxisAlignedClip(&dst, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED);
             rt.SetTransform(&Matrix3x2 {
                 M11: (right - left) / base as f32,
                 M22: (bottom - dst.top) / card.height as f32,
@@ -371,6 +478,7 @@ impl Direct2DOverlay {
                 .item
                 .paint(rt, card, &mut self.target_card.art.borrow_mut());
             rt.SetTransform(&previous);
+            rt.PopAxisAlignedClip();
             result?;
         }
         Some(rect)
@@ -381,10 +489,36 @@ impl Direct2DOverlay {
 mod tests {
     use super::*;
     #[test]
+    fn controller_pair_fits_the_outer_gutter_without_reversing() {
+        // equip01, last frame of the 297–309 interval. Layout math only.
+        let feedback = Feedback {
+            bounds: [
+                Some(RectI { x: 1065, y: 0, w: 540, h: 1301 }),
+                Some(RectI { x: 525, y: 0, w: 558, h: 963 }),
+            ],
+            ..Default::default()
+        };
+        let panel = target_bounds(feedback, 2560, 1440, 659).unwrap();
+        assert_eq!((panel.x, panel.w, panel.h), (0, 513, 631));
+        assert!(!feedback.overlaps(panel));
+        let mut right = feedback;
+        right.bounds.swap(0, 1);
+        let panel = target_bounds(right, 2130, 1440, 659).unwrap();
+        assert_eq!((panel.x, panel.w, panel.h), (1617, 513, 631));
+        let closer = RectI { x: panel.x - 4, ..panel };
+        assert_eq!(stable_panel(Some(closer), panel, right), panel);
+        assert_eq!(target_bounds(right, 2019, 1440, 659).unwrap().w, 402);
+        assert!(target_bounds(right, 2018, 1440, 659).is_none());
+        assert!(target_bounds(right, 2000, 1440, 729).is_none());
+        assert_eq!(right.details((2000,1440), (300,320)).unwrap().x, 1617);
+    }
+
+    #[test]
     fn controller_single_item_expands_away_from_the_character_panel() {
         // The character header resembles a second rail above the item.
         {
             let f = Feedback {
+                opens_right: Some(false),
                 bounds: [Some(RectI { x: 1068, y: 412, w: 537, h: 840 }), None],
                 body_edges: Some(crate::affix_card::BodyEdges {
                     left: 1068, right: 2144, left_top: 526, right_top: 71,
@@ -419,6 +553,7 @@ mod tests {
         assert_eq!(place(f).x + right.w + 12, 645);
         f.bounds[1] = None;
         f.body_edges = None;
+        f.opens_right = Some(false);
 
         let single = place(f);
         assert!(single.x + single.w < 1185);
@@ -434,8 +569,11 @@ mod tests {
             bounds: [Some(RectI { x: 900, y: 240, w: 540, h: 750 }), None],
             ..Default::default()
         };
+        assert!(target_bounds(f, 2560, 1440, 590).is_none());
+        assert!(f.details((2560, 1440), (256, 320)).is_none());
+        f.opens_right = Some(false);
         assert_eq!(target_bounds(f, 2560, 1440, 590).unwrap().x, 352);
-        f.opens_right = true;
+        f.opens_right = Some(true);
         for width in [2000, 2560, 3440] {
             assert_eq!(target_bounds(f, width, 1440, 590).unwrap().x, 1452);
             assert_eq!(f.details((width, 1440), (256, 320)).unwrap().x, 1452);
@@ -494,6 +632,7 @@ mod tests {
     #[test]
     fn align_to_highest_confirmed_card_and_ignore_speculative_header() {
         let mut f = Feedback {
+            opens_right: Some(false),
             bounds: [
                 Some(RectI {
                     x: 1796,
