@@ -381,7 +381,7 @@ impl Frame<'_> {
             }
         }
         Some(Cell {
-            presence: ((intensity / 25.0 - 27.0) / 15.0).clamp(-0.70, 1.0),
+            presence: ((intensity / 25.0 - 35.0) / 15.0).clamp(-0.70, 1.0),
             blue: (blue / 25.0 - 9.0).clamp(0.0, 35.0) / 35.0,
             gold: (gold / 25.0 - 10.0).clamp(0.0, 40.0) / 40.0,
         })
