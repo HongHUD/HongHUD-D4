@@ -6,6 +6,12 @@
 
 在 GitHub Actions 中选择「Release HongHUD-D4」，从 main 手动运行，输入计划使用的版本号。手动运行只生成测试包，不创建 Tag、签名更新清单或发布 Release。下载并解压 `unsigned-windows-x64` 后检查程序版本、启动和更新流程。
 
+## Windows 下载文件名
+
+轻量版统一使用 `HongHUD-D4-<Tag>-windows-x64.zip`，离线版在扩展名前加 `-offline`。校验文件名为 ZIP 全名加 `.sha256`，正文中的文件名也要一致。预发布状态由 Tag 和 GitHub Release 标识。手动试构建沿用相同文件名，只保存在 Actions 的产物中。
+
+首次切换前确认官网、更新服务和[夸克同步工具](quark-release.md)都能读取新旧命名。保留历史 Release 的文件及校验文件，避免旧链接失效。
+
 ## 确认发布后推送 Tag
 
 先在本机 `.local/release-notes.md` 写好 UTF-8 Markdown 公告。首行可以直接写标题，正文列出玩家能看到的变化、使用方式及兼容性提醒。公告会公开显示，请勿写入个人信息、调试记录或密钥。

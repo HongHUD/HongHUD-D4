@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { verifyManifest, uniqueFolder, missing, verifyFiles, sync } = require('../../scripts/release/sync-quark.cjs');
+const { downloadPackage, verifyManifest, uniqueFolder, missing, verifyFiles, sync } = require('../../scripts/release/sync-quark.cjs');
 
 test('a retry sends only missing items, and never overwrites conflicts', () => {
   const files = [{name: 'build.zip.sha256', size: 100}, {name: 'build.zip', size: 200}];
@@ -24,6 +24,25 @@ test('non-stable and invalid tags never reach storage', () => {
 test('reject unsigned release data before using the version in a URL', () => {
   const payload = Buffer.from('{"version":"v1.2.3"}').toString('base64');
   assert.throws(() => verifyManifest(JSON.stringify({payload, signature: 'AAAA'})), /signature/);
+});
+
+test('Quark downloads the exact ZIP and checksum pair, including older releases', () => {
+  const zip = 'HongHUD-D4-v1.2.3-windows-x64.zip';
+  const old = 'HongHUD-D4-v1.2.3-test-windows-x64.zip';
+  for (const legacy of [false, true]) {
+    const files = [];
+    const result = downloadPackage('.', 'v1.2.3', (dir, prefix, file, optional) => {
+      assert.equal(prefix, 'download/v1.2.3');
+      files.push(file);
+      return !(legacy && optional);
+    });
+    assert.equal(result, legacy);
+    assert.deepEqual(files, legacy ? [zip + '.sha256', old + '.sha256', old] : [zip + '.sha256', zip]);
+  }
+  let attempts = 0;
+  assert.throws(() => downloadPackage('.', 'v1.2.3', () => { attempts++; throw Error('network'); }), /network/);
+  assert.equal(attempts, 1);
+  assert.throws(() => downloadPackage('.', '../bad', () => assert.fail('unexpected download')), /stable/);
 });
 
 test('--check reports missing files without uploading', async t => {

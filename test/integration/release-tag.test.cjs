@@ -10,6 +10,18 @@ const prepare = path.join(root,'scripts/release/prepare-release.cjs');
 const files = ['brand/honghud.rc', ...['desktop','overlay'].flatMap(project =>
   ['Cargo.toml','Cargo.lock'].map(file=>'src/'+project+'/'+file))];
 
+test('Windows ZIP names match the release checksum and signing input', () => {
+  const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+  const pack = read('scripts/build/Build-HongHUD.ps1');
+  const workflow = read('.github/workflows/release.yml');
+  const zip = 'HongHUD-D4-$Version-windows-x64.zip';
+  const offline = zip.replace('.zip', '-offline.zip');
+  const published = zip.replace('$Version', '$env:VERSION');
+  assert.ok(pack.includes('if ($Offline) { "' + offline + '" } else { "' + zip + '" }'));
+  assert.ok(workflow.includes('$file = "' + published + '"'));
+  assert.ok(workflow.includes('-Zip "dist/' + published + '"'));
+});
+
 function checkout(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(),'HongHUD tag '));
   t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));

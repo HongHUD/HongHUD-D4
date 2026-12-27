@@ -63,7 +63,7 @@ $stage = Get-Content dist/last-build.txt
 
 GitHub Release 提供未签名的 Windows ZIP 和 SHA-256 校验文件。需要商店签名版本时，可从 [Microsoft Store](https://apps.microsoft.com/detail/9NJB0SHCMS8P) 安装。
 
-[地图数据](docs/hellwyrm.md#集成到安装包)随源码提供，构建时直接从本地读取。在 Windows x64 开发环境配置 Rust 工具链、对应链接器及 Windows 资源编译器（GNU 使用 windres，MSVC 使用 rc.exe）、PowerShell 7（或 Windows PowerShell 5.1）和 Microsoft VC 运行库后，从仓库根目录运行 `./scripts/build/Build-HongHUD.ps1`。脚本按 Cargo 锁文件构建程序，校验上游运行时归档，默认生成轻量包 `dist/HongHUD-D4-<版本号>-test-windows-x64.zip`（使用系统 WebView2）和 SHA-256 文件；如需内嵌固定版本 WebView2，运行 `./scripts/build/Build-HongHUD.ps1 -Offline` 生成 `dist/HongHUD-D4-<版本号>-test-windows-x64-offline.zip`（默认取桌面端 Cargo 版本，可通过 `-Version` 指定包和应用显示版本）。正式发布见[带注释的 Tag 发版流程](docs/release-highlights.md)。
+[地图数据](docs/hellwyrm.md#集成到安装包)随源码提供，构建时直接从本地读取。在 Windows x64 开发环境配置 Rust 工具链、对应链接器及 Windows 资源编译器（GNU 使用 windres，MSVC 使用 rc.exe）、PowerShell 7（或 Windows PowerShell 5.1）和 Microsoft VC 运行库后，从仓库根目录运行 `./scripts/build/Build-HongHUD.ps1`。脚本按 Cargo 锁文件构建程序，校验上游运行时归档，默认生成轻量包 `dist/HongHUD-D4-<版本号>-windows-x64.zip`（使用系统 WebView2）和 SHA-256 文件；如需内嵌固定版本 WebView2，运行 `./scripts/build/Build-HongHUD.ps1 -Offline` 生成 `dist/HongHUD-D4-<版本号>-windows-x64-offline.zip`（默认取桌面端 Cargo 版本，可通过 `-Version` 指定包和应用显示版本）。正式发布见[带注释的 Tag 发版流程](docs/release-highlights.md)。
 
 装备模型与字典来自 PaddlePaddle PP-OCRv6 tiny，许可证随模型提供。游戏界面图标和配装数据来自暗黑核公开资源。
 

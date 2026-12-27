@@ -191,6 +191,6 @@ if ($DevelopmentRoot) {
 Copy-Item "$root/packaging/windows/Start-HongHUD.bat" $stage
 [IO.File]::WriteAllText("$dist/last-build.txt",$stage)
 if($StageOnly){Write-Output $stage;return}
-$zipName = if ($Offline) { "HongHUD-D4-$Version-test-windows-x64-offline.zip" } else { "HongHUD-D4-$Version-test-windows-x64.zip" }
+$zipName = if ($Offline) { "HongHUD-D4-$Version-windows-x64-offline.zip" } else { "HongHUD-D4-$Version-windows-x64.zip" }
 $zip=Join-Path $dist $zipName
 & "$PSScriptRoot/../release/Compress-HongHUD.ps1" -Stage $stage -Zip $zip -Offline:$Offline

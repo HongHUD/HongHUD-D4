@@ -23,9 +23,16 @@ function verifyManifest(raw) {
   return info;
 }
 
-function verifyFiles(dir, version) {
+function packageName(version, legacy = false) {
   check(stable.test(version), 'Only stable release tags are accepted');
-  const name = 'HongHUD-D4-' + version + '-test-windows-x64.zip';
+  return 'HongHUD-D4-' + version + (legacy ? '-test' : '') + '-windows-x64.zip';
+}
+
+function verifyFiles(dir, version, legacy) {
+  const current = packageName(version);
+  // Offline callers may have a historical pair. Never mix a partial new pair with it.
+  legacy ??= ![current, current + '.sha256'].some(file => fs.existsSync(path.join(dir, file)));
+  const name = packageName(version, legacy);
   const read = file => fs.readFileSync(path.join(dir, file));
   const manifest = verifyManifest(read('latest.json'));
   const zip = read(name);
@@ -121,11 +128,24 @@ async function sync(dir, version, dryRun, files, run = cli) {
   throw new Error('Original share does not show both files yet');
 }
 
-function download(dir, prefix, name) {
+function download(dir, prefix, name, optional = false) {
   const url = 'https://github.com/HongHUD/HongHUD-D4/releases/' + prefix + '/' + name;
   const result = spawnSync('curl.exe', ['-q', '--proto', '=https', '-fsSL', '--retry', '2',
-    '--connect-timeout', '15', '--max-time', '300', '-o', path.join(dir, name), url], {stdio: 'inherit'});
+    '--connect-timeout', '15', '--max-time', '300', '--write-out', '%{http_code}',
+    '-o', path.join(dir, name), url], {encoding: 'utf8'});
+  if (optional && result.status === 22 && result.stdout === '404') return false;
   check(result.status === 0, '下载失败，请确认正式版已发布并检查网络。');
+  return true;
+}
+
+function downloadPackage(dir, version, get = download) {
+  const prefix = 'download/' + version;
+  // Select one complete pair. Never retry a failed verification under a different name.
+  const legacy = !get(dir, prefix, packageName(version) + '.sha256', true);
+  const zip = packageName(version, legacy);
+  if (legacy) get(dir, prefix, zip + '.sha256');
+  get(dir, prefix, zip);
+  return legacy;
 }
 
 async function main() {
@@ -147,16 +167,15 @@ async function main() {
     download(dir, 'latest/download', 'latest.json');
     const {version} = verifyManifest(fs.readFileSync(path.join(dir, 'latest.json')));
     console.log('正在下载', version);
-    const zip = 'HongHUD-D4-' + version + '-test-windows-x64.zip';
-    for (const file of [zip + '.sha256', zip]) download(dir, 'download/' + version, file);
+    const legacy = downloadPackage(dir, version);
     console.log('正在核验安装包、校验文件和夸克分享目录…');
-    await sync(dir, version, args[0] === '--check', verifyFiles(dir, version));
+    await sync(dir, version, args[0] === '--check', verifyFiles(dir, version, legacy));
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
   }
 }
 
-module.exports = { verifyFiles, verifyManifest, missing, uniqueFolder, sync };
+module.exports = { downloadPackage, verifyFiles, verifyManifest, missing, uniqueFolder, sync };
 if (require.main === module) main().catch(error => {
   console.error(error.message);
   process.exitCode = 1;
