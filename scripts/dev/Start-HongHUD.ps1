@@ -41,16 +41,29 @@ try {
     $version = $versionLine.Matches[0].Groups[1].Value
     $commit = 'local'
     $branch = 'local'
+    $worktree = ''
+    $release = "v$version"
     if ((Get-Command git.exe -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath "$root/.git")) {
         $commit = & git.exe rev-parse --short HEAD
         if ($LASTEXITCODE) { throw '无法读取当前 Git 提交。' }
         $branch = & git.exe rev-parse --abbrev-ref HEAD
+        if ($LASTEXITCODE) { throw '无法读取当前 Git 分支。' }
+        if ($branch -eq 'HEAD') { $branch = "HEAD@$commit" }
+        # The banner uses the latest local release as a reference, even on older branches.
+        $tags = & git.exe tag --list 'v[0-9]*' --sort=-version:refname
+        if ($LASTEXITCODE) { throw '无法读取 Git 版本标签。' }
+        $latest = $tags | Where-Object { $_ -cmatch '^v[0-9]+[.][0-9]+[.][0-9]+$' } | Select-Object -First 1
+        if ($latest) { $release = $latest }
+        $dirs = @(& git.exe rev-parse --path-format=absolute --git-dir --git-common-dir)
+        if ($LASTEXITCODE -or $dirs.Count -ne 2) { throw '无法读取 Git 工作树。' }
+        if ($dirs[0] -ne $dirs[1]) { $worktree = '[' + (Split-Path -Leaf $root) + ']' }
         $changes = & git.exe status --porcelain --untracked-files=normal
         if ($LASTEXITCODE) { throw '无法读取当前 Git 状态。' }
         if ($changes) { $commit += '.dirty' }
     }
-    $version = "v$version-dev.$commit"
-    Write-Host "HongHUD 开发版  $version  [$branch]" -ForegroundColor Cyan
+    # Keep the build identifier separate from the human-readable banner.
+    $version = "$release-dev.$commit"
+    Write-Host "HongHUD 开发版  [$release+][$branch]$worktree" -ForegroundColor Cyan
     Write-Host "入口  $checkout"
     Write-Host "源码  $root"
     if (!$BuildOnly) {
