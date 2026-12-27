@@ -7,6 +7,7 @@ use crate::{
     capture::{CapturePace, CaptureStatus},
     character_class::{ClassFrame, ClassTracker},
     paragon::Frame,
+    scene::{PanelInput, Scene, SceneTracker},
     talisman,
 };
 use std::{
@@ -21,6 +22,7 @@ use std::{
 pub(crate) struct Observations {
     pub scenes: crate::scene::SceneTracker,
     pub classes: ClassTracker,
+    pub warplan: BranchChange,
     ready: bool,
 }
 impl Observations {
@@ -33,7 +35,8 @@ impl Observations {
 
     pub(crate) fn reset_context(&mut self, surface_changed: bool) {
         if surface_changed {
-            self.scenes = Default::default();
+            self.scenes.interrupt();
+            self.warplan = BranchChange::default();
             self.classes.interrupt_sampling();
             self.ready = false;
         }
@@ -54,6 +57,157 @@ impl Observations {
     }
 }
 
+/// A click invalidates the pixels of the old branch, even if F9 or a guide
+/// switch resets the page worker before another capture arrives.
+#[derive(Default)]
+pub(crate) enum BranchChange {
+    #[default]
+    Clear,
+    Waiting {
+        old: Option<String>,
+        until: Instant,
+        unread: bool,
+    },
+}
+
+impl BranchChange {
+    pub(crate) fn leave(&mut self, branch: Option<String>, now: Instant) {
+        *self = Self::Waiting {
+            old: branch,
+            until: now + Duration::from_millis(200),
+            unread: false,
+        };
+    }
+
+    // Only a new capture can end the click guard. If F9 hid the page while
+    // it arrived, allow that post-click observation to be read on restore.
+    pub(crate) fn observe(&mut self, scene: Scene, now: Instant) {
+        if let Self::Waiting { until, unread, .. } = self {
+            if scene != Scene::Warplan || now >= *until {
+                *self = Self::Clear;
+            } else {
+                *unread = true;
+            }
+        }
+    }
+
+    pub(crate) fn can_read(&self) -> bool {
+        !matches!(self, Self::Waiting { unread: false, .. })
+    }
+
+    pub(crate) fn accept(&mut self, branch: Option<&str>) -> bool {
+        if let Self::Waiting { old, unread, .. } = self {
+            if !std::mem::take(unread) || branch.is_none() || old.as_deref() == branch {
+                return false;
+            }
+        }
+        *self = Self::Clear;
+        true
+    }
+}
+
+/// One decision per tick, after input revocation and class observation. A
+/// retained worker (e.g. a board in transition) is not permission to draw.
+#[derive(Clone, Copy)]
+pub(crate) struct FrameAccess<'a> {
+    tracker: &'a SceneTracker,
+    pub show: bool,
+    active: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CardPolicy {
+    Skip,
+    PanelOnly,
+    AllowGlobal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MapTask {
+    Clear,
+    Observe(Scene),
+    Poll,
+}
+
+impl<'a> FrameAccess<'a> {
+    pub(crate) fn new(tracker: &'a SceneTracker, enabled: bool, blocked: bool) -> Self {
+        // Returning from selection/disconnect must not start a hidden global
+        // job while the first new page is still waiting for confirmation.
+        let show =
+            crate::feedback::status_visible(tracker.stable(), enabled) && !tracker.awaiting_game();
+        Self {
+            tracker,
+            show,
+            active: show && !blocked,
+        }
+    }
+
+    pub(crate) fn page(self) -> Scene {
+        if self.active {
+            self.tracker.actionable()
+        } else {
+            Scene::Idle
+        }
+    }
+
+    pub(crate) fn next_mode(self, previous: WorkMode, fading: impl FnOnce() -> bool) -> WorkMode {
+        previous.next(self.tracker, self.active, fading)
+    }
+
+    /// Map terrain is independent of the selected class. It can use direct
+    /// HUD/map evidence, but never the historical scene behind a modal.
+    pub(crate) fn map_task(self, enabled: bool, fresh: bool, recheck: bool) -> MapTask {
+        let scene = self.tracker.observed();
+        if !self.show || !enabled || !matches!(scene, Scene::WorldMap | Scene::GameplayHud) {
+            MapTask::Clear
+        } else if fresh || recheck {
+            MapTask::Observe(scene)
+        } else {
+            MapTask::Poll
+        }
+    }
+
+    pub(crate) fn card_policy(self) -> CardPolicy {
+        let input = self.tracker.input;
+        let bag = matches!(self.tracker.observed(), Scene::Equipment | Scene::Talisman);
+        if !self.active
+            || input == PanelInput::Uncertain
+            || (self.tracker.needs_confirmation() && (input.masks_mouse() || bag))
+        {
+            CardPolicy::Skip
+        } else if bag && input == PanelInput::Xbox {
+            // No unique controller focus must not fall through to global OCR.
+            CardPolicy::PanelOnly
+        } else {
+            CardPolicy::AllowGlobal
+        }
+    }
+
+    /// A crafting sheet has its own current-frame evidence. Never read
+    /// through a game tooltip or over an unrelated page's retained view.
+    pub(crate) fn can_craft(self, mode: WorkMode, card_present: bool) -> bool {
+        self.active
+            && !card_present
+            && matches!(
+                self.tracker.observed(),
+                Scene::Equipment
+                    | Scene::GameplayHud
+                    | Scene::Idle
+                    | Scene::Unknown
+                    | Scene::Temper
+            )
+            && matches!(
+                mode,
+                WorkMode::Idle | WorkMode::Equipment | WorkMode::Temper
+            )
+    }
+
+    pub(crate) fn skill_cursor(self, mouse: (i32, i32)) -> Option<(i32, i32)> {
+        (matches!(self.page(), Scene::SkillTree(_)) && !self.tracker.input.masks_mouse())
+            .then_some(mouse)
+    }
+}
+
 pub(crate) enum CardTask<'a> {
     Skip,
     Equipment(&'a [GearAffixes], EquipmentFocus),
@@ -71,34 +225,36 @@ pub(crate) struct CardUpdate {
 }
 
 impl<'a> CardTask<'a> {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::Equipment(..) => "equipment",
+            Self::Global(..) => "global",
+            Self::Talisman(..) => "talisman",
+        }
+    }
+
     pub(crate) fn route(
-        mode: WorkMode,
+        access: FrameAccess<'_>,
         targets: &'a [GearAffixes],
         plan: Option<&'a Arc<talisman::Plan>>,
         frame: &Frame<'_>,
         pointer: (i32, i32),
-        tracker: &crate::scene::SceneTracker,
-        active: bool,
     ) -> Self {
-        use crate::scene::{PanelInput, Scene};
-        let scene = tracker.observed();
-        let input = tracker.input;
-        // First frame of a page or category change cannot reuse the previous
-        // target via the otherwise independent global reader.
-        if !active || scene.ends_character() || input == PanelInput::Uncertain
-            || (tracker.needs_confirmation()
-                && (input.masks_mouse() || matches!(scene, Scene::Equipment | Scene::Talisman)))
-        {
+        let policy = access.card_policy();
+        if policy == CardPolicy::Skip {
             return Self::Skip;
         }
+        let tracker = access.tracker;
+        let mode = WorkMode::select(access.page(), true, false);
+        let input = tracker.input;
         let pointer = input.pointer(pointer);
-        let wheel = plan.and_then(|p| p.focus_for(frame, pointer, input).map(|slot| (p, slot)));
-        let task = Self::select(mode, targets, wheel).at_pointer(frame, pointer, tracker.gpu);
-        // No unique controller focus must not fall through to global OCR.
-        if input == PanelInput::Xbox && matches!(mode, WorkMode::Talisman | WorkMode::Equipment) {
-            return task;
-        }
-        task.with_global(true, scene, targets)
+        let wheel = plan
+            .filter(|_| mode == WorkMode::Talisman)
+            .and_then(|p| p.focus_for(frame, pointer, input).map(|slot| (p, slot)));
+        Self::select(mode, targets, wheel)
+            .at_pointer(frame, pointer, tracker.gpu)
+            .with_global(policy, targets)
     }
 
     pub(crate) fn select(
@@ -107,8 +263,12 @@ impl<'a> CardTask<'a> {
         wheel: Option<(&'a Arc<talisman::Plan>, usize)>,
     ) -> Self {
         match mode {
-            WorkMode::Equipment if !targets.is_empty() => Self::Equipment(targets, EquipmentFocus::default()),
-            WorkMode::Talisman => wheel.map_or(Self::Skip, |(plan, slot)| Self::Talisman(plan, slot)),
+            WorkMode::Equipment if !targets.is_empty() => {
+                Self::Equipment(targets, EquipmentFocus::default())
+            }
+            WorkMode::Talisman => {
+                wheel.map_or(Self::Skip, |(plan, slot)| Self::Talisman(plan, slot))
+            }
             _ => Self::Skip,
         }
     }
@@ -117,25 +277,31 @@ impl<'a> CardTask<'a> {
     /// be opened beside either. Only a specific equipped or wheel slot
     /// should take priority over the strict global equipment reader.
     pub(crate) fn at_pointer(
-        self, frame: &Frame<'_>, (x, y): (i32, i32), gpu: Option<crate::capture::Evidence>,
+        self,
+        frame: &Frame<'_>,
+        (x, y): (i32, i32),
+        gpu: Option<crate::capture::Evidence>,
     ) -> Self {
-        let Self::Equipment(targets, _) = self else { return self };
-        match EquipmentFocus::detect_with(frame.pixels, (frame.width, frame.height), x, Some(y), gpu) {
+        let Self::Equipment(targets, _) = self else {
+            return self;
+        };
+        match EquipmentFocus::detect_with(
+            frame.pixels,
+            (frame.width, frame.height),
+            x,
+            Some(y),
+            gpu,
+        ) {
             EquipmentFocus::Empty => Self::Skip,
             focus => Self::Equipment(targets, focus),
         }
     }
 
-    pub(crate) fn with_global(
-        self,
-        active: bool,
-        scene: crate::scene::Scene,
-        targets: &'a [GearAffixes],
-    ) -> Self {
-        if !active || scene.ends_character() {
+    pub(crate) fn with_global(self, policy: CardPolicy, targets: &'a [GearAffixes]) -> Self {
+        if policy == CardPolicy::Skip {
             return Self::Skip;
         }
-        if matches!(self, Self::Skip) && !targets.is_empty() {
+        if policy == CardPolicy::AllowGlobal && matches!(self, Self::Skip) && !targets.is_empty() {
             return Self::Global(targets);
         }
         self
@@ -166,18 +332,25 @@ impl<'a> CardTask<'a> {
                     ..Default::default()
                 };
             }
-            Self::Talisman(plan, slot) => {
-                scanner.update_talisman_slot(frame.pixels, size, plan, Some(slot), fresh, trace_hover)
-            }
+            Self::Talisman(plan, slot) => scanner.update_talisman_slot(
+                frame.pixels,
+                size,
+                plan,
+                Some(slot),
+                fresh,
+                trace_hover,
+            ),
             Self::Global(targets) => {
                 scanner.update_global_at(frame.pixels, size, targets, pointer.0, fresh, trace_hover)
             }
             Self::Equipment(targets, focus) => {
-                let origin = ClassFrame::new(frame.pixels, frame.width, frame.height)
-                    .map_or(pointer, |mut class| {
+                let origin = ClassFrame::new(frame.pixels, frame.width, frame.height).map_or(
+                    pointer,
+                    |mut class| {
                         class.gpu = gpu;
                         class.equipment_pointer(pointer)
-                    });
+                    },
+                );
                 scanner.update_equipment(frame, targets, focus, origin, fresh, trace_hover)
             }
         };
@@ -264,6 +437,66 @@ pub(crate) fn wait(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_uses_current_evidence_and_rechecks_only_after_a_reset() {
+        for scene in [Scene::GameplayHud, Scene::WorldMap] {
+            let mut tracker = SceneTracker::default();
+            tracker.observe(scene);
+            let access = FrameAccess::new(&tracker, true, true);
+            assert_eq!(access.map_task(true, true, false), MapTask::Observe(scene));
+            assert_eq!(access.map_task(true, false, false), MapTask::Poll);
+            assert_eq!(access.map_task(true, false, true), MapTask::Observe(scene));
+            assert_eq!(access.map_task(false, true, true), MapTask::Clear);
+            assert_eq!(
+                FrameAccess::new(&tracker, false, false).map_task(true, true, true),
+                MapTask::Clear
+            );
+            tracker.observe(scene);
+            tracker.observe(Scene::Equipment);
+            assert_eq!(
+                FrameAccess::new(&tracker, true, false).map_task(true, true, false),
+                MapTask::Clear
+            );
+            tracker.observe(Scene::Disconnected);
+            assert_eq!(
+                FrameAccess::new(&tracker, true, false).map_task(true, false, true),
+                MapTask::Clear
+            );
+        }
+    }
+
+    #[test]
+    fn branch_click_outlives_a_guide_reset_but_not_a_new_surface() {
+        let mut seen = Observations::default();
+        let now = Instant::now();
+        seen.warplan.leave(Some("old".into()), now);
+        seen.reset_context(false);
+        assert!(!seen.warplan.can_read());
+        assert!(!seen.warplan.accept(Some("new")));
+        seen.warplan.observe(Scene::Warplan, now);
+        assert!(seen.warplan.can_read());
+        assert!(!seen.warplan.accept(None));
+        seen.warplan.observe(Scene::Warplan, now);
+        assert!(!seen.warplan.accept(Some("old")));
+        assert!(!seen.warplan.can_read());
+        seen.warplan.observe(Scene::Warplan, now);
+        seen.reset_context(false);
+        assert!(seen.warplan.can_read());
+        assert!(seen.warplan.accept(Some("new")));
+        assert!(seen.warplan.can_read());
+        seen.warplan.leave(None, now);
+        seen.warplan
+            .observe(Scene::Warplan, now + Duration::from_millis(200));
+        assert!(seen.warplan.accept(None));
+        seen.warplan.leave(None, now);
+        seen.warplan.observe(Scene::GameplayHud, now);
+        assert!(seen.warplan.can_read());
+        seen.warplan.leave(None, now);
+        seen.reset_context(true);
+        assert!(seen.warplan.can_read());
+    }
+
     #[test]
     fn deadlines_preserve_idle_backoff_and_take_the_earliest_legal_hint() {
         let now = Instant::now();
@@ -315,30 +548,36 @@ mod tests {
         }))
         .unwrap();
         let targets = std::slice::from_ref(&gear);
-        use crate::scene::Scene;
+        let policy = |scene, enabled| {
+            let mut tracker = SceneTracker::default();
+            tracker.observe(scene);
+            tracker.observe(scene);
+            FrameAccess::new(&tracker, enabled, false).card_policy()
+        };
         for scene in [
             Scene::Idle,
             Scene::Unknown,
+            Scene::GameplayHud,
             Scene::Assignment,
             Scene::Warplan,
             Scene::Talisman,
         ] {
             assert!(matches!(
-                CardTask::Skip.with_global(true, scene, targets),
+                CardTask::Skip.with_global(policy(scene, true), targets),
                 CardTask::Global(_)
             ));
             assert!(matches!(
-                CardTask::Skip.with_global(false, scene, targets),
+                CardTask::Skip.with_global(policy(scene, false), targets),
                 CardTask::Skip
             ));
             assert!(matches!(
-                CardTask::Skip.with_global(true, scene, &[]),
+                CardTask::Skip.with_global(policy(scene, true), &[]),
                 CardTask::Skip
             ));
         }
         for scene in [Scene::Disconnected, Scene::CharacterSelection] {
             assert!(matches!(
-                CardTask::Skip.with_global(true, scene, targets),
+                CardTask::Skip.with_global(policy(scene, true), targets),
                 CardTask::Skip
             ));
         }

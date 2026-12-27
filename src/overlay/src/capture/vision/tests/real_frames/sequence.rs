@@ -2,7 +2,10 @@
 //! This does not run a wall clock, supply mouse events or emulate a display.
 use super::{ClassFrame, Input};
 use crate::{
-    runtime::WorkMode,
+    runtime::{
+        schedule::{CardPolicy, FrameAccess},
+        WorkMode,
+    },
     scene::{Scene, SceneTracker},
 };
 use std::{
@@ -26,6 +29,9 @@ pub(super) struct Expected {
     mode: String,
     pending: bool,
     revoked: Option<bool>,
+    show: Option<bool>,
+    card_policy: Option<String>,
+    can_craft: Option<bool>,
 }
 
 pub(super) struct Recording {
@@ -93,18 +99,33 @@ impl Recording {
         assert_eq!((record.width, record.height), source);
         let revoked = self.tracker.observe_frame(scene, Some(class));
         // No player state or timed Paragon fade is inferred from a screenshot.
-        self.mode = self.mode.next(&self.tracker, true, || false);
+        let access = FrameAccess::new(&self.tracker, true, false);
+        self.mode = access.next_mode(self.mode, || false);
+        let policy = access.card_policy();
+        // Eligibility only. This run has no guide, mouse, card or OCR result.
+        let can_craft = access.can_craft(self.mode, false);
+        if self.tracker.awaiting_game() {
+            assert!(!access.show && self.mode == WorkMode::Idle);
+            assert_eq!(policy, CardPolicy::Skip);
+            assert!(!can_craft);
+        }
         let pending = self.tracker.needs_confirmation();
         let mode = format!("{:?}", self.mode);
         let result = serde_json::json!({
             "frame_id":record.frame_id, "timestamp_ms":record.timestamp_ms,
             "mode":mode, "input":self.tracker.input, "revoked":revoked, "pending":pending,
             "active":format!("{:?}", self.tracker.actionable()),
+            "authorized":format!("{:?}", access.page()), "show":access.show,
+            "card_policy":format!("{policy:?}"), "can_craft":can_craft,
+            "awaiting_game":self.tracker.awaiting_game(),
         });
         if let Some(want) = expected {
             if want.mode != mode
                 || want.pending != pending
                 || want.revoked.is_some_and(|v| v != revoked)
+                || want.show.is_some_and(|v| v != access.show)
+                || want.can_craft.is_some_and(|v| v != can_craft)
+                || want.card_policy.is_some_and(|v| v != format!("{policy:?}"))
             {
                 errors.push(format!(
                     "{}: expected mode {}, pending {}, revoke {:?}, got {result}",

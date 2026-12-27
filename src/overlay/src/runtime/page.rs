@@ -26,7 +26,6 @@ pub(crate) struct Page {
     pub paragon_view: Option<paragon::ParagonView>,
     pub expertise_view: Option<expertise::View>,
     pub warplan_view: Option<warplan::WarplanView>,
-    pub warplan_departure: Option<(Option<String>, Instant)>,
     pub panels: Feedback,
     pub assignment_reader: Reader,
     pub affix_help_until: Option<Instant>,
@@ -167,7 +166,6 @@ fn invalidation_clears_all_page_outputs_and_retains_workers() {
         let mut page = Page {
             mode: WorkMode::Paragon,
             paragon_view: Some(Default::default()),
-            warplan_departure: Some((None, now)),
             equipment_pointer: Some((45, 80)),
             was_dragging: true,
             affix_help_until: Some(now),
@@ -178,7 +176,7 @@ fn invalidation_clears_all_page_outputs_and_retains_workers() {
         page.invalidate(boundary, &mut jobs, &mut pace);
         assert_eq!(page.mode, expected);
         assert!(!page.current.locked && !page.was_dragging);
-        assert!(page.warplan_departure.is_none() && page.paragon_view.is_none());
+        assert!(page.paragon_view.is_none());
         assert!(page.equipment_pointer.is_none() && page.affix_help_until.is_none());
         assert_eq!(page.panels, Feedback::default());
         assert!(jobs.cards.views().iter().all(Option::is_none));

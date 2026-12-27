@@ -120,7 +120,7 @@ fn offscreen_talisman_icons_stay_outside_the_original_slots() {
             ..Default::default()
         },
     };
-    publication.global_card(&scan);
+    publication.global_card(&scan, crate::runtime::schedule::CardPolicy::AllowGlobal);
     assert!(publication.content.feedback.talisman.is_some());
     let mark = publication.content.affixes[0].unwrap().rows[0];
     assert!(layer.render_if(

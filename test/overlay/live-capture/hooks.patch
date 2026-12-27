@@ -33,8 +33,8 @@ diff --git a/src/overlay/src/main.rs b/src/overlay/src/main.rs
 +        let trace_grabbed = live_capture::us(Instant::now());
          let dimensions_match = (target.width, target.height) == (capturer.width, capturer.height);
          let previous_class = observations.classes.trusted();
-@@ -895,4 +901,6 @@ fn run_overlay(
-             }
+@@ -892,4 +898,6 @@ fn run_overlay(
+             gameplay = observed == Scene::GameplayHud;
          }
 +        let trace_detected = live_capture::us(Instant::now());
 +        if !visible || !usable { probe.stop(); }

@@ -348,7 +348,7 @@ fn ordinary_chat_card_reader_is_available_away_from_the_selected_charm() {
         let wheel = plan.focus(&image, pointer).map(|slot| (&plan, slot));
         CardTask::select(crate::runtime::WorkMode::Talisman, targets, wheel)
             .at_pointer(&image, pointer, None)
-            .with_global(true, Scene::Talisman, targets)
+            .with_global(crate::runtime::schedule::CardPolicy::AllowGlobal, targets)
     };
     assert!(matches!(route((160, 880)), CardTask::Global(_)));
     assert!(matches!(route(SLOTS[1]), CardTask::Talisman(..)));

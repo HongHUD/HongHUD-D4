@@ -15,6 +15,9 @@ struct Input {
     client: [usize; 4],
     scene: Option<String>,
     vote: Option<String>,
+    // Independent single-frame test of the global rail + power-label gate.
+    // No inferred pointer, page confirmation, target or OCR completion.
+    global_candidate: Option<bool>,
     // Each optional label comes from a reviewed original, never the detector.
     tabs: Option<TabExpectations>,
     step: Option<sequence::Expected>,
@@ -187,6 +190,7 @@ fn replay() {
         client: [x, y, w, h],
         scene,
         vote,
+        global_candidate,
         tabs,
         step,
         check_tree,
@@ -300,6 +304,13 @@ fn replay() {
             input_cost(&mut gpu, &src, (x, y), &pixels, size, &id);
         }
         let detected = classify(&pixels, size, found);
+        if let Some(expected) = global_candidate {
+            let candidate = crate::affix_card::CardLocator::default()
+                .find_global(&pixels, size, -1).is_some();
+            if candidate != expected {
+                errors.push(format!("{id}: expected global candidate {expected}, got {candidate}"));
+            }
+        }
         let observed = format!("{detected:?}");
         let mut f = ClassFrame::new(&pixels, w, h).unwrap();
         f.gpu = Some(found);

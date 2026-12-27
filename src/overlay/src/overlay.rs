@@ -1152,7 +1152,7 @@ impl Direct2DOverlay {
         let content = crate::runtime::Display {
             skill_drawer: frame.and_then(|pixels| crate::skill_progress::drawer::bounds(
                 &RimFrame { pixels, width: target.width, height: target.height }, m.view)),
-            pose: *m, paragon, warplan, expertise, affixes, feedback, plans: Some(&plans),
+            pose: *m, skill_cursor: None, paragon, warplan, expertise, affixes, feedback, plans: Some(&plans),
         };
         self.render_if(build, target, frame, &content, game_class, || true)
     }
@@ -1195,7 +1195,7 @@ impl Direct2DOverlay {
         game_class: Option<CharacterClass>,
         authorize: &mut impl FnMut() -> bool,
     ) -> bool {
-        let crate::runtime::Display { pose, skill_drawer, paragon, warplan, expertise, affixes, feedback, plans } = *content;
+        let crate::runtime::Display { pose, skill_drawer, skill_cursor, paragon, warplan, expertise, affixes, feedback, plans } = *content;
         use crate::ui_layout::Anchor;
         let m = &pose;
         self.rim_records.clear();
@@ -1437,8 +1437,6 @@ impl Direct2DOverlay {
                         build, self.variant_idx, game_class.map(|class| class.id()), &frame, m.view, feedback.bar_pose,
                     );
                     if let Some(reading) = &mut progress { reading.investment = feedback.investment; }
-                    let mut mouse = POINT::default();
-                    let cursor = GetCursorPos(&mut mouse).is_ok().then(|| target.local_pointer(mouse.x, mouse.y));
                     let mut labels = skill_captions::Captions::new(build, self.variant_idx, m, target);
                     for &rect in &controls { labels.reserve(rect); }
                     let clear = |rim| !controls.iter().any(|&rect| skill_captions::covered(rim, rect));
@@ -1474,7 +1472,7 @@ impl Direct2DOverlay {
                             stroke: rim.map(|r| r.stroke_width()).unwrap_or(0.0),
                         });
                         if let Some(rim) = rim {
-                            let spent = progress.as_mut().and_then(|p| p.inspect(&frame, node, rim, cursor));
+                            let spent = progress.as_mut().and_then(|p| p.inspect(&frame, node, rim, skill_cursor));
                             let brush = self.rank_brush(spent.and_then(|rank| rank.for_color(node.points)), node.points);
                             if enchant {
                                 self.draw_enchant(rim.x, rim.y, rim.rx, rim.ry, false);
@@ -1596,7 +1594,10 @@ impl Direct2DOverlay {
                 let switch = affix_view.filter(|v| v.choices.len() > 1)
                     .map(|v| format!("{} · 按住 Alt 切换  |  ",  single_line(&v.slot, 135)))
                     .unwrap_or_default();
-                let summary = feedback.summary_with_power(affixes.map(|v| v.and_then(AffixView::item_power)));
+                // An ordinary card can coexist with the wheel markers. The
+                // wheel's silent HUD applies only to its own slot cards.
+                let summary = Feedback { talisman: None, ..feedback }
+                    .summary_with_power(affixes.map(|v| v.and_then(AffixView::item_power)));
                 if hidden_details > 0 {
                     // Keep the count ahead of the bounded status text. A
                     // visible panel has its own single omission notice.

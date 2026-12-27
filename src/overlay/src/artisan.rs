@@ -349,15 +349,28 @@ impl Plan {
                     if master {
                         gear.master = Some(label.clone());
                     }
-                    let core = build.core_affixes.iter().any(|name| words(name) == label);
-                    gear.ordinary.push((label, core));
+                    gear.ordinary.push((label, false));
                 }
             }
             if !gear.recipes.is_empty() || !gear.ordinary.is_empty() || gear.master.is_some() {
                 plan.gear.push(gear);
             }
         }
+        plan.apply_core(&build.core_affixes);
         plan
+    }
+
+    fn apply_core(&mut self, core: &[String]) -> bool {
+        let labels: Vec<_> = core.iter().map(|name| words(name)).collect();
+        let mut changed = false;
+        for gear in &mut self.gear {
+            for (label, selected) in &mut gear.ordinary {
+                let next = labels.contains(label);
+                changed |= *selected != next;
+                *selected = next;
+            }
+        }
+        changed
     }
     fn single_gear(&self, lines: &[OcrLine], height: usize) -> Option<&Gear> {
         // Only an item name or a full type line inside the current panel
@@ -719,6 +732,15 @@ impl Reader {
         self.view = None;
         self.due = None;
     }
+
+    /// A selection edit can leave the vendor sheet byte-for-byte unchanged.
+    /// Revoke its pending read and published colors before polling any reply.
+    pub(crate) fn refresh_core(&mut self, plan: &mut Plan, core: &[String]) {
+        if plan.apply_core(core) {
+            self.clear();
+        }
+    }
+
     pub fn update(
         &mut self,
         plan: &Plan,
@@ -800,6 +822,34 @@ mod tests {
             }],
         }
     }
+    #[test]
+    fn core_edits_revoke_pending_and_published_crafting_colors_only_when_needed() {
+        let mut reader = Reader::new(panel_text::Engine::new(Path::new("")));
+        let mut current = plan();
+        let due = Instant::now();
+        reader.due = Some(due);
+        reader.refresh_core(&mut current, &["力量".into(), "护甲值".into()]);
+        assert_eq!(reader.due, Some(due));
+
+        let selected = ["生命上限".to_owned()];
+        reader.refresh_core(&mut current, &selected);
+        assert!(reader.due.is_none());
+        let gear = &current.gear[0];
+        assert_eq!(
+            gear.ordinary,
+            [("生命上限".to_owned(), true), ("护甲值".to_owned(), false)]
+        );
+        assert_eq!(gear.master.as_deref(), Some("护甲值"));
+        assert_eq!(gear.recipes, [("老练持久".to_owned(), "生命上限".to_owned())]);
+
+        reader.view = Some(View::default());
+        reader.refresh_core(&mut current, &selected);
+        assert!(reader.view.is_some());
+        reader.refresh_core(&mut current, &[]);
+        assert!(reader.view.is_none());
+        assert!(current.gear[0].ordinary.iter().all(|(_, core)| !*core));
+    }
+
     #[test]
     fn left_vendor_and_scroll_are_independent_of_right_bag_and_clear_on_change() {
         for (name, s) in [

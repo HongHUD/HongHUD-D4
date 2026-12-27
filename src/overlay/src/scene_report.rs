@@ -5,7 +5,10 @@ use crate::{
     diagnostics_settings,
     matcher::RectI,
     paragon::Frame,
-    runtime::Display,
+    runtime::{
+        schedule::{CardPolicy, FrameAccess},
+        Display, WorkMode,
+    },
     scene::Scene,
 };
 use serde_json::json;
@@ -25,6 +28,11 @@ struct Sample {
     input: crate::scene::PanelInput,
     stable: Scene,
     pending: bool,
+    awaiting_game: bool,
+    authorized: Scene,
+    mode: WorkMode,
+    policy: CardPolicy,
+    task: &'static str,
     identity: ClassStatus,
 }
 
@@ -42,21 +50,28 @@ impl Reporter {
 
     pub fn observe(
         &mut self,
-        observed: Scene,
         tracker: &crate::scene::SceneTracker,
         identity: ClassStatus,
         at: Instant,
+        access: FrameAccess<'_>,
+        mode: WorkMode,
+        task: &'static str,
     ) {
         if self.history.len() == 12 {
             self.history.pop_front();
         }
         self.history.push_back(Sample {
             at,
-            observed,
+            observed: tracker.observed(),
             gpu: tracker.gpu,
             input: tracker.input,
             stable: tracker.stable(),
             pending: tracker.needs_confirmation(),
+            awaiting_game: tracker.awaiting_game(),
+            authorized: access.page(),
+            mode,
+            policy: access.card_policy(),
+            task,
             identity,
         });
     }
@@ -312,7 +327,13 @@ impl Reporter {
         for rect in display.feedback.bounds.into_iter().flatten() {
             add("card", rect);
         }
-        for view in display.affixes.into_iter().flatten() {
+        // Wheel confirmations are represented by charm_match at the slot.
+        for view in display
+            .affixes
+            .into_iter()
+            .flatten()
+            .filter(|v| v.talisman_slot.is_none())
+        {
             for &r in &view.rows {
                 add("affix", r);
             }
@@ -367,6 +388,8 @@ impl Reporter {
                 json!({
                     "age_ms":now.saturating_duration_since(s.at).as_millis() as u64,
                     "observed":format!("{:?}",s.observed), "stable":format!("{:?}",s.stable),
+                    "awaiting_game":s.awaiting_game, "authorized":format!("{:?}",s.authorized),
+                    "mode":format!("{:?}",s.mode), "card_policy":format!("{:?}",s.policy), "card_task":s.task,
                     "panel_input":s.input, "pending":s.pending, "class":s.identity.class, "identity":s.identity,
                 })
             })
@@ -387,7 +410,7 @@ impl Reporter {
             })),
             "skill_tree_scale":display.pose.locked.then_some(display.pose.scale)});
         let path = home.join(diagnostics_settings::SNAPSHOTS);
-        let gpu = self.history.back().and_then(|s|s.gpu);
+        let gpu = self.history.back().and_then(|s| s.gpu);
         let mut pixels = frame.pixels.to_vec();
         let stamp = diagnostics_settings::unix_ms();
         self.worker = std::thread::Builder::new().name("scene-report".into()).spawn(move || {
@@ -461,6 +484,34 @@ impl Drop for Reporter {
 }
 
 #[test]
+fn recent_decisions_distinguish_a_retained_scene_from_an_authorized_page() {
+    let mut report = Reporter::default();
+    let identity = crate::character_class::ClassTracker::default().status();
+    let mut tracker = crate::scene::SceneTracker::default();
+    tracker.observe(Scene::Disconnected);
+    for _ in 0..13 {
+        tracker.observe(Scene::Unknown);
+        let access = FrameAccess::new(&tracker, true, false);
+        report.observe(
+            &tracker,
+            identity,
+            Instant::now(),
+            access,
+            WorkMode::Idle,
+            "skip",
+        );
+    }
+    assert_eq!(report.history.len(), 12);
+    assert!(report.history.iter().all(|s| s.awaiting_game
+        && s.stable == Scene::Unknown
+        && s.authorized == Scene::Idle
+        && s.policy == CardPolicy::Skip
+        && s.task == "skip"));
+    report.reset();
+    assert!(report.history.is_empty());
+}
+
+#[test]
 fn report_is_opt_in_bounded_and_keeps_the_original_separate() {
     let dir = std::env::temp_dir().join(format!(
         "hud-report-{}-{}",
@@ -470,8 +521,16 @@ fn report_is_opt_in_bounded_and_keeps_the_original_separate() {
     let mut report = Reporter::default();
     let identity = crate::character_class::ClassTracker::default().status();
     let now = Instant::now();
+    let tracker = crate::scene::SceneTracker::default();
     for _ in 0..20 {
-        report.observe(Scene::Idle, &Default::default(), identity, now);
+        report.observe(
+            &tracker,
+            identity,
+            now,
+            FrameAccess::new(&tracker, false, false),
+            WorkMode::Idle,
+            "skip",
+        );
     }
     assert!(!dir.exists());
     let mut display = Display::default();

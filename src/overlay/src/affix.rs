@@ -74,6 +74,7 @@ impl AffixIssue {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub struct AffixView {
     pub slot: String,
     pub title: String,
@@ -534,6 +535,11 @@ impl AffixScanner {
             scan_traces: VecDeque::new(),
             frame_timing: None,
         }
+    }
+
+    /// Core preferences can change without replacing the shared build snapshot.
+    pub(crate) fn core_affixes(&self) -> &[String] {
+        &self.core
     }
 
     /// The desktop may publish the same selection under a new transport revision.
