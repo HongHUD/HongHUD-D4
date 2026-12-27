@@ -18,8 +18,21 @@ impl AffixScanner {
         self.set_inventory_y(y);
         let size = (frame.width, frame.height);
         self.bag_hover.cell = rune_item::bag_cells(size, x, Some(y)).next();
-        self.observe_frame(frame.pixels, size, true, x, Instant::now(), false);
         let plan = &build.variants[variant];
+        self.read_original(ocr, frame, &plan.gear_affixes, x);
+        // No Alt trace. Check default selection with actual worn-slot evidence.
+        self.select_live_slot(plan, &build.class_name, frame, false);
+    }
+
+    pub(crate) fn read_original(
+        &mut self,
+        ocr: &mut OcrWorker,
+        frame: &crate::paragon::Frame<'_>,
+        targets: &[GearAffixes],
+        cursor_x: i32,
+    ) {
+        let size = (frame.width, frame.height);
+        self.observe_frame(frame.pixels, size, true, cursor_x, Instant::now(), false);
         for (card, crop) in self.card_bounds().into_iter().enumerate() {
             let Some(crop) = crop else { continue };
             let mut job = ScanJob {
@@ -28,7 +41,7 @@ impl AffixScanner {
                 crop,
                 height: frame.height,
                 pixels: Vec::with_capacity((crop.w * crop.h * 4) as usize),
-                targets: plan.gear_affixes.clone(),
+                targets: targets.to_vec(),
                 vocabulary: self.vocabulary.clone(),
                 core: self.core.clone(),
                 timing: None,
@@ -41,8 +54,6 @@ impl AffixScanner {
             let response = ocr.read_crop(crop, frame.height, &job.pixels, true).unwrap();
             self.cards[card].apply_scan(finish_scan(&job, response), frame.pixels, size, Instant::now());
         }
-        // No Alt trace. Check default selection with actual worn-slot evidence.
-        self.select_live_slot(plan, &build.class_name, frame, false);
     }
 }
 

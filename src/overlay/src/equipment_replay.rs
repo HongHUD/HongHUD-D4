@@ -35,9 +35,28 @@ fn both_25cq_screens_enter_equipment_and_locate_the_tooltip() {
         let class = ClassFrame::new(pixels, w, h).unwrap();
         assert_eq!(scene::classify(&frame, class), Scene::Equipment, "{file}");
         let cards = affix_card::CardLocator::default()
-            .find::<false>(pixels, (w, h), 1930)
+            .find::<false>(pixels, (w, h), -1)
             .expect("expected the tooltip next to the equipped slot");
         assert!((cards.hovered.x - 1270).abs() < 20, "{file}");
+    }
+}
+
+// Same counts as the historical mixed-input test. Check each complete
+// original independently, without a fabricated pointer or clock.
+#[test]
+fn verified_global_rails_without_pointer() {
+    for (file, count) in [
+        ("25cq-pants.png", 1),
+        ("25cq-helm.png", 1),
+        ("blacksmith-salvage.png", 0),
+        ("spirit-brazier.png", 0),
+        ("war-plans.png", 0),
+        ("paragon/root.jpg", 0),
+    ] {
+        let image = screenshot(file);
+        let size = (image.width() as usize, image.height() as usize);
+        let cards = affix_card::CardLocator::default().find_global(image.as_raw(), size, -1);
+        assert_eq!(cards.map_or(0, |c| 1 + usize::from(c.equipped.is_some())), count, "{file}");
     }
 }
 
@@ -105,32 +124,31 @@ fn both_25cq_screens_highlight_matching_affixes() {
             labels: labels.iter().map(|s| s.to_string()).collect(),
         }];
         let image = screenshot(file);
-        let size = (image.width() as usize, image.height() as usize);
-        let mut scanner = affix::AffixScanner::new(Path::new("../../data"), false);
+        let frame = paragon::Frame {
+            pixels: image.as_raw(),
+            width: image.width() as usize,
+            height: image.height() as usize,
+        };
         let started = Instant::now();
-        let deadline = started + Duration::from_secs(15);
-        loop {
-            scanner.update(image.as_raw(), size, &targets, true, 1930, true, None);
-            if let Some(view) = scanner.views()[0] {
-                assert_eq!(view.title, title);
-                assert_eq!(view.missing, missing);
-                assert_eq!(view.rows.len(), centers.len());
-                for y in centers {
-                    assert!(
-                        view.rows
-                            .iter()
-                            .any(|row| row.y <= *y && *y < row.y + row.h),
-                        "{file} y={y}"
-                    );
-                }
-                if slot == "裤子" {
-                    assert!(view.rows.iter().all(|row| row.y + row.h <= 1023));
-                }
-                println!("{file} scanner_ready_ms={:.1} scans={}", started.elapsed().as_secs_f64() * 1000.0, scanner.scans_started());
-                break;
-            }
-            assert!(Instant::now() < deadline, "{file}: {:?}", scanner.issue());
-            thread::sleep(Duration::from_millis(25));
+        let mut scanner = affix::AffixScanner::new(Path::new("../../data"), false);
+        let mut ocr = native_ocr::OcrWorker::start(Path::new("../../data/assets/ocr")).unwrap();
+        // These are independent single-card originals. No pointer or timing trace was recorded.
+        scanner.read_original(&mut ocr, &frame, &targets, -1);
+        let view = scanner.views()[0].unwrap_or_else(|| panic!("{file}: {:?}", scanner.issue()));
+        assert!(started.elapsed() < Duration::from_secs(15), "{file}: OCR timeout");
+        assert_eq!(view.title, title);
+        assert_eq!(view.missing, missing);
+        assert_eq!(view.rows.len(), centers.len());
+        for y in centers {
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|row| row.y <= *y && *y < row.y + row.h),
+                "{file} y={y}"
+            );
+        }
+        if slot == "裤子" {
+            assert!(view.rows.iter().all(|row| row.y + row.h <= 1023));
         }
     }
     telemetry::flush();
