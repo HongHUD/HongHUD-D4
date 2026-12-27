@@ -109,9 +109,12 @@ fn rails(f: &Frame<'_>, clip: RectI, cancelled: &impl Fn() -> bool) -> Option<Ve
     Some(found)
 }
 
-fn candidates(rails: &[Rail], height: usize) -> Vec<Rail> {
+fn candidates(rails: &[Rail], height: usize, cancelled: &impl Fn() -> bool) -> Option<Vec<Rail>> {
     let mut boxes = Vec::new();
     for (i, left) in rails.iter().enumerate() {
+        if i % 32 == 0 && cancelled() {
+            return None;
+        }
         let margin = 0.30 * left.half + 3.;
         let edge = left.x + 2. * left.half;
         let lo = (i + 1).max(rails.partition_point(|v| v.x < edge - margin));
@@ -133,13 +136,16 @@ fn candidates(rails: &[Rail], height: usize) -> Vec<Rail> {
                 half: (right.x - left.x) * 0.5,
             });
             if boxes.len() > 16_384 {
-                return Vec::new();
+                return None;
             }
         }
     }
     boxes.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
     let mut groups: Vec<Vec<Rail>> = Vec::new();
-    for b in boxes {
+    for (i, b) in boxes.into_iter().enumerate() {
+        if i % 32 == 0 && cancelled() {
+            return None;
+        }
         if let Some(group) = groups
             .iter_mut()
             .rev()
@@ -152,29 +158,63 @@ fn candidates(rails: &[Rail], height: usize) -> Vec<Rail> {
         }
     }
     groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
-    groups
-        .into_iter()
-        .take(32)
-        .take_while(|g| g.len() >= 2)
-        .map(|mut g| {
-            let mut median = |get: fn(&Rail) -> f32| {
-                g.sort_unstable_by(|a, b| get(a).total_cmp(&get(b)));
-                (get(&g[g.len() / 2]) + get(&g[(g.len() - 1) / 2])) * 0.5
-            };
-            Rail {
-                x: median(|r| r.x),
-                y: median(|r| r.y),
-                half: median(|r| r.half),
-            }
-        })
-        .collect()
+    Some(
+        groups
+            .into_iter()
+            .take(32)
+            .take_while(|g| g.len() >= 2)
+            .map(|mut g| {
+                let mut median = |get: fn(&Rail) -> f32| {
+                    g.sort_unstable_by(|a, b| get(a).total_cmp(&get(b)));
+                    (get(&g[g.len() / 2]) + get(&g[(g.len() - 1) / 2])) * 0.5
+                };
+                Rail {
+                    x: median(|r| r.x),
+                    y: median(|r| r.y),
+                    half: median(|r| r.half),
+                }
+            })
+            .collect(),
+    )
 }
 
-fn read(f: &Frame<'_>, clip: RectI, drawer:Option<crate::skill_progress::drawer::Drawer>, square: Rail) -> Option<(CharacterClass, AnchorHit)> {
+#[derive(Clone, Copy)]
+struct SkillMatch<'a> {
+    art: &'a Art,
+    score: f32,
+    scale: f32,
+}
+
+impl SkillMatch<'_> {
+    // A clear winner at one size can conflict with a clear winner at another.
+    // Never resolve two different skills by template size or traversal order.
+    fn merge(self, other: Self) -> Result<Self, ()> {
+        if self.art.owner != other.art.owner || self.art.position != other.art.position {
+            return Err(());
+        }
+        Ok(if self.score >= other.score {
+            self
+        } else {
+            other
+        })
+    }
+}
+
+fn read(
+    f: &Frame<'_>,
+    clip: RectI,
+    drawer: Option<crate::skill_progress::drawer::Drawer>,
+    square: Rail,
+) -> Result<Option<(CharacterClass, AnchorHit)>, ()> {
     let (x, y) = (square.x, square.y);
-    let mut best = None;
-    let mut high = 0.80;
-    for ratio in [1.38, 1.53, 1.72, 1.89, 2.04] {
+    let mut best: Option<SkillMatch<'_>> = None;
+    // Check the midpoints too. At intermediate zoom the art can fall
+    // between neighboring sizes even when the outer rim is well localized.
+    let sizes = [1.38, 1.53, 1.72, 1.89, 2.04];
+    for ratio in sizes
+        .into_iter()
+        .chain(sizes.windows(2).map(|w| (w[0] + w[1]) * 0.5))
+    {
         let side = square.half * ratio;
         if side < 12.
             || !SkillTreeMatcher::inside_skill_canvas(
@@ -217,21 +257,29 @@ fn read(f: &Frame<'_>, clip: RectI, drawer:Option<crate::skill_progress::drawer:
                 next = next.max(c);
             }
         }
-        if score > high && score - next >= 0.09 {
-            let a = first?;
-            high = score;
-            best = Some((
-                a.owner,
-                AnchorHit {
-                    canvas: a.position,
-                    screen: (x, y),
-                    scale: side / SKILL_ART_WIDTH,
-                    score,
-                },
-            ));
+        if score > 0.80 && score - next >= 0.09 {
+            let found = SkillMatch {
+                art: first.ok_or(())?,
+                score,
+                scale: side / SKILL_ART_WIDTH,
+            };
+            best = Some(match best {
+                Some(old) => old.merge(found)?,
+                None => found,
+            });
         }
     }
-    best
+    Ok(best.map(|hit| {
+        (
+            hit.art.owner,
+            AnchorHit {
+                canvas: hit.art.position,
+                screen: (x, y),
+                scale: hit.scale,
+                score: hit.score,
+            },
+        )
+    }))
 }
 
 // At high zoom the other squares can be offscreen. Require the exact
@@ -295,11 +343,7 @@ fn verified_branch(
             && v < (clip.y + clip.h) as f32)
             .then_some(((u, v), 36. * fitted))
     });
-    Some(PanelMatch::new(
-        owner,
-        f,
-        std::iter::once(((x, y), w)).chain(tips),
-    ))
+    Some(PanelMatch::branch(owner, f, ((x, y), w), tips))
 }
 
 pub(crate) fn identify_class(
@@ -307,22 +351,28 @@ pub(crate) fn identify_class(
     view: ViewKind,
     cancelled: impl Fn() -> bool,
 ) -> Option<PanelMatch> {
-    if !crate::ui_layout::valid(f) {
+    if cancelled() || !crate::ui_layout::valid(f) {
         return None;
     }
     let clip = tree_clip(f, view)?;
-    let drawer=crate::skill_progress::drawer::bounds(&crate::icon_rim::RimFrame {
-        pixels:f.pixels,width:f.width,height:f.height,
-    },view);
+    let drawer = crate::skill_progress::drawer::bounds(
+        &crate::icon_rim::RimFrame {
+            pixels: f.pixels,
+            width: f.width,
+            height: f.height,
+        },
+        view,
+    );
     let lines = rails(f, clip, &cancelled)?;
     let mut hits: Vec<AnchorHit> = Vec::new();
     let mut owner = None;
-    let mut pair = false;
-    for candidate in candidates(&lines, f.height) {
+
+    for candidate in candidates(&lines, f.height, &cancelled)? {
         if cancelled() {
             return None;
         }
-        let Some((hero, hit)) = read(f, clip, drawer, candidate) else {
+        // An ambiguous square vetoes a proof from the rest of this canvas.
+        let Some((hero, hit)) = read(f, clip, drawer, candidate).ok()? else {
             continue;
         };
         if owner.is_some_and(|old| old != hero) {
@@ -330,22 +380,53 @@ pub(crate) fn identify_class(
         }
 
         owner = Some(hero);
-        pair |= hits.iter().any(|&other| {
-            other.canvas != hit.canvas
-                && other.score.max(hit.score) >= 0.86
-                && other.pair(hit).is_some()
-        });
         hits.push(hit);
     }
     let hero = owner?;
+    if cancelled() {
+        return None;
+    }
+    // At intermediate zoom levels the discrete art sizes can miss the peak
+    // correlation. Keep the per-icon winner and separation requirements. If
+    // neither is a strong anchor, independently require both square rims at
+    // the common scale inferred from their native layout, not the art sizes.
+    let mut pair = false;
+    'pairs: for (index, &hit) in hits.iter().enumerate() {
+        for &other in &hits[..index] {
+            if cancelled() {
+                return None;
+            }
+            if hit.canvas == other.canvas {
+                continue;
+            }
+            let Some(pose) = other.pair(hit) else {
+                continue;
+            };
+            if other.score.max(hit.score) >= 0.86
+                || [hit, other].iter().all(|anchor| {
+                    SkillTreeMatcher::has_skill_rim(
+                        f.pixels,
+                        f.width,
+                        f.height,
+                        anchor.screen.0,
+                        anchor.screen.1,
+                        pose.scale,
+                    )
+                })
+            {
+                pair = true;
+                break 'pairs;
+            }
+        }
+    }
     if pair {
-        Some(PanelMatch::new(
+        Some(PanelMatch::pair(
             hero,
             f,
             hits.iter()
                 .map(|hit| (hit.screen, hit.scale * SKILL_ART_WIDTH)),
         ))
-    } else if hits.len() == 1 && hits[0].score >= 0.90 && !cancelled() {
+    } else if hits.len() == 1 && hits[0].score >= 0.90 {
         verified_branch(f, clip, hero, hits[0])
     } else {
         None
@@ -355,6 +436,35 @@ pub(crate) fn identify_class(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conflicting_skill_scales_have_no_unique_anchor() {
+        // Check the decision on native skill identities, without constructing
+        // an image or feeding simulated observations into the class tracker.
+        for owner in CharacterClass::ALL {
+            let mut skills = SKILLS.iter().filter(|a| a.owner == owner);
+            let base = SkillMatch {
+                art: skills.next().unwrap(),
+                score: 1.,
+                scale: 1.,
+            };
+            let alternative = SkillMatch {
+                score: 0.9,
+                scale: 1.1,
+                ..base
+            };
+            assert_eq!(base.merge(alternative).unwrap().scale, base.scale);
+            assert_eq!(alternative.merge(base).unwrap().scale, base.scale);
+            for art in [
+                skills.next().unwrap(),
+                SKILLS.iter().find(|a| a.owner != owner).unwrap(),
+            ] {
+                let other = SkillMatch { art, ..alternative };
+                assert!(base.merge(other).is_err());
+                assert!(other.merge(base).is_err());
+            }
+        }
+    }
 
     fn identify(img: &image::RgbaImage, view: ViewKind) -> Option<CharacterClass> {
         identify_class(

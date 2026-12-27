@@ -99,6 +99,10 @@ pub struct DesktopStatus {
     pub visible: bool,
     pub visibility_requested: bool,
     pub state: OverlayState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hero: Option<crate::hero_select::Details>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_hero: Option<crate::hero_select::Details>,
     pub game_class: Option<&'static str>,
     // Part of internal change detection even when class and state are
     // already None/Idle. There is no new desktop protocol state.
@@ -380,7 +384,7 @@ mod tests {
 
     fn status(state: OverlayState) -> DesktopStatus {
         DesktopStatus { revision: 1, bd: "25BM".into(), variant: 1, visible: true, visibility_requested: true,
-            state, game_class: None, reset_character: false, error: None, affix_issue: None }
+            state, hero: None, previous_hero: None, game_class: None, reset_character: false, error: None, affix_issue: None }
     }
 
     #[test]

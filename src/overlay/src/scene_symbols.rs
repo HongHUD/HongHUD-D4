@@ -101,12 +101,56 @@ impl Symbol {
 
 #[cfg(test)]
 pub(crate) fn emblem(f: &Frame<'_>) -> Option<(CharacterClass, f32)> {
-    emblem_at(f, 2293. - ui_layout::tab_shift(f) as f32)
+    let reading = emblem_at(f, &[2293. - ui_layout::tab_shift(f) as f32])?;
+    Some((reading.accepted()?, reading.correlation))
 }
 
-pub(crate) fn emblem_at(f: &Frame<'_>, center: f32) -> Option<(CharacterClass, f32)> {
+#[derive(serde::Serialize)]
+pub(crate) struct Emblem {
+    candidate: CharacterClass,
+    pub(crate) correlation: f32,
+    runner_up: f32,
+    pub(crate) center: [f32; 2],
+    side: f32,
+}
+
+impl Emblem {
+    pub(crate) fn accepted(&self) -> Option<CharacterClass> {
+        (self.correlation >= 0.71 && self.correlation - self.runner_up >= 0.13)
+            .then_some(self.candidate)
+    }
+}
+
+// Many thin strokes lie between samples. Read each patch once for all eight
+// owners, with the same variance guard and NCC as ui_layout::correlation.
+// The largest sum of squares is 289 * 255^2, well within a signed i32.
+struct BadgeSamples {
+    pixels: [i32; N],
+    sum: i64,
+    variance: i64,
+}
+
+impl BadgeSamples {
+    fn new(pixels: [i32; N]) -> Self {
+        let sum = pixels.iter().sum::<i32>() as i64;
+        let squares = pixels.iter().map(|x| x * x).sum::<i32>() as i64;
+        Self { pixels, sum, variance: N as i64 * squares - sum * sum }
+    }
+
+    fn similarity(&self, other: &Self) -> f32 {
+        if self.variance.min(other.variance) < (64 * N * N) as i64 {
+            return 0.;
+        }
+        let dot: i32 = self.pixels.iter().zip(&other.pixels).map(|(a, b)| a * b).sum();
+        (N as i64 * dot as i64 - self.sum * other.sum) as f32
+            / ((self.variance as f32) * (other.variance as f32)).sqrt()
+    }
+}
+
+pub(crate) fn emblem_at(f: &Frame<'_>, centers: &[f32]) -> Option<Emblem> {
     use CharacterClass::*;
-    type Entries = Vec<(CharacterClass, [Symbol; 2])>;
+    type Entries = Vec<(CharacterClass, [BadgeSamples; 2])>;
+    const PORTION: f32 = 0.91;
     static CLASSES: LazyLock<Entries> = LazyLock::new(|| {
         [
             (Barbarian, 3701249709u32),
@@ -121,36 +165,61 @@ pub(crate) fn emblem_at(f: &Frame<'_>, center: f32) -> Option<(CharacterClass, f
         .into_iter()
         .filter_map(|(owner, id)| {
             let key = format!("scene-{id}");
-            Some((
-                owner,
-                [
-                    Symbol::filtered(&key, 0.91, 47, 32)?,
-                    Symbol::filtered(&key, 0.91, 47, 44)?,
-                ],
-            ))
+            let art = [
+                Symbol::filtered(&key, PORTION, 47, 32)?,
+                Symbol::filtered(&key, PORTION, 47, 44)?,
+            ];
+            Some((owner, art.map(|s| BadgeSamples::new(s.samples.map(i32::from)))))
         })
         .collect()
     });
-    if CLASSES.len() != 8 {
+    if CLASSES.len() != CharacterClass::ALL.len() || !ui_layout::valid(f) {
         return None;
     }
-    let mut best = 0f32;
-    let mut second = 0f32;
-    let mut owner = None;
-    for (class, symbols) in CLASSES.iter() {
-        let score = symbols
-            .iter()
-            .flat_map(|t| [44., 48.].map(|size| t.score(f, Anchor::Right, center, 40., size)))
-            .fold(0f32, f32::max);
-        if score > best {
-            second = best;
-            best = score;
-            owner = Some(*class);
-        } else {
-            second = second.max(score);
+    let (factor, left) = Anchor::Right.mapping(f.width as i32, f.height as i32);
+    let mut peaks = [(0f32, [0.; 2], 0.); 8];
+    // Include the native menu item's horizontal margins and pixel rounding.
+    let radius = (3. * f.height as f32 / 1200.).ceil() as i32;
+    for &anchor in centers {
+        let (x, y) = (anchor * factor + left, 40. * factor);
+        for side in [44. * factor, 48. * factor] {
+            let pad = side * PORTION / 2. + radius as f32 + 1.;
+            if side < 16. || x < pad || y < pad || x + pad >= f.width as f32 || y + pad >= f.height as f32 {
+                continue;
+            }
+            let offsets: [usize; N] = std::array::from_fn(|i| {
+                let u = (x + at(i % SIDE, PORTION) * side) as usize;
+                let v = (y + at(i / SIDE, PORTION) * side) as usize;
+                v * f.width + u
+            });
+            for dy in -1..=1 {
+                for dx in -radius..=radius {
+                    let delta = dy as isize * f.width as isize + dx as isize;
+                    let sample = BadgeSamples::new(std::array::from_fn(|i| {
+                        let pixel = offsets[i].wrapping_add_signed(delta);
+                        i32::from(f.pixels[pixel * 4 + 1])
+                    }));
+                    for ((_, art), peak) in CLASSES.iter().zip(&mut peaks) {
+                        let score = sample.similarity(&art[0]).max(sample.similarity(&art[1]));
+                        if score > peak.0 {
+                            *peak = (score, [x + dx as f32, y + dy as f32], side);
+                        }
+                    }
+                }
+            }
         }
     }
-    (best >= 0.71 && best - second >= 0.13).then_some((owner?, best))
+    let (index, &(best, center, side)) = peaks.iter().enumerate()
+        .max_by(|a, b| a.1.0.total_cmp(&b.1.0))?;
+    if best == 0. { return None; }
+    peaks[index].0 = 0.;
+    Some(Emblem {
+        candidate: CLASSES[index].0,
+        correlation: best,
+        runner_up: peaks.iter().map(|p| p.0).fold(0., f32::max),
+        center,
+        side,
+    })
 }
 
 #[cfg(test)]

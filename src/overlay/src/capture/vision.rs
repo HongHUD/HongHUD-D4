@@ -86,9 +86,25 @@ impl Default for Evidence {
     }
 }
 
-const WORDS: usize = 148;
+// Test builds reserve three extra words for optional per-dispatch counters.
+const WORDS: usize = 148 + if cfg!(test) { 3 } else { 0 };
 const ICON_WORDS: usize = 258;
 const EMPTY: [u32; WORDS] = [0; WORDS];
+
+// One row of class indices, then one aligned row for each of the 256
+// samples. The CPU keeps Power IDs. Preserve the original icon order.
+fn icon_columns(data: &[u32]) -> (Vec<u32>, usize) {
+    assert_eq!(data.len() % ICON_WORDS, 0);
+    let stride = (data.len() / ICON_WORDS).next_multiple_of(32);
+    let mut table = vec![0; stride * (ICON_WORDS - 1)];
+    for (index, icon) in data.chunks_exact(ICON_WORDS).enumerate() {
+        table[index] = icon[0];
+        for (u, &bits) in icon[2..].iter().enumerate() {
+            table[(u + 1) * stride + index] = bits;
+        }
+    }
+    (table, stride)
+}
 
 fn buffer(dev: &ID3D11Device, data: &[u32], bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer> {
     let mut desc = D3D11_BUFFER_DESC {
@@ -136,6 +152,9 @@ pub(super) struct Detector {
     pub(super) slot: SlotObservation,
     shaders: Vec<ID3D11ComputeShader>,
     icons: ID3D11ShaderResourceView,
+    icon_stride: u32,
+    #[cfg(test)]
+    skill_profile: Option<tests::skill_profile::Probe>,
     owners: Vec<(CharacterClass, u32)>,
     layout: Option<Layout>,
     constants: ID3D11Buffer,
@@ -183,6 +202,7 @@ impl Detector {
             .map(|v| (CharacterClass::ALL[v[0] as usize], v[1]))
             .collect();
         assert!(owners.len() <= 1024);
+        let (columns, stride) = icon_columns(&data);
         let output = buffer(dev, &EMPTY, D3D11_BIND_UNORDERED_ACCESS)?;
         let mut view = None;
         unsafe {
@@ -211,7 +231,10 @@ impl Detector {
             cache: cache.unwrap(),
             shaders,
             owners,
-            icons: table(dev, &data)?,
+            icons: table(dev, &columns)?,
+            icon_stride: stride as u32,
+            #[cfg(test)]
+            skill_profile: None,
             layout: None,
             constants: buffer(dev, &[0; 12], D3D11_BIND_CONSTANT_BUFFER)?,
             output,
@@ -291,7 +314,7 @@ impl Detector {
                 top as u32,
                 self.owners.len() as u32,
                 layout.prompt_offset,
-                0,
+                self.icon_stride,
                 0,
                 0,
                 0,
@@ -334,7 +357,12 @@ impl Detector {
                 (6, 10, 1),
                 super::prompts::groups(h),
             ];
-            for (cs, (a, b, c)) in self.shaders.iter().zip(dims) {
+            for (_index, (cs, (a, b, c))) in self.shaders.iter().zip(dims).enumerate() {
+                #[cfg(test)]
+                if let Some(probe) = self.skill_profile.as_ref().filter(|_| _index == 13) {
+                    probe.dispatch(ctx, (a, b, c));
+                    continue;
+                }
                 ctx.CSSetShader(cs, None);
                 if a == 0 {
                     let args = D3D11_BOX {
@@ -446,6 +474,10 @@ impl Detector {
         };
         let layout = usize::from(rank & 255 == 1);
         let rails = std::array::from_fn(|i| (words[6 + i] >> 30) as u8);
+        #[cfg(test)]
+        if let Some(probe) = &mut self.skill_profile {
+            probe.result = Some(words);
+        }
         // Decorations can be visible while every slot is occluded.
         let bar_pose = rails.iter().any(|&r| r != 0).then(|| {
             let mut pose = BarPose {

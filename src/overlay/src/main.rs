@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod native_ocr;
+mod hero_select;
 mod panel_text;
 mod affix;
 mod affix_card;
@@ -561,6 +562,8 @@ fn run_overlay(
     let mut applied_revision = revision;
     let warplan_trace = warplan_trace::Trace::open();
     let mut plans = runtime::Plans::new(&build, initial_variant);
+    let mut hero = hero_select::Reader::default();
+    let mut previous_hero = None;
     let panel_ocr = panel_text::Engine::new(data_dir);
     let mut crafting = artisan::Reader::new(panel_ocr.clone());
     let mut investment = skill_progress::contribution::Reader::default();
@@ -700,6 +703,8 @@ fn run_overlay(
         }
         let snapshot = std::mem::take(&mut overlay.snapshot_requested);
         if surface_changed {
+            previous_hero = if foreground.is_none() && !game_exited { hero.last_visible() } else { None };
+            hero.clear();
             reports.reset();
             gameplay = false;
             if let Some(target) = foreground {
@@ -777,6 +782,8 @@ fn run_overlay(
                     state,
                     error: selection_error.clone(),
                     game_class: observations.classes.background_class().map(|class| class.id()),
+                    hero: None,
+                    previous_hero: previous_hero.clone(),
                     reset_character: game_exited,
                     affix_issue: jobs.cards.issue().filter(|_| has_affix_targets && foreground.is_none())
                         .map(affix::AffixIssue::message),
@@ -908,6 +915,11 @@ fn run_overlay(
         if usable && (!scene_tracker.awaiting_game() || scene_tracker.observed().ends_character()) {
             class_tracker.observe(&frame, scene_tracker, new_frame, visible, now);
         }
+        if !usable {
+            hero.clear();
+        } else if new_frame && desktop.is_some() {
+            hero.observe(&panel_ocr, &frame, scene_tracker.observed(), now);
+        }
         let game_class = class_tracker.trusted();
         let class_confirmed = game_class.is_some_and(|class| class.id() == build.class_name);
         let wrong_class = game_class.is_some() && !class_confirmed;
@@ -976,7 +988,7 @@ fn run_overlay(
                 }
             }
             let had_wheel = page.panels.talisman.is_some();
-            let panel = page.read_panel(&frame, &build, overlay.variant_idx, &plans, game_class,
+            let panel = page.read_panel(&frame, &build, overlay.variant_idx, &plans, game_class, scene,
                 scene_tracker.gpu, &mut observations.warplan);
             if had_wheel && page.panels.talisman.is_none() {
                 jobs.cards.clear();
@@ -1297,6 +1309,8 @@ fn run_overlay(
                 state,
                 error: selection_error.clone(),
                 game_class: game_class.map(|class| class.id()),
+                previous_hero: None,
+                hero: hero.status(game_class.filter(|_| !scene_tracker.awaiting_game()), class_tracker.suspended()),
                 reset_character: game_exited || scene_tracker.awaiting_game(),
                 affix_issue: affix_issue.map(affix::AffixIssue::message),
             });

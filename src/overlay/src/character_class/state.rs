@@ -55,6 +55,17 @@ impl State {
         }
     }
 
+    // A board can revoke an existing lock, never supply the first vote for
+    // another class, even if the very next observation is on a different page.
+    pub(super) fn board_veto(self, evidence: Evidence) -> Evidence {
+        match evidence {
+            Evidence::Icon(c) | Evidence::Unique(c) if self.trusted() != Some(c) => {
+                Evidence::Conflict
+            }
+            _ => evidence,
+        }
+    }
+
     pub(super) fn remembered(self) -> Option<CharacterClass> {
         match self {
             Self::Rechecking(last, _) => Some(last),
@@ -141,6 +152,65 @@ mod tests {
     use super::*;
     use CharacterClass::*;
     use Evidence::*;
+
+    #[test]
+    fn a_board_veto_cannot_help_confirm_a_class_after_leaving_the_board() {
+        let now = Instant::now();
+        for old in CharacterClass::ALL {
+            for new in CharacterClass::ALL.into_iter().filter(|&c| c != old) {
+                for input in [Icon(new), Unique(new), Conflict] {
+                    let mut state = State::Locked(old);
+                    state.observe(state.board_veto(input), now);
+                    assert_eq!(state, State::Disputed(Some(old), None));
+                    state.observe(Icon(new), now + INTERVAL);
+                    assert_eq!(state.trusted(), None);
+                    state.observe(Icon(new), now + INTERVAL * 2);
+                    assert_eq!(state.trusted(), Some(new));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_veto_precedes_timer_and_change_checks() {
+        let disputed = ClassTracker {
+            state: State::Disputed(None, None),
+            conflicting_frame: true,
+            ..Default::default()
+        };
+        assert!(disputed.needs_review(Some(Vote::NoIcon)));
+        assert!(disputed.suspended());
+        for owner in CharacterClass::ALL {
+            let mut tracker = ClassTracker {
+                state: State::Locked(owner),
+                ..Default::default()
+            };
+            for state in [
+                tracker.state,
+                State::Candidate(Sample {
+                    hero: owner,
+                    at: Instant::now(),
+                }),
+            ] {
+                tracker.state = state;
+                assert!(tracker.needs_review(Some(Vote::Conflict)));
+                assert!(!tracker.needs_review(None));
+                assert!(!tracker.needs_review(Some(Vote::NoIcon)));
+                for hero in CharacterClass::ALL {
+                    assert_eq!(tracker.needs_review(Some(Vote::Skill(hero))), owner != hero);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_one_complete_weapon_layout_can_vote() {
+        use super::super::ClassFrame;
+        assert_eq!(ClassFrame::unique_weapons(false, false), None);
+        assert_eq!(ClassFrame::unique_weapons(true, false), Some(Barbarian));
+        assert_eq!(ClassFrame::unique_weapons(false, true), Some(Rogue));
+        assert_eq!(ClassFrame::unique_weapons(true, true), None);
+    }
 
     #[test]
     fn every_reachable_state_respects_interruptions_and_vote_timing() {

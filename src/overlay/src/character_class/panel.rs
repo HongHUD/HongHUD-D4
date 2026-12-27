@@ -3,7 +3,7 @@
 use super::CharacterClass;
 use crate::{
     background::Background,
-    matcher,
+    matcher::{self, ViewKind},
     paragon::Frame,
     scene::Scene,
 };
@@ -41,10 +41,6 @@ impl Canvas {
             clip,
             stamp: frame.panel_stamp(clip),
         })
-    }
-
-    fn same_view(&self, scene: Scene, frame: &Frame<'_>) -> bool {
-        self.scene == scene && self.size == (frame.width, frame.height)
     }
 
     fn changed(&self, other: &Self) -> bool {
@@ -127,15 +123,45 @@ impl Patch {
     }
 }
 
+enum Proof {
+    Pair,
+    Branch,
+}
+
 pub(crate) struct PanelMatch {
     pub(crate) hero: CharacterClass,
+    proof: Proof,
+    size: (usize, usize),
     patches: Vec<Patch>,
 }
 
 impl PanelMatch {
-    pub(crate) fn new(
+    pub(crate) fn pair(
         hero: CharacterClass,
         frame: &Frame<'_>,
+        marks: impl IntoIterator<Item = ((f32, f32), f32)>,
+    ) -> Self {
+        Self::new(hero, frame, Proof::Pair, marks)
+    }
+
+    pub(crate) fn branch(
+        hero: CharacterClass,
+        frame: &Frame<'_>,
+        square: ((f32, f32), f32),
+        tips: impl Iterator<Item = ((f32, f32), f32)>,
+    ) -> Self {
+        Self::new(
+            hero,
+            frame,
+            Proof::Branch,
+            std::iter::once(square).chain(tips),
+        )
+    }
+
+    fn new(
+        hero: CharacterClass,
+        frame: &Frame<'_>,
+        proof: Proof,
         marks: impl IntoIterator<Item = ((f32, f32), f32)>,
     ) -> Self {
         let patches = marks
@@ -146,18 +172,76 @@ impl PanelMatch {
                 pixels: Patch::sample(frame, center, size),
             })
             .collect();
-        Self { hero, patches }
+        Self {
+            hero,
+            proof,
+            size: (frame.width, frame.height),
+            patches,
+        }
     }
 
     pub(crate) fn still_visible(&self, frame: &Frame<'_>) -> bool {
-        !self.patches.is_empty() && self.patches.iter().all(|p| p.unchanged(frame))
+        // A branch needs the square and at least the four tips required by fit.
+        let minimum = match self.proof {
+            Proof::Pair => 2,
+            Proof::Branch => 5,
+        };
+        self.size == (frame.width, frame.height)
+            && crate::ui_layout::valid(frame)
+            && self.patches.len() >= minimum
+            && self.patches.iter().all(|p| p.unchanged(frame))
+    }
+}
+
+#[cfg(test)]
+impl PanelMatch {
+    /// Inspect the production solver and its publication check on one real
+    /// observation. This neither confirms the page nor adds a tracker vote.
+    pub(crate) fn cold_start(frame: &Frame<'_>, detected: Scene) -> Option<Self> {
+        let view = authorized_view(detected, (frame.width, frame.height), true, None)?;
+        let result = matcher::identify_class(frame, view, || false)?;
+        result.still_visible(frame).then_some(result)
+    }
+
+    pub(crate) fn kind(&self) -> &'static str {
+        match self.proof {
+            Proof::Pair => "pair",
+            Proof::Branch => "branch",
+        }
+    }
+
+    pub(crate) fn patch_count(&self) -> usize {
+        self.patches.len()
+    }
+}
+
+struct Request {
+    canvas: Canvas,
+    // A cancelled worker can still be winding down when a fresh view arrives.
+    // Keep that request authorized even if WGC has no more pixels to deliver.
+    submitted: bool,
+}
+
+fn authorized_view(
+    scene: Scene,
+    size: (usize, usize),
+    fresh: bool,
+    source: Option<(Scene, (usize, usize))>,
+) -> Option<ViewKind> {
+    match scene {
+        Scene::SkillTree(view @ (ViewKind::Panel | ViewKind::Fullscreen))
+            if fresh || source == Some((scene, size)) =>
+        {
+            Some(view)
+        }
+        _ => None,
     }
 }
 
 #[derive(Default)]
 pub(crate) struct PanelReader {
     worker: Option<Background<Option<PanelMatch>>>,
-    source: Option<Canvas>,
+    source: Option<Request>,
 }
 impl PanelReader {
     pub(crate) fn clear(&mut self) {
@@ -184,31 +268,30 @@ impl PanelReader {
     ) -> Option<CharacterClass> {
         // A board may restore an already known class via PausedCanvas, but
         // must never start a search or accept a late skill-tree result.
-        let Scene::SkillTree(view) = scene else {
-            self.clear();
-            return None;
-        };
-        // Cached WGC pixels are identical. A pending job can finish while the
-        // canvas is stationary, but it must not trigger another stamp or search.
-        if !fresh
-            && self
-                .source
-                .as_ref()
-                .is_some_and(|previous| previous.same_view(scene, frame))
-        {
-            return self.poll(frame);
-        }
-        let Some(canvas) = Canvas::capture(frame, scene) else {
-            self.clear();
-            return None;
-        };
-        if self
+        let source = self
             .source
             .as_ref()
-            .is_some_and(|before| before.changed(&canvas))
-        {
+            .map(|r| (r.canvas.scene, r.canvas.size));
+        let Some(view) = authorized_view(scene, (frame.width, frame.height), fresh, source) else {
             self.clear();
-        }
+            return None;
+        };
+        let current = if fresh {
+            let Some(canvas) = Canvas::capture(frame, scene) else {
+                self.clear();
+                return None;
+            };
+            if self
+                .source
+                .as_ref()
+                .is_some_and(|r| r.canvas.changed(&canvas))
+            {
+                self.clear();
+            }
+            Some(canvas)
+        } else {
+            None
+        };
         if self.worker.is_none() {
             self.worker = Background::new("panel-class").ok();
         }
@@ -216,8 +299,17 @@ impl PanelReader {
             return Some(hero);
         }
         let worker = self.worker.as_mut()?;
-        if self.source.is_none() && worker.ready() {
-            self.source = Some(canvas);
+        // Only a fresh frame can authorize work. Polling identical cached
+        // pixels must not recreate a request after a cancellation or conflict.
+        if self.source.is_none() {
+            self.source = Some(Request {
+                canvas: current?,
+                submitted: false,
+            });
+        }
+        let request = self.source.as_mut()?;
+        if !request.submitted && worker.ready() {
+            request.submitted = true;
             let (width, height, pixels) = (frame.width, frame.height, frame.pixels.to_vec());
             worker.submit(move |ticket| {
                 let frame = Frame {
@@ -235,20 +327,52 @@ impl PanelReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::matcher::ViewKind;
-    use std::time::{Duration, Instant};
+
+    #[test]
+    fn cached_tree_requires_its_own_fresh_request() {
+        let size = (1920, 1080);
+        let scene = Scene::SkillTree(ViewKind::Panel);
+        let source = Some((scene, size));
+        assert_eq!(
+            authorized_view(scene, size, true, None),
+            Some(ViewKind::Panel)
+        );
+        assert_eq!(
+            authorized_view(scene, size, false, source),
+            Some(ViewKind::Panel)
+        );
+        assert_eq!(authorized_view(scene, size, false, None), None);
+        assert_eq!(authorized_view(scene, (2560, 1440), false, source), None);
+        assert_eq!(
+            authorized_view(Scene::SkillTree(ViewKind::Fullscreen), size, false, source),
+            None
+        );
+        for other in [
+            Scene::Idle,
+            Scene::CharacterSelection,
+            Scene::Disconnected,
+            Scene::SkillTree(ViewKind::None),
+        ] {
+            assert_eq!(authorized_view(other, size, true, source), None);
+            assert_eq!(authorized_view(other, size, false, source), None);
+        }
+    }
     #[test]
     fn board_does_not_create_a_class_worker() {
         for file in ["paragon/eternal-zoom.png", "paragon/root.jpg"] {
             let mut img = image::open(std::path::Path::new("../../test/fixtures").join(file))
-                .unwrap().into_rgba8();
+                .unwrap()
+                .into_rgba8();
             for p in img.pixels_mut() {
                 p.0.swap(0, 2);
             }
             let f = Frame {
-                pixels: img.as_raw(), width: img.width() as usize, height: img.height() as usize,
+                pixels: img.as_raw(),
+                width: img.width() as usize,
+                height: img.height() as usize,
             };
-            let class = crate::character_class::ClassFrame::new(f.pixels, f.width, f.height).unwrap();
+            let class =
+                crate::character_class::ClassFrame::new(f.pixels, f.width, f.height).unwrap();
             let scene = crate::scene::classify(&f, class);
             assert!(matches!(scene, Scene::Paragon(_)), "{file}");
             let mut reader = PanelReader::default();
@@ -278,16 +402,9 @@ mod tests {
         assert!(reader.source.is_some());
         assert!(reader.observe(&f, Scene::Idle, true).is_none());
         assert!(reader.source.is_none());
-        let limit = Instant::now() + Duration::from_secs(12);
-        loop {
-            if let Some(hero) = reader.observe(&f, scene, false) {
-                assert_eq!(hero, CharacterClass::Barbarian);
-                break;
-            }
-            assert!(Instant::now() < limit);
-            std::thread::sleep(Duration::from_millis(4));
-        }
+        // Historical fixture only. Closing the tree now revokes its request,
+        // so even stationary pixels require fresh authorization to restart.
         assert_eq!(reader.observe(&f, scene, false), None);
-        assert!(reader.worker.as_ref().unwrap().ready());
+        assert!(reader.source.is_none());
     }
 }

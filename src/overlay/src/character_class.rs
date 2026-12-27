@@ -14,7 +14,7 @@ use crate::{
 use state::{Evidence, State, INTERVAL};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub(crate) enum CharacterClass {
     Barbarian,
     Druid,
@@ -57,7 +57,7 @@ impl CharacterClass {
 struct Watch {
     size: (usize, usize),
     layout: Option<CharacterClass>,
-    emblem: Option<[u8; 64]>,
+    emblem: Option<[[u8; 64]; 2]>,
     bar: BarStamp,
     checked: Instant,
 }
@@ -68,10 +68,14 @@ impl Watch {
             size: (frame.width, frame.height),
             layout,
             emblem: frame.emblem_stamp(),
-            bar: Reader::stamp(frame.pixels, frame.width, frame.height, frame.gpu.map_or_else(
-                || crate::capture::locate_bar(frame.pixels, frame.width, frame.height),
-                |g| g.bar_pose,
-            )),
+            // With a GPU result the exact vote is already available. Never
+            // use a second, sparse CPU sampling of the bar to veto that vote.
+            bar: if frame.gpu.is_some() {
+                BarStamp::default()
+            } else {
+                Reader::stamp(frame.pixels, frame.width, frame.height,
+                    crate::capture::locate_bar(frame.pixels, frame.width, frame.height))
+            },
             checked: now,
         }
     }
@@ -175,12 +179,11 @@ impl ClassTracker {
                 let resumed = self.resume_canvas(frame, scenes.observed());
                 // Suppress direct votes even on the first board frame, before
                 // the scene is stable. A confirmed class still checks conflicts.
-                if self.trusted().is_none() && matches!(scenes.observed(), Scene::Paragon(_)) {
-                    self.interrupt_sampling();
-                    self.last_event = Some("waiting_paragon_class");
-                    return;
-                }
-                self.observe_scene(class, now, scenes.actionable());
+                let scene = match scenes.observed() {
+                    board @ Scene::Paragon(_) => board,
+                    _ => scenes.actionable(),
+                };
+                self.observe_scene(class, now, scene);
                 // Direct evidence on this frame can still veto the resume.
                 if resumed.is_some() && resumed == self.trusted() {
                     self.last_event = Some("same_canvas");
@@ -226,10 +229,7 @@ impl ClassTracker {
 
     fn accept_panel(&mut self, frame: ClassFrame<'_>, hero: CharacterClass, now: Instant) {
         let actions = frame.gpu.map_or_else(|| self.actions.read(frame.pixels, frame.width, frame.height), |gpu| gpu.vote);
-        let layout = frame
-            .equipment_visible()
-            .then(|| frame.weapon_layout())
-            .flatten();
+        let layout = frame.equipment_class();
         let evidence = Self::combine(actions, frame.class_tab(), layout, Some(hero));
         self.conflicting_frame = evidence == Evidence::Conflict;
         self.last_event = Some(if self.conflicting_frame {
@@ -260,6 +260,21 @@ impl ClassTracker {
 
     pub(crate) fn suspended(&self) -> bool {
         self.disputed() || matches!(self.state, State::Rechecking(..))
+    }
+
+    // A fresh GPU result can veto a previous decision even when the next
+    // periodic read is not due. Do not count an early repeat as a new vote.
+    fn needs_review(&self, vote: Option<Vote>) -> bool {
+        // A conflict describes one observation. Recheck the next fresh one
+        // even if WGC stops afterwards. Missing evidence cannot clear a dispute.
+        if self.conflicting_frame {
+            return true;
+        }
+        match vote {
+            Some(Vote::Conflict) => true,
+            Some(Vote::Skill(hero)) => self.state.candidate().or(self.trusted()) != Some(hero),
+            None | Some(Vote::NoIcon) => false,
+        }
     }
 
     pub(crate) fn confirmation_delay(&self, now: Instant) -> Option<Duration> {
@@ -295,14 +310,21 @@ impl ClassTracker {
             self.last_event = Some("character_exit");
             return false;
         }
+        let board = matches!(scene, Scene::Paragon(_));
+        if board && self.trusted().is_none() {
+            self.interrupt_sampling();
+            self.last_event = Some("waiting_paragon_class");
+            return false;
+        }
         let page = crate::expertise::confirmed(None, scene);
-        let equipment = frame.equipment_visible();
+        let equipment = frame.weapon_panel();
+        let urgent = self.needs_review(frame.gpu.map(|gpu| gpu.vote));
         let opened =
             (equipment && !self.equipment_visible) || (page.is_some() && page != self.class_page);
         self.equipment_visible = equipment;
         self.class_page = page;
         let due = self.next_sample.is_none_or(|next| now >= next);
-        if !due && !opened {
+        if !due && !opened && !urgent {
             self.last_event = Some("waiting");
             return false;
         }
@@ -313,7 +335,7 @@ impl ClassTracker {
         let layout = equipment.then(|| frame.weapon_layout()).flatten();
         let signals =
             matches!(self.state, State::Locked(_)).then(|| Watch::capture(frame, layout, now));
-        if !opened
+        if !opened && !urgent
             && signals
                 .as_ref()
                 .zip(self.watch.as_ref())
@@ -331,6 +353,7 @@ impl ClassTracker {
             frame.class_tab()
         };
         let evidence = Self::combine(actions, emblem, layout, page);
+        let evidence = if board { self.state.board_veto(evidence) } else { evidence };
         self.conflicting_frame = evidence == Evidence::Conflict;
         self.last_event = Some(match evidence {
             Evidence::Conflict => "conflict",
@@ -456,21 +479,33 @@ impl<'a> ClassFrame<'a> {
 
     // When GPU evidence is available, never turn a single visible shoulder
     // into an unshifted emblem. Closing X is independent keyboard evidence.
-    fn emblem_x(self) -> Option<usize> {
+    fn emblem_anchors(self) -> Option<[f32; 2]> {
         use crate::capture::prompts::Strip;
+        // MainInGameMenu (142317) uses 65-wide items and -2 spacing in
+        // 1200-high units. A seasonal tab can be present at the right end.
+        const PITCH: f32 = (65. - 2.) * 1440. / 1200.;
         match self.prompts().nav {
             nav @ Strip::Xbox(_) => {
                 let inset =
                     (self.width as f32 - nav.first_icon(self.height)?) * 1440. / self.height as f32;
-                Some((2560. - inset + 63. * 1.2).round() as usize)
+                // The shoulder already includes the current number of tabs.
+                Some([(2560. - inset + PITCH).round(); 2])
             }
             Strip::Uncertain => None,
             Strip::Absent
                 if self.gpu.is_none() && crate::ui_layout::shoulder_tabs(&self.panel()) =>
             {
-                Some(2293 - 55)
+                Some([2293. - 55.; 2])
             }
-            Strip::Absent => self.character_panel_visible().then_some(2293),
+            Strip::Absent => {
+                // A hover label may cover the close button. Require the
+                // actual equipment controls or paired skill tabs in its place.
+                let panel = self.character_panel_visible()
+                    || (self.has_bag_art() && self.equipment_tab_selected())
+                    || matches!(self.panel().tree_tab_at(false, self.prompts().tree),
+                        Some(crate::paragon::CharacterTab::Skills(_)));
+                panel.then_some([2293., 2293. - PITCH])
+            }
         }
     }
 
@@ -747,47 +782,72 @@ impl<'a> ClassFrame<'a> {
             || (self.gpu.is_none() && crate::ui_layout::shoulder_tabs(&self.panel()))
     }
 
+    fn weapon_panel(self) -> bool {
+        // Stash and vendor layouts can omit the character tab. In that case
+        // insist on independent inventory art AND the equipment column.
+        self.equipment_visible() || (self.has_bag_art() && self.gear_column_visible())
+    }
+
+    pub(crate) fn equipment_class(self) -> Option<CharacterClass> {
+        self.weapon_panel().then(|| self.weapon_layout()).flatten()
+    }
+
     // Only sample after confirming the equipment controls.
     fn weapon_layout(self) -> Option<CharacterClass> {
         let slot = |inset, top, bottom| self.slot_rim(inset, top, bottom, 11, false);
-        let left = slot(451.0, 590.0, 699.0);
-        if left
-            && slot(298.0, 595.0, 689.0)
-            && slot(230.0, 595.0, 689.0)
-            && slot(68.0, 590.0, 699.0)
-        {
-            Some(CharacterClass::Barbarian)
-        } else if left && slot(134.0, 595.0, 689.0) && slot(68.0, 595.0, 689.0) {
-            Some(CharacterClass::Rogue)
-        } else {
-            None
+        // CharacterPanel 157080, paperdoll_arsenal vs paperdoll_arsenal_rogue.
+        // Only the former has two large outer slots. The latter has a small
+        // pair on the right. Never let a coincident rim break a tie by order.
+        if !slot(451., 590., 699.) {
+            return None;
+        }
+        let pair = |a, b| slot(a, 595., 689.) && slot(b, 595., 689.);
+        Self::unique_weapons(pair(298., 230.) && slot(68., 590., 699.), pair(134., 68.))
+    }
+
+    fn unique_weapons(arsenal: bool, ranged: bool) -> Option<CharacterClass> {
+        match (arsenal, ranged) {
+            (true, false) => Some(CharacterClass::Barbarian),
+            (false, true) => Some(CharacterClass::Rogue),
+            _ => None,
         }
     }
 
-    pub(crate) fn emblem(self) -> Option<(CharacterClass, f32)> {
-        crate::scene_symbols::emblem_at(&self.panel(), self.emblem_x()? as f32)
+    pub(crate) fn emblem_reading(self) -> Option<crate::scene_symbols::Emblem> {
+        let anchors = self.emblem_anchors()?;
+        let count = if anchors[0] == anchors[1] { 1 } else { 2 };
+        crate::scene_symbols::emblem_at(&self.panel(), &anchors[..count])
     }
 
     pub(crate) fn class_tab(self) -> Option<CharacterClass> {
-        self.emblem().map(|(class, _)| class)
+        self.emblem_reading()?.accepted()
     }
 
-    fn emblem_stamp(self) -> Option<[u8; 64]> {
+    fn emblem_stamp(self) -> Option<[[u8; 64]; 2]> {
         let frame = self.panel();
-        let x = self.emblem_x()?;
-        // Same right-anchored emblem as scene_symbols::emblem, including controller tabs.
-        Some(std::array::from_fn(|i| crate::ui_layout::Anchor::Right.sample(
-            &frame, x - 18 + i % 8 * 5, 22 + i / 8 * 5,
-        )[1]))
+        Some(self.emblem_anchors()?.map(|x| std::array::from_fn(|i| {
+            crate::ui_layout::Anchor::Right.sample(
+                &frame, x.round() as usize + i % 8 * 5 - 18, 22 + i / 8 * 5,
+            )[1]
+        })))
     }
 
     pub(crate) fn selected_mechanic(self) -> Option<CharacterClass> {
-        let center = self.width as f32 / self.scale - (2560. - self.emblem_x()? as f32) * 0.8;
-        if ![14.,28.,44.].into_iter().all(|y|[-17.,17.].into_iter().all(|dx| {
-            let [r,g,b]=self.rgb(center+dx,y);
-            r>=76 && r-g.max(b)>=55
-        })) {return None;}
-        self.class_tab()
+        let frame = self.panel();
+        let factor = self.height as f32 / 1440.;
+        let pitch = 63. * self.height as f32 / 1200.;
+        let selected = |x: f32| {
+            let red = |x| frame.tab_red(x, 40. * factor);
+            let active = red(x);
+            // Use the same strip contrast as the equipment page. Check the
+            // two neighbours to exclude a selected helmet or abilities tab.
+            active >= 35. && active - red(x - pitch).max(red(x + pitch)) >= 27.
+        };
+        if !self.emblem_anchors()?.into_iter().any(|x| selected(self.width as f32 - (2560. - x) * factor)) {
+            return None;
+        }
+        let reading = self.emblem_reading()?;
+        selected(reading.center[0]).then_some(reading.accepted()?)
     }
 
     pub(crate) fn character_panel_visible(self) -> bool {

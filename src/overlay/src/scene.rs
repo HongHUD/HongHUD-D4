@@ -92,7 +92,7 @@ const RULES: &[&[Rule]] = &[
     }, Rule {
         any: &[],
         exclude: &[],
-        detect: |frame, _| crate::expertise::mechanics::page(frame).map(Scene::Mechanic),
+        detect: |_, class| crate::expertise::mechanics::page(class).map(Scene::Mechanic),
     }, Rule {
         // The active tab and the red background on the shards page can
         // also satisfy the weaker bag-category probe.

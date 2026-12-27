@@ -4,6 +4,7 @@ use super::*;
 use crate::capture::{whispers, CaptureStatus, GameWindows, ScreenCapturer};
 use std::{fs, io::Write, path::PathBuf, time::Duration};
 
+mod identity;
 mod sequence;
 
 #[derive(serde::Deserialize)]
@@ -15,6 +16,7 @@ struct Input {
     client: [usize; 4],
     scene: Option<String>,
     vote: Option<String>,
+    identity: Option<identity::Expected>,
     // Independent single-frame test of the global rail + power-label gate.
     // No inferred pointer, page confirmation, target or OCR completion.
     global_candidate: Option<bool>,
@@ -174,6 +176,7 @@ fn replay() {
     }
     let mut log = fs::File::create_new(std::env::var_os("D4_REAL_RESULTS").unwrap()).unwrap();
     let mut gpu = Hardware::new();
+    gpu.enable_skill_profile();
     let mut world = whispers::Detector::new(&gpu.dev).unwrap();
     let mut pixels = Vec::new();
     let mut errors = Vec::new();
@@ -183,6 +186,9 @@ fn replay() {
     let mut panels = std::env::var_os("D4_REAL_OCR").map(|assets| {
         crate::native_ocr::OcrWorker::start_paragon(std::path::Path::new(&assets)).unwrap()
     });
+    let mut hero_reader = std::env::var_os("D4_LOBBY_OCR").map(|assets| {
+        crate::native_ocr::OcrWorker::start_paragon(std::path::Path::new(&assets)).unwrap()
+    });
     let mut ids = std::collections::HashSet::new();
     for Input {
         id,
@@ -190,6 +196,7 @@ fn replay() {
         client: [x, y, w, h],
         scene,
         vote,
+        identity,
         global_candidate,
         tabs,
         step,
@@ -261,6 +268,7 @@ fn replay() {
             None
         });
         let wall = t.elapsed().as_micros();
+        let skill_profile = gpu.skill_profile();
         let inside = |[x, y, width, height]: [i32; 4]| {
             x >= 0
                 && y >= 0
@@ -365,8 +373,17 @@ fn replay() {
             width: w,
             height: h,
         };
+        let hero = if found.selection {
+            hero_reader.as_mut().and_then(|reader| {
+                let rect = crate::hero_select::region(&page)?;
+                let pixels = crate::panel_text::copy(&page, rect);
+                let response = reader.read_crop(rect, h, &pixels, false).unwrap()?;
+                crate::hero_select::parse(&response.lines, rect)
+            })
+        } else { None };
         let panel_input = crate::scene::PanelInput::detect(detected, f);
-        let trace = sequence.as_mut().map(|s| s.observe(detected, f, source, step, &mut errors));
+        let trace = sequence.as_mut().map(|s| s.observe(detected, f, &page, source, step, &mut errors));
+        let identity = identity::inspect(&id, &page, detected, f, identity, &mut errors);
         let controller_source_left = match (detected, panel_input) {
             (crate::scene::Scene::Equipment | crate::scene::Scene::Talisman, crate::scene::PanelInput::Xbox) =>
                 f.controller_card_source_left(),
@@ -495,7 +512,8 @@ fn replay() {
             }
         }
         writeln!(log, "{}", serde_json::json!({
-            "sequence":trace,"prompt_seeds":seeds, "prompts":found.prompts, "input_tabs":input_tabs, "id":id, "size":size,"board_start":board_start,"board_draw":board_draw,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
+            "identity":identity, "skill_profile":skill_profile,
+            "hero":hero,"sequence":trace,"prompt_seeds":seeds, "prompts":found.prompts, "input_tabs":input_tabs, "id":id, "size":size,"board_start":board_start,"board_draw":board_draw,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
             "world_map":found.world_map,"whispers":found.whispers, "hud":found.hud, "scores":found.hud_scores,
             "equipment":equipment,"war":war,"crafting":crafting,"craft_labels":labels,"expertise":expertise,"controls":controls,"bar":found.bar_pose, "vote":format!("{:?}",found.vote), "scene":observed, "wall_us":wall
         })).unwrap();
@@ -529,6 +547,7 @@ fn foreground_client() {
         let Some(target) = game.foreground() else {
             continue;
         };
+        assert!(target.supports_guidance(), "game client below 1080p");
         grab.attach_window(target);
         if matches!(grab.grab(&mut pixels), CaptureStatus::NewFrame)
             && game
