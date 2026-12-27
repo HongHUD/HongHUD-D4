@@ -358,6 +358,7 @@ impl Drop for TestHome {
         for name in [
             "last.json",
             "last-complete.json",
+            "character-guides.json",
             "session/selection.json",
             "core-25BM.json",
         ] {
@@ -1149,4 +1150,44 @@ fn preview_library_projections() -> Result<()> {
     assert_eq!(classes.len(),8);
     assert!(classes.values().all(|n| *n==2));
     Ok(())
+}
+
+#[test]
+fn character_guides_require_confirmed_identity_and_exact_shelf_source() {
+    let home=TestHome::new();
+    let h=&home.0;
+    let a=sample();
+    let mut b=a.clone();
+    b["bd"]=json!("25bm");
+    build_cache::remember(h,&a,1).unwrap();
+    build_cache::remember(h,&b,0).unwrap();
+    let mut m=hero_guides::Memory::default();
+    let mut s=json!({"hero":{"name":"A","class":"Barbarian","realm":"Seasonal","visit":1,"confirmed":false},"revision":1,"variant":1,"game_class":"Barbarian"});
+    assert!(m.update(h,&s,&a,false).unwrap().is_none());
+    assert!(!h.join("character-guides.json").exists());
+    s["hero"]["confirmed"]=json!(true);
+    s["game_class"]=json!("Rogue");
+    assert!(m.update(h,&s,&a,false).unwrap().is_none());
+    assert!(!h.join("character-guides.json").exists());
+    s["game_class"]=json!("Barbarian");
+    assert!(m.update(h,&s,&a,false).unwrap().is_none());
+    assert!(m.link(h,2,&b,0).is_err());
+    s["hero"]["name"]=json!("B");s["variant"]=json!(0);
+    assert!(m.update(h,&s,&b,false).unwrap().is_none());
+    m=hero_guides::Memory::default();
+    s["hero"]["name"]=json!("A");s["hero"]["paragon"]=json!(1);
+    assert_eq!(m.update(h,&s,&b,false).unwrap(),Some((a.clone(),1)));
+    assert!(m.update(h,&s,&b,false).unwrap().is_none());
+    s["hero"]["realm"]=json!("Eternal");
+    assert!(m.update(h,&s,&b,false).unwrap().is_none());
+    s["hero"]["realm"]=json!("Seasonal");
+    let mut changed=a.clone();
+    changed["variants"].as_array_mut().unwrap().swap(0,1);
+    build_cache::remember(h,&changed,0).unwrap();
+    assert!(hero_guides::Memory::default().update(h,&s,&b,false).is_err());
+    changed=a.clone(); changed["source"]["platform"]=json!("Mobalytics");
+    build_cache::remember(h,&changed,1).unwrap();
+    assert!(m.update(h,&s,&b,false).is_err());
+    shelf::forget(h,"25BM").unwrap();
+    assert!(hero_guides::Memory::default().update(h,&s,&b,false).is_err());
 }

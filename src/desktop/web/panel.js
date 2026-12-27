@@ -1136,7 +1136,39 @@ function updateGuidance() {
   if (!next && category === 'warplan') next = '游戏左侧活动路线会变化。按右侧分支核对攻略，手柄移动后请露出多个节点。';
   setGuidance(next);
 }
+const heroRealms = {
+  Seasonal:'赛季', SeasonalHardcore:'赛季专家模式', SeasonalSoloSelfFound:'赛季独狼',
+  SeasonalSoloSelfFoundHardcore:'赛季专家模式独狼', Eternal:'永恒', EternalHardcore:'永恒专家模式'
+};
+function heroNotice(text) {
+  const notice = $('hero-notice');
+  notice.textContent = text;
+  notice.hidden = !text;
+  clearTimeout(heroNotice.timer);
+  heroNotice.timer = setTimeout(() => { notice.hidden = true; }, 4500);
+}
+function renderHero(s) {
+  const hero = s.hero || s.previous_hero;
+  const badge = $('selected-hero'), link = $('link-hero');
+  if (!badge || !link) return;
+  badge.hidden = link.hidden = true;
+  badge.textContent = '';
+  link.onclick = null;
+  if (!hero || !classes[hero.class] || !heroRealms[hero.realm]) return;
+  const prefix = s.previous_hero ? (hero.confirmed ? '上次确认' : '上次选中') : hero.confirmed ? '已确认' : '当前选中';
+  const parts = [prefix + ' ' + hero.name, classes[hero.class], heroRealms[hero.realm]];
+  if (hero.level != null) parts.push('等级 ' + hero.level);
+  if (hero.paragon != null) parts.push('巅峰 ' + hero.paragon);
+  badge.textContent = parts.join(' · ');
+  badge.hidden = false;
+  if (hero.confirmed && build?.class === hero.class && build.source?.issues?.length === 0) {
+    link.hidden = false;
+    link.title = '将当前攻略和方案关联到 ' + hero.name + '，下次进游戏核对职业后自动恢复';
+    link.onclick = () => send({linkHero:hero.visit, build_key:buildKey, variant:variantIndex});
+  }
+}
 function connecting() {
+  renderHero({});
   guidanceStatus = '配装已载入，正在连接识别引擎…';
   $('recover').hidden = true;
   $('visibility').textContent = '高亮状态待确认';
@@ -1148,6 +1180,7 @@ function connecting() {
 }
 function runtime(s) {
   if (!build) return;
+  renderHero(s);
   if (build.variants[s.variant] && variantIndex !== s.variant) selected(s.variant);
   $('recover').hidden = true;
   const unavailable = !s.visible && s.visibility_requested === true;
@@ -1177,6 +1210,7 @@ function runtime(s) {
   updateGuidance();
 }
 function stopped(reason) {
+  renderHero({});
   guidanceStatus = '识别引擎已停止。点击「重新启动」恢复游戏内高亮。';
   $('visibility').textContent = '高亮不可用';
   $('highlight').dataset.on = 'false';

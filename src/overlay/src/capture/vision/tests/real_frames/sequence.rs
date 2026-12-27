@@ -43,6 +43,8 @@ pub(super) struct Recording {
     frames: std::vec::IntoIter<Record>,
     tracker: SceneTracker,
     classes: ClassTracker,
+    hero: crate::hero_select::Reader,
+    text: Option<std::sync::Arc<crate::panel_text::Engine>>,
     origin: Instant,
     start_ms: u64,
     mode: WorkMode,
@@ -92,6 +94,11 @@ impl Recording {
             start_ms: frames[0].timestamp_ms,
             origin: Instant::now(),
             classes: ClassTracker::default(),
+            hero: Default::default(),
+            text: std::env::var_os("D4_LOBBY_OCR").map(|dir| {
+                let assets = PathBuf::from(dir);
+                crate::panel_text::Engine::new(assets.parent().unwrap().parent().unwrap())
+            }),
             frames: frames.into_iter(),
             tracker: SceneTracker::default(),
             mode: WorkMode::Idle,
@@ -117,6 +124,12 @@ impl Recording {
             self.classes.observe(frame, &self.tracker, true, false, now);
         }
         let suspended = self.classes.suspended();
+        // Poll only on recorded frames. Completion timing on the replay host
+        // cannot be used as a live latency measurement.
+        let hero = self.text.as_ref().and_then(|text| {
+            self.hero.observe(text, frame, scene, now);
+            self.hero.status(self.classes.trusted().filter(|_| !self.tracker.awaiting_game()), suspended)
+        });
         let access = FrameAccess::new(&self.tracker, true, suspended);
         self.mode = access.next_mode(self.mode, || false);
         let policy = access.card_policy();
@@ -137,7 +150,7 @@ impl Recording {
         let pending = self.tracker.needs_confirmation();
         let mode = format!("{:?}", self.mode);
         let result = serde_json::json!({
-            "frame_id":record.frame_id, "timestamp_ms":record.timestamp_ms,
+            "hero":hero, "frame_id":record.frame_id, "timestamp_ms":record.timestamp_ms,
             "mode":mode, "input":self.tracker.input, "revoked":revoked, "pending":pending,
             "active":format!("{:?}", self.tracker.actionable()),
             "authorized":format!("{:?}", access.page()), "show":access.show,
