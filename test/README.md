@@ -11,6 +11,7 @@
 | 巅峰盘盘名和朝向 | 在[真实原图逐帧回放](../docs/scene-detection.md#真实原图逐帧回放)的巅峰盘条目中设置 `check_paragon` 为真，并将 `D4_REAL_PARAGON_GUIDE` 指向本机经核对的同职业攻略选择文件。可选 `D4_REAL_PARAGON_INK` 指向已有的空输出目录，保存离屏绘制层。仅模拟已确认职业这一前置条件，不提供指针或操作。逐图核对盘名、方向、换盘提示、节点坐标和提示卡避让。切换攻略复跑时使用新的结果路径，不能把重复回放计为新增原图。 |
 | 04 单帧回放 | [real_frames::replay](../docs/scene-detection.md#真实原图逐帧回放) 逐张检查实测客户区、页面和局部输入证据。[slot_probe::compare](../docs/scene-input-review.md#复跑按需路径) 设置同修订 `D4_SLOT_GUIDE` 和 `D4_SLOT_PAINT=1` 可验证单帧读卡和离屏绘制。人工断言用 `expected`、`expect_panel` 和 `expect_icon`，过渡帧单列。均为显式运行的忽略测试 |
 | 04 原始顺序 | 在同轮 WGC 片段上用 `D4_REAL_SEQUENCE` 对照原始元数据与 `step`。对携带事件的连续采集先校验清单，再按[连续回放](../docs/scene-input-review.md#连续记录与提交时刻)运行 `slot_probe::demand`。`D4_SLOT_RESTART` 仅填写已确认断档后的首帧文件名，多个用逗号分隔 |
+| 08 页面与任务 | [判页与任务授权](../docs/scene-page-review.md)的纯逻辑测试见 `runtime::scenarios::`、`runtime::schedule::`、`runtime::display::`。独立原图可核对 `global_candidate`，原始连续片段的 `step` 可核对 `show`、`card_policy` 与 `can_craft`。仅有部分原帧且完整原清单仍在时，用 [check.cjs --segments 和 D4_SLOT_SEGMENTS](../docs/scene-live-capture.md#仅回放已核实的留存片段) 分段运行，不能把分段结果当成整轮通过 |
 | 游戏客户区连续采集 | [准备隔离副本与校验原帧](../docs/scene-live-capture.md)。`test/overlay/live-capture/Prepare-LiveCapture.ps1` 只构建测试副本，`check.cjs` 离线校验指定轮次。均不随常规测试启动游戏采集 |
 | 攻略库拖拽 | 本机可用 playwright-core 和 Chromium 时，设置 `$env:D4_SHELF_DRAG='1'` 并执行 `node --test test/desktop/shelf_drag.test.cjs`。桌面端 Rust 单测另用独立进程验证重启后的顺序和收藏状态。 |
 | 自动化 | 下方 Node 和 Rust 命令。贡献 CI 校验资源和桌面端、编译悬浮层测试并执行 matcher，发布流程准备 DLL 后扩大覆盖 |

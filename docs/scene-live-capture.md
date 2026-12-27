@@ -81,6 +81,34 @@ node test/overlay/live-capture/check.cjs $run
 
 [校验脚本](../test/overlay/live-capture/check.cjs)只在显式指定 `--write-manifest` 时新建 `manifest.json`，拒绝覆盖。已有清单直接运行第二条，可传多个轮次目录统计合并去重数。逐帧核对序号、尺寸、字节数、事件时间和 SHA-256。遇到丢帧、写入失败、清单不符或孤立原帧时停止核验，保留异常，禁止补帧。通过校验仍需人工确认起止范围及画面内容。
 
+## 仅回放已核实的留存片段
+
+仅适用于已有完整原始清单和事件日志、后来部分原帧不再留存的轮次。常规整轮校验仍要求全部文件齐全。先按上节核对缺失情况，再另选一个从未使用的本地输出路径。每次只处理一轮。
+
+```powershell
+$ranges = Read-Host '本轮新建的区间 JSON 完整路径'
+node test/overlay/live-capture/check.cjs --segments $ranges $run
+if ($LASTEXITCODE) { throw '片段校验失败，检查原清单、事件和原帧' }
+```
+
+脚本逐条核对原文件名、实际客户区、事件与来源时间，再校验每份留存原帧的长度和 SHA-256。缺文件、尺寸变化或相邻新帧开始时间相隔超过 500 毫秒时另起一段。写入器报错、采集时已标记丢帧、事件不全、摘要不符或多余文件仍会报错。输出为从 1 开始、两端均包含的原始新帧编号区间，拒绝覆盖文件。不得把剩余文件重新编号。遇到更短的已知中断也须分开，无法确认连续性的片段不作连续验收。
+
+按[带事件回放](scene-input-review.md#复跑按需路径)准备同一修订的 `D4_CARD_EXPORT`、全新 `D4_SLOT_RESULTS` 和 OCR 运行库。使用刚核验的原目录和区间清单。回放完成后清除分段设置，防止影响其他轮次。
+
+```powershell
+Remove-Item Env:D4_SLOT_RESTART -ErrorAction SilentlyContinue
+$env:D4_SLOT_EVENTS = (Resolve-Path -LiteralPath $run).Path
+$env:D4_SLOT_SEGMENTS = (Resolve-Path -LiteralPath $ranges).Path
+try {
+    cargo test --locked --release --manifest-path src/overlay/Cargo.toml -- --ignored --exact capture::vision::tests::slot_probe::demand --nocapture
+    if ($LASTEXITCODE) { throw '片段回放失败' }
+} finally {
+    Remove-Item Env:D4_SLOT_SEGMENTS
+}
+```
+
+[回放器](../src/overlay/src/capture/vision/tests/slot_probe.rs)对照事件和清单元数据，按段重建场景、卡片读取器、GPU 检测状态及采样节奏。`D4_SLOT_SEGMENTS` 与 `D4_SLOT_RESTART` 互斥。`ordinal` 是原始新帧号，`segment_start` 是本段首帧号。`published` 为准备绘制的两个目标索引，`equipment_state` 只记录职业未阻塞的装备模式状态。`route_ns` 仅计从决定工作模式到选出卡片任务的主机耗时。回放不还原未记录的 Alt、缓存轮询或显示器呈现。`accepted` 表示请求身份仍然有效，不能据此认定找到了槽框。只报告各段实有样本，保留整轮缺失数，禁止跨段统计撤标、换槽及响应时间。
+
 ## 怎样读事件
 
 `events.jsonl` 每行是一次记录机会。异步提交或唤醒可能没有新帧。只按 `fresh=true` 和 `file` 关联原图，保留无图事件用于追踪迟到提交。按记录顺序分析，去重只用于独立图像数量统计。
