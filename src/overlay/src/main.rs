@@ -838,7 +838,7 @@ fn run_overlay(
         }
         let sampled = snapshot || capture_pace.ready(now);
         let slot_request = (sampled && visible && page.mode == WorkMode::Equipment && overlay.affix_details)
-            .then(|| jobs.cards.slot_request(previous_input)).flatten();
+            .then(|| jobs.cards.slot_request(previous_input, target.height)).flatten();
         let (status, grab_timing) = if sampled {
             let grab_start = (affix_trace.is_some() || jobs.warplan_trace.is_some()).then(Instant::now);
             let _grab = telemetry::span(if page.mode == WorkMode::Idle {

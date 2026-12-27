@@ -1,4 +1,4 @@
-use crate::affix_card::CardLocator;
+use crate::affix_card::{BodyEdges, CardLocator};
 use crate::build_data::{gear_effects::EffectKind, BuildData, GearAffixes};
 use std::collections::{HashMap, VecDeque};
 use crate::matcher::RectI;
@@ -347,8 +347,8 @@ pub struct AffixScanner {
     wheel_slot: Option<usize>,
     lone_worn: bool,
     pub(crate) opens_right: Option<bool>,
-    checked_slot: Option<SlotRequest>,
-    pub(crate) body_edges: Option<crate::affix_card::BodyEdges>,
+    checked_slot: Option<SlotCheck>,
+    pub(crate) body_edges: Option<BodyEdges>,
     focus: rune_item::Focus,
     inventory_y: Option<i32>,
     bag_hover: BagHover,
@@ -625,19 +625,21 @@ impl AffixScanner {
 
     // A comparison already gives the direction. Only a recognized, current
     // single item can own the optional search on the next captured frame.
-    pub(crate) fn slot_request(&self, input: crate::scene::PanelInput) -> Option<SlotRequest> {
+    pub(crate) fn slot_request(&self, input: crate::scene::PanelInput, height: usize) -> Option<SlotRequest> {
         let target = self.views()[0]?.target_index;
-        let request = SlotRequest::new(self.cards[0].generation, target, input, self.card_bounds())?;
-        (self.checked_slot != Some(request)).then_some(request)
+        let bounds = self.card_bounds();
+        let request = SlotRequest::new(self.cards[0].generation, target, input, bounds)?;
+        let anchor = self.body_edges.zip(bounds[0]);
+        request.needs_probe(self.checked_slot, height, anchor).then_some(request)
     }
 
     pub(crate) fn accept_slot(&mut self, request: SlotRequest, input: crate::scene::PanelInput,
                               slot: crate::capture::SlotObservation, frame: &crate::paragon::Frame<'_>) -> bool {
-        if self.slot_request(input) != Some(request) { return false; }
-        self.checked_slot = Some(request);
+        if self.slot_request(input, frame.height) != Some(request) { return false; }
         let previous = self.opens_right;
         let anchor = self.body_edges.zip(self.card_bounds()[0]);
         self.opens_right = request.resolve(slot, previous, frame, anchor).0;
+        self.checked_slot = Some(request.checked(frame.height, anchor, self.opens_right));
         previous != self.opens_right
     }
 
@@ -1183,8 +1185,9 @@ impl AffixScanner {
                 self.checked_slot = None;
                 Some(other.x > item.x)
             }
-            [Some(item), None] if self.checked_slot.is_some_and(|r|
-                r.generation == self.cards[0].generation && r.span == (item.x, item.x + item.w)) =>
+            [Some(item), None] if self.checked_slot.is_some_and(|check|
+                check.request.generation == self.cards[0].generation
+                    && check.request.span == (item.x, item.x + item.w)) =>
                 self.opens_right,
             [Some(_), None] if previous[0].is_some()
                 && previous_generation == self.cards[0].generation && self.opens_right.is_some() =>
@@ -1215,6 +1218,12 @@ impl AffixScanner {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SlotCheck {
+    request: SlotRequest,
+    waiting_for_body: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SlotRequest {
     generation: u64,
@@ -1233,33 +1242,61 @@ impl SlotRequest {
         })
     }
 
-    pub(crate) fn direction(self, [x, _, w, _]: [i32; 4]) -> Option<bool> {
-        if x + w <= self.span.0 { Some(true) }
-        else if x >= self.span.1 { Some(false) }
+    fn single_body(self, height: usize, anchor: Option<(BodyEdges, RectI)>) -> Option<BodyEdges> {
+        let (rails, crop) = anchor?;
+        ((crop.x, crop.x + crop.w) == self.span && slot_icon::single_body(height, rails, crop))
+            .then_some(rails)
+    }
+
+    fn needs_probe(self, checked: Option<SlotCheck>, height: usize, anchor: Option<(BodyEdges, RectI)>) -> bool {
+        // A missing rail can become measurable on a later capture. Ask for
+        // fresh slot evidence once, never reuse a rectangle from that gap.
+        match checked {
+            Some(check) if check.request == self =>
+                check.waiting_for_body && self.single_body(height, anchor).is_some(),
+            _ => true,
+        }
+    }
+
+    fn checked(self, height: usize, anchor: Option<(BodyEdges, RectI)>, direction: Option<bool>) -> SlotCheck {
+        SlotCheck {
+            request: self,
+            waiting_for_body: direction.is_none() && self.single_body(height, anchor).is_none(),
+        }
+    }
+
+    fn direction(self, [x, _, w, _]: [i32; 4], body: Option<BodyEdges>,
+                 previous: Option<bool>) -> Option<bool> {
+        // The padded OCR crop identifies the request, but can extend into
+        // its own focus frame. A reliable single body takes precedence on
+        // both sides. Without it, require independent source evidence.
+        let (left, right) = match body {
+            Some(rails) => (rails.left, rails.right),
+            None if previous.is_some() => self.span,
+            None => return None,
+        };
+        if x + w <= left { Some(true) }
+        else if x >= right { Some(false) }
         else { None }
     }
 
     pub(crate) fn matching_icon(self, frame: &crate::paragon::Frame<'_>,
-                                anchor: Option<(crate::affix_card::BodyEdges, RectI)>) -> Option<slot_icon::Match> {
+                                anchor: Option<(BodyEdges, RectI)>) -> Option<slot_icon::Match> {
         let (rails, card) = anchor?;
         if (card.x, card.x + card.w) != self.span { return None; }
         slot_icon::find(frame, rails, card)
     }
 
     pub(crate) fn resolve(self, slot: crate::capture::SlotObservation, previous: Option<bool>,
-                          frame: &crate::paragon::Frame<'_>, anchor: Option<(crate::affix_card::BodyEdges, RectI)>)
+                          frame: &crate::paragon::Frame<'_>, anchor: Option<(BodyEdges, RectI)>)
                           -> (Option<bool>, Option<slot_icon::Match>) {
         use crate::capture::SlotObservation;
+        let body = self.single_body(frame.height, anchor);
         match slot {
-            // A focus rectangle identifies a slot, not which tooltip belongs
-            // to it. With no independent source, require a measured single
-            // body before using the slot to order the cards.
-            SlotObservation::Found(_) if previous.is_none() && !anchor.is_some_and(|(rails, card)|
-                slot_icon::single_body(frame.height, rails, card)) => (None, None),
-            SlotObservation::Found(rect) => (self.direction(rect), None),
+            SlotObservation::Found(rect) => (self.direction(rect, body, previous), None),
             SlotObservation::Absent if previous.is_none() => {
                 let icon = self.matching_icon(frame, anchor);
-                (icon.and_then(|m| self.direction(m.bounds)), icon)
+                (icon.and_then(|m| self.direction(m.bounds, body, previous)), icon)
             }
             _ => (previous, None),
         }
@@ -2722,15 +2759,66 @@ mod tests {
         let item = RectI { x: 1065, y: 142, w: 540, h: 1298 };
         let one = [Some(item), None];
         let request = SlotRequest::new(7, 11, Xbox, one).unwrap();
-        assert_eq!(request.direction([2232, 743, 83, 124]), Some(false));
-        assert_eq!(request.direction([394, 364, 90, 125]), Some(true));
-        assert_eq!(request.direction([1020, 364, 90, 125]), None);
+        assert_eq!(request.direction([2232, 743, 83, 124], None, Some(false)), Some(false));
+        assert_eq!(request.direction([394, 364, 90, 125], None, Some(true)), Some(true));
+        assert_eq!(request.direction([1020, 364, 90, 125], None, Some(true)), None);
         assert_ne!(Some(request), SlotRequest::new(8, 11, Xbox, one));
         assert_ne!(Some(request), SlotRequest::new(7, 6, Xbox, one));
         assert_ne!(Some(request), SlotRequest::new(7, 11, KeyboardMouse, one));
         assert!(SlotRequest::new(7, 11, Uncertain, one).is_none());
         assert!(SlotRequest::new(7, 11, Xbox, [Some(item), Some(item)]).is_none());
         assert!(SlotRequest::new(7, 11, Xbox, [None, Some(item)]).is_none());
+    }
+
+    #[test]
+    fn slot_direction_uses_the_single_body_instead_of_ocr_padding() {
+        use crate::scene::PanelInput::KeyboardMouse;
+        // Geometry only, measured on the original necklace report and EA01.
+        // No pointer position or extra capture is inferred from either image.
+        let cases = [
+            (RectI { x: 1875, y: 326, w: 570, h: 641 },
+             BodyEdges { left: 1892, right: 2428, left_top: 280, right_top: 280 },
+             [2437, 233, 84, 124], false),
+            (RectI { x: 517, y: 333, w: 544, h: 983 },
+             BodyEdges { left: 521, right: 1057, left_top: 526, right_top: 526 },
+             [422, 388, 92, 133], true),
+        ];
+        for (crop, rails, slot, expected) in cases {
+            let request = SlotRequest::new(1, 0, KeyboardMouse, [Some(crop), None]).unwrap();
+            let body = request.single_body(1440, Some((rails, crop)));
+            assert_eq!(body, Some(rails));
+            for prior in [None, Some(false), Some(true)] {
+                assert_eq!(request.direction(slot, body, prior), Some(expected));
+            }
+            assert_eq!(request.direction(slot, None, None), None);
+        }
+    }
+
+    #[test]
+    fn unresolved_slot_can_recheck_only_when_single_body_evidence_arrives() {
+        use crate::scene::PanelInput::KeyboardMouse;
+        let crop = RectI { x: 1875, y: 326, w: 570, h: 641 };
+        let rails = BodyEdges { left: 1892, right: 2428, left_top: 280, right_top: 280 };
+        let anchor = Some((rails, crop));
+        let request = SlotRequest::new(1, 0, KeyboardMouse, [Some(crop), None]).unwrap();
+        // #163 has a second rail beyond the OCR box. It cannot identify a single body.
+        let wide = (BodyEdges { left: 1157, right: 2166, left_top: 158, right_top: 83 },
+                    RectI { x: 1153, y: 59, w: 511, h: 901 });
+        let other = SlotRequest::new(1, 0, KeyboardMouse, [Some(wide.1), None]).unwrap();
+        assert!(other.single_body(1351, Some(wide)).is_none());
+        assert!(other.single_body(1440, anchor).is_none());
+        assert!(request.needs_probe(None, 1440, anchor));
+        let missing = Some(request.checked(1440, None, None));
+        assert!(!request.needs_probe(missing, 1440, None));
+        assert!(request.needs_probe(missing, 1440, anchor));
+        let resolved = Some(request.checked(1440, None, Some(false)));
+        assert!(!request.needs_probe(resolved, 1440, anchor));
+        for direction in [None, Some(false), Some(true)] {
+            let complete = Some(request.checked(1440, anchor, direction));
+            assert!(!request.needs_probe(complete, 1440, anchor));
+            assert!(!request.needs_probe(complete, 1440, None));
+            assert!(other.needs_probe(complete, 1351, Some(wide)));
+        }
     }
 
     #[test]

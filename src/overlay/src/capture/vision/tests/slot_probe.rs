@@ -179,20 +179,19 @@ fn compare() {
             };
             let task =
                 CardTask::select(mode, targets, None).at_pointer(&frame, pointer, Some(found));
+            let scanner = selection.as_mut().unwrap();
+            let inspected = matches!(task, CardTask::Equipment(..));
             let request = if let CardTask::Equipment(_, focus) = task {
-                let scanner = selection.as_mut().unwrap();
                 scanner.inspect_cards(ocr, &frame, build, *variant, focus, source);
                 let [hovered, equipped] = scanner.card_bounds();
                 old_cards = hovered.map(|hovered| LocatedCards { hovered, equipped });
                 old = scanner.opens_right;
                 body_edges = scanner.body_edges;
-                reading = scanner.readings();
-                scanner.slot_request(input)
+                scanner.slot_request(input, h)
             } else {
                 None
             };
-            let index = reading.views[0].map(|view| view.target_index);
-            let side = if let Some(r) = request {
+            if let Some(r) = request {
                 // Static verification only: sample this same resident texture.
                 // Live scheduling is measured separately by demand().
                 gpu.detector.request_slot = true;
@@ -206,6 +205,16 @@ fn compare() {
                 let (direction, matched) = r.resolve(gpu.detector.slot, old, &frame, anchor);
                 resolve_us = Some(start.elapsed().as_secs_f64() * 1e6);
                 icon = matched;
+                // Apply the same observation through the live acceptance path.
+                // A settled request must not schedule the identical search again.
+                let changed = scanner.accept_slot(r, input, gpu.detector.slot, &frame);
+                assert_eq!(changed, old != direction, "{}: slot redraw", case.id);
+                assert_eq!(scanner.opens_right, direction, "{}: slot result", case.id);
+                assert!(
+                    scanner.slot_request(input, h).is_none(),
+                    "{}: repeated probe",
+                    case.id
+                );
                 // Diagnostic only. Also compare against slots already resolved
                 // by a focus frame, without changing the real input evidence.
                 if audit && !case.card_transition && body_edges.is_some() {
@@ -223,11 +232,12 @@ fn compare() {
                         "p50_ns":times[49],"p95_ns":times[94]
                     }));
                 }
-                direction
-            } else {
-                index.and(old)
-            };
-            (index.and(old_cards), side)
+            }
+            if inspected {
+                reading = scanner.readings();
+            }
+            let index = reading.views[0].map(|view| view.target_index);
+            (index.and(old_cards), index.and(scanner.opens_right))
         } else {
             old_cards = eligible
                 .then(|| loc.find::<false>(&client, size, origin))
@@ -514,7 +524,7 @@ fn demand() {
         assert!(h >= 1080 && p.len() == w * h * 4);
         let tex = gpu.upload(&p, size);
         let request = (page.mode == WorkMode::Equipment)
-            .then(|| scanner.slot_request(scenes.input))
+            .then(|| scanner.slot_request(scenes.input, h))
             .flatten();
         gpu.detector.request_slot = request.is_some();
         let mut found = gpu.run(&tex, size);
@@ -582,7 +592,7 @@ fn demand() {
         }
         if active {
             if let Some(r) = request {
-                accepted = scanner.slot_request(input) == Some(r);
+                accepted = scanner.slot_request(input, h) == Some(r);
                 scanner.accept_slot(r, input, gpu.detector.slot, &frame);
             }
         }
