@@ -14,7 +14,7 @@
 | 08 页面与任务 | [判页与任务授权](../docs/scene-page-review.md)的纯逻辑测试见 `runtime::scenarios::`、`runtime::schedule::`、`runtime::display::`。独立原图可核对 `global_candidate`，原始连续片段的 `step` 可核对 `show`、`card_policy` 与 `can_craft`。仅有部分原帧且完整原清单仍在时，用 [check.cjs --segments 和 D4_SLOT_SEGMENTS](../docs/scene-live-capture.md#仅回放已核实的留存片段) 分段运行，不能把分段结果当成整轮通过 |
 | 游戏客户区连续采集 | [准备隔离副本与校验原帧](../docs/scene-live-capture.md)。`test/overlay/live-capture/Prepare-LiveCapture.ps1` 只构建测试副本，`check.cjs` 离线校验指定轮次。均不随常规测试启动游戏采集 |
 | 攻略库拖拽 | 本机可用 playwright-core 和 Chromium 时，设置 `$env:D4_SHELF_DRAG='1'` 并执行 `node --test test/desktop/shelf_drag.test.cjs`。桌面端 Rust 单测另用独立进程验证重启后的顺序和收藏状态。 |
-| 自动化 | 下方 Node 和 Rust 命令。贡献 CI 校验资源和桌面端、编译悬浮层测试并执行 matcher，发布流程准备 DLL 后扩大覆盖 |
+| 自动化 | 下方 Node 和 Rust 命令。贡献 CI 校验资源、桌面端和经核对的悬浮层用例。发布时另用打包的 DLL 执行单帧 OCR，见[悬浮层发布检查](#悬浮层发布检查) |
 | 固定样例 | fixtures/ 保存识别截图与结构化输入。双端 Rust 单元测试也会编译引用这里的文件 |
 | 历史基线 | baselines/ 保存标注、轨迹与指标。08、09、11 等沿用历史任务或采样批次编号，不能作为当前游戏版本使用。用文件名在 docs 和 test 内检索采样条件 |
 | 离线回放 | node test/overlay/check-equipment-baseline.cjs、node test/overlay/check-warplan.cjs。独立 check 脚本的可选参数见相应文件头，部分需要外部记录 |
@@ -30,5 +30,17 @@ cargo test --locked --manifest-path src/overlay/Cargo.toml --no-run
 cargo test --locked --manifest-path src/overlay/Cargo.toml -- capture::tests:: tests::window_change_during_draw tests::failed_submission_stays desktop_session::tests:: runtime::page::invalidation runtime::schedule::
 ```
 
-悬浮层完整测试需按[发布流程](../.github/workflows/release.yml)准备 ONNX Runtime DLL。
-更新基线时保留旧批次，新增脱敏输入、人工标注和对应校验，记录游戏构建号、分辨率、采样步骤与误差。不要用待测输出自动覆盖期望结果。
+## 悬浮层发布检查
+
+从仓库根目录运行 `./test/overlay/Test-ReleaseChecks.ps1 -Contribution`。已有本次发行的轻量包暂存目录时，用 `-Stage $stage` 代替 `-Contribution`，同时比对打包的 OCR 字典、模型并加载包内 DLL。[发布流程](../.github/workflows/release.yml)在上传前执行这一步。
+
+[用例清单](overlay/release-cases.json)覆盖编译出的所有默认测试，每个完整名称只能出现一次。新增、删除、重命名或调整忽略状态时检查用例和它调用的辅助函数，更新清单。修改现有用例的输入来源或回放方式时也须重新核对分类。未分类或重复会使检查失败。
+
+- `logic` 检查状态机、数据、资源和绘制等代码行为，不用于统计真实画面的效果。
+- `originals` 使用[原图清单](overlay/release-originals.json)中的既有截图。编号对应原始批次的本机核对记录，客户区尺寸来自记录。战争计划图与来源 #258 的完整 RGB 像素逐点相同，来源 PNG 另有全不透明的 Alpha 通道。其余文件与来源的 SHA-256 一致。版本、窗口模式、DPI 和缩放未由清单核实，不作推断。
+- 发布时额外运行 `equipment_replay::both_25cq_screens_highlight_matching_affixes`。每张原图独立读一次，不补鼠标位置，不把同一静帧重复当成新帧。多项断言使用同一张原图只计一个来源。
+- 历史输入按主要问题单列。`constructed` 含合成或模拟的画面和控件，`edited` 含缩放、拼接、覆盖或改色，`unverified` 缺少可核实的完整原图或采集信息，`mixed` 含低于支持范围的输入或不同来源混用。原用例保留，不运行也不计通过。补齐证据后按[画面规范](../docs/scene-detection.md#游戏画面证据规范)复核，不能仅凭结果调整分类。
+
+[主线试构建记录](https://github.com/HongHUD/HongHUD-D4/actions/runs/52090966477)中的 11 项失败仍待复核。查看 Actions 摘要和逐项日志时，将这些历史缺口与当次实际执行结果分开。
+
+更新基线时保留旧批次，关联可追溯的原始输入、人工标注和校验记录。记录已知的游戏构建号、客户区、采样步骤与误差。脱敏副本仅供说明，不作测试输入。不要用待测输出自动覆盖期望结果。

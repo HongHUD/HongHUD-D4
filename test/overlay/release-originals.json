@@ -1,0 +1,56 @@
+[
+  {
+    "file": "25cq-helm.png",
+    "source": "input_audit_dec12/train #2",
+    "client": [
+      2560,
+      1600
+    ],
+    "sha256": "73cd925bce29639f192b6b9105f13c9ee03207d9bf53c6917f8c79aa8ce5e757"
+  },
+  {
+    "file": "25cq-pants.png",
+    "source": "input_audit_dec12/train #3",
+    "client": [
+      2560,
+      1600
+    ],
+    "sha256": "23b0a933e330bc87188267f5f6fd3f5bc0ee16fc1c809292a1a31e0d1c9c5d2f"
+  },
+  {
+    "file": "blacksmith-salvage.png",
+    "source": "input_audit_dec12/train #5",
+    "client": [
+      2560,
+      1440
+    ],
+    "sha256": "65814c3e7ad799fa330f24f0fa3c3244eb8dcb0ddb4e98b1db71e0e880be8579"
+  },
+  {
+    "file": "spirit-brazier.png",
+    "source": "input_audit_dec12/train #8",
+    "client": [
+      2560,
+      1440
+    ],
+    "sha256": "472f88b749db007d9ee5ce607daf2a31e739f7c3c3c441d75f1111102373d12e"
+  },
+  {
+    "file": "paragon/root.jpg",
+    "source": "input_audit_dec12/train #14",
+    "client": [
+      2048,
+      1152
+    ],
+    "sha256": "e2c1490f090fdff4032ee7311523ad6860bf426bea733b3355aa2bd7b434df15"
+  },
+  {
+    "file": "war-plans.png",
+    "source": "l1_dec12/blind #258",
+    "client": [
+      2560,
+      1440
+    ],
+    "sha256": "4fccd0d00b98ca12c0710c4bcf31dee8fc111bc8e1fa0948e42ac9cb89ff1498"
+  }
+]

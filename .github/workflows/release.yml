@@ -80,20 +80,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File test/desktop/update-restart.ps1
 
-      - name: Verify equipment screenshots with the packaged OCR runtime
+      - name: Verify reviewed overlay cases with the packaged OCR runtime
         shell: pwsh
         run: |
           $stage = Get-Content -LiteralPath dist/last-build.txt
-          $messages = cargo test --locked --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay --no-run --message-format=json
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $testExe = $messages | ForEach-Object { $_ | ConvertFrom-Json } |
-            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
-            Select-Object -ExpandProperty executable -Last 1
-          if (!$testExe -or !(Test-Path -LiteralPath $testExe -PathType Leaf)) { throw 'Missing overlay test executable' }
-          Copy-Item "$stage/bin/onnxruntime*.dll" (Split-Path -Parent $testExe)
-          cargo test --locked --manifest-path src/overlay/Cargo.toml
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path src/overlay/Cargo.toml both_25cq_screens_highlight_matching_affixes -- --ignored
+          ./test/overlay/Test-ReleaseChecks.ps1 -Stage $stage
 
       - name: Upload Windows build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

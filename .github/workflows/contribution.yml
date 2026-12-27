@@ -51,5 +51,6 @@ jobs:
         run: cargo test --locked --manifest-path src/desktop/Cargo.toml
       - name: Check overlay test targets
         run: cargo check --locked --tests --manifest-path src/overlay/Cargo.toml
-      - name: Run overlay matcher tests
-        run: cargo test --locked --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- matcher::tests
+      - name: Run reviewed overlay tests
+        shell: pwsh
+        run: ./test/overlay/Test-ReleaseChecks.ps1 -Contribution
