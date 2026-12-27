@@ -58,6 +58,11 @@ jobs:
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:VERSION -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and !$env:HONGHUD_UPDATE_PUBLIC_KEY) { throw 'Missing UPDATE_PUBLIC_KEY' }
           ./scripts/build/Build-HongHUD.ps1 -Version $env:VERSION
+          $file = "HongHUD-D4-$env:VERSION-windows-x64.zip"
+          $hash = (Get-FileHash -LiteralPath "dist/$file" -Algorithm SHA256).Hash
+          if ((Get-Content -LiteralPath "dist/$file.sha256" -Raw).TrimEnd() -cne "$hash  $file") {
+            throw 'The SHA-256 file must identify the release ZIP exactly'
+          }
           $stage = Get-Content -LiteralPath dist/last-build.txt
           foreach ($path in "$stage/HongHUD-D4.exe", "$stage/bin/HongHUD-Overlay.exe") {
             $info = (Get-Item -LiteralPath $path).VersionInfo
@@ -142,7 +147,7 @@ jobs:
           VERSION: ${{ github.ref_name }}
           UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
           HONGHUD_UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
-        run: ./source/scripts/release/Sign-UpdateManifest.ps1 -Zip "dist/HongHUD-D4-$env:VERSION-test-windows-x64.zip" -Version $env:VERSION -OutputFile dist/latest.json
+        run: ./source/scripts/release/Sign-UpdateManifest.ps1 -Zip "dist/HongHUD-D4-$env:VERSION-windows-x64.zip" -Version $env:VERSION -OutputFile dist/latest.json
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
