@@ -12,6 +12,7 @@ pub(crate) use evidence::glyph_art;
 mod guide;
 pub use guide::ParagonGuide;
 mod labels;
+mod node_pattern;
 #[cfg(test)]
 mod platform_replay;
 
@@ -39,6 +40,26 @@ pub struct Mark {
     pub glyph_matched: bool,
 }
 
+impl Mark {
+    pub(crate) fn stroke(&self) -> f32 {
+        (self.pitch * 0.044).clamp(1.4, 3.2)
+    }
+
+    pub(crate) fn radius(&self) -> f32 {
+        self.pitch * match self.kind {
+            MarkKind::Node => 0.30,
+            MarkKind::Glyph => 0.395,
+            MarkKind::Gate => 0.475,
+        }
+    }
+
+    fn ink_extent(&self) -> f32 {
+        // The miter at each corner of the gate extends past the line centre.
+        let edge = if self.kind == MarkKind::Gate { std::f32::consts::FRAC_1_SQRT_2 } else { 0.5 };
+        self.radius() + edge * self.stroke()
+    }
+}
+
 #[derive(Default, PartialEq)]
 pub struct ParagonView {
     pub clip: RectI,
@@ -57,6 +78,9 @@ pub struct ParagonView {
 }
 
 impl ParagonView {
+    #[cfg(test)]
+    pub(crate) fn hover_bounds(&self) -> Option<RectI> { self.hover_rect }
+
     pub(crate) fn waiting_for_class(field: Field) -> Self {
         Self { clip: field.clip, needs_class_confirmation: true, ..Self::default() }
     }
@@ -87,7 +111,7 @@ impl ParagonView {
         if let Some(card) = self.hover_rect {
             // Captions can move independently. Never discard a visible
             // gate or glyph because its old caption position is covered.
-            let radius = if mark.kind == MarkKind::Gate { mark.pitch * 0.5 + 1.0 } else { mark.pitch * 0.48 };
+            let radius = mark.ink_extent();
             if x + radius >= card.x as f32
                 && x - radius <= (card.x + card.w) as f32
                 && y + radius >= card.y as f32
@@ -166,6 +190,7 @@ impl Alignment {
 
 #[derive(Clone, Copy)]
 struct Cell {
+    contrast: f32,
     presence: f32,
     blue: f32,
     gold: f32,
@@ -368,6 +393,7 @@ impl Frame<'_> {
             return None;
         }
         let mut intensity = 0.0;
+        let (mut min, mut max) = (255f32, 0f32);
         let mut blue = 0.0;
         let mut gold = 0.0;
         for row in -2..=2 {
@@ -375,12 +401,16 @@ impl Frame<'_> {
                 let px = (x + col as f32 * pitch * 0.078).round() as usize;
                 let py = (y + row as f32 * pitch * 0.078).round() as usize;
                 let (r, g, b) = self.rgb(px, py);
-                intensity += (r + g + b) / 3.0;
+                let value = (r + g + b) / 3.0;
+                intensity += value;
+                min = min.min(value);
+                max = max.max(value);
                 blue += (b - r).max(0.0);
                 gold += (g.min(r) - b).max(0.0);
             }
         }
         Some(Cell {
+            contrast: max - min,
             presence: ((intensity / 25.0 - 35.0) / 15.0).clamp(-0.70, 1.0),
             blue: (blue / 25.0 - 9.0).clamp(0.0, 35.0) / 35.0,
             gold: (gold / 25.0 - 10.0).clamp(0.0, 40.0) / 40.0,
@@ -1254,7 +1284,17 @@ fn locate<'a>(
 fn locate_grid<'a>(
     frame: &Frame<'_>, field: Field, models: &'a [Rotated<'a>], grid: &Grid, atlas: Option<&Atlas>,
 ) -> Option<GridFit<'a>> {
-    if let Some(origin) = atlas.and_then(|a| a.origin(grid)) {
+    let mut matches = grid.point_matches(frame, field, models, None, |x, y| grid.point(x, y));
+    let origin = atlas.and_then(|a| a.origin(grid));
+    if !matches.is_empty() {
+        // refine_grid takes a bounded sample of rims in board order. Keep the
+        // established priority for positioning independently of identification.
+        matches.sort_by_cached_key(|m| {
+            std::cmp::Reverse(grid.score(m.x, m.y, m.board).map(f32::to_bits))
+        });
+        return Some((refine_grid(frame, field, grid, &matches), matches, origin));
+    }
+    if let Some(origin) = origin {
         let matches = match_boards(grid, models, Some(origin.0), Some(origin.1));
         if !matches.is_empty() {
             return Some((refine_grid(frame, field, grid, &matches), matches, Some(origin)));
@@ -1409,6 +1449,8 @@ impl DragDisplay {
 
 #[derive(Default)]
 struct ParagonTracking {
+    // A real board can be visible even when no guide board anchors the map.
+    unplaced: Option<(Alignment, NodeReference)>,
     atlas: Option<Arc<Atlas>>,
     atlas_verified: bool,
     node_reference: Option<NodeReference>,
@@ -1431,6 +1473,7 @@ struct ParagonTracking {
 
 impl ParagonTracking {
     fn clear(&mut self) {
+        self.unplaced = None;
         self.atlas = None;
         self.atlas_verified = false;
         self.node_reference = None;
@@ -1568,6 +1611,17 @@ impl ParagonTracking {
             self.clear();
             return result;
         };
+        if let Some((a, reference)) = &self.unplaced {
+            if reference.field == field && reference.agrees(frame) {
+                let matches = match_visible_slots(frame, field, a, &models);
+                if !matches.is_empty() {
+                    result.record_matches(build, &plans, a, &matches, false);
+                    return result;
+                }
+            }
+            self.unplaced = None;
+            self.next_scan = None;
+        }
         if self.pose.is_some_and(|pose| pose.clip_rect != Some(field.clip)) {
             self.node_reference = None;
             // Opening or closing fullscreen changes the camera discontinuously.
@@ -1618,12 +1672,11 @@ impl ParagonTracking {
             .and_then(|p| frame.grid_with_pitch(field, Some(p.scale * unit)))
             .and_then(|grid| {
                 let origin = self.atlas.as_ref()?.origin(&grid)?;
-                let matches: Vec<_> = plans.iter().filter_map(|plan| {
-                    let x = origin.0 + plan.position[0] * SIDE as i32;
-                    let y = origin.1 + plan.position[1] * SIDE as i32;
-                    match_board(&grid, &models, x, y).filter(|m| same_board(m, plan))
-                }).collect();
-                if matches.is_empty() { return None; }
+                let matches = grid.point_matches(frame, field, &models, Some(origin), |x, y| grid.point(x, y));
+                if !matches.iter().any(|m| plans.iter().any(|plan| same_board(m, plan)
+                    && (m.x-origin.0,m.y-origin.1)==(plan.position[0]*SIDE as i32,plan.position[1]*SIDE as i32))) {
+                    return None;
+                }
                 Some((refine_grid(frame, field, &grid, &matches), matches, Some(origin)))
             });
         if image_locked || fast_fit.is_some() { self.settle_at = None; }
@@ -1691,14 +1744,18 @@ impl ParagonTracking {
                 }
             }
             if anchors.is_empty() && tracked.is_none() {
-                // A board name alone does not determine its position. Its
-                // rotation, however, is independent of the camera origin.
-                for m in &matches {
-                    if matches.iter().filter(|n| n.board.id == m.board.id).count() != 1 { continue; }
-                    if let Some(plan) = plans.iter().find(|p| p.board.id == m.board.id && !same_board(m, p)) {
-                        result.instruction = Some(correction(build, plan, m.board));
-                        break;
-                    }
+                // Anchor a local lattice only. Never seed guide coordinates from
+                // the wrong board or an unconfirmed connection.
+                if let Some(first) = matches.first() {
+                    result.record_matches(build, &plans, &alignment, &matches, false);
+                    let (x, y) = alignment.point(first.x, first.y);
+                    let local = Alignment { x, y, ..alignment };
+                    self.pose = None;
+                    self.atlas_verified = false;
+                    self.node_reference = None;
+                    self.motion.reset();
+                    self.unplaced = Some((local, NodeReference::at(frame, field, &alignment)));
+                    return result;
                 }
             }
             let pitch = alignment.pitch();
@@ -1777,7 +1834,7 @@ impl ParagonTracking {
             step_x: pitch * self.axis_ratio,
             step_y: pitch * (2.0 - self.axis_ratio),
         };
-        let matches = match_planned_slots(frame, field, &alignment, &plans, &models);
+        let matches = match_visible_slots(frame, field, &alignment, &models);
         self.draw(frame, field, build, &plans, &models, &alignment, &matches, &mut result);
         result
     }
@@ -1793,6 +1850,9 @@ impl ParagonTracking {
         matches: &[Match<'_>],
         result: &mut ParagonView,
     ) {
+        let anchored = self.atlas_verified || matches.iter().any(|m| plans.iter().any(|p|
+            p.position.map(|i| i * SIDE as i32) == [m.x, m.y] && same_board(m, p)));
+        result.record_matches(build, plans, alignment, matches, anchored);
         // Only remember a board identity at its expected world position.
         for m in matches {
             if let Some(plan) = plans.iter().find(|p| p.position.map(|i| i * SIDE as i32) == [m.x, m.y]) {
@@ -1815,13 +1875,7 @@ impl ParagonTracking {
                 continue;
             }
             let sensed = matches.iter().find(|m| m.x == x && m.y == y);
-            if let Some(m) = sensed.filter(|m| !same_board(m, plan)) {
-                // This slot is relative to an independently located board. Never
-                // infer a wrong board from an empty gate or a failed match.
-                if self.atlas_verified || matches.iter().any(|anchor| plans.iter().any(|p|
-                    p.position.map(|i| i * SIDE as i32) == [anchor.x, anchor.y] && same_board(anchor, p))) {
-                    result.instruction = Some(correction(build, plan, m.board));
-                }
+            if sensed.is_some_and(|m| !same_board(m, plan)) {
                 continue;
             }
             let cached = self.connections.get(&plan.board.id).copied();
@@ -1878,6 +1932,35 @@ impl ParagonTracking {
     }
 }
 
+impl ParagonView {
+    // Only a separately verified map position can identify the requested
+    // replacement. Without it we can still read this board's own orientation.
+    fn record_matches(
+        &mut self,
+        build: &BuildData,
+        plans: &[PlannedBoard<'_>],
+        alignment: &Alignment,
+        matches: &[Match<'_>],
+        located: bool,
+    ) {
+        for m in matches {
+            if matches.iter().filter(|other| other.board.id == m.board.id).count() != 1 {
+                continue;
+            }
+            let listed = plans.iter().find(|p| p.board.id == m.board.id);
+            let target = if located {
+                plans.iter().find(|p| p.position.map(|v| v * SIDE as i32) == [m.x, m.y])
+            } else {
+                listed
+            };
+            self.record_board(build, m, alignment, target.map(|p| p.board), listed.is_some());
+            if let Some(plan) = target.filter(|plan| !same_board(m, plan)) {
+                self.instruction.get_or_insert_with(|| correction(build, plan, m.board));
+            }
+        }
+    }
+}
+
 fn rotation_hint(name: &str, turns: u8) -> String {
     debug_assert!((1..=3).contains(&turns));
     format!("「{name}」顺时针旋转 {turns} 次")
@@ -1922,11 +2005,10 @@ fn observe_connections(
     })
 }
 
-fn match_planned_slots<'a>(
+fn match_visible_slots<'a>(
     frame: &Frame<'_>,
     field: Field,
     alignment: &Alignment,
-    plans: &[PlannedBoard<'_>],
     models: &'a [Rotated<'a>],
 ) -> Vec<Match<'a>> {
     let clip = field.clip;
@@ -1942,16 +2024,21 @@ fn match_planned_slots<'a>(
             cells.push(frame.cell(x, y, pitch, field));
         }
     }
-    let grid = Grid { x: 0.0, y: 0.0, pitch, cols, rows, cells };
-    let slots: HashSet<_> = plans.iter().flat_map(|plan| {
-        std::iter::once([0, 0]).chain(SIDES).map(move |[dx, dy]| {
-            ((plan.position[0] + dx) * SIDE as i32, (plan.position[1] + dy) * SIDE as i32)
-        })
-    }).collect();
-    slots.into_iter().filter_map(|(x, y)| {
-        let m = match_board(&grid, models, x - x0, y - y0)?;
-        Some(Match { x, y, ..m })
-    }).collect()
+    let (x, y) = alignment.point(x0, y0);
+    let grid = Grid { x, y, pitch, cols, rows, cells };
+    // The refined horizontal and vertical steps may differ. Use the same
+    // centres for the rim test and for the contrast samples taken above.
+    let mut matches = grid.point_matches(frame, field, models, Some((-x0, -y0)), |col, row| {
+        alignment.point(x0 + col, y0 + row)
+    });
+    if matches.is_empty() {
+        matches = match_boards(&grid, models, Some(-x0), Some(-y0));
+    }
+    for m in &mut matches {
+        m.x += x0;
+        m.y += y0;
+    }
+    matches
 }
 
 fn draw_board(
@@ -1966,7 +2053,7 @@ fn draw_board(
     result: &mut ParagonView,
 ) {
     let pitch = alignment.pitch();
-    result.label_boards.push(labels::LabelBoard::new(m, alignment));
+    result.reserve_board(m, alignment);
     draw_selected(frame, field, plan.board, m, alignment, &mut result.marks,
         |x, y, kind| frame.shows_rim(x, y, pitch, kind == MarkKind::Gate, field), |c, r, x, y| {
         let (side, active, next) = observed.iter().enumerate().find_map(|(side, state)| {
@@ -2456,6 +2543,7 @@ mod tests {
             for x in 15..15+cols {
                 let bits = if x < SIDE { left[y] } else { right[y] };
                 cells.push(Some(Cell {
+                    contrast: 0.0,
                     presence: if bits & (1 << (x % SIDE)) == 0 { -0.7 } else { 1.0 },
                     blue: 0.0, gold: 0.0,
                 }));

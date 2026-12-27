@@ -66,6 +66,8 @@ use windows::Win32::UI::WindowsAndMessaging::WM_INPUT;
 mod skill_captions;
 #[cfg(test)]
 pub(crate) mod real_tree;
+#[cfg(test)]
+pub(crate) mod real_paragon;
 
 #[cfg(test)]
 mod feedback_replay;
@@ -1331,6 +1333,14 @@ impl Direct2DOverlay {
                 for (mark, position) in view.visible_marks(self.width, self.height) {
                     self.draw_paragon_mark(mark, position);
                 }
+                for &(current, rect, action) in &captions.titles {
+                    let row = crate::matcher::RectI { h: 24, ..rect };
+                    self.draw_label(current, row, &self.brushes.cyan_ring);
+                    if let Some(hint) = action {
+                        let action_row = crate::matcher::RectI { y: row.y + 25, ..row };
+                        self.draw_label(hint, action_row, &self.brushes.gold_ring);
+                    }
+                }
                 for &(mark, mut rect) in &captions.placed {
                     let Some(text) = mark.label.as_deref() else { continue };
                     let glyph = mark.kind == MarkKind::Glyph;
@@ -1563,11 +1573,12 @@ impl Direct2DOverlay {
                 let mut line = if let Some(instruction) = &view.instruction {
                     format!("{} · {} | {instruction}", guide, variant.name)
                 } else if count == 0 {
-                    format!("{} · {} | 巅峰盘定位中 · 缩小视野，露出盘边或接门", guide, variant.name)
+                    let status = view.observed_board().unwrap_or("巅峰盘定位中 · 缩小视野，露出盘边或接门");
+                    format!("{} · {} | {status}", guide, variant.name)
                 } else {
                     format!("{} · {} | {} · {} 个标记", guide, variant.name, view.boards.join(" / "), count)
                 };
-                if let Some(label) = captions.summary {
+                if let Some(label) = captions.summary.filter(|text| !line.contains(text)) {
                     line.push_str(" | ");
                     line.push_str(label);
                 }
@@ -1685,7 +1696,7 @@ impl Direct2DOverlay {
                     .FillRoundedRectangle(&pill_rect, &self.brushes.hud_bg);
                 self.d2d_rt
                     .DrawRoundedRectangle(&pill_rect, &self.brushes.hud_border, 1.2, None);
-                let fg = if (worms.visible() || m.locked || paragon.is_some_and(|p| p.visible_marks(self.width, self.height).next().is_some() || !p.controls.is_empty())
+                let fg = if (worms.visible() || m.locked || paragon.is_some_and(|p| p.observed_board().is_some() || p.visible_marks(self.width, self.height).next().is_some() || !p.controls.is_empty())
                     || affixes.into_iter().flatten().any(|view| !view.rows.is_empty()
                         || view.power_matches())) && self.visibility.enabled()
                 {
@@ -2004,20 +2015,16 @@ impl Direct2DOverlay {
 
     unsafe fn draw_paragon_mark(&self, mark: &Mark, (x, y): (f32, f32)) {
         let center = D2D_POINT_2F { x, y };
-        let stroke = (mark.pitch * 0.044).clamp(1.4, 3.2);
+        let stroke = mark.stroke();
+        let radius = mark.radius();
         match mark.kind {
-            MarkKind::Node => {
+            MarkKind::Node | MarkKind::Glyph => {
                 // Keep the ring well inside the cell so the game's red
                 // pre-connection markers at the cell edges stay visible.
-                let radius = mark.pitch * 0.30;
-                self.d2d_rt.DrawEllipse(&D2D1_ELLIPSE { point: center, radiusX: radius, radiusY: radius }, self.goal_brush(mark.active), stroke, None);
-            }
-            MarkKind::Glyph => {
-                let radius = mark.pitch * 0.395;
                 self.d2d_rt.DrawEllipse(&D2D1_ELLIPSE { point: center, radiusX: radius, radiusY: radius }, self.goal_brush(mark.active), stroke, None);
             }
             MarkKind::Gate => {
-                let reach = mark.pitch * 0.475;
+                let reach = radius;
                 let corners = [
                     D2D_POINT_2F { x, y: y - reach },
                     D2D_POINT_2F { x: x + reach, y },

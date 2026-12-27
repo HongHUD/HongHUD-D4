@@ -186,6 +186,17 @@ fn title_matches(text: &str, name: &str) -> bool {
 
 mod compact;
 
+fn board_tooltip(frame: &Frame<'_>, field: Field, cursor: (f32, f32), view: &ParagonView) -> Option<RectI> {
+    if view.marks.is_empty() && view.observed_board().is_none() {
+        return None;
+    }
+    if cursor.0 < 0. || cursor.1 < 0. {
+        compact::board_card(frame, field.clip)
+    } else {
+        hover_card(frame, cursor)
+    }
+}
+
 // Node tooltips use two long metal rails and a flat, dark text area. Look for
 // both rails at the same height before masking any of the underlying grid.
 fn hover_card(frame: &Frame<'_>, cursor: (f32, f32)) -> Option<RectI> {
@@ -784,12 +795,15 @@ fn preview_parent<'a>(
             if !mask.visible(frame, cx, cy, pitch * 0.44) { None } else { frame.cell(cx, cy, pitch, field) }
         }).collect(),
     };
-    let model = match match_board(&grid, models, 0, 0) {
-        Some(found) if found.board.id == parent.id && found.board.rotation == parent.rotation => found.board,
-        None if from_source => models.iter().find(|m| m.id == parent.id && m.rotation == parent.rotation)?,
-        _ => return None,
-    };
-    Some((parent, Match { x: col, y: row, board: model, score: 0.0 }))
+    match match_board(&grid, models, 0, 0) {
+        Some(found) if found.board.id == parent.id && found.board.rotation == parent.rotation =>
+            Some((parent, Match { x: col, y: row, ..found })),
+        None if from_source => {
+            let board = models.iter().find(|m| m.id == parent.id && m.rotation == parent.rotation)?;
+            Some((parent, Match { x: col, y: row, board, score: 0.0 }))
+        }
+        _ => None,
+    }
 }
 
 pub struct ParagonGuide {
@@ -858,6 +872,7 @@ impl ParagonGuide {
                 search.invalidate();
                 search.build = build.clone();
                 search.variant = variant;
+                self.tracking.clear();
                 self.invalidate_glyphs();
                 self.clear_modal();
             }
@@ -1034,14 +1049,16 @@ impl ParagonGuide {
             let pitch = grid.alignment.pitch();
             for &(x, y, ref id, rotation, score) in &grid.matches {
                 if grid.matches.iter().filter(|m| m.2 == *id).count() != 1 { continue; }
-                let Some(board) = variant.paragon.iter().find(|b| b.id == *id) else { continue };
+                let Some(model) = models.iter().find(|m| m.id == id && m.rotation == rotation) else { continue };
+                let matched = Match { x, y, board: model, score };
+                let board = variant.paragon.iter().find(|b| b.id == *id);
+                result.record_board(build, &matched, &grid.alignment, board, board.is_some());
+                let Some(board) = board else { continue };
                 if board.rotation != rotation {
                     result.instruction = Some(super::rotation_hint(&build.paragon_boards[id].name,
                         (board.rotation + 4 - rotation) % 4));
                     continue;
                 }
-                let Some(model) = models.iter().find(|m| m.id == id && m.rotation == rotation) else { continue };
-                let matched = Match { x, y, board: model, score };
                 let before = result.marks.len();
                 draw_selected(frame, field, board, &matched, &grid.alignment, &mut result.marks,
                     |x, y, kind| kind != super::MarkKind::Gate && frame.shows_rim(x, y, pitch, false, field),
@@ -1050,7 +1067,7 @@ impl ParagonGuide {
                     result.boards.push(build.paragon_boards[id].name.clone());
                 }
             }
-            result.hover_rect = (!result.marks.is_empty()).then(|| hover_card(frame, cursor)).flatten();
+            result.hover_rect = board_tooltip(frame, field, cursor, &result);
             self.check_glyph(frame, cursor, &mut result);
             return result;
         }
@@ -1073,7 +1090,7 @@ impl ParagonGuide {
             let mut result = self.tracking.view_with_background(
                 frame, field, build, variant, confirmed, (cursor, left_pressed), self.search.as_mut(),
             );
-            result.hover_rect = (!result.marks.is_empty()).then(|| hover_card(frame, cursor)).flatten();
+            result.hover_rect = board_tooltip(frame, field, cursor, &result);
             let portal_expired = self
                 .portals_seen
                 .is_none_or(|time| time.elapsed() >= Duration::from_secs(2));
@@ -1186,6 +1203,10 @@ impl ParagonGuide {
                     result.instruction = Some("等待识别预览盘面，请露出盘边并移开节点提示".into());
                     return result;
                 };
+                let alignment = Alignment { x, y, step_x: pitch, step_y: pitch };
+                let matched = Match { x: 0, y: 0, board: model, score: 0.0 };
+                let listed = variant.paragon.iter().find(|board| board.id == model.id);
+                result.record_board(build, &matched, &alignment, target.or(listed), listed.is_some());
                 if let Some(target) = target.filter(|target| model.id != target.id) {
                     result.instruction = Some(format!(
                         "当前是「{}」，请选择「{name}」",
@@ -1194,9 +1215,7 @@ impl ParagonGuide {
                     ));
                     return result;
                 }
-                let Some(target) =
-                    target.or_else(|| variant.paragon.iter().find(|board| board.id == model.id))
-                else {
+                let Some(target) = target.or(listed) else {
                     result.instruction = Some(format!(
                         "「{}」不在当前配装中",
                         build.paragon_boards[model.id].name
@@ -1206,17 +1225,16 @@ impl ParagonGuide {
                 let name = &build.paragon_boards[&target.id].name;
                 let turns = (target.rotation + 4 - model.rotation) % 4;
                 let preview_field = mask.field;
-                let alignment = Alignment { x, y, step_x: pitch, step_y: pitch };
                 // Once the layout is matched, the guide supplies every cell.
                 // Fog may hide individual rims in either half of the preview.
-                let mut highlight = |board, matched: &Match<'_>| {
-                    result.label_boards.push(super::labels::LabelBoard::new(matched, &alignment));
+                let highlight = |result: &mut ParagonView, board, matched: &Match<'_>| {
+                    result.reserve_board(matched, &alignment);
                     draw_selected(frame, preview_field, board, matched, &alignment, &mut result.marks,
                         |x, y, _| !preview_title_covers(frame, x, y), |_, _, _, _| None);
                 };
                 if turns == 0 {
                     result.orientation_ok = Some(rotate);
-                    highlight(target, &Match { x: 0, y: 0, board: model, score: 0.0 });
+                    highlight(&mut result, target, &matched);
                 }
                 if turns != 0 {
                     result.controls.push(rotate);
@@ -1241,7 +1259,10 @@ impl ParagonGuide {
                     from_source || variant.paragon.iter().any(|b| b.id == link.parent && track.has_parent(b)));
                 track.set_parent(frame, &mask, existing.as_ref().map(|(_, matched)| matched), &alignment);
                 if let Some((board, matched)) = &existing {
-                    highlight(board, matched);
+                    if matched.score > 0.0 {
+                        result.record_board(build, matched, &alignment, Some(board), true);
+                    }
+                    highlight(&mut result, board, matched);
                 }
                 if turns > 0 { return result; }
                 let [dx, dy] = SIDES[side];

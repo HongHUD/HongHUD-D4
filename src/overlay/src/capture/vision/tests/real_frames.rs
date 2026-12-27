@@ -20,6 +20,8 @@ struct Input {
     step: Option<sequence::Expected>,
     #[serde(default)]
     check_tree: bool,
+    #[serde(default)]
+    check_paragon: bool,
     // A manually inspected edge view with no reliable anchors may explicitly
     // require *no* lock or marks. Never infer this flag from the algorithm.
     tree_lock: Option<bool>,
@@ -188,6 +190,7 @@ fn replay() {
         tabs,
         step,
         check_tree,
+        check_paragon,
         tree_lock,
         bullet_rows,
         marker_rows,
@@ -427,6 +430,16 @@ fn replay() {
         } else {
             None
         };
+        let board_draw = check_paragon.then(|| {
+            let crate::scene::Scene::Paragon(field) = detected else {
+                panic!("{id}: expected a board")
+            };
+            let guide = PathBuf::from(
+                std::env::var_os("D4_REAL_PARAGON_GUIDE")
+                    .expect("check_paragon requires D4_REAL_PARAGON_GUIDE"),
+            );
+            crate::overlay::real_paragon::inspect(&page, field, &guide, &id)
+        });
         let war = crate::warplan::replay_evidence(&page);
         let crafting = crate::artisan::replay_sheet(&page);
         let labels = panels
@@ -471,7 +484,7 @@ fn replay() {
             }
         }
         writeln!(log, "{}", serde_json::json!({
-            "sequence":trace,"prompt_seeds":seeds, "prompts":found.prompts, "input_tabs":input_tabs, "id":id, "size":size,"board_start":board_start,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
+            "sequence":trace,"prompt_seeds":seeds, "prompts":found.prompts, "input_tabs":input_tabs, "id":id, "size":size,"board_start":board_start,"board_draw":board_draw,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
             "world_map":found.world_map,"whispers":found.whispers, "hud":found.hud, "scores":found.hud_scores,
             "equipment":equipment,"war":war,"crafting":crafting,"craft_labels":labels,"expertise":expertise,"controls":controls,"bar":found.bar_pose, "vote":format!("{:?}",found.vote), "scene":observed, "wall_us":wall
         })).unwrap();

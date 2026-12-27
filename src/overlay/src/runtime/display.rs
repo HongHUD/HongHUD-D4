@@ -123,7 +123,7 @@ impl<'a> Publication<'a> {
         } else if let Some(view) = self.content.paragon {
             if view.needs_class_confirmation {
                 OverlayState::WaitingParagonClass
-            } else if view
+            } else if view.observed_board().is_none() && view
                 .visible_marks(size.0 as i32, size.1 as i32)
                 .next()
                 .is_none()
