@@ -1,5 +1,103 @@
 use super::{Frame, RectI};
 
+// The gamepad selects a node without a mouse position. Match the two vertical
+// bevels in the playfield, including when bright terrain shows through the card.
+// The grooves have higher shoulders on both sides. Require a horizontal edge
+// across the same span to distinguish them from borders and node columns.
+pub(super) fn board_card(frame: &Frame<'_>, clip: RectI) -> Option<RectI> {
+    let (w, h) = (frame.width as i32, frame.height as i32);
+    let step = (h / 160).max(2);
+    let d = ((h + 135) / 270).max(2);
+    let left = (clip.x - h / 2).max(d);
+    let right = (clip.x + clip.w + h / 2).min(w - d - 1);
+    let top = (clip.y - h / 4).max(4 * step);
+    let bottom = (clip.y + clip.h + h / 4).min(h - 4 * step);
+    let rail = |x: i32, y: i32| {
+        let (r, g, b) = frame.rgb(x as usize, y as usize);
+        g < 130.
+            && (b - r).abs() < 23.
+            && frame.rgb((x - d) as usize, y as usize).1 - g > 20.
+            && frame.rgb((x + d) as usize, y as usize).1 - g > 13.
+    };
+    let mut grooves = Vec::new();
+    for y in (top..bottom).step_by((4 * step) as usize) {
+        grooves.clear();
+        for x in left..right {
+            if !rail(x, y) || (-3..=3).filter(|i| rail(x, y + i * step)).count() < 6 {
+                continue;
+            }
+            for &l in &grooves {
+                let span = x - l;
+                if !(h * 39 / 100..h / 2).contains(&span) {
+                    continue;
+                }
+                let end = |sign| {
+                    let mut last = y;
+                    let mut pos = y;
+                    while pos > step && pos < h - step && (pos - last).abs() <= 3 * step {
+                        let aligned =
+                            |edge: i32| (-d..=d).any(|n| rail((edge + n).clamp(d, w - d - 1), pos));
+                        if aligned(l) && aligned(x) {
+                            last = pos;
+                        }
+                        pos += sign * step;
+                    }
+                    last
+                };
+                let (t, b) = (end(-1), end(1));
+                if b - t < h / 10 || t > clip.y + clip.h || b < clip.y {
+                    continue;
+                }
+                let edge = |row: i32| {
+                    (1..=20)
+                        .filter(|i| {
+                            let col = (l + span * i / 21) as usize;
+                            (frame.rgb(col, row as usize).1 - frame.rgb(col, (row + d) as usize).1)
+                                .abs()
+                                > 9.
+                        })
+                        .count()
+                        >= 16
+                };
+                let Some(footer) = ((b - step)..=(b + h / 12).min(h - d - 1))
+                    .rev()
+                    .find(|&row| edge(row))
+                else {
+                    continue;
+                };
+                // Resolve the outside lip to the last metal row. Using the
+                // search margin as part of the card hides unobstructed rings.
+                let Some(foot) = ((b - step)..=(footer + d).min(h - 2)).rev().find(|&row| {
+                    let mut falling = 0;
+                    let mut changed = 0;
+                    let mut samples = 0;
+                    for col in ((l + d)..(x - d)).step_by(d as usize) {
+                        let green = frame.rgb(col as usize, row as usize).1;
+                        let below = frame.rgb(col as usize, (row + 1) as usize).1;
+                        changed += i32::from((green - below).abs() > 9.);
+                        falling += i32::from(green > 32. && green - below > 9.);
+                        samples += 1;
+                    }
+                    samples > 0 && falling * 2 >= samples && changed * 3 >= samples * 2
+                }) else {
+                    continue;
+                };
+                let head = ((t - h / 12).max(0)..=t)
+                    .find(|&row| edge(row))
+                    .unwrap_or(t);
+                return Some(RectI {
+                    x: l - 3 * d,
+                    y: head - d,
+                    w: span + 6 * d,
+                    h: foot + 1 - (head - d),
+                });
+            }
+            grooves.push(x);
+        }
+    }
+    None
+}
+
 // A compact socket tooltip has a warm inner bevel and a separate footer.
 // The normal cool rails can each be interrupted for most of its height.
 // Check a narrow band next to the cursor for a *pair* of warm rails,

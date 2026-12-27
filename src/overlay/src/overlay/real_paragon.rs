@@ -1,0 +1,193 @@
+//! Inspect the real Direct2D output on a verified client after GPU readback.
+use super::*;
+use crate::matcher::RectI;
+use crate::paragon::{Field, Frame, ParagonGuide};
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use windows::Win32::Graphics::Gdi::{GetObjectW, BITMAP};
+
+pub(crate) fn inspect(frame: &Frame<'_>, field: Field, path: &Path, id: &str) -> serde_json::Value {
+    let selection: crate::desktop_session::Selection =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let index = selection.variant;
+    selection.build.validate_selection(index).unwrap();
+    let build = Arc::new(selection.build.with_skill_plans());
+    let class = CharacterClass::ALL
+        .into_iter()
+        .find(|c| c.id() == build.class_name)
+        .unwrap();
+    let variant = &build.variants[index];
+    let (width, height) = (frame.width, frame.height);
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let mut guide = ParagonGuide::new(&data);
+    guide.enable_background(build.clone(), index).unwrap();
+    // Condition the static observation on the supplied guide class. No pointer
+    // data or motion. Only finish the worker's reply to the original frame.
+    let cursor = (-1., -1.);
+    let now = Instant::now();
+    let initial = guide.update(frame, field, &build, variant, true, cursor, false);
+    let view = if initial.instruction.is_some() && !initial.controls.is_empty() {
+        initial
+    } else {
+        loop {
+            guide.poll_background();
+            if guide.needs_update() {
+                break;
+            }
+            assert!(
+                now.elapsed() < Duration::from_secs(5),
+                "{id}: search didn't finish"
+            );
+            std::thread::yield_now();
+        }
+        guide.update(frame, field, &build, variant, true, cursor, false)
+    };
+    let solve_us = now.elapsed().as_micros();
+    let mut layer = Direct2DOverlay::layer(
+        width as i32,
+        height as i32,
+        build.variants.iter().map(|v| v.name.clone()).collect(),
+    )
+    .unwrap();
+    layer.variant_idx = index;
+    let target = WindowTarget {
+        hwnd: layer.hwnd,
+        left: -30000,
+        top: -30000,
+        width,
+        height,
+    };
+    let plans = crate::runtime::Plans::new(&build, index);
+    let content = crate::runtime::Display {
+        paragon: Some(&view),
+        plans: Some(&plans),
+        ..Default::default()
+    };
+    let mut finished = false;
+    let render_start = Instant::now();
+    let presented = layer.render_if(
+        &build,
+        target,
+        Some(frame.pixels),
+        &content,
+        Some(class),
+        || {
+            finished = true;
+            false
+        },
+    );
+    let render_us = render_start.elapsed().as_micros();
+    assert!(finished && !presented && !layer.board_target_active);
+    let mut bitmap = BITMAP::default();
+    let n = std::mem::size_of::<BITMAP>() as i32;
+    // SAFETY: the layer owns this top-down 32-bit DIB until all reads finish.
+    let pixels = unsafe {
+        assert_eq!(
+            GetObjectW(layer.bitmap, n, Some(std::ptr::addr_of_mut!(bitmap).cast())),
+            n
+        );
+        assert!(!bitmap.bmBits.is_null());
+        assert_eq!(
+            (bitmap.bmWidthBytes, bitmap.bmHeight.unsigned_abs()),
+            ((width * 4) as i32, height as u32)
+        );
+        std::slice::from_raw_parts(bitmap.bmBits.cast::<u8>(), width * height * 4)
+    };
+    let cues = view.captions(width as i32, height as i32);
+    let centers: Vec<_> = view
+        .visible_marks(width as i32, height as i32)
+        .map(|(mark, (x, y))| {
+            serde_json::json!([x, y, mark.pitch, format!("{:?}", mark.kind), mark.active])
+        })
+        .collect();
+    let mut labels = Vec::new();
+    for (index, &(name, r, hint)) in cues.titles.iter().enumerate() {
+        let clip = view.clip;
+        assert!(
+            r.x >= clip.x
+                && r.y >= clip.y
+                && r.x + r.w <= clip.x + clip.w
+                && r.y + r.h <= clip.y + clip.h
+        );
+        let clear =
+            |o: RectI| r.x + r.w <= o.x || o.x + o.w <= r.x || r.y + r.h <= o.y || o.y + o.h <= r.y;
+        assert!(
+            view.hover_bounds().is_none_or(clear),
+            "{id}: title overlaps tooltip"
+        );
+        assert!(
+            cues.titles[..index].iter().all(|(_, o, _)| clear(*o)),
+            "{id}: overlapping board titles"
+        );
+        assert!(
+            cues.placed.iter().all(|(_, o)| clear(*o)),
+            "{id}: title overlaps node caption"
+        );
+        assert!(
+            view.controls.iter().copied().all(clear) && view.orientation_ok.is_none_or(clear),
+            "{id}: title covers a control"
+        );
+        for (mark, (x, y)) in view.visible_marks(width as i32, height as i32) {
+            let radius = mark.pitch * 0.5;
+            assert!(
+                x + radius <= r.x as f32
+                    || x - radius >= (r.x + r.w) as f32
+                    || y + radius <= r.y as f32
+                    || y - radius >= (r.y + r.h) as f32,
+                "{id}: {name:?} overlaps a marked cell"
+            );
+        }
+        // Count ink well inside the pill so an empty border cannot satisfy the check.
+        let ink = |line: i32| {
+            let mut count = 0;
+            for y in r.y + 3 + line..r.y + 21 + line {
+                for x in r.x + 3..r.x + r.w - 3 {
+                    let i = (y as usize * width + x as usize) * 4;
+                    let [b, g, r, _] = pixels[i..i + 4] else {
+                        unreachable!()
+                    };
+                    count += usize::from(if line == 0 {
+                        b > 150 && g > 140 && r < 110
+                    } else {
+                        r > 160 && g > 100 && b < 130
+                    });
+                }
+            }
+            assert!(
+                count > 15,
+                "{id}: missing text ink for {name:?} {hint:?} line {line}"
+            );
+            count
+        };
+        labels.push(serde_json::json!({
+            "name": name, "hint": hint, "rect": [r.x, r.y, r.w, r.h],
+            "title_ink": ink(0), "hint_ink": hint.map(|_| ink(25))
+        }));
+    }
+    if let Some(folder) = std::env::var_os("D4_REAL_PARAGON_INK") {
+        assert!(id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'));
+        let mut rgba = pixels.to_vec();
+        for px in rgba.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        image::save_buffer(
+            Path::new(&folder).join(format!("{id}.png")),
+            &rgba,
+            width as u32,
+            height as u32,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+    serde_json::json!({
+        "labels": labels, "extra": cues.summary, "instruction": view.instruction,
+        "marks": centers.len(), "centers": centers, "marked_boards": view.boards,
+        "solve_us": solve_us, "render_us": render_us,
+        "tooltip": view.hover_bounds().map(|r| [r.x, r.y, r.w, r.h])
+    })
+}
