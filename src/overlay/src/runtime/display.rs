@@ -1,6 +1,9 @@
 //! Compose a single immutable display for every draw pass, including fallback
 //! retries. Desktop status is derived separately from the same decision.
-use super::{Page, Plans, WorkMode};
+use super::{
+    schedule::{CardPolicy, FrameAccess},
+    Page, Plans, WorkMode,
+};
 use crate::{
     affix::AffixView,
     capture::CaptureStatus,
@@ -9,7 +12,6 @@ use crate::{
     feedback::{self, Feedback},
     matcher::MatchResult,
     paragon::ParagonView,
-    scene::SceneTracker,
     warplan,
 };
 
@@ -17,6 +19,7 @@ use crate::{
 pub(crate) struct Display<'a> {
     pub pose: MatchResult,
     pub skill_drawer: Option<crate::skill_progress::drawer::Drawer>,
+    pub skill_cursor: Option<(i32, i32)>,
     pub paragon: Option<&'a ParagonView>,
     pub warplan: Option<&'a warplan::WarplanView>,
     pub expertise: Option<expertise::View>,
@@ -34,27 +37,26 @@ impl<'a> Publication<'a> {
     pub(crate) fn compose(
         page: &'a Page,
         plans: &'a Plans,
-        tracker: &SceneTracker,
-        enabled: bool,
-        wrong_class: bool,
+        access: FrameAccess<'_>,
+        mouse: Option<(i32, i32)>,
         feedback: Feedback,
         affixes: [Option<&'a AffixView>; 2],
     ) -> Self {
-        let show = feedback::status_visible(tracker.stable(), enabled);
+        let show = access.show;
         // A persistent class warning is allowed; stale business marks are not.
-        let authorized = tracker.actionable();
-        let guidance = !wrong_class
-            && page.mode != WorkMode::Idle
+        let authorized = access.page();
+        let guidance = page.mode != WorkMode::Idle
             && WorkMode::select(authorized, true, false) == page.mode
-            && page.warplan_departure.is_none()
+            && (page.mode != WorkMode::Warplan || page.warplan_view.is_some())
             && (page.mode != WorkMode::Expertise
                 || page.expertise_view.is_some()
                 || page.panels.mechanic.is_some())
-            && feedback.visible_in(authorized, show, wrong_class);
+            && feedback.visible_in(authorized, show, false);
         let content = if guidance {
             Display {
                 pose: page.current,
                 skill_drawer: page.skill_drawer,
+                skill_cursor: mouse.and_then(|point| access.skill_cursor(point)),
                 feedback,
                 affixes,
                 paragon: page.paragon_view.as_ref(),
@@ -73,27 +75,43 @@ impl<'a> Publication<'a> {
     }
     /// Keep the underlying page alive. An ordinary tooltip replaces page
     /// guidance except for the independent wheel and rune grid markers.
-    pub(crate) fn global_card(&mut self, scanner: &'a crate::affix::AffixScanner) {
-        if !self.show {
+    pub(crate) fn global_card(
+        &mut self,
+        scanner: &'a crate::affix::AffixScanner,
+        policy: CardPolicy,
+    ) {
+        if !self.show || policy != CardPolicy::AllowGlobal {
             return;
         }
+        let bounds = scanner.card_bounds();
+        if bounds.iter().all(Option::is_none) {
+            return;
+        }
+        // A verified foreground card already obscures the underlying page
+        // before OCR completes, even when the guide has no matching target.
+        self.cover_page();
+        self.content.feedback.bounds = bounds;
         let read = scanner.readings();
-        let Some(focus) = read.views[0] else { return };
-        if focus.talisman_slot.is_some() || read.status[0] == crate::affix::CardStatus::NoTarget {
-            return;
+        if read.views[0].is_some_and(|focus| focus.talisman_slot.is_none())
+            && read.status[0] != crate::affix::CardStatus::NoTarget
+        {
+            self.guidance = true;
+            self.content.affixes = read.views;
+            self.content.feedback.cards = read.status;
+            self.content.feedback.opens_right = scanner.opens_right;
+            self.content.feedback.body_edges = scanner.body_edges;
         }
-        self.guidance = true;
+    }
+
+    fn cover_page(&mut self) {
+        let feedback = Feedback {
+            runes: self.content.feedback.runes,
+            talisman: self.content.feedback.talisman,
+            ..Default::default()
+        };
+        self.guidance = feedback.runes.is_some() || feedback.talisman.is_some();
         self.content = Display {
-            affixes: read.views,
-            feedback: Feedback {
-                cards: read.status,
-                bounds: scanner.card_bounds(),
-                opens_right: scanner.opens_right,
-                body_edges: scanner.body_edges,
-                runes: self.content.feedback.runes,
-                talisman: self.content.feedback.talisman,
-                ..Default::default()
-            },
+            feedback,
             plans: self.content.plans,
             ..Default::default()
         };
@@ -123,16 +141,20 @@ impl<'a> Publication<'a> {
         } else if let Some(view) = self.content.paragon {
             if view.needs_class_confirmation {
                 OverlayState::WaitingParagonClass
-            } else if view.observed_board().is_none() && view
-                .visible_marks(size.0 as i32, size.1 as i32)
-                .next()
-                .is_none()
+            } else if view.observed_board().is_none()
+                && view
+                    .visible_marks(size.0 as i32, size.1 as i32)
+                    .next()
+                    .is_none()
             {
                 OverlayState::WaitingParagon
             } else {
                 OverlayState::ParagonLocked
             }
-        } else if scanning_affixes || self.content.affixes[0].is_some() {
+        } else if scanning_affixes
+            || self.content.affixes[0].is_some_and(|card| card.talisman_slot.is_none())
+        {
+            // The wheel's own card is evidence for the slot, not an equipment result.
             self.content.feedback.state()
         } else if self.content.pose.locked {
             OverlayState::Locked
@@ -141,40 +163,46 @@ impl<'a> Publication<'a> {
         } else {
             match page.mode {
                 WorkMode::Idle => OverlayState::Idle,
-                WorkMode::Temper if page.panels.temper.is_some() => OverlayState::TemperCandidates,
+                WorkMode::Temper
+                    if self.content.feedback.temper.is_some()
+                        || self.content.feedback.artisan.is_some() =>
+                {
+                    OverlayState::TemperCandidates
+                }
                 WorkMode::Temper => OverlayState::WaitingTemper,
                 WorkMode::Equipment => OverlayState::WaitingEquipment,
                 WorkMode::SkillCandidate if !matcher_available => OverlayState::TreeUnavailable,
                 WorkMode::SkillCandidate => OverlayState::WaitingTree,
                 WorkMode::Paragon => OverlayState::WaitingParagon,
                 WorkMode::Expertise
-                    if page.expertise_view.is_some() || page.panels.mechanic.is_some() =>
+                    if self.content.expertise.is_some()
+                        || self.content.feedback.mechanic.is_some() =>
                 {
                     OverlayState::ExpertiseTarget
                 }
                 WorkMode::Expertise => OverlayState::WaitingExpertise,
-                WorkMode::SoulShards if page.panels.shards.is_some() => {
+                WorkMode::SoulShards if self.content.feedback.shards.is_some() => {
                     OverlayState::SoulShardTarget
                 }
                 WorkMode::SoulShards => OverlayState::WaitingSoulShards,
-                WorkMode::Mercenary if page.panels.mercenary.is_some() => {
+                WorkMode::Mercenary if self.content.feedback.mercenary.is_some() => {
                     OverlayState::MercenaryTargets
                 }
                 WorkMode::Mercenary => OverlayState::WaitingMercenary,
-                WorkMode::Talisman if page.panels.talisman.is_some() => {
+                WorkMode::Talisman if self.content.feedback.talisman.is_some() => {
                     OverlayState::TalismanTargets
                 }
                 WorkMode::Talisman => OverlayState::WaitingTalisman,
-                WorkMode::Assignment if page.panels.arsenal.is_some() => {
+                WorkMode::Assignment if self.content.feedback.arsenal.is_some() => {
                     OverlayState::ArsenalTarget
                 }
-                WorkMode::Assignment if page.panels.assignment.is_some() => {
+                WorkMode::Assignment if self.content.feedback.assignment.is_some() => {
                     OverlayState::AssignmentTargets
                 }
                 WorkMode::Assignment => OverlayState::WaitingAssignment,
-                WorkMode::Warplan => page
-                    .warplan_view
-                    .as_ref()
+                WorkMode::Warplan => self
+                    .content
+                    .warplan
                     .map_or(OverlayState::WaitingWarplan, warplan::WarplanView::state),
             }
         }
@@ -184,7 +212,10 @@ impl<'a> Publication<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{affix::CardStatus, scene::Scene};
+    use crate::{
+        affix::CardStatus,
+        scene::{Scene, SceneTracker},
+    };
 
     fn plans() -> Plans {
         let build: crate::BuildData = serde_json::from_value(serde_json::json!({
@@ -220,9 +251,8 @@ mod tests {
             let result = Publication::compose(
                 &page,
                 &plans,
-                &tracker,
-                enabled,
-                wrong,
+                FrameAccess::new(&tracker, enabled, wrong),
+                None,
                 feedback,
                 [None, None],
             );
@@ -274,9 +304,8 @@ mod tests {
         let result = Publication::compose(
             &page,
             &plans,
-            &tracker,
-            true,
-            false,
+            FrameAccess::new(&tracker, true, false),
+            None,
             Feedback::default(),
             [None, None],
         );
@@ -294,6 +323,187 @@ mod tests {
             ),
             OverlayState::WaitingParagon
         );
+    }
+
+    #[test]
+    fn desktop_does_not_report_a_retained_branch_after_revocation() {
+        let plans = plans();
+        let mut tracker = SceneTracker::default();
+        tracker.observe(Scene::Warplan);
+        tracker.observe(Scene::Warplan);
+        let page = Page {
+            mode: WorkMode::Warplan,
+            warplan_view: Some(warplan::WarplanView {
+                branch: Some("branch".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for (scene, expected) in [
+            (Scene::Warplan, OverlayState::MissingWarplan),
+            (Scene::Equipment, OverlayState::WaitingWarplan),
+        ] {
+            tracker.observe(scene);
+            let publication = Publication::compose(
+                &page,
+                &plans,
+                FrameAccess::new(&tracker, true, false),
+                None,
+                Feedback::default(),
+                [None; 2],
+            );
+            assert_eq!(
+                publication.content.warplan.is_some(),
+                scene == Scene::Warplan
+            );
+            assert_eq!(
+                publication.status(
+                    &page,
+                    false,
+                    false,
+                    false,
+                    CaptureStatus::NewFrame,
+                    true,
+                    (1920, 1080)
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_ordinary_card_overrides_the_wheel_status() {
+        let plans = plans();
+        let mut tracker = SceneTracker::default();
+        tracker.observe(Scene::Talisman);
+        tracker.observe(Scene::Talisman);
+        let page = Page {
+            mode: WorkMode::Talisman,
+            ..Default::default()
+        };
+        let feedback = Feedback {
+            talisman: Some(crate::talisman::View {
+                locks: 0,
+                matched: 0,
+            }),
+            cards: [CardStatus::MarkedOnly, CardStatus::Absent],
+            ..Default::default()
+        };
+        // Test the role only. Neither case supplies pixels or a detected position.
+        let mut card = AffixView::default();
+        for (slot, expected) in [
+            (Some(0), OverlayState::TalismanTargets),
+            (Some(6), OverlayState::TalismanTargets),
+            (None, OverlayState::OtherMarks),
+        ] {
+            card.talisman_slot = slot;
+            let result = Publication::compose(
+                &page,
+                &plans,
+                FrameAccess::new(&tracker, true, false),
+                None,
+                feedback,
+                [Some(&card), None],
+            );
+            assert_eq!(
+                result.status(
+                    &page,
+                    false,
+                    false,
+                    false,
+                    CaptureStatus::NewFrame,
+                    true,
+                    (1920, 1080)
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_published_recipe_is_not_reported_as_waiting() {
+        let plans = plans();
+        let mut tracker = SceneTracker::default();
+        tracker.observe(Scene::Temper);
+        tracker.observe(Scene::Temper);
+        let page = Page {
+            mode: WorkMode::Temper,
+            ..Default::default()
+        };
+        let mut result = Publication::compose(
+            &page,
+            &plans,
+            FrameAccess::new(&tracker, true, false),
+            None,
+            Feedback::default(),
+            [None; 2],
+        );
+        let status = |p: &Publication<'_>| {
+            p.status(
+                &page,
+                false,
+                false,
+                false,
+                CaptureStatus::Unchanged,
+                true,
+                (1920, 1080),
+            )
+        };
+        assert_eq!(status(&result), OverlayState::WaitingTemper);
+        result.crafting(Some(Default::default()));
+        assert_eq!(status(&result), OverlayState::TemperCandidates);
+        result.cover_page();
+        assert_eq!(status(&result), OverlayState::WaitingTemper);
+    }
+
+    #[test]
+    fn a_foreground_card_hides_the_page_until_verified_without_erasing_it() {
+        let plans = plans();
+        let mut tracker = SceneTracker::default();
+        let scene = Scene::SkillTree(crate::matcher::ViewKind::Panel);
+        tracker.observe(scene);
+        tracker.observe(scene);
+        let mut page = Page {
+            mode: WorkMode::SkillCandidate,
+            ..Default::default()
+        };
+        page.current.locked = true;
+        let compose = || {
+            Publication::compose(
+                &page,
+                &plans,
+                FrameAccess::new(&tracker, true, false),
+                Some((5, 8)),
+                Feedback::default(),
+                [None; 2],
+            )
+        };
+        let mut publication = compose();
+        assert!(publication.guidance && publication.content.pose.locked);
+        publication.cover_page();
+        assert!(!publication.guidance && !publication.content.pose.locked);
+        assert!(publication.content.skill_cursor.is_none());
+        assert_eq!(
+            publication.status(
+                &page,
+                false,
+                false,
+                false,
+                CaptureStatus::NewFrame,
+                true,
+                (1920, 1080)
+            ),
+            OverlayState::WaitingTree
+        );
+        assert!(compose().content.pose.locked);
+        let wheel = crate::talisman::View {
+            locks: 0,
+            matched: 0,
+        };
+        publication.content.feedback.talisman = Some(wheel);
+        publication.cover_page();
+        assert!(publication.guidance);
+        assert_eq!(publication.content.feedback.talisman, Some(wheel));
     }
 }
 

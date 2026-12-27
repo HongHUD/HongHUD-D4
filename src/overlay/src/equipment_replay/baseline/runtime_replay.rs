@@ -112,9 +112,8 @@ fn run(
         let publication = Publication::compose(
             &page,
             &plans,
-            &observed.scenes,
-            usable,
-            false,
+            crate::runtime::schedule::FrameAccess::new(&observed.scenes, usable, false),
+            None,
             feedback,
             readings.views,
         );

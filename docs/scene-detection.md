@@ -67,11 +67,11 @@
 
 1. [窗口筛选](../src/overlay/src/capture/game_window.rs)核对前台窗口所属进程的文件名 `Diablo IV.exe`，只接收可见、未最小化、无所属窗口且客户区非空的顶层窗口。正式入口在连接 WGC 前检查游戏客户区的实际像素高度。低于 1080 时，保留前台窗口用于提示，释放捕获、撤销旧标记、暂停检测和 F7 截图。达到 1080 后从新画面重新识别。显示器的物理规格、DPI 和截图文件尺寸均不参与判定。切到其他应用时保留游戏进程句柄，确认进程退出后清空职业和桌面命中记录。[窗口捕获](../src/overlay/src/capture/wgc.rs)只使用 Windows Graphics Capture。按游戏窗口的客户区在 GPU 上裁剪，排除标题栏和边框。失焦、窗口变更、尺寸不符或捕获异常时撤掉失效画面，失败后退避重建。正常没有新帧时保留有效缓存，缓存帧不能充当第二票。
 2. [坐标换算](../src/overlay/src/ui_layout.rs)按客户区高度换算 UI 单位，分别从左边、中心和右边定位。窗口位置、桌面 DPI 和黑边不能直接当作游戏控件坐标。能检测到边框、图标或连线时还要核对实际位置。遇到未验证的新布局，先收集诊断包，避免给分辨率逐项打补丁。
-3. [页面判断](../src/overlay/src/scene.rs)优先排除断线、选角和专属页面，检查选中标签及其相邻内容。同优先级的页面结果互相冲突时只撤销页面指引，全局装备卡单独核验。切换到不同页面的第一张新帧就撤掉旧标记，通常需要第二张一致的新帧才能启用新页面。断线和选角立即清除人物记忆。
+3. [页面判断](../src/overlay/src/scene.rs)先检查断线，再检查选角。两者当帧清除人物记忆，此后即使连续出现未知或加载画面，也要等到明确的游戏页面确认后才重新授权。同级普通规则冲突记为未知。首张矛盾新帧撤销旧页面授权，通常需要第二张一致的新帧才能启用新页面。普通游戏中的未知画面仍可独立核验装备卡。详见[页面共存矩阵](scene-page-review.md#页面共存矩阵)。
 4. [职业确认](../src/overlay/src/character_class.rs)使用装备槽布局、职业徽记、职业技能图标和专属页面。明确的图标冲突先暂停指引，确认职业不符后同一次不匹配只短暂提示一次。职业未确认时通常显示「未能识别到职业」，巅峰盘使用下一条的切页提示。
 5. 直接在巅峰盘启动，职业未确认时，游戏内和桌面端提示「请切到技能页确认职业，再返回巅峰盘」。从发现巅峰盘的首帧起，清除待确认的职业票和过期任务。助手不从盘面推断职业，也不在该页用技能栏或徽记建立新职业。由用户手动切页，助手不发送按键。已确认职业继续使用原有的盘面定位、雕文和节点指引。
 6. 技能页的[后台识别](../src/overlay/src/character_class/panel.rs)独立于所选攻略。核对两个不同的技能及相对位置。单个技能还要核对边框、两组分支和至少四个升级节点。切页或图像变化时舍弃过期结果。
-7. [任务调度](../src/overlay/src/runtime/schedule.rs)每轮只允许一个卡片读取任务。页面定位和全局装备卡共用一次捕获。候选卡短时加快复查，空闲画面不持续提速。异步读数须通过当前窗口、页面、槽位和画面内容的复核。
+7. [任务调度](../src/overlay/src/runtime/schedule.rs)以同一轮的窗口、页面、职业和显隐条件决定任务权限。每轮最多一个读卡任务，页面定位和全局装备卡共用一次捕获。候选卡短时加快复查，空闲画面不持续提速。异步读数按[各任务的依赖](scene-page-review.md#任务与结果有效期)复核。全局普通装备卡有可靠边界时立即让出底页位置，等待读数或缺少目标时也不叠画底页指引。
 
 ## GPU 场景检测
 
@@ -101,11 +101,13 @@
 | `D4_REAL_OCR` | 可选。指向本机 OCR 资源目录，增加工匠标题和装备行几何核验。需可加载 ONNX Runtime。无鼠标轨迹时不能据此判定主副卡。 |
 | `D4_REAL_TREE_GUIDE` | 清单中有 `check_tree=true` 时必填。指向职业已核对的真实导入选择文件，读取正式 Direct2D 绘制目标在提交前的透明度。 |
 
-`scene`、`vote` 只填人工确认的预期字符串。场景可填完整值或首个左括号前的场景类名。未判读的字段省略，不默认填负例。默认逐张独立回放，每张复核 GPU 读回和原图客户区字节一致。只有设置 `D4_REAL_SEQUENCE` 时才在[原始顺序](scene-input-review.md#焦点与切页)上额外检查同步决策。可在人工核对的检查点填 `step`，含工作模式 `mode`、待确认 `pending` 和可选的输入或选中变更撤销信号 `revoked`。该信号不代表实际显示器撤标。独立原图清单不得填写 `step`。
+`scene`、`vote` 只填人工确认的预期字符串。场景可填完整值或首个左括号前的场景类名。未判读的字段省略，不默认填负例。默认逐张独立回放，每张复核 GPU 读回和原图客户区字节一致。可选 `global_candidate` 按人工核实的稳定装备卡或无卡原图填布尔值，单独检查全局卡框与物品强度字形。该检查不提供来源指针、第二票或 OCR 结果。
+
+只有设置 `D4_REAL_SEQUENCE` 时才在[原始顺序](scene-input-review.md#焦点与切页)上额外检查同步决策。可在人工核对的检查点填 `step`，含工作模式 `mode`、待确认 `pending`，可选 `revoked`、`show`、`card_policy`、`can_craft`。此入口只核对高亮开启、职业不阻塞时的页面决策。`revoked` 表示输入或面板身份撤销，`can_craft` 是没有卡框时检查工匠页的资格。二者都不能证明实际绘制或显示器撤标。独立原图清单不得填写 `step`。
 
 总表 04 可另填 `tabs` 对象。`nav`、`vendor`、`bag`、`tree` 分别核对右上、中央、背包、技能侧栏的 Xbox 提示对。完整配对填 `true`，未检出填 `false`，单侧或遮挡保护可明确填 `"Uncertain"`，三者不互相替代。`equipment_tab`、`bag_confirmed`、`skills_panel` 分别核对装备页签选中、分类图标组和侧栏技能页选中。`bag_selected` 取 1～5，按五枚可见图标从左数，不作客户端控件 ID。输出 `prompt_seeds` 为 GPU 候选中心，`prompts` 为复核后的客户区亮底框与千分制相关分数。`input_tabs.bag_shift` 用 1440 高参考单位，未能唯一选中时 `input_tabs.bag_selected` 为空。没有预期的字段只用于对照。
 
-`tabs.panel_input` 可按原图填 `KeyboardMouse`、`Xbox`、`Uncertain` 或 `Outside`，定义见[同页交替操作](scene-input-review.md#同页交替操作)。回放输出 `input_tabs.panel_input`。F7 的 `history` 在每次新帧观察中记录 `panel_input`。这些记录能核对当时的面板判断，不能确定实际按键时刻或显示器上撤标的时刻。
+`tabs.panel_input` 可按原图填 `KeyboardMouse`、`Xbox`、`Uncertain` 或 `Outside`，定义见[同页交替操作](scene-input-review.md#同页交替操作)。回放输出 `input_tabs.panel_input`。F7 的 [history](#本地诊断) 在每次新帧观察中同时记录输入与授权。这些记录不能确定实际按键时刻或显示器上撤标的时刻。
 
 `tabs.controller_source_left` 可按 Xbox 装备界面原图标注来源，左侧填 `true`，右侧填 `false`，无法确认时省略。回放输出 `input_tabs.controller_source_left`，未知或不适用为 `null`。该项只核对来源，实际展开方向及图卡位置见[目标卡方向与缩放修复](scene-input-review.md#目标卡方向与缩放修复)。
 
@@ -306,6 +308,8 @@ stateDiagram-v2
 | `scene.json` | 客户区尺寸、缩放、最近最多 12 个新帧的判断、定位框、装备卡展开方向和横框坐标、可用的匹配分数及绘制状态。分数对应各自的图像证据，不能换算为总体准确率。 |
 
 `scene.json` 的 `evidence.action_bar_pixels` 记录同一帧的技能栏原点、槽框和分隔线支持数，`evidence.whispers_pixels` 记录低语条和树图标框。矩形均为客户区左、上、宽、高，右、下边不含在内。无可靠证据时相应值为空。
+
+排查切页先看 `history`。对比 `observed`、`stable` 和 `pending`，确认新旧页面是否一致。`awaiting_game` 表示已退出角色且尚未确认重新进入游戏。`authorized` 是当轮获准工作的页面，`mode` 是实际工作模式，换盘时两者可能不同。`panel_input` 是面板输入证据，`card_policy` 是读卡权限，`card_task` 记录当轮分派的 `skip`、`equipment`、`global` 或 `talisman`。分到读卡任务不代表启动了 OCR 或已提交绘制。缓存轮询不增加历史条目。
 
 `scene.json` 的 `identity` 和 `history[].identity` 分别记录当前与各新帧的职业判断。`state` 为上表状态，`class` 为可用职业，`candidate` 为待确认职业，`remembered` 为记住的职业，`event` 为最近一次判断。其中 `waiting_paragon_class` 表示在巅峰盘等待用户切到技能页，`waiting` 表示采样时间未到，`unchanged` 表示无须重读，`conflict` 表示证据互相矛盾。保留原有 `history[].class`。后台任务可能在两张新帧间完成，当前状态可与最后一条历史不同。
 

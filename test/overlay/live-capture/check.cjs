@@ -7,7 +7,11 @@ const assert = require('node:assert/strict');
 const args = process.argv.slice(2);
 const write = args[0] === '--write-manifest';
 if (write) args.shift();
-assert(args.length && args.every(s => !s.startsWith('-')), 'check.cjs [--write-manifest] <run> ...');
+const segments = !write && args[0] === '--segments';
+const rangesFile = segments ? args.splice(0, 2)[1] : null;
+assert(args.length && args.every(s => !s.startsWith('-')) &&
+  (!segments || (rangesFile && !rangesFile.startsWith('-') && args.length === 1)),
+  'check.cjs [--write-manifest] <run> ... OR check.cjs --segments <new-ranges.json> <run>');
 
 const unique = new Set();
 let total = 0;
@@ -58,6 +62,13 @@ for (const dir of args) {
   const entries = fs.readdirSync(dir);
   assert(!entries.some(name => name.endsWith('.error')), 'Writer error in ' + dir);
   const files = new Set(entries.filter(name => name.endsWith('.bgra')));
+  const index = path.join(dir, 'manifest.json');
+  // Never rewrite the original manifest or infer any missing frame. The
+  // ordinary whole-run check still requires every single original file.
+  const original = write ? null : JSON.parse(fs.readFileSync(index, 'utf8'));
+  if (!write) assert(Array.isArray(original), 'Expected an original manifest');
+  const ranges = [];
+  let ordinal = 0;
   const manifest = [];
   const report = { run: path.basename(dir), masked: 0, leaks: [], gaps: [], changes: [], handoffs: [] };
   let observe = trackHandoffs(report);
@@ -75,22 +86,40 @@ for (const dir of args) {
     if (e.fresh) {
       const [w, h] = e.size;
       assert(Number.isSafeInteger(w) && Number.isSafeInteger(h) && w > 0 && h >= 1080);
-      assert.equal(e.file, String(manifest.length + 1).padStart(5, '0') + '.bgra');
+      ordinal++;
+      assert.equal(e.file, String(ordinal).padStart(5, '0') + '.bgra');
+      const metadata = { file: e.file, client: e.size, start_us: start, source_us: e.source };
+      if (segments) {
+        const record = original[ordinal - 1];
+        assert(record && /^[0-9a-f]{64}$/.test(record.sha256), 'Missing digest for ' + e.file);
+        assert.deepEqual(record, { ...metadata, sha256: record.sha256 }, 'Metadata mismatch for ' + e.file);
+        if (!files.has(e.file)) {
+          prev = lastSubmit = undefined;
+          observe = trackHandoffs(report);
+          continue;
+        }
+      }
       assert(files.delete(e.file), 'Missing or repeated file ' + e.file);
       const file = path.join(dir, e.file);
       assert.equal(fs.statSync(file).size, w * h * 4, e.file);
       const sha256 = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-      manifest.push({ file: e.file, client: e.size, start_us: start, source_us: e.source, sha256 });
+      if (segments) assert.equal(sha256, original[ordinal - 1].sha256, 'Digest mismatch for ' + e.file);
+      manifest.push({ ...metadata, sha256 });
       unique.add(sha256);
       if (e.input === 'Uncertain' || e.input === 'Xbox') {
         if (e.effective[0] === -1 && e.effective[1] === -1) report.masked++;
         else report.leaks.push(e.file);
       }
       // Flag long sampling gaps for manual review. Do not join observations across them.
-      if (prev && start - prev.start > 500000) {
+      if (prev && (start - prev.start > 500000 ||
+          (segments && (prev.size[0] !== w || prev.size[1] !== h)))) {
         report.gaps.push({ before: e.file, us: start - prev.start });
         prev = lastSubmit = undefined;
         observe = trackHandoffs(report);
+      }
+      if (segments) {
+        if (!prev) ranges.push([ordinal, ordinal]);
+        else ranges.at(-1)[1] = ordinal;
       }
       if (prev && (prev.scene !== e.scene || prev.input !== e.input)) {
         report.changes.push({
@@ -103,14 +132,19 @@ for (const dir of args) {
       prev = e;
     } else {
       assert(!e.file, 'File attached to a non-fresh event');
+      if (segments && !prev) continue;
     }
     observe(e, prev, lastSubmit);
     if (e.submitted?.[0]) lastSubmit = e;
   }
   assert(manifest.length && !files.size, 'Missing frames or unreferenced BGRA files');
-  const index = path.join(dir, 'manifest.json');
-  if (write) fs.writeFileSync(index, JSON.stringify(manifest, null, 1) + '\n', { flag: 'wx' });
-  else assert.deepEqual(JSON.parse(fs.readFileSync(index, 'utf8')), manifest, 'Manifest mismatch in ' + dir);
+  if (segments) {
+    assert.equal(ordinal, original.length, 'Incomplete events.jsonl');
+    report.segments = ranges.length;
+    report.missing = ordinal - manifest.length;
+    fs.writeFileSync(rangesFile, JSON.stringify(ranges) + '\n', { flag: 'wx' });
+  } else if (write) fs.writeFileSync(index, JSON.stringify(manifest, null, 1) + '\n', { flag: 'wx' });
+  else assert.deepEqual(original, manifest, 'Manifest mismatch in ' + dir);
   total += manifest.length;
   console.log(JSON.stringify({ ...report, frames: manifest.length }, null, 2));
 }

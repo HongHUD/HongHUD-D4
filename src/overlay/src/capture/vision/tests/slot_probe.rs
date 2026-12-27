@@ -179,20 +179,19 @@ fn compare() {
             };
             let task =
                 CardTask::select(mode, targets, None).at_pointer(&frame, pointer, Some(found));
+            let scanner = selection.as_mut().unwrap();
+            let inspected = matches!(task, CardTask::Equipment(..));
             let request = if let CardTask::Equipment(_, focus) = task {
-                let scanner = selection.as_mut().unwrap();
                 scanner.inspect_cards(ocr, &frame, build, *variant, focus, source);
                 let [hovered, equipped] = scanner.card_bounds();
                 old_cards = hovered.map(|hovered| LocatedCards { hovered, equipped });
                 old = scanner.opens_right;
                 body_edges = scanner.body_edges;
-                reading = scanner.readings();
-                scanner.slot_request(input)
+                scanner.slot_request(input, h)
             } else {
                 None
             };
-            let index = reading.views[0].map(|view| view.target_index);
-            let side = if let Some(r) = request {
+            if let Some(r) = request {
                 // Static verification only: sample this same resident texture.
                 // Live scheduling is measured separately by demand().
                 gpu.detector.request_slot = true;
@@ -206,6 +205,16 @@ fn compare() {
                 let (direction, matched) = r.resolve(gpu.detector.slot, old, &frame, anchor);
                 resolve_us = Some(start.elapsed().as_secs_f64() * 1e6);
                 icon = matched;
+                // Apply the same observation through the live acceptance path.
+                // A settled request must not schedule the identical search again.
+                let changed = scanner.accept_slot(r, input, gpu.detector.slot, &frame);
+                assert_eq!(changed, old != direction, "{}: slot redraw", case.id);
+                assert_eq!(scanner.opens_right, direction, "{}: slot result", case.id);
+                assert!(
+                    scanner.slot_request(input, h).is_none(),
+                    "{}: repeated probe",
+                    case.id
+                );
                 // Diagnostic only. Also compare against slots already resolved
                 // by a focus frame, without changing the real input evidence.
                 if audit && !case.card_transition && body_edges.is_some() {
@@ -223,11 +232,12 @@ fn compare() {
                         "p50_ns":times[49],"p95_ns":times[94]
                     }));
                 }
-                direction
-            } else {
-                index.and(old)
-            };
-            (index.and(old_cards), side)
+            }
+            if inspected {
+                reading = scanner.readings();
+            }
+            let index = reading.views[0].map(|view| view.target_index);
+            (index.and(old_cards), index.and(scanner.opens_right))
         } else {
             old_cards = eligible
                 .then(|| loc.find::<false>(&client, size, origin))
@@ -347,13 +357,62 @@ fn compare() {
     assert!(errors.is_empty(), "{errors:?}");
 }
 
+/// Opt in only after checking the surviving BGRA files against their original
+/// SHA-256 manifest. Ranges are one-based, inclusive fresh-frame ordinals in
+/// events.jsonl. They never refer to a compacted list of the remaining files.
+struct Segments {
+    ranges: Vec<[usize; 2]>,
+    manifest: Vec<serde_json::Value>,
+}
+
+impl Segments {
+    fn open(path: &std::path::Path) -> Option<Self> {
+        let source = std::env::var_os("D4_SLOT_SEGMENTS")?;
+        let ranges: Vec<[usize; 2]> = serde_json::from_slice(&fs::read(source).unwrap()).unwrap();
+        let manifest: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(path.join("manifest.json")).unwrap()).unwrap();
+        assert!(!ranges.is_empty(), "empty segment list");
+        let mut previous = 0;
+        for &[first, last] in &ranges {
+            assert!(
+                previous < first && first <= last && last <= manifest.len(),
+                "invalid or overlapping segment {first}..={last}"
+            );
+            previous = last;
+        }
+        Some(Self { ranges, manifest })
+    }
+
+    fn selected(&self, ordinal: usize, row: &serde_json::Value) -> Option<usize> {
+        let entry = &self.manifest[ordinal - 1];
+        for (key, field) in [
+            ("file", "file"),
+            ("client", "size"),
+            ("start_us", "start"),
+            ("source_us", "source"),
+        ] {
+            assert_eq!(
+                entry.get(key).unwrap(),
+                row.get(field).unwrap(),
+                "frame {ordinal}: {key}"
+            );
+        }
+        let index = self.ranges.partition_point(|&[_, last]| last < ordinal);
+        let &[first, _] = self.ranges.get(index)?;
+        (first <= ordinal).then_some(first)
+    }
+}
+
 #[test]
 #[ignore = "Original ordered WGC frames, matching D4_CARD_EXPORT and D4_SLOT_EVENTS"]
 fn demand() {
     use crate::{
         affix::AffixScanner,
         capture::CapturePace,
-        runtime::{schedule::CardTask, WorkMode},
+        runtime::{
+            schedule::{CardPolicy, CardTask, FrameAccess},
+            Page, Plans, Publication, WorkMode,
+        },
     };
     use std::time::Duration;
     let dir = PathBuf::from(std::env::var_os("D4_CARD_EXPORT").unwrap());
@@ -367,13 +426,20 @@ fn demand() {
         .with_class_hints()
         .with_skill_plans();
     let v = &build.variants[plan.variant];
-    let mut scanner = AffixScanner::new(std::path::Path::new("../../data"), false);
-    scanner.apply_selection(&build, plan.variant, build.core_affixes.clone(), true);
+    let plans = Plans::new(&build, plan.variant);
+    let make_scanner = || {
+        let mut scanner = AffixScanner::new(std::path::Path::new("../../data"), false);
+        scanner.apply_selection(&build, plan.variant, build.core_affixes.clone(), true);
+        scanner
+    };
+    let mut scanner = make_scanner();
     let mut pace = CapturePace::default();
     let mut gpu = Hardware::new();
     let mut log = fs::File::create_new(std::env::var_os("D4_SLOT_RESULTS").unwrap()).unwrap();
     let mut scenes = crate::scene::SceneTracker::default();
-    let mut mode = WorkMode::Idle;
+    let mut page = Page::default();
+    let segments = Segments::open(&path);
+    let segmented = segments.is_some();
     // Only explicitly reviewed recording boundaries reset state. Never derive
     // a change of input or a page transition from the old detector's output.
     let mut restarts: std::collections::HashSet<String> = std::env::var("D4_SLOT_RESTART")
@@ -382,8 +448,14 @@ fn demand() {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect();
+    assert!(
+        segments.is_none() || restarts.is_empty(),
+        "use segment boundaries instead of D4_SLOT_RESTART in segmented mode"
+    );
     let (send, recv) = std::sync::mpsc::sync_channel(24);
     let reader = std::thread::spawn(move || {
+        let mut ordinal = 0;
+        let mut previous = None;
         for line in fs::read_to_string(path.join("events.jsonl"))
             .unwrap()
             .lines()
@@ -395,35 +467,64 @@ fn demand() {
                 continue;
             };
             assert_eq!(row["fresh"], true);
-            assert!(name.ends_with(".bgra"));
+            ordinal += 1;
+            assert_eq!(name, format!("{ordinal:05}.bgra"));
+            let at = row["start"].as_u64().unwrap();
+            assert!(previous.replace(at).is_none_or(|prev| prev < at));
+            let first = if let Some(s) = &segments {
+                let Some(first) = s.selected(ordinal, &row) else {
+                    continue;
+                };
+                first
+            } else {
+                1
+            };
             let bytes = fs::read(path.join(name)).unwrap();
-            send.send((row, bytes)).unwrap();
+            send.send((ordinal, first, row, bytes)).unwrap();
+        }
+        if let Some(s) = segments {
+            assert_eq!(ordinal, s.manifest.len(), "incomplete events.jsonl");
         }
     });
     let mut base = None;
     let mut count = 0;
     let mut last = None;
-    for (row, p) in recv {
+    let mut segment_start = 1;
+    for (ordinal, first, row, p) in recv {
         let name = row["file"].as_str().unwrap();
-        assert_eq!(name, format!("{:05}.bgra", count + 1));
         let at = row["start"].as_u64().unwrap();
-        assert!(last.replace(at).is_none_or(|prev| prev < at));
-        if restarts.remove(name) {
-            scanner.revoke_input();
-            scenes = Default::default();
-            mode = WorkMode::Idle;
-            pace = Default::default();
-            base = None;
+        let size: (usize, usize) = serde_json::from_value(row["size"].clone()).unwrap();
+        if restarts.remove(name) || ordinal == first {
+            segment_start = ordinal;
+            if count > 0 {
+                // No OCR replies, card caches, GPU hints or scene votes cross a gap.
+                scanner.revoke_input();
+                scanner = make_scanner();
+                gpu.detector = Detector::new(&gpu.dev).unwrap();
+                scenes = Default::default();
+                page = Page::default();
+                pace = Default::default();
+                base = None;
+            }
+        } else if let Some((prev, timestamp, dimensions)) = last {
+            assert_eq!(ordinal, prev + 1, "{name}: missing frame");
+            if segmented {
+                assert_eq!(size, dimensions, "{name}: changed capture size");
+                assert!(
+                    at - timestamp <= 500_000,
+                    "{name}: split at the recording gap"
+                );
+            }
         }
+        last = Some((ordinal, at, size));
         let (first, start) = *base.get_or_insert_with(|| (at, Instant::now()));
         let due = Duration::from_micros(at - first);
         std::thread::sleep(due.saturating_sub(start.elapsed()));
-        let size: (usize, usize) = serde_json::from_value(row["size"].clone()).unwrap();
         let (w, h) = size;
         assert!(h >= 1080 && p.len() == w * h * 4);
         let tex = gpu.upload(&p, size);
-        let request = (mode == WorkMode::Equipment)
-            .then(|| scanner.slot_request(scenes.input))
+        let request = (page.mode == WorkMode::Equipment)
+            .then(|| scanner.slot_request(scenes.input, h))
             .flatten();
         gpu.detector.request_slot = request.is_some();
         let mut found = gpu.run(&tex, size);
@@ -441,22 +542,40 @@ fn demand() {
         if revoked {
             scanner.revoke_input();
         }
-        let next = mode.next(&scenes, true, || false);
-        if mode != next {
-            scanner.clear();
-            mode = next;
-        }
+        // Reuse only the recorded class gate. This card probe does not verify
+        // class recognition, Alt, non-frame polls, or a rendered submission.
+        let blocked = row["blocked"].as_bool().unwrap();
         let pointer = serde_json::from_value(row["pointer"].clone()).unwrap();
-        let task = CardTask::route(
-            mode,
-            &v.gear_affixes,
-            None,
-            &frame,
-            pointer,
-            &scenes,
-            scene == Scene::Equipment,
-        );
+        let started = Instant::now();
+        let access = FrameAccess::new(&scenes, true, blocked);
+        let mode = access.next_mode(page.mode, || false);
+        if page.mode != mode {
+            scanner.clear();
+            page = Page {
+                mode,
+                ..Default::default()
+            };
+        }
+        let task = CardTask::route(access, &v.gear_affixes, None, &frame, pointer);
+        let route_ns = started.elapsed().as_nanos();
         let active = matches!(task, CardTask::Equipment(..));
+        let global = matches!(task, CardTask::Global(_));
+        let skipped = matches!(task, CardTask::Skip);
+        let policy = access.card_policy();
+        assert!(
+            policy != CardPolicy::Skip || skipped,
+            "{name}: disallowed task"
+        );
+        assert!(
+            !global || policy == CardPolicy::AllowGlobal,
+            "{name}: global fallback"
+        );
+        assert!(
+            !active || mode == WorkMode::Equipment,
+            "{name}: inactive equipment"
+        );
+        let scans_before = scanner.scans_started();
+        let now = Instant::now();
         task.run(
             &mut scanner,
             Some(found),
@@ -465,21 +584,75 @@ fn demand() {
             true,
             None,
             &mut pace,
-            Instant::now(),
+            now,
         );
         let mut accepted = false;
-        if active {
+        if active || global {
             scanner.select_live_slot(v, &build.class_name, &frame, false);
+        }
+        if active {
             if let Some(r) = request {
-                accepted = scanner.slot_request(input) == Some(r);
+                accepted = scanner.slot_request(input, h) == Some(r);
                 scanner.accept_slot(r, input, gpu.detector.slot, &frame);
             }
         }
-        assert!(
-            !revoked || (!accepted && scanner.views().iter().all(Option::is_none)),
-            "{name}: stale card"
+        let (readings, feedback, _) = page.feedback(&scanner, !skipped && !global, false, now);
+        let mut publication = Publication::compose(
+            &page,
+            &plans,
+            access,
+            Some(pointer),
+            feedback,
+            readings.views,
         );
+        if global {
+            publication.global_card(&scanner, policy);
+        }
+        let published = publication
+            .content
+            .affixes
+            .map(|view| view.map(|v| v.target_index));
+        // There is no recorded render or class verdict for this replay.
+        // Check the desktop decision only on unblocked equipment frames.
+        let equipment_state = (mode == WorkMode::Equipment && !blocked).then(|| {
+            publication.status(
+                &page,
+                false,
+                false,
+                active,
+                crate::capture::CaptureStatus::NewFrame,
+                false,
+                size,
+            )
+        });
+        if skipped {
+            assert_eq!(
+                scanner.scans_started(),
+                scans_before,
+                "{name}: unexpected scan"
+            );
+            assert!(
+                scanner.card_bounds().iter().all(Option::is_none),
+                "{name}: stale bounds"
+            );
+        }
+        if revoked || skipped {
+            assert_ne!(
+                equipment_state,
+                Some(crate::desktop_session::OverlayState::Affixes)
+            );
+            assert!(
+                !accepted
+                    && scanner.views().iter().all(Option::is_none)
+                    && published.iter().all(Option::is_none),
+                "{name}: stale card"
+            );
+        }
         writeln!(log,"{}",serde_json::json!({"file":row["file"],"input":input,"revoked":revoked,
+            "ordinal":ordinal,"segment_start":segment_start,"start_us":at,"policy":format!("{policy:?}"),
+            "pending":scenes.needs_confirmation(),"global":global,"skipped":skipped,
+            "show":publication.show,"guidance":publication.guidance,"published":published,
+            "equipment_state":equipment_state,"route_ns":route_ns,
             "pointer":input.pointer(pointer),"mode":format!("{mode:?}"),"category":found.bag.and_then(|b| b.selected),
             "scans":scanner.scans_started(),"equipment":active,
             "requested":request.is_some(),"accepted":accepted,"slot":gpu.detector.slot.bounds(),"bounds":scanner.card_bounds().map(|b|b.map(coords)),"index":scanner.views()[0].map(|v|v.target_index),"direction":direction(scanner.opens_right),"lag_us":start.elapsed().saturating_sub(due).as_micros()})).unwrap();

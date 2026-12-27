@@ -1,11 +1,10 @@
 use super::schedule::Observations;
 use super::*;
 use crate::capture::CaptureStatus;
-use crate::character_class::ClassFrame;
+use crate::character_class::CharacterClass;
 use crate::matcher::ViewKind;
-use crate::paragon::{Field, Frame};
+use crate::paragon::Field;
 use crate::scene::Scene;
-use std::sync::OnceLock;
 
 // Frozen reference from a2afcc5. The live path must not call this function.
 fn legacy_select(actionable: Scene, active: bool, keep_paragon: bool) -> WorkMode {
@@ -22,9 +21,12 @@ fn legacy_select(actionable: Scene, active: bool, keep_paragon: bool) -> WorkMod
         Scene::SkillTree(_) => WorkMode::SkillCandidate,
         Scene::Paragon(_) => WorkMode::Paragon,
         _ if active && keep_paragon => WorkMode::Paragon,
-        Scene::GameplayHud | Scene::WorldMap | Scene::Idle | Scene::CharacterSelection | Scene::Disconnected | Scene::Unknown => {
-            WorkMode::Idle
-        }
+        Scene::GameplayHud
+        | Scene::WorldMap
+        | Scene::Idle
+        | Scene::CharacterSelection
+        | Scene::Disconnected
+        | Scene::Unknown => WorkMode::Idle,
     }
 }
 
@@ -32,32 +34,20 @@ fn page_mode(scene: Scene) -> Option<WorkMode> {
     Some(legacy_select(scene, true, false)).filter(|&m| m != WorkMode::Idle)
 }
 
-/// 两个不同视角的巅峰盘。Field 无公开构造，先从真实画面识别，再平移 clip。
+/// These are enum identities only. No screenshot or window geometry is
+/// needed to distinguish the two routes in the policy table.
 fn boards() -> (Field, Field) {
-    static BOARD: OnceLock<Field> = OnceLock::new();
-    let a = *BOARD.get_or_init(|| {
-        let mut image = image::open("../../test/fixtures/class/window-board.png")
-            .expect("board fixture")
-            .into_rgba8();
-        for pixel in image.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
-        let (width, height) = (image.width() as usize, image.height() as usize);
-        let frame = Frame {
-            pixels: image.as_raw(),
-            width: width as _,
-            height: height as _,
-        };
-        let class = ClassFrame::new(image.as_raw(), width, height).expect("class frame");
-        match crate::scene::classify(&frame, class) {
-            Scene::Paragon(field) => field,
-            other => panic!("window-board.png classified as {other:?}"),
-        }
-    });
-    let mut b = a;
-    b.clip.x += 1;
-    assert_ne!(a, b);
-    (a, b)
+    let panel = Field {
+        clip: Default::default(),
+        full: false,
+    };
+    (
+        panel,
+        Field {
+            full: true,
+            ..panel
+        },
+    )
 }
 
 fn all_scenes() -> Vec<Scene> {
@@ -65,6 +55,8 @@ fn all_scenes() -> Vec<Scene> {
     let scenes = vec![
         Scene::Equipment,
         Scene::Expertise,
+        Scene::Mechanic(CharacterClass::Paladin),
+        Scene::Mechanic(CharacterClass::Sorcerer),
         Scene::SoulShards,
         Scene::Mercenary,
         Scene::Talisman,
@@ -77,6 +69,8 @@ fn all_scenes() -> Vec<Scene> {
         Scene::Paragon(a),
         Scene::Paragon(b),
         Scene::Idle,
+        Scene::GameplayHud,
+        Scene::WorldMap,
         Scene::CharacterSelection,
         Scene::Disconnected,
         Scene::Unknown,
@@ -111,6 +105,123 @@ fn work_pages() -> Vec<Scene> {
         .into_iter()
         .filter(|&s| page_mode(s).is_some())
         .collect()
+}
+
+#[test]
+fn every_page_obeys_visibility_class_and_input_before_dispatch() {
+    use crate::scene::{PanelInput, SceneTracker};
+    use schedule::{CardPolicy, FrameAccess};
+
+    for scene in all_scenes() {
+        let mut tracker = SceneTracker::default();
+        tracker.observe(scene);
+        tracker.observe(scene);
+        for input in [
+            PanelInput::Outside,
+            PanelInput::KeyboardMouse,
+            PanelInput::Xbox,
+            PanelInput::Uncertain,
+        ] {
+            tracker.input = input;
+            for enabled in [false, true] {
+                for blocked in [false, true] {
+                    let access = FrameAccess::new(&tracker, enabled, blocked);
+                    let show = enabled && !scene.ends_character();
+                    let active = show && !blocked;
+                    let mode = access.next_mode(WorkMode::Idle, || unreachable!());
+                    assert_eq!(access.show, show);
+                    assert_eq!(access.page(), if active { scene } else { Scene::Idle });
+                    assert_eq!(mode, legacy_select(scene, active, false));
+                    let policy = match (active, input, scene) {
+                        (false, _, _) | (_, PanelInput::Uncertain, _) => CardPolicy::Skip,
+                        (_, PanelInput::Xbox, Scene::Equipment | Scene::Talisman) => {
+                            CardPolicy::PanelOnly
+                        }
+                        _ => CardPolicy::AllowGlobal,
+                    };
+                    assert_eq!(access.card_policy(), policy, "{input:?} {scene:?}");
+                    assert!(!access.can_craft(mode, true));
+                    assert_eq!(
+                        access.can_craft(mode, false),
+                        active
+                            && matches!(
+                                scene,
+                                Scene::Equipment
+                                    | Scene::Temper
+                                    | Scene::Unknown
+                                    | Scene::Idle
+                                    | Scene::GameplayHud
+                            )
+                    );
+                    let skill =
+                        active && matches!(scene, Scene::SkillTree(_)) && !input.masks_mouse();
+                    assert_eq!(access.skill_cursor((17, 39)), skill.then_some((17, 39)));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_session_exit_needs_game_evidence_even_after_unknown_or_capture_loss() {
+    use schedule::{CardPolicy, FrameAccess};
+    for exit in [Scene::Disconnected, Scene::CharacterSelection] {
+        for interrupt in [false, true] {
+            let mut seen = Observations::default();
+            seen.scenes.observe(exit);
+            seen.reset_context(interrupt);
+            for scene in [Scene::Unknown, Scene::Unknown, Scene::Equipment] {
+                seen.scenes.observe(scene);
+                let access = FrameAccess::new(&seen.scenes, true, false);
+                assert!(!access.show && !access.can_craft(WorkMode::Idle, false));
+                assert_eq!(access.card_policy(), CardPolicy::Skip);
+                assert_eq!(
+                    access.next_mode(WorkMode::Paragon, || panic!("expired intent")),
+                    WorkMode::Idle
+                );
+            }
+            seen.scenes.observe(Scene::Equipment);
+            let access = FrameAccess::new(&seen.scenes, true, false);
+            assert!(access.show && access.page() == Scene::Equipment);
+            seen.scenes.observe(exit);
+            seen.scenes.observe(Scene::GameplayHud);
+            assert_eq!(
+                FrameAccess::new(&seen.scenes, true, false).card_policy(),
+                CardPolicy::AllowGlobal
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pending_bag_cannot_claim_the_global_reader_or_a_stale_pointer() {
+    use crate::scene::{PanelInput, SceneTracker};
+    use schedule::{CardPolicy, FrameAccess};
+    for scene in [Scene::Equipment, Scene::Talisman] {
+        for input in [
+            PanelInput::KeyboardMouse,
+            PanelInput::Xbox,
+            PanelInput::Uncertain,
+        ] {
+            let mut tracker = SceneTracker::default();
+            tracker.input = input;
+            tracker.observe(scene);
+            assert_eq!(
+                FrameAccess::new(&tracker, true, false).card_policy(),
+                CardPolicy::Skip
+            );
+            tracker.observe_frame(Scene::Unknown, None);
+            let policy = FrameAccess::new(&tracker, true, false).card_policy();
+            assert_eq!(
+                policy,
+                if input.masks_mouse() {
+                    CardPolicy::Skip
+                } else {
+                    CardPolicy::AllowGlobal
+                }
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -170,8 +281,12 @@ impl Replay {
         let next = if self.reference {
             legacy_select(actionable, active, keep)
         } else {
-            self.mode
-                .next(&self.observations.scenes, active, || self.fading)
+            schedule::FrameAccess::new(
+                &self.observations.scenes,
+                usable && self.visible && !self.selection_error,
+                self.wrong_class,
+            )
+            .next_mode(self.mode, || self.fading)
         };
 
         // 不变式：断线、选角不处于任何过渡；不可执行时必为 Idle；
@@ -226,7 +341,11 @@ fn select_matches_the_legacy_decision_for_every_input() {
     for scene in all_scenes() {
         for active in [false, true] {
             for keep in [false, true] {
-                if scene.ends_character() && keep {
+                // The old helper accepted an impossible board carry on a definite exit.
+                if keep
+                    && (scene.ends_character()
+                        || matches!(scene, Scene::GameplayHud | Scene::WorldMap))
+                {
                     assert_eq!(WorkMode::select(scene, active, keep), WorkMode::Idle);
                     continue;
                 }

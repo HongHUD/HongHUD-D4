@@ -66,11 +66,6 @@ impl Rule {
 // are ambiguous. Each tier can supersede weaker probes known to overlap its UI.
 const RULES: &[&[Rule]] = &[
     &[Rule {
-        any: &[|class| class.disconnected()],
-        exclude: &[],
-        detect: |_, _| Some(Scene::Disconnected),
-    }],
-    &[Rule {
         // This modal covers the blacksmith and can coexist with a visible
         // inventory column. Do not dispatch equipment OCR from the list.
         any: &[],
@@ -82,10 +77,6 @@ const RULES: &[&[Rule]] = &[
         // A tall weapon card covers the category emblems and part of the bar.
         detect: |frame, _| (crate::skill_progress::assignment::page(frame) || crate::arsenal::page(frame))
             .then_some(Scene::Assignment),
-    }, Rule {
-        any: &[|class| class.character_selection()],
-        exclude: &[],
-        detect: |_, _| Some(Scene::CharacterSelection),
     }],
     &[Rule {
         any: &[|class| class.gpu.is_some_and(|gpu| gpu.world_map)],
@@ -185,6 +176,14 @@ const RULES: &[&[Rule]] = &[
 ];
 
 pub(crate) fn classify(frame: &Frame<'_>, class: ClassFrame<'_>) -> Scene {
+    // Session exits must never compete with a panel or modal. A tied page
+    // falls back to Unknown, which can still authorize a verified chat card.
+    if class.disconnected() {
+        return Scene::Disconnected;
+    }
+    if class.character_selection() {
+        return Scene::CharacterSelection;
+    }
     for tier in RULES {
         let mut matches = tier.iter().filter_map(|rule| rule.evaluate(frame, class));
         if let Some(scene) = matches.next() {
@@ -237,12 +236,24 @@ pub(crate) struct SceneTracker {
     pub(crate) gpu: Option<crate::capture::Evidence>,
     stable: Scene,
     pending: Option<Scene>,
+    // A motionless loading screen and the incomplete character list can both
+    // be Unknown for many captures. Neither is evidence of a new game session.
+    awaiting_game: bool,
     panel: Option<EquipmentPanel>,
     category: Option<u8>,
     source_left: Option<bool>,
 }
 
 impl SceneTracker {
+    pub(crate) fn awaiting_game(&self) -> bool {
+        self.awaiting_game
+    }
+
+    pub(crate) fn interrupt(&mut self) {
+        // Losing the surface discards all votes, not a known session exit.
+        *self = Self { awaiting_game: self.awaiting_game, ..Self::default() };
+    }
+
     // Return the revocation decision before any old job is polled. These
     // remembered observations can invalidate an identity, never supply one.
     pub(crate) fn observe_frame(&mut self, scene: Scene, class: Option<ClassFrame<'_>>) -> bool {
@@ -309,6 +320,9 @@ impl SceneTracker {
             self.pending = None;
         } else {
             self.pending = Some(scene);
+        }
+        if self.pending.is_none() && scene != Scene::Unknown {
+            self.awaiting_game = scene.ends_character();
         }
     }
 

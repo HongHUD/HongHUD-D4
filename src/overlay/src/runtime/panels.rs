@@ -3,7 +3,6 @@ use super::{Page, Plans, WorkMode};
 use crate::{
     character_class::CharacterClass, expertise, paragon::Frame, telemetry, warplan, BuildData,
 };
-use std::time::Instant;
 
 #[derive(Default)]
 pub(crate) struct Change {
@@ -30,7 +29,7 @@ impl Page {
         plans: &Plans,
         class: Option<CharacterClass>,
         gpu: Option<crate::capture::Evidence>,
-        now: Instant,
+        branch: &mut super::schedule::BranchChange,
     ) -> Change {
         match self.mode {
             WorkMode::Expertise => {
@@ -45,14 +44,16 @@ impl Page {
                 }
             }
             WorkMode::Warplan => {
-                let _probe = telemetry::span("warplan_probe");
-                let next = warplan::read(frame, build, &build.variants[index]);
-                if self.warplan_departure.as_ref().is_some_and(|(old, until)| {
-                    now < *until && (next.branch.is_none() || *old == next.branch)
-                }) {
+                // The timeout only filters accidental clicks. It cannot turn
+                // a cached pre-click page into evidence of the current branch.
+                if !branch.can_read() {
                     return Change::default();
                 }
-                self.warplan_departure = None;
+                let _probe = telemetry::span("warplan_probe");
+                let next = warplan::read(frame, build, &build.variants[index]);
+                if !branch.accept(next.branch.as_deref()) {
+                    return Change::default();
+                }
                 let redraw = self
                     .warplan_view
                     .as_ref()

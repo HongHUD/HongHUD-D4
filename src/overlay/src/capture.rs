@@ -245,12 +245,12 @@ impl WindowTarget {
     }
 }
 
-pub fn get_mouse_state() -> (i32, i32, bool) {
+pub fn get_mouse_state() -> Option<(i32, i32, bool)> {
     unsafe {
         let mut pt = POINT::default();
-        let _ = GetCursorPos(&mut pt);
+        GetCursorPos(&mut pt).ok()?;
         let lbtn = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
-        (pt.x, pt.y, lbtn)
+        Some((pt.x, pt.y, lbtn))
     }
 }
 

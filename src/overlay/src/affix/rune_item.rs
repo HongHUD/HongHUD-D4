@@ -355,7 +355,7 @@ mod tests {
                     };
                     let task = CardTask::Equipment(targets, Focus::default())
                         .at_pointer(&frame, (x, y), None)
-                        .with_global(true, crate::scene::Scene::Equipment, targets);
+                        .with_global(crate::runtime::schedule::CardPolicy::AllowGlobal, targets);
                     assert!(matches!(task, CardTask::Global(_)));
                     scanner.update_global(&image, (2560, 1440), targets, true, None);
                     assert_eq!(scanner.card_bounds(), [None; 2]);
