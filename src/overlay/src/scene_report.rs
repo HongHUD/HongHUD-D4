@@ -427,8 +427,11 @@ impl Reporter {
                     meta["bag_icon_confidence"] = json!(c.bag_scores());
                     meta["bag_shift_1440"] = json!(c.bag().map(|tabs| tabs.shift));
                     meta["bag_selected"] = json!(c.bag().and_then(|tabs| tabs.selected));
-                    meta["class_emblem"] = json!(c.emblem()
-                        .map(|(class,score)|json!({"class":class.id(),"correlation":score})));
+                    let emblem = c.emblem_reading();
+                    meta["class_emblem"] = json!(emblem.as_ref().and_then(|e| e.accepted()
+                        .map(|class| json!({"class":class.id(),"correlation":e.correlation}))));
+                    meta["class_emblem_match"] = json!(emblem);
+                    meta["class_weapon_layout"] = json!(c.equipment_class());
                     meta["evidence"] = json!({"bag":c.equipment_visible(),"stash":c.stash_visible(),
                         "gear_column":c.gear_column_visible(),"socketables":c.socketables_visible(),
                         "activity":c.activity_panel_visible(),"hud_center_1152":gpu.and_then(|g|g.hud),

@@ -7,7 +7,7 @@ StructuredBuffer<uint> icons : register(t2);
 RWStructuredBuffer<uint> result : register(u0);
 // Each (slot, sampling phase) owns its 256 samples and eight class winners.
 RWStructuredBuffer<uint> previous : register(u1);
-cbuffer Layout : register(b0) { int2 size; int2 origin; uint iconCount; uint promptOffset; uint4 hints; };
+cbuffer Layout : register(b0) { int2 size; int2 origin; uint iconCount; uint promptOffset; uint iconStride; uint4 hints; };
 int px(int x) { return (size.y*x+720)/1440; }
 int2 unpackXY(uint xy) { return int2(xy&65535, xy>>16); }
 int3 rgb(int2 p) { return int3(round(frame[origin+p].rgb*255)); }
@@ -539,8 +539,9 @@ void rails(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
 float gray(int2 p){return dot(rgb(p),float3(.299,.587,.114));}
 groupshared uint visible,changed,winners[8];
 groupshared float samples[256],squares[256],sums[256];
-[numthreads(256,1,1)]
-void skills(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){
+// Profile/layout switches are compile-time constants at each entry point.
+// The shipping shader has neither counters nor a fallback table.
+void matchSkills(uint3 gid,uint i,bool profile,bool baseline){
     uint slot=gid.x,variant=gid.y;
     if(i==0) visible=result[6+slot];
     GroupMemoryBarrierWithGroupSync();
@@ -564,6 +565,7 @@ void skills(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){
     if(previous[cache+i]!=asuint(v)) InterlockedOr(changed,1);
     GroupMemoryBarrierWithGroupSync();
     if(!changed){
+        if(profile && i==0) InterlockedAdd(result[148],1);
         if(i<8) InterlockedMax(result[outputBase+i],previous[cache+256+i]);
         return;
     }
@@ -578,13 +580,18 @@ void skills(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){
     float mean=sums[0]/256,variance=squares[0]-sums[0]*mean;
     samples[i]=v-mean;
     GroupMemoryBarrierWithGroupSync();
+    if(profile && i==0) InterlockedAdd(result[variance<16384 ? 149 : 150],1);
     if(variance<16384) return;
     // Each profession retains its best icon for area and point sampling.
     // Ten low bits carry the icon index. Equal scores prefer the first one.
     for(uint icon=i;icon<iconCount;icon+=256){
-        uint start=icon*258;
+        // Adjacent lanes read adjacent icons for the same sample. Preserve
+        // both the order of the dot product and the icon-index tie-break.
+        uint start=baseline ? icon*258 : icon;
+        uint offset=start+(baseline ? 2 : iconStride);
+        uint stride=baseline ? 1 : iconStride;
         float score=0;
-        [loop] for(uint u=0;u<256;u++) score+=samples[u]*asfloat(icons[start+2+u]);
+        [loop] for(uint u=0;u<256;u++) score+=samples[u]*asfloat(icons[offset+u*stride]);
         score*=rsqrt(variance);
         if(score>.5){
             uint word=(uint(round(min(1.,score)*4194303))<<10)|(1023-icon);
@@ -597,6 +604,12 @@ void skills(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){
         InterlockedMax(result[outputBase+i],winners[i]);
     }
 }
+[numthreads(256,1,1)]
+void skills(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){matchSkills(gid,i,false,false);}
+[numthreads(256,1,1)]
+void skillProfile(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){matchSkills(gid,i,true,false);}
+[numthreads(256,1,1)]
+void skillBaseline(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){matchSkills(gid,i,true,true);}
 // Evaluate cached coordinates with one group per possible right trim.
 // The hint never carries an acceptance or a score across frames.
 groupshared int reds[128];

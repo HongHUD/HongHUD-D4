@@ -370,7 +370,7 @@ impl Frame<'_> {
             .then_some(action > inventory)
     }
 
-    fn tab_red(&self, x: f32, y: f32) -> f32 {
+    pub(crate) fn tab_red(&self, x: f32, y: f32) -> f32 {
         let mut total = 0.0;
         for row in -4..=4 {
             for col in -8..=8 {

@@ -976,7 +976,7 @@ fn run_overlay(
                 }
             }
             let had_wheel = page.panels.talisman.is_some();
-            let panel = page.read_panel(&frame, &build, overlay.variant_idx, &plans, game_class,
+            let panel = page.read_panel(&frame, &build, overlay.variant_idx, &plans, game_class, scene,
                 scene_tracker.gpu, &mut observations.warplan);
             if had_wheel && page.panels.talisman.is_none() {
                 jobs.cards.clear();

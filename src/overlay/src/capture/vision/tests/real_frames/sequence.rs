@@ -2,6 +2,7 @@
 //! This does not run a wall clock, supply mouse events or emulate a display.
 use super::{ClassFrame, Input};
 use crate::{
+    character_class::ClassTracker,
     runtime::{
         schedule::{CardPolicy, FrameAccess},
         WorkMode,
@@ -11,6 +12,7 @@ use crate::{
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 #[derive(serde::Deserialize)]
@@ -32,11 +34,17 @@ pub(super) struct Expected {
     show: Option<bool>,
     card_policy: Option<String>,
     can_craft: Option<bool>,
+    #[serde(default)]
+    trusted: super::identity::Label,
+    suspended: Option<bool>,
 }
 
 pub(super) struct Recording {
     frames: std::vec::IntoIter<Record>,
     tracker: SceneTracker,
+    classes: ClassTracker,
+    origin: Instant,
+    start_ms: u64,
     mode: WorkMode,
 }
 
@@ -81,6 +89,9 @@ impl Recording {
             assert!(a.timestamp_ms < b.timestamp_ms, "unverified frame order");
         }
         Some(Self {
+            start_ms: frames[0].timestamp_ms,
+            origin: Instant::now(),
+            classes: ClassTracker::default(),
             frames: frames.into_iter(),
             tracker: SceneTracker::default(),
             mode: WorkMode::Idle,
@@ -91,6 +102,7 @@ impl Recording {
         &mut self,
         scene: Scene,
         class: ClassFrame<'_>,
+        frame: &crate::paragon::Frame<'_>,
         source: (usize, usize),
         expected: Option<Expected>,
         errors: &mut Vec<String>,
@@ -98,14 +110,27 @@ impl Recording {
         let record = self.frames.next().unwrap();
         assert_eq!((record.width, record.height), source);
         let revoked = self.tracker.observe_frame(scene, Some(class));
-        // No player state or timed Paragon fade is inferred from a screenshot.
-        let access = FrameAccess::new(&self.tracker, true, false);
+        // Consume direct observations at the original WGC spacing. Do not
+        // schedule asynchronous work on the replay machine's wall clock.
+        let now = self.origin + Duration::from_millis(record.timestamp_ms - self.start_ms);
+        if !self.tracker.awaiting_game() || scene.ends_character() {
+            self.classes.observe(frame, &self.tracker, true, false, now);
+        }
+        let suspended = self.classes.suspended();
+        let access = FrameAccess::new(&self.tracker, true, suspended);
         self.mode = access.next_mode(self.mode, || false);
         let policy = access.card_policy();
         // Eligibility only. This run has no guide, mouse, card or OCR result.
         let can_craft = access.can_craft(self.mode, false);
         if self.tracker.awaiting_game() {
+            assert!(self.classes.trusted().is_none());
             assert!(!access.show && self.mode == WorkMode::Idle);
+            assert_eq!(policy, CardPolicy::Skip);
+            assert!(!can_craft);
+        }
+        if suspended {
+            assert!(self.classes.trusted().is_none());
+            assert_eq!(access.page(), Scene::Idle);
             assert_eq!(policy, CardPolicy::Skip);
             assert!(!can_craft);
         }
@@ -118,9 +143,12 @@ impl Recording {
             "authorized":format!("{:?}", access.page()), "show":access.show,
             "card_policy":format!("{policy:?}"), "can_craft":can_craft,
             "awaiting_game":self.tracker.awaiting_game(),
+            "identity":self.classes.status(), "suspended":suspended,
         });
         if let Some(want) = expected {
+            want.trusted.check(&record.file, "trusted", self.classes.trusted(), errors);
             if want.mode != mode
+                || want.suspended.is_some_and(|v| v != suspended)
                 || want.pending != pending
                 || want.revoked.is_some_and(|v| v != revoked)
                 || want.show.is_some_and(|v| v != access.show)

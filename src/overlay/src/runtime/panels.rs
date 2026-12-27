@@ -28,6 +28,7 @@ impl Page {
         index: usize,
         plans: &Plans,
         class: Option<CharacterClass>,
+        scene: crate::scene::Scene,
         gpu: Option<crate::capture::Evidence>,
         branch: &mut super::schedule::BranchChange,
     ) -> Change {
@@ -35,7 +36,7 @@ impl Page {
             WorkMode::Expertise => {
                 let _probe = telemetry::span("expertise_probe");
                 let weapon = expertise::read(frame, build, index, class);
-                let other = plans.mechanics.visible(frame, class);
+                let other = plans.mechanics.visible(scene, class);
                 let redraw = (self.expertise_view, self.panels.mechanic) != (weapon, other);
                 (self.expertise_view, self.panels.mechanic) = (weapon, other);
                 Change {

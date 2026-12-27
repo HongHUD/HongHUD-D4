@@ -4,7 +4,7 @@
 use crate::{
     build_data::{class_mechanics::definition, BuildData},
     character_class::{CharacterClass, ClassFrame},
-    paragon::Frame,
+    scene::Scene,
     scene_symbols,
 };
 
@@ -83,17 +83,18 @@ impl Plan {
             && self.goals.iter().any(|g| g.enchant_node == Some(node.id))
     }
 
-    pub fn visible(&self, f: &Frame<'_>, class: Option<CharacterClass>) -> Option<CharacterClass> {
-        if self.goals.is_empty() {
-            return None;
+    pub fn visible(&self, scene: Scene, class: Option<CharacterClass>) -> Option<CharacterClass> {
+        // Use the authorized page. Reclassifying raw pixels here discards
+        // the shoulder pair and can disagree with the current GPU observation.
+        match scene {
+            Scene::Mechanic(owner) if !self.goals.is_empty() && class == Some(owner) => Some(owner),
+            _ => None,
         }
-        let page = page(f)?;
-        (class == Some(page)).then_some(page)
     }
 }
 
-pub(crate) fn page(f: &Frame<'_>) -> Option<CharacterClass> {
-    let class = ClassFrame::new(f.pixels, f.width, f.height)?.selected_mechanic()?;
+pub(crate) fn page(frame: ClassFrame<'_>) -> Option<CharacterClass> {
+    let class = frame.selected_mechanic()?;
     // Both have more precise readers that also handle covered content.
     (!matches!(class, CharacterClass::Barbarian | CharacterClass::Warlock)).then_some(class)
 }
@@ -101,6 +102,7 @@ pub(crate) fn page(f: &Frame<'_>) -> Option<CharacterClass> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paragon::Frame;
     #[test]
     fn only_the_active_emblem_opens_the_mechanic_page() {
         for (name, expected) in [
@@ -121,8 +123,9 @@ mod tests {
                 width: 2560,
                 height: 1440,
             };
-            assert_eq!(page(&f), expected, "{name}");
-            assert_eq!(Plan::default().visible(&f, expected), None);
+            let page = page(ClassFrame::new(f.pixels, f.width, f.height).unwrap());
+            assert_eq!(page, expected, "{name}");
+            assert_eq!(Plan::default().visible(page.map_or(Scene::Unknown, Scene::Mechanic), expected), None);
         }
     }
     #[test]
