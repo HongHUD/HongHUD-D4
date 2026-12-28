@@ -5,17 +5,83 @@ const { createHash } = require('node:crypto');
 const assert = require('node:assert/strict');
 
 const args = process.argv.slice(2);
+if (args[0] === '--capture') {
+  assert.equal(args.length, 2, 'check.cjs --capture <run>');
+  console.log(JSON.stringify(checkCapture(args[1]), null, 2));
+  return;
+}
 const write = args[0] === '--write-manifest';
 if (write) args.shift();
 const segments = !write && args[0] === '--segments';
 const rangesFile = segments ? args.splice(0, 2)[1] : null;
 assert(args.length && args.every(s => !s.startsWith('-')) &&
   (!segments || (rangesFile && !rangesFile.startsWith('-') && args.length === 1)),
-  'check.cjs [--write-manifest] <run> ... OR check.cjs --segments <new-ranges.json> <run>');
+  'check.cjs [--write-manifest] <run> ... OR --segments <new-ranges.json> <run> OR --capture <run>');
 
 const unique = new Set();
 let total = 0;
 const hasAffix = e => Boolean(e?.show && e.guidance && e.views.some(Boolean));
+
+// A capture-only run can cover an interruption, including ticks with F9 off.
+// Never infer visible pixels or an unobserved recovery from the log.
+function checkCapture(dir) {
+  assert.deepEqual(fs.readdirSync(dir), ['capture.jsonl'], 'Expected only a capture event log');
+  const text = fs.readFileSync(path.join(dir, 'capture.jsonl'), 'utf8');
+  assert(text.endsWith('\n'), 'Empty or incomplete capture log');
+  const report = { run: path.basename(dir), ticks: 0, grabs: 0, fresh: 0, notices: 0, moves: 0, changes: [] };
+  let previous;
+  for (const line of text.trimEnd().split(/\r?\n/)) {
+    const e = JSON.parse(line);
+    const at = ' at tick ' + ++report.ticks;
+    assert.equal(e.seq, report.ticks, 'Missing or reordered event' + at);
+    assert(!('file' in e) && !('pixels' in e) && !('dropped' in e), 'Unexpected image data' + at);
+    assert(['start', 'end', 'surface'].every(k => Number.isSafeInteger(e[k]) && e[k] >= 0) &&
+      e.start >= (previous?.end ?? 0) && e.end >= e.start && e.surface >= (previous?.surface ?? 0),
+      'Invalid timestamps or surface' + at);
+    assert(['requested', 'enabled', 'wgc', 'fresh', 'usable', 'guidance', 'cancelled', 'shown']
+      .every(k => typeof e[k] === 'boolean'), 'Missing flags' + at);
+    assert(!e.enabled || e.requested, 'Enabled against user preference' + at);
+    assert(typeof e.state === 'string' || (e.state === null && e.cancelled), 'Invalid status' + at);
+    assert(e.client === null || (Array.isArray(e.client) && e.client.length === 4 &&
+      e.client.every(Number.isSafeInteger) && e.client[2] > 0 && e.client[3] > 0), 'Invalid client' + at);
+    if (previous && previous.surface === e.surface) {
+      assert.deepEqual(previous.client?.slice(2), e.client?.slice(2), 'Changed size on same surface' + at);
+      if (e.client && e.client.slice(0, 2).some((v, i) => previous.client[i] !== v)) report.moves++;
+    }
+    assert([null, 'NewFrame', 'Unchanged', 'Error', 'InvalidFrame'].includes(e.capture) &&
+      e.fresh === (e.capture === 'NewFrame') && (!e.fresh || e.usable) &&
+      (e.source === null || (e.fresh && Number.isSafeInteger(e.source))), 'Invalid capture' + at);
+    assert(e.submitted === null || (Array.isArray(e.submitted) && e.submitted.length === 2 &&
+      typeof e.submitted[0] === 'boolean' && Number.isSafeInteger(e.submitted[1]) &&
+      e.submitted[1] >= e.start && e.submitted[1] <= e.end), 'Invalid submission' + at);
+    if (e.cancelled) assert(e.submitted?.[0] === false && !e.shown, 'Cancelled but published' + at);
+    if (e.submitted?.[0]) assert(e.shown && e.enabled, 'Unexpected submission' + at);
+    const low = Boolean(e.client && e.client[3] < 1080);
+    assert.equal(e.state === 'resolution_too_low', low, 'Height gate mismatch' + at);
+    if (!e.client || low) {
+      assert.equal(e.state, low ? 'resolution_too_low' : 'waiting_game', 'Unexpected pause' + at);
+      assert(!e.wgc && e.capture === null && !e.usable && !e.guidance, 'Active while paused' + at);
+      if (low && e.submitted?.[0]) report.notices++;
+    }
+    if (e.capture === 'Error' || e.capture === 'InvalidFrame') assert(!e.usable, 'Stale frame' + at);
+    if (e.usable) assert(e.wgc, 'Cached frame without a source' + at);
+    if (previous && (!previous.usable || previous.surface !== e.surface) && e.usable) {
+      assert(e.fresh, 'Resumed without a fresh frame' + at);
+    }
+    if (!e.enabled || !e.usable) {
+      assert(!e.guidance && (!e.shown || (low && e.enabled)), 'Old guidance not hidden' + at);
+    }
+    if (e.capture !== null) report.grabs++;
+    if (e.fresh) report.fresh++;
+    if (!previous || ['surface', 'requested', 'enabled', 'wgc', 'usable', 'guidance', 'shown', 'state']
+      .some(k => e[k] !== previous[k]) || e.cancelled ||
+      (['Error', 'InvalidFrame'].includes(e.capture) && previous.capture !== e.capture)) {
+      report.changes.push(e);
+    }
+    previous = e;
+  }
+  return report;
+}
 
 // Track only confirmed, same-page layout changes. An intermediate unknown
 // marks the first departure. A successful redraw can occur on a worker poll

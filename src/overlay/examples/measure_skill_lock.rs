@@ -41,6 +41,7 @@ mod telemetry {
 enum CaptureStatus {
     NewFrame,
     Unchanged,
+    InvalidFrame,
     Error,
 }
 
@@ -249,8 +250,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ) {
                 CaptureStatus::NewFrame => return Ok(Some(pixels)),
                 CaptureStatus::Error => return Err("WGC readback failed".into()),
-                CaptureStatus::Unchanged if Instant::now() >= end => return Ok(None),
-                CaptureStatus::Unchanged => sleep(Duration::from_millis(1)),
+                CaptureStatus::Unchanged | CaptureStatus::InvalidFrame if Instant::now() >= end => return Ok(None),
+                CaptureStatus::Unchanged | CaptureStatus::InvalidFrame => sleep(Duration::from_millis(1)),
             }
         }
     };

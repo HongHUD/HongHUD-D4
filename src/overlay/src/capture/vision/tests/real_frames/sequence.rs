@@ -105,6 +105,23 @@ impl Recording {
         })
     }
 
+    pub(super) fn interrupt(&mut self, source: (usize, usize)) -> serde_json::Value {
+        let record = self.frames.next().unwrap();
+        assert_eq!((record.width, record.height), source);
+        self.tracker.interrupt();
+        self.classes.interrupt_sampling();
+        self.hero.clear();
+        let access = FrameAccess::new(&self.tracker, false, self.classes.suspended());
+        self.mode = access.next_mode(self.mode, || false);
+        assert!(!access.show && self.mode == WorkMode::Idle && access.card_policy() == CardPolicy::Skip);
+        serde_json::json!({
+            "frame_id":record.frame_id, "timestamp_ms":record.timestamp_ms,
+            "mode":format!("{:?}", self.mode), "show":access.show,
+            "card_policy":format!("{:?}", access.card_policy()),
+            "awaiting_game":self.tracker.awaiting_game(), "identity":self.classes.status(),
+        })
+    }
+
     pub(super) fn observe(
         &mut self,
         scene: Scene,

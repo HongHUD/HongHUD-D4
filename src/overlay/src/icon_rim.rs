@@ -59,6 +59,12 @@ pub struct IconRim {
 }
 
 impl IconRim {
+    /// Only a fit of the red band measures a stroke width. Metal and dormant
+    /// trims have no such measurement and use a drawing estimate instead.
+    pub(crate) fn has_red_bezel(self) -> bool {
+        self.measured_width.is_some()
+    }
+
     /// Width of the bezel the highlight has to cover.
     pub fn stroke_width(self) -> f32 {
         if let Some(width) = self.measured_width {

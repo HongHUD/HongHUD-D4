@@ -1,0 +1,12 @@
+[
+  {"id": "270", "source": "client", "sha256": "271b8058aa367ebe7c1ffe87e8910ea1a9ba4c1a256a6bae4b3d3d262d0bbc2d", "client": [1, 38, 2560, 1351], "badges": {"474": [4, true], "396": [15, false], "484": [15, false], "482": [10, false]}},
+  {"id": "624", "source": "client", "sha256": "3ed26fca7f26fd57334f73a190251d80566f49da782037f5cdf0a962608ac939", "client": [1, 38, 2560, 1351], "badges": {"474": [4, true], "396": [15, false], "484": [15, false], "482": [10, false]}},
+  {"id": "271", "source": "client", "sha256": "4a7ffdcc9e1c79d123154a5ae896076fada69fe9b6fcee4bcd6e11c42b49766d", "client": [1, 38, 2560, 1351], "badges": {"474": [4, true], "482": [10, false]}},
+  {"id": "625", "source": "client", "sha256": "8c63950ac91f58c26461c60ddafb39a5652261052d34927a87ea42a0044e4080", "client": [1, 38, 2560, 1351], "badges": {"474": [4, true], "482": [10, false]}},
+  {"id": "362", "source": "client", "sha256": "96054aae0f7f2aba5bef625a829dba80e1393bcc8931eec2eed0369d843e553e", "client": [1, 38, 2560, 1351], "badges": {"474": [4, true], "396": [15, false], "484": [15, false], "482": [10, false]}},
+  {"id": "623", "source": "client", "sha256": "ee31307500db4d5d3723ff53311dd90c529842a0e7d6c18ac22a53f6b09d3fe2", "client": [1, 38, 2560, 1351], "badges": {"474": [4, true], "396": [15, false], "484": [15, false], "482": [10, false]}},
+  {"id": "live12", "source": "live", "sha256": "3fe99a6c5cc11e694a711ed466413c4284d8f557df4e753ac319df72f65a31a4", "client": [0, 0, 2560, 1440], "badges": {"474": [4, true], "396": [20, true], "484": [15, false], "482": [13, false]}},
+  {"id": "live13", "source": "live", "sha256": "ebffafad12baf252454f3da636ab375bcad632471d18f335063b97212877dd12", "client": [0, 0, 2560, 1440], "badges": {"474": [4, true], "396": [20, true], "484": [15, false], "482": [13, false]}},
+  {"id": "final-5", "source": "WGC report", "sha256": "69d8478b31732b0f3a107c263c6282cf2a90dd83ff9c34e440552a33524d5deb", "client": [0, 0, 2560, 1440], "badges": {"474": [4, true], "396": [20, true], "484": [15, false], "482": [13, false], "485": [1, false]}},
+  {"id": "final-6", "source": "WGC report", "sha256": "7dc8aea3c2b6b090101a60b16d75305712ea952656d1e97fcc53c83d0b6361d9", "client": [0, 0, 2560, 1440], "badges": {"474": [4, true], "396": [20, true], "484": [15, false], "482": [13, false], "485": [1, false]}}
+]

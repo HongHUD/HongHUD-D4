@@ -255,6 +255,26 @@ fn replay() {
                 CaptureStatus::NewFrame
             ));
         }
+        let same_client = || {
+            pixels.len() == 4 * w * h && pixels.chunks_exact(4 * w).enumerate().all(|(j, row)| {
+                let at = ((y + j) * source.0 + x) * 4;
+                row == &p[at..at + 4 * w]
+            })
+        };
+        if !crate::capture::has_visual_detail(&pixels) {
+            assert!(same_client(), "{id}: changed client bytes");
+            let trace = sequence.as_mut().map(|s| s.interrupt(source));
+            writeln!(log, "{}", serde_json::json!({
+                "id":id, "size":size, "capture":"InvalidFrame", "sequence":trace
+            })).unwrap();
+            if scene.is_some() || vote.is_some() || identity.is_some() || global_candidate.is_some()
+                || tabs.is_some() || step.is_some() || check_tree || check_paragon || tree_lock.is_some()
+                || !bullet_rows.is_empty() || !marker_rows.is_empty()
+            {
+                errors.push(format!("{id}: uniform client cannot satisfy recognition assertions"));
+            }
+            continue;
+        }
         let mut found = if vision {
             gpu.detector.read(&gpu.ctx).unwrap()
         } else {
@@ -301,13 +321,7 @@ fn replay() {
         }
         // Verify that GPU staging returned exactly the source client, even
         // when the raw capture includes window chrome. Outside timed work.
-        assert!(
-            pixels.chunks_exact(4 * w).enumerate().all(|(j, row)| {
-                let at = ((y + j) * source.0 + x) * 4;
-                row == &p[at..at + 4 * w]
-            }),
-            "{id}: changed client bytes"
-        );
+        assert!(same_client(), "{id}: changed client bytes");
         if std::env::var_os("D4_REAL_INPUT_TIMING").is_some() {
             input_cost(&mut gpu, &src, (x, y), &pixels, size, &id);
         }

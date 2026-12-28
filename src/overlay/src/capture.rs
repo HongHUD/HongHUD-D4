@@ -30,11 +30,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CXSCREEN, SM_CYSCREEN,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CaptureStatus {
     NewFrame,
+    // Only an empty poll (or the same source sample) can retain a valid cache.
     Unchanged,
+    // Discard the old evidence without necessarily destroying a working pool.
+    InvalidFrame,
     Error,
+}
+
+impl CaptureStatus {
+    pub(crate) fn invalidates(self) -> bool {
+        matches!(self, Self::InvalidFrame | Self::Error)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -189,7 +198,7 @@ impl CapturePace {
         // WGC can keep delivering frames for an otherwise static UI, so
         // only scene or input activity keeps an active scene in its burst.
         let interval = match (status, scene, self.active(now)) {
-            (CaptureStatus::Error, _, _) => Duration::from_millis(30),
+            (CaptureStatus::Error | CaptureStatus::InvalidFrame, _, _) => Duration::from_millis(30),
             (_, CaptureScene::Idle, true) => Duration::from_millis(16),
             (_, CaptureScene::Idle, false) => Duration::from_millis(96),
             // Only a located card gets fast reads, bounded by the original
@@ -627,11 +636,13 @@ mod tests {
     fn failures_retry_after_30_ms_in_each_scene() {
         let now = Instant::now();
         for scene in [CaptureScene::Idle, CaptureScene::Equipment, CaptureScene::Tree] {
-            let mut pace = CapturePace::default();
-            pace.activity(now, scene);
-            pace.sampled(now, CaptureStatus::Error, scene);
-            assert!(!pace.ready(now + Duration::from_millis(29)), "{scene:?}");
-            assert!(pace.ready(now + Duration::from_millis(30)), "{scene:?}");
+            for status in [CaptureStatus::InvalidFrame, CaptureStatus::Error] {
+                let mut pace = CapturePace::default();
+                pace.activity(now, scene);
+                pace.sampled(now, status, scene);
+                assert!(!pace.ready(now + Duration::from_millis(29)), "{scene:?}");
+                assert!(pace.ready(now + Duration::from_millis(30)), "{scene:?}");
+            }
         }
     }
 }
@@ -665,6 +676,22 @@ impl Recovery {
     fn timed_out(&self, now: Instant) -> bool {
         self.awaiting_first.is_some_and(|deadline| now >= deadline)
     }
+
+    // A malformed frame starts one wait for replacement. Repeated bad frames
+    // must not extend it. A healthy static session has no deadline at all.
+    fn observe(&mut self, now: Instant, status: CaptureStatus) -> CaptureStatus {
+        match status {
+            CaptureStatus::NewFrame => *self = Self::default(),
+            CaptureStatus::InvalidFrame if self.awaiting_first.is_none() => self.started(now),
+            _ => {}
+        }
+        if status == CaptureStatus::Error || self.timed_out(now) {
+            self.failed(now);
+            CaptureStatus::Error
+        } else {
+            status
+        }
+    }
 }
 
 #[derive(Default)]
@@ -679,12 +706,16 @@ pub struct ScreenCapturer {
 }
 
 impl ScreenCapturer {
+    fn invalidate(&mut self) {
+        (self.width, self.height) = (0, 0);
+        self.evidence = Evidence::default();
+    }
+
     pub fn attach_window(&mut self, target: WindowTarget) {
         if self.target.is_none_or(|previous| previous.hwnd != target.hwnd) {
             self.detach();
         } else if self.target.is_some_and(|old| !old.same_surface(target)) {
-            (self.width, self.height) = (0, 0);
-            self.evidence = Evidence::default();
+            self.invalidate();
             self.recovery.started(Instant::now());
         }
         self.target = Some(target);
@@ -761,6 +792,13 @@ impl ScreenCapturer {
                 });
             }
         });
+        let status = self.recovery.observe(Instant::now(), status);
+        // A flat loading screen proves the transport is alive, but contains
+        // no anchors. Do not let it confirm a vote or trigger a device reset.
+        if status == CaptureStatus::NewFrame && !has_visual_detail(out_bgra) {
+            self.invalidate();
+            return CaptureStatus::InvalidFrame;
+        }
         match status {
             CaptureStatus::NewFrame => {
                 self.evidence = self.vision.as_mut().filter(|_| pending)
@@ -770,20 +808,24 @@ impl ScreenCapturer {
                 self.evidence.refine(out_bgra, size);
                 self.evidence.set_whispers(w.whispers);
                 (self.width, self.height) = (target.width, target.height);
-                self.recovery = Recovery::default();
             }
-            CaptureStatus::Unchanged if !self.recovery.timed_out(Instant::now()) => {}
-            _ => {
+            CaptureStatus::Unchanged => {}
+            CaptureStatus::InvalidFrame => self.invalidate(),
+            CaptureStatus::Error => {
                 self.wgc = None;
                 self.vision = None;
-                self.evidence = Evidence::default();
-                (self.width, self.height) = (0, 0);
-                self.recovery.failed(Instant::now());
-                return CaptureStatus::Error;
+                self.invalidate();
             }
         }
         status
     }
+}
+
+// The readback is tightly packed BGRA. Ignore compositor alpha. Stop at the
+// first RGB difference, without any dark/bright threshold or special region.
+fn has_visual_detail(bgra: &[u8]) -> bool {
+    let mut pixels = bgra.chunks_exact(4);
+    pixels.next().is_some_and(|first| pixels.any(|p| p[..3] != first[..3]))
 }
 
 #[test]
@@ -799,4 +841,25 @@ fn wgc_recovery_backs_off_until_a_real_frame_and_allows_static_windows() {
         assert!(r.timed_out(now + Duration::from_secs(3)));
     }
     assert!(!Recovery::default().timed_out(now + Duration::from_secs(3600)));
+}
+
+#[test]
+fn invalid_capture_has_one_deadline_until_a_valid_frame() {
+    use CaptureStatus::*;
+    let now = Instant::now();
+    let mut r = Recovery::default();
+    assert_eq!(r.observe(now, InvalidFrame), InvalidFrame);
+    let deadline = r.awaiting_first.unwrap();
+    assert_eq!(r.observe(deadline - Duration::from_millis(1), InvalidFrame), InvalidFrame);
+    assert_eq!(r.observe(deadline, Unchanged), Error);
+    assert!(!r.ready(deadline));
+    let retry = r.retry_at.unwrap();
+    r.started(retry);
+    assert_eq!(r.observe(retry + Duration::from_secs(3), InvalidFrame), Error);
+    assert_eq!(r.failures, 2);
+    let retry = r.retry_at.unwrap();
+    r.started(retry);
+    assert_eq!(r.observe(retry, NewFrame), NewFrame);
+    assert_eq!(r.failures, 0);
+    assert_eq!(r.observe(retry + Duration::from_secs(3600), Unchanged), Unchanged);
 }
