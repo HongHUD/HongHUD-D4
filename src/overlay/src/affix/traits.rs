@@ -12,6 +12,15 @@ pub(super) struct Observed {
     pub(super) quality_bonus: Option<u32>,
     transmuted: bool,
     marks: Vec<String>,
+    // A resolved name can occur on an ordinary and a tempered line, even
+    // when only one of the two fits a guide request. Keep rejected rows
+    // separate from the highlighted rows used for hit counts.
+    pub(super) unmarked: Vec<String>,
+    // Indices into this gear target's original labels, in stats order.
+    // The same displayed name can refer to two different requests.
+    pub(super) stat_targets: Vec<usize>,
+    pub(super) pending_targets: Vec<usize>,
+    pub(super) gutters: Vec<RectI>,
     pub(super) uncertain_temper: bool,
     pub(super) indestructible: Option<RectI>,
 }
@@ -158,6 +167,9 @@ impl Observed {
         if line.number_x.is_none() || !roll_box(grid, left, r) || !contains(job.crop, r) {
             return None;
         }
+        if let Some(bounds) = badges::bounds(job, left, r) {
+            self.gutters.push(bounds);
+        }
         let icon = badge(job, left, r).map(|v| v.0);
         // Orange belongs to the number, not to a star included in the OCR box.
         let orange = self.quality.is_some() && r.x >= left + grid.px(18) && orange_number(job, grid, r);
@@ -187,7 +199,7 @@ impl Observed {
         }
         let sign = if raw.starts_with('+') { "+" } else { "" };
         let value = format!("{sign}{}", prefix.replace(',', ""));
-        if matches!(icon, Some(Badge::Greater | Badge::TemperGreater)) {
+        if matches!(icon, Some(Badge::Greater | Badge::TemperGreater | Badge::Star)) {
             self.marks.push(format!("本件强效 · {name} {value}"));
         }
         if orange {
@@ -274,10 +286,55 @@ fn ordinary_diamond(job: &ScanJob, left: i32, row: RectI) -> bool {
 }
 
 impl Observed {
-    // Match ordinary names first regardless of planner order. An observed
-    // ordinary bullet must never fill a tempered-only request. An unidentified
-    // icon can still mark the name, with the type explicitly left pending.
-    pub(super) fn pick(
+    // Reserve requests with category evidence first. A tentative name must
+    // not take the only temper request from a later row with a category icon.
+    pub(super) fn assignments(
+        &mut self, job: &ScanJob, left: i32, labels: &[String], normalized: &[String],
+        rows: &[(usize, &Line, &str)], found: &mut [bool],
+    ) -> Vec<Option<usize>> {
+        let mut assigned = vec![None; rows.len()];
+        let mut pending = Vec::new();
+        for (i, &(_, line, name)) in rows.iter().enumerate() {
+            let roll = self.read_roll(job, left, line, name);
+            let has_temper = || normalized.iter().zip(labels).any(|(n, label)| n == name && temper_label(label));
+            if roll == Some(Roll::Unconfirmed) {
+                self.uncertain_temper |= has_temper();
+                continue;
+            }
+            let confirmed = roll == Some(Roll::Tempered) || temper_label(&line.text);
+            let tempered = if confirmed {
+                true
+            } else if let Some(category) = temper_range(name, super::roll_text(&line.text)) {
+                category
+            } else if has_temper() && ordinary_diamond(job, left, line.rect) {
+                false
+            } else {
+                pending.push((i, roll == Some(Roll::Greater) && has_temper()));
+                continue;
+            };
+            if let Some(j) = request(labels, normalized, found, name, tempered) {
+                self.uncertain_temper |= tempered && !confirmed;
+                found[j] = true;
+                assigned[i] = Some(j);
+            }
+        }
+        for (i, ambiguous_star) in pending {
+            let name = rows[i].2;
+            let find = |tempered| request(labels, normalized, found, name, tempered);
+            if let Some(j) = find(false).or_else(|| find(true)) {
+                if ambiguous_star || temper_label(&labels[j]) {
+                    self.uncertain_temper = true;
+                    self.pending_targets.push(j);
+                }
+                found[j] = true;
+                assigned[i] = Some(j);
+            }
+        }
+        assigned
+    }
+
+    #[cfg(test)]
+    fn pick(
         &mut self,
         job: &ScanJob,
         left: i32,
@@ -287,37 +344,14 @@ impl Observed {
         normalized: &[String],
         found: &[bool],
     ) -> Option<usize> {
-        let mut candidates = normalized.iter().enumerate().filter(|(i, v)| !found[*i] && *v == name);
-        let ordinary = candidates.clone().find(|(i, _)| !temper_label(&labels[*i])).map(|(i, _)| i);
-        let temper = candidates.find(|(i, _)| temper_label(&labels[*i])).map(|(i, _)| i);
-        let roll = self.read_roll(job, left, line, name);
-        if roll == Some(Roll::Unconfirmed) {
-            self.uncertain_temper |= temper.is_some();
-            return None;
-        }
-        if temper_label(&line.text) || roll == Some(Roll::Tempered) {
-            return temper;
-        }
-        // A rerolled regular affix and an orange masterwork can lose
-        // their hollow diamond. Neither satisfies a temper-only request.
-        match temper_range(name, super::roll_text(&line.text)) {
-            Some(false) => return ordinary,
-            Some(true) => {
-                self.uncertain_temper |= temper.is_some();
-                return temper;
-            }
-            None => {}
-        }
-        if ordinary.is_some() {
-            return ordinary;
-        }
-        let index = temper?;
-        if ordinary_diamond(job, left, line.rect) {
-            return None;
-        }
-        self.uncertain_temper = true;
-        Some(index)
+        self.assignments(job, left, labels, normalized, &[(0, line, name)], &mut found.to_vec())[0]
     }
+}
+
+fn request(labels: &[String], normalized: &[String], found: &[bool], name: &str, tempered: bool) -> Option<usize> {
+    normalized.iter().enumerate().position(|(i, n)| {
+        !found[i] && n == name && temper_label(&labels[i]) == tempered
+    })
 }
 
 fn guide_number(entry: &Value, raw: &Value) -> Option<String> {

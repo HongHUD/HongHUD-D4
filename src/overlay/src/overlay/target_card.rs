@@ -274,7 +274,7 @@ impl Direct2DOverlay {
         affixes: [Option<&AffixView>; 2],
         feedback: Feedback,
         frame: &crate::paragon::Frame<'_>,
-        panel: RectI,
+        native_panel: Option<RectI>,
         source: Option<[i32; 4]>,
     ) -> serde_json::Value {
         use windows::Win32::Graphics::Gdi::{GetObjectW, BITMAP};
@@ -287,11 +287,15 @@ impl Direct2DOverlay {
         ).unwrap();
         layer.variant_idx = variant;
         layer.affix_details = true;
-        let started = Instant::now();
-        while !layer.card_ready() {
-            assert!(started.elapsed() < Duration::from_secs(5), "missing matching export");
-            layer.update_target_card(Some(dir), revision, Some(view));
-            if !layer.card_ready() { std::thread::sleep(Duration::from_millis(1)); }
+        // A fresh layer with no export exercises the real text layout on the
+        // same recognized item. Do not change the guide or touch the image.
+        if native_panel.is_some() {
+            let started = Instant::now();
+            while !layer.card_ready() {
+                assert!(started.elapsed() < Duration::from_secs(5), "missing matching export");
+                layer.update_target_card(Some(dir), revision, Some(view));
+                if !layer.card_ready() { std::thread::sleep(Duration::from_millis(1)); }
+            }
         }
         let target = WindowTarget { hwnd: layer.hwnd, left: 0, top: 0, width, height };
         let display = crate::runtime::Display {
@@ -303,8 +307,15 @@ impl Direct2DOverlay {
             false
         }));
         assert!(finished && !layer.board_target_active);
-        assert_eq!(layer.detail_panel, Some(panel));
-        assert_eq!(layer.target_card.placement.get(), Some(panel), "text fallback");
+        assert_eq!(layer.target_card.placement.get(), native_panel, "unexpected guide mode");
+        let Some(panel) = layer.detail_panel else {
+            assert!(native_panel.is_none(), "missing native panel");
+            return serde_json::Value::Null;
+        };
+        if let Some(expected) = native_panel {
+            assert_eq!(expected, panel);
+        }
+        assert!(!feedback.overlaps(panel), "layout crossed a game tooltip");
 
         // Isolate just this draw call from intentional strokes on the game
         // tooltip itself. This is a render-target check, not a second capture.
@@ -314,9 +325,9 @@ impl Direct2DOverlay {
             let rt = &layer.d2d_rt;
             rt.BeginDraw();
             rt.Clear(None);
-            let drawn = layer.draw_target_card(view, feedback, &build.variants[variant]);
+            let drawn = layer.draw_affix_details(view, affixes[1], feedback, build, &build.variants[variant]);
             rt.EndDraw(None, None).unwrap();
-            assert_eq!(drawn, Some(panel));
+            assert_eq!(drawn, Ok(panel));
             assert_eq!(GetObjectW(layer.bitmap, n, Some(std::ptr::addr_of_mut!(bitmap).cast())), n);
             assert_eq!(bitmap.bmWidthBytes as usize, width * 4);
             assert_eq!(bitmap.bmHeight.unsigned_abs() as usize, height);
@@ -343,7 +354,8 @@ impl Direct2DOverlay {
         }
         let inset = [x0 - panel.x, y0 - panel.y, panel.x + panel.w - x1, panel.y + panel.h - y1];
         assert!(inset.iter().all(|&v| v >= 0), "ink outside panel: {inset:?}");
-        serde_json::json!({"ink":ink, "bounds":[x0,y0,bounds.w,bounds.h], "inset":inset})
+        serde_json::json!({"ink":ink, "bounds":[x0,y0,bounds.w,bounds.h], "inset":inset,
+            "layout":[panel.x,panel.y,panel.w,panel.h]})
     }
 
     pub(crate) fn republish_target_cards(&mut self, previous: u64, next: u64) {

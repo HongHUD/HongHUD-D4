@@ -43,7 +43,13 @@ fn main() {
         ("card-temper-mobility", 48990, 1604205673),
         ("card-temper-utility", 48990, 432698484),
         ("card-temper-greater", 48990, 968938351),
-        // Item_Gem_Ruby_07 and _08 corroborate a socket, not a grade.
+        // Native centres corroborate the family only. The effect and host
+        // must independently resolve to exactly one catalogue entry.
+        ("gem-733033174", 339765, 733033174), // Item_Gem_Emerald_06
+        ("gem-41568261", 339765, 41568261), // Item_Gem_Skull_04
+        ("gem-41568262", 339765, 41568262), // Item_Gem_Skull_05
+        ("gem-41568264", 339765, 41568264), // Item_Gem_Skull_07
+        ("gem-2593128733", 339765, 2593128733), // Item_Gem_Ruby_05
         ("gem-2593128735", 339765, 2593128735),
         ("gem-2593128736", 339765, 2593128736),
     ] {

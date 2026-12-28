@@ -22,6 +22,7 @@ pub(crate) mod prisms;
 mod rune_item;
 pub(crate) use rune_item::Focus as EquipmentFocus;
 mod slot_selection;
+use slot_selection::Selection;
 mod slot_icon;
 mod talisman_card;
 
@@ -98,6 +99,7 @@ pub struct AffixView {
     pub card: RectI,
     pub(crate) target_index: usize,
     pub choices: Vec<usize>,
+    pub(crate) alt_switch: bool,
     kind_rect: RectI,
     title_rect: RectI,
     legendary: bool,
@@ -160,8 +162,7 @@ impl AffixView {
         })
     }
 
-    // Only compare evidence for the very same Alt target. The equipped
-    // view can fall back to another slot when there is no such match.
+    // Only combine evidence for the very same selected gear target.
     pub(crate) fn effect_group(&self, equipped: Option<&Self>, targets: &[GearAffixes]) -> Vec<String> {
         let Some(other) = equipped else { return self.effect_details.clone() };
         let guide = targets.get(self.target_index)
@@ -297,12 +298,24 @@ struct BagHover {
     previewed: bool,
     cell: Option<(i32, i32)>,
     resume: Option<Instant>,
-    previous: Option<((i32, i32), CachedCard)>,
+    previous: Option<(Option<(i32, i32)>, CachedCard)>,
 }
 
 impl BagHover {
-    fn moved(&mut self, cell: Option<(i32, i32)>, now: Instant) -> bool {
-        let switched = self.cell.is_some() && self.cell != cell;
+    fn confirm_reuse(&self, opening: &mut OpeningCard, frame: &[u8], size: (usize, usize), equipment: bool) -> bool {
+        let Some(cell) = opening.reused_cell.take() else { return true };
+        if equipment && self.cell == Some(cell) && self.repeats.confirm(size, cell, opening, frame) {
+            return true;
+        }
+        // No OCR attempt was spent. The next fresh frame may start a full read.
+        opening.discard_speculative();
+        false
+    }
+
+    fn moved(&mut self, cell: Option<(i32, i32)>, now: Instant, tracking: bool) -> bool {
+        // The first move into the bag is free only when there is no prior
+        // source. A read of a worn or stash item must never inherit this cell.
+        let switched = self.cell != cell && (self.cell.is_some() || tracking);
         self.cell = cell;
         if switched {
             self.previewed = false;
@@ -318,9 +331,9 @@ impl BagHover {
             // A stalled capture can repeat fully lit text well past the rail
             // delay. Watch even the skipped frames for disappearance. Once
             // the old rim is gone allow identical items at identical positions.
-            if self.cell != Some(*origin)
+            if self.cell != *origin
                 && (now < resume + Duration::from_millis(430)
-                    || rune_item::highlighted(frame, size, *origin))
+                    || origin.is_some_and(|cell| rune_item::highlighted(frame, size, cell)))
                 && card.stamp.matches(frame, size, card.offset)
             {
                 return false;
@@ -332,6 +345,8 @@ impl BagHover {
 }
 
 pub struct AffixScanner {
+    #[cfg(test)]
+    replay_cache: ReplayCache,
     core: Vec<String>,
     request: SyncSender<ScanRequest>,
     prepare_sent: bool,
@@ -360,6 +375,20 @@ pub struct AffixScanner {
     frame_timing: Option<AffixFrameTiming>,
 }
 
+// Cumulative per scanner (per independently replayed segment). A hit is
+// not a successful delivery, and neither is evidence of a rendered card.
+#[cfg(test)]
+#[derive(Default, Serialize)]
+pub(crate) struct ReplayCache {
+    cell_switches: u64,
+    reuse_sent: u64,
+    reuse_rejected: u64,
+    reuse_applied: u64,
+    expired_replies: u64,
+    applied_replies: u64,
+    rejected_replies: u64,
+}
+
 /// One immutable selection of the two tracks for the current tick. The borrow
 /// prevents any consumer from changing selection midway through publication.
 #[derive(Clone, Copy, Default)]
@@ -369,6 +398,16 @@ pub(crate) struct CardReadings<'a> {
 }
 
 impl AffixScanner {
+    #[cfg(test)]
+    pub(crate) fn card_generations(&self) -> [u64; 2] {
+        self.cards.each_ref().map(|t| t.generation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cache_diagnostics(&self) -> &ReplayCache {
+        &self.replay_cache
+    }
+
     pub fn new(data_dir: &Path, trace: bool) -> Self {
         // One model owner. A focus scan can wait behind Prepare. Only the
         // stable comparison may queue behind it, on a later fresh frame.
@@ -508,6 +547,8 @@ impl AffixScanner {
             }
         });
         Self {
+            #[cfg(test)]
+            replay_cache: Default::default(),
             request,
             prepare_sent: false,
             core: Vec::new(),
@@ -574,10 +615,15 @@ impl AffixScanner {
     }
 
     pub fn views(&self) -> [Option<&AffixView>; 2] {
-        if self.cards[0].selected == usize::MAX { return [None, None]; }
+        if !matches!(self.cards[0].selected, Selection::View(_)) { return [None, None]; }
         let hovered = self.cards[0].active();
         let equipped = &self.cards[1];
-        let same_slot = hovered.and_then(|h| equipped.views.iter().find(|v| v.target_index == h.target_index));
+        let same_slot = hovered.and_then(|h| {
+            if !matches!(equipped.selected, Selection::View(_)) { return None; }
+            let mut matches = equipped.views.iter().filter(|v| v.target_index == h.target_index);
+            let view = matches.next()?;
+            matches.next().is_none().then_some(view)
+        });
         [hovered, if hovered.is_some() { same_slot } else { equipped.active() }]
     }
 
@@ -593,7 +639,9 @@ impl AffixScanner {
             let track = &self.cards[i];
             if track.missed_frames != 0 {
                 CardStatus::Absent
-            } else if track.selected == usize::MAX {
+            } else if track.selected == Selection::Uncertain {
+                CardStatus::Unknown
+            } else if track.selected == Selection::Missing {
                 CardStatus::NoTarget
             } else if let Some(view) = views[i] {
                 view.status()
@@ -648,7 +696,8 @@ impl AffixScanner {
         let index = usize::from(self.cards[0].active().is_none());
         let track = &mut self.cards[index];
         if track.views.len() < 2 { return false; }
-        track.selected = (track.selected + 1) % track.views.len();
+        let Selection::View(i) = track.selected else { return false };
+        track.selected = Selection::View((i + 1) % track.views.len());
         true
     }
 
@@ -832,7 +881,26 @@ impl AffixScanner {
                     self.crop_buffer = pixels;
                     let track = &mut self.cards[card];
                     let current = source.is_some() && generation == track.generation;
-                    let applied = current && source.is_some_and(|(frame,size)| track.apply_scan(outcome, frame, size, now));
+                    #[cfg(test)]
+                    let reused = current && track.opening.as_ref().is_some_and(|o| o.reused_cell.is_some());
+                    let applied = current && source.is_some_and(|(frame, size)| {
+                        // A cache hit skips OCR, but matching is still asynchronous.
+                        // The current frame must satisfy the same identity test as
+                        // the dispatch frame, including pixels outside the text stamp.
+                        let confirmed = track.opening.as_mut().is_some_and(|opening| {
+                            self.bag_hover.confirm_reuse(opening, frame, size, equipment_tab)
+                        });
+                        #[cfg(test)]
+                        if reused && !confirmed { self.replay_cache.reuse_rejected += 1; }
+                        confirmed && track.apply_scan(outcome, frame, size, now)
+                    });
+                    #[cfg(test)]
+                    {
+                        self.replay_cache.expired_replies += u64::from(!current);
+                        self.replay_cache.applied_replies += u64::from(applied);
+                        self.replay_cache.rejected_replies += u64::from(current && !applied);
+                        self.replay_cache.reuse_applied += u64::from(reused && applied && track.active().is_some());
+                    }
                     if applied && card == 0 && equipment_tab
                         && self.focus == rune_item::Focus::Equipment
                     {
@@ -894,11 +962,14 @@ impl AffixScanner {
         if equipment_tab && wheel.is_none() && self.inventory_y.is_some() {
             let cell = rune_item::bag_cells(size, cursor_x, self.inventory_y).next();
             let origin = self.bag_hover.cell;
-            if self.bag_hover.moved(cell, now) {
+            let tracking = self.cards.iter().any(|t| t.opening.is_some() || t.cached.is_some());
+            if self.bag_hover.moved(cell, now, tracking) {
+                #[cfg(test)]
+                { self.replay_cache.cell_switches += 1; }
                 let (cleared, cached) = self.clear_cards();
                 changed |= cleared;
                 if self.focus == rune_item::Focus::Equipment {
-                    if let (Some(origin), Some(card)) = (origin, cached) {
+                    if let Some(card) = cached {
                         self.bag_hover.previous = Some((origin, card));
                     }
                 }
@@ -1013,6 +1084,10 @@ impl AffixScanner {
                 }
             }
         }
+        let reused_cell = match &target {
+            ScanTarget::Equipment(Some(_)) => self.bag_hover.cell,
+            _ => None,
+        };
         match self.request.try_send(ScanRequest::Read(ScanJob {
             card: card_index,
             generation,
@@ -1040,6 +1115,9 @@ impl AffixScanner {
                     self.bag_hover.previewed = true;
                     card.preview = true;
                 }
+                card.reused_cell = reused_cell;
+                #[cfg(test)]
+                if reused_cell.is_some() { self.replay_cache.reuse_sent += 1; }
                 card.attempts += 1;
                 card.submitted = Some(card.sample.clone());
                 if let Some(timing) = &mut self.frame_timing {
@@ -1141,7 +1219,7 @@ impl AffixScanner {
                 _ => [found.and_then(|cards| self.focus.bounds(cards.hovered, size.1)), None],
             }
         };
-        self.lone_worn = matches!(bounds, [Some(_), None]) && !wheel
+        let worn_banner = matches!(bounds, [Some(_), None]) && !wheel
             && (matches!(self.focus, rune_item::Focus::Worn { .. })
                 || self.locator.lone_equipped_banner());
         if let [Some(only), None] = bounds {
@@ -1178,6 +1256,12 @@ impl AffixScanner {
         // Use the same tracked rectangles for clearance and rail sampling.
         // A flickering border must not move a tooltip with stationary text.
         let tracked = self.card_bounds();
+        // An equipped rail can remain visible after the focus rail fades.
+        // Resolve its role first. A surviving, verified direct read does not
+        // become a bag comparison just because the banner was missed once.
+        self.lone_worn = matches!(tracked, [Some(_), None])
+            && ((bounds[0].is_some() && worn_banner)
+                || (self.lone_worn && verified[0] && previous_generation == self.cards[0].generation));
         // Freeze the source side while the same tooltip is open. In particular
         // moving the pointer over a pinned chat link must not flip its guide.
         self.opens_right = match tracked {
@@ -1325,7 +1409,7 @@ struct CardTrack {
     cached: Option<CachedCard>,
     issue: Option<AffixIssue>,
     views: Vec<AffixView>,
-    selected: usize,
+    selected: Selection,
 }
 
 // Two edges of a metal rail can alternate as the scene behind it changes.
@@ -1343,10 +1427,13 @@ fn steady_rails(old: RectI, mut next: RectI, stationary: bool, height: usize) ->
 }
 
 impl CardTrack {
-    fn active(&self) -> Option<&AffixView> { self.views.get(self.selected) }
+    fn active(&self) -> Option<&AffixView> {
+        let Selection::View(index) = self.selected else { return None };
+        self.views.get(index)
+    }
 
     fn discard_views(&mut self) -> bool {
-        self.selected = 0;
+        self.selected = Selection::default();
         let changed = !self.views.is_empty();
         self.views.clear();
         changed
@@ -1423,7 +1510,7 @@ impl CardTrack {
                         || !opening.submitted.as_ref().is_some_and(|s| opening.sample.similar(s, 3))
                     {
                         self.generation = self.generation.wrapping_add(1);
-                        opening.discard_preview();
+                        opening.discard_speculative();
                     } else {
                         opening.preview = false;
                     }
@@ -1450,7 +1537,7 @@ impl CardTrack {
         // A response may beat the next successful capture. Do not publish
         // unconfirmed pixels or charge the regular retry budget.
         if opening.preview {
-            opening.discard_preview();
+            opening.discard_speculative();
             return false;
         }
         opening.retry_at = now + Duration::from_millis(24);
@@ -1505,7 +1592,7 @@ impl CardTrack {
                 complete: issue != Some(AffixIssue::Incomplete),
             });
             self.opening = None;
-            self.selected = 0;
+            self.selected = Selection::default();
             self.views = result.views;
         } else if opening.attempts < MAX_ATTEMPTS {
             return false;
@@ -1526,6 +1613,7 @@ struct CachedCard {
 
 struct OpeningCard {
     preview: bool,
+    reused_cell: Option<(i32, i32)>,
     anchor: RectI,
     bounds: RectI,
     first_seen: Instant,
@@ -1539,8 +1627,9 @@ struct OpeningCard {
 }
 
 impl OpeningCard {
-    fn discard_preview(&mut self) {
+    fn discard_speculative(&mut self) {
         self.preview = false;
+        self.reused_cell = None;
         self.submitted = None;
         self.attempts = 0;
     }
@@ -1548,6 +1637,7 @@ impl OpeningCard {
     fn new(frame: &[u8], size: (usize, usize), bounds: RectI, now: Instant) -> Self {
         Self {
             preview: false,
+            reused_cell: None,
             anchor: bounds,
             bounds,
             first_seen: now,
@@ -1829,7 +1919,10 @@ fn finish_scan(job: &ScanJob, response: Option<OcrResponse>) -> ScanOutcome {
     let change_bottom = views.iter().flat_map(|v| &v.changes)
         .map(|c| lines[c.line].rect.y).max().unwrap_or(0);
     let mut stamp = TextStamp::new(job, header, &lines, change_bottom);
-    stamp.include_gem_icons(job, &views, &lines);
+    stamp.include_socket_regions(job, &views, &lines);
+    for &region in views.iter().flat_map(|v| &v.traits.gutters) {
+        stamp.include_region(job, region);
+    }
     Ok(Some(ScanResult { stamp, views, issue }))
 }
 
@@ -1864,6 +1957,15 @@ struct TextStamp {
 }
 
 impl TextStamp {
+    fn include_region(&mut self, job: &ScanJob, region: RectI) {
+        if self.regions.iter().any(|(r, _)| *r == region) { return; }
+        let local = translated(region, (-job.crop.x, -job.crop.y));
+        let stamp = content_stamp(&job.pixels, job.crop.w as usize, job.crop.h as usize, local, job.height);
+        if !stamp.0.is_empty() {
+            self.regions.push((region, stamp));
+        }
+    }
+
     fn new(job: &ScanJob, header: RectI, lines: &[Line], change_bottom: i32) -> Self {
         let scale = |n: f32| (n * job.height as f32 / 1152.0).round() as i32;
         // A stable header alone cannot validate a previous item's loss list.
@@ -2326,6 +2428,34 @@ fn read_item_power(text: &str) -> Option<u32> {
     digits.parse().ok().filter(|&value| value > 0)
 }
 
+// A normal item can repeat the bare equipment type in the larger name
+// and the smaller type line. A lone slot word or a partial power label is
+// insufficient. Never infer a rarity or a missing item name from the guide.
+fn plain_type(lines: &[Line], kind: &Line, power: &Line, height: usize) -> bool {
+    let name = kind.text.trim();
+    if !matches!(name, "头盔" | "胸甲" | "手套" | "裤子" | "靴子" | "戒指" | "护符")
+        && weapon_name(name).is_none()
+    {
+        return false;
+    }
+    let unit = |v: i32| (v * height as i32 + 600) / 1200;
+    let k = kind.rect;
+    if read_item_power(&power.text).is_none() || (power.rect.x - k.x).abs() > unit(6)
+        || power.rect.y - k.y < k.h / 2 || power.rect.y - k.y > k.h * 2
+    {
+        return false;
+    }
+    let mut above = lines.iter().filter(|l| {
+        let r = l.rect;
+        (k.x - r.x).abs() <= unit(8) && r.y < k.y && k.y - r.y <= unit(52)
+            && l.text.chars().any(char::is_alphabetic)
+    });
+    let Some(title) = above.next() else { return false };
+    let t = title.rect;
+    above.next().is_none() && title.text.trim() == name && t.h > k.h && t.w > k.w
+        && (k.y - t.y - t.h).abs() <= unit(12)
+}
+
 fn match_tooltip(
     lines: &[Line],
     targets: &[GearAffixes],
@@ -2355,9 +2485,9 @@ fn match_tooltip(
                 delta > 0
                     && delta < scaled(37.0)
                     && (power.rect.x - line.rect.x).abs() < scaled(max_inset)
-                    && ["先祖", "传奇", "暗金", "神话", "稀有", "魔法", "普通"]
+                    && (["先祖", "传奇", "暗金", "神话", "稀有", "魔法", "普通"]
                         .iter()
-                        .any(|rarity| text.contains(rarity))
+                        .any(|rarity| text.contains(rarity)) || plain_type(lines, line, power, height))
             })?;
             Some((power, kind))
         })
@@ -2481,6 +2611,7 @@ fn match_tooltip(
         unresolved: target.unresolved,
         target_index,
         choices,
+        alt_switch: false,
         kind_rect: kind.rect,
         title_rect,
         legendary: kind_text.contains("传奇"),
@@ -2686,6 +2817,7 @@ fn match_core_rows(
     let target_labels: Vec<_> = target.labels.iter().map(|name| affix_name(name)).collect();
     let core_labels: Vec<_> = job.core.iter().map(|name| affix_name(name)).collect();
     let mut found = vec![false; target_labels.len()];
+    let mut candidates = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if line.rect.y < start || line.rect.y >= stop || (line.rect.x - left).abs() > scaled(58.0)
             || effect_rows.contains(&line.rect.y) {
@@ -2718,17 +2850,17 @@ fn match_core_rows(
         // A header and footer alone do not prove we read the affix area.
         // Count known numeric non-target affixes too, after excluding base stats and losses.
         view.has_affix_body |= line.number_x.is_some();
-        // Ordinary and tempered targets can share a name but occupy separate rows.
-        let index = view.traits.pick(job, left, line, name, &target.labels, &target_labels, &found);
-        if let Some(index) = index {
-            found[index] = true;
-        }
+        candidates.push((i, line, name));
+    }
+    let assignments = view.traits.assignments(job, left, &target.labels, &target_labels, &candidates, &mut found);
+    for ((i, line, name), index) in candidates.into_iter().zip(assignments) {
         let marked = index.is_some() && line.number_x.is_some();
         let next = lines.get(i + 1).filter(|l| l.rect.y + l.rect.h <= stop);
-        view.observe_roll(raw, name, marked, job, line, next);
+        view.observe_roll(roll_text(&line.text), name, marked, job, line, next);
         // Core is a style on a matched slot target, never an independent match.
-        if index.is_some() {
+        if let Some(index) = index {
             let is_core = core_labels.iter().any(|core| core == name);
+            view.traits.stat_targets.push(index);
             view.stats.push((view.rows.len(), name.to_owned(), is_core));
             view.rows.push(mark_row(left, line.rect, height));
         }
@@ -2915,6 +3047,7 @@ mod tests {
         }
         assert!(scanner.queued_equipped.is_none());
         assert_eq!(scanner.scans_started(), 0);
+        assert_eq!(scanner.cache_diagnostics().expired_replies, 2);
     }
 
     #[test]
@@ -3349,6 +3482,31 @@ mod tests {
     }
 
     #[test]
+    fn plain_equipment_requires_the_full_repeated_header_and_power() {
+        // Original OCR spans from the two sides of the rapid02 amulet comparison.
+        let row = |s: &str, x, y, w, h| Line {
+            text: s.into(), rect: RectI { x, y, w, h },
+            number_x: s.contains(|c: char| c.is_ascii_digit()).then_some(x),
+        };
+        let title = row("护符", 1116, 222, 79, 44);
+        let kind = row("护符", 1120, 272, 59, 32);
+        let power = row("850物品强度", 1121, 308, 155, 29);
+        let peer = row("传奇护符", 582, 312, 108, 32);
+        let base = row("157所有抗性(-16.3%坚韧)", 1123, 372, 389, 32);
+        assert!(plain_type(std::slice::from_ref(&title), &kind, &power, 1440));
+        assert!(!plain_type(&[], &kind, &power, 1440));
+        assert!(!plain_type(std::slice::from_ref(&peer), &kind, &power, 1440));
+        assert!(!plain_type(std::slice::from_ref(&title), &kind, &base, 1440));
+        let target = [target("护符", "", &[])];
+        let lines = [title, kind, power, base];
+        let view = match_tooltip(&lines, &target, 1440).unwrap().unwrap();
+        assert_eq!(view.slot, "护符");
+        assert!(!view.legendary && view.stats.is_empty());
+        assert!(match_tooltip(&lines[1..], &target, 1440).is_err());
+        assert!(matches!(match_tooltip(&lines, &[], 1440), Err((AffixIssue::NoTarget, _))));
+    }
+
+    #[test]
     fn ambiguous_type_is_unknown_and_a_known_wrong_slot_wins_over_the_title() {
         let sword = [target("剑", "冷月", &[])];
         for heading in ["先祖神话暗金刮", "先祖传奇双手钉", "先祖未知剑", "先祖暗金单手双手剑"] {
@@ -3455,7 +3613,7 @@ mod tests {
         variant.gear_affixes = job.targets.clone();
         let mut pixels = vec![0u8; 2560 * 1440 * 4];
         let inspect = |scanner: &mut AffixScanner, pixels: &[u8], alt, expected: Option<usize>| {
-            scanner.select_live_slot(&variant, "Druid", &crate::paragon::Frame { width:2560, height:1440, pixels }, alt);
+            scanner.select_live_slot(&variant, "Druid", &crate::paragon::Frame { width:2560, height:1440, pixels }, crate::scene::PanelInput::KeyboardMouse, alt);
             assert_eq!(scanner.views().map(|v| v.map(|v|v.target_index)), [expected;2]);
         };
         for alt in [false, true, false] {
@@ -3935,13 +4093,13 @@ mod tests {
         let start = Instant::now();
         let mut hover = BagHover::default();
         let cell = |x, y| rune_item::bag_cells((2560, 1440), x, Some(y)).next();
-        assert!(!hover.moved(cell(2387, 1230), start));
-        assert!(!hover.moved(cell(2391, 1235), start));
+        assert!(!hover.moved(cell(2387, 1230), start, false));
+        assert!(!hover.moved(cell(2391, 1235), start, true));
         assert!(hover.resume.is_none());
-        assert!(hover.moved(cell(2462, 1016), start));
-        assert!(!hover.moved(cell(2461, 1018), start + Duration::from_millis(35)));
+        assert!(hover.moved(cell(2462, 1016), start, true));
+        assert!(!hover.moved(cell(2461, 1018), start + Duration::from_millis(35), false));
         assert_eq!(hover.resume, Some(start + Duration::from_millis(70)));
-        assert!(hover.moved(cell(2387, 1016), start + Duration::from_millis(80)));
+        assert!(hover.moved(cell(2387, 1016), start + Duration::from_millis(80), false));
     }
 
     #[test]
@@ -3956,7 +4114,7 @@ mod tests {
         let start = Instant::now();
         let origin = rune_item::bag_cells(size, 2243, Some(1013)).next();
         let next = rune_item::bag_cells(size, 2462, Some(1013)).next();
-        assert!(!scanner.bag_hover.moved(origin, start));
+        assert!(!scanner.bag_hover.moved(origin, start, false));
         assert!(scanner.bag_hover.accepts_frame(&frame, size, start));
         let track = &mut scanner.cards[0];
         track.observe(&frame, size, Some(bounds), false, start);
@@ -3992,7 +4150,7 @@ mod tests {
         assert!(!hover.accepts_frame(&vec![32; frame.len()], size, resume - Duration::from_millis(10)));
         assert!(hover.accepts_frame(&frame, size, resume));
         hover.previous = previous;
-        assert!(hover.moved(origin, resume));
+        assert!(hover.moved(origin, resume, false));
         assert!(hover.accepts_frame(&frame, size, hover.resume.unwrap()));
         assert_ne!(origin, next);
     }
@@ -4067,7 +4225,7 @@ mod tests {
             effect_details: Vec::new(), talisman_slot: None,
             sockets: sockets::Hints::default(),
             power_line: None, power_target: None,
-            total: 1, card: bounds, target_index: 0, choices: vec![0], kind_rect: row,
+            total: 1, card: bounds, target_index: 0, choices: vec![0], alt_switch: false, kind_rect: row,
             title_rect: row, legendary: true, complete: true, has_affix_body: true, header: row,
         };
         Ok(Some(ScanResult {

@@ -13,7 +13,7 @@ pub(super) struct Roll {
     ranged: bool,
     multiplier: bool,
     above_base: bool,
-    red_delta: bool,
+    verified_delta: bool,
     reported_change: Option<i64>,
 }
 
@@ -135,7 +135,7 @@ impl Roll {
             ranged,
             multiplier,
             above_base,
-            red_delta: false,
+            verified_delta: false,
             reported_change,
         })
     }
@@ -145,12 +145,12 @@ impl Roll {
         // A game-supplied delta must agree. Without it, both actual values
         // have to lie within independently read ranges on their own cards.
         // The displayed base range can be lower than the actual equipped
-        // value. For those or a multiplier insist on a printed red delta
+        // value. For those or a multiplier insist on a signed, colored delta
         // as well as both rolls. Never infer the size of a quality bonus.
         if self.percent != equipped.percent
             || self.multiplier != equipped.multiplier
             || self.above_base
-            || ((equipped.above_base || self.multiplier) && !(self.ranged && self.red_delta))
+            || ((equipped.above_base || self.multiplier) && !(self.ranged && self.verified_delta))
             || equipped.reported_change.is_some()
             || self
                 .reported_change
@@ -197,6 +197,11 @@ impl Change {
         if !absent.missing.iter().any(|s| affix_name(s) == self.name)
             || absent.stats.iter().any(|s| s.1 == self.name)
             || present.stats.iter().filter(|s| s.1 == self.name).count() != 1
+            || present.stats.iter().zip(&present.traits.stat_targets).any(|(s, target)| {
+                s.1 == self.name && present.traits.pending_targets.contains(target)
+            })
+            || present.traits.unmarked.contains(&self.name)
+            || absent.traits.unmarked.contains(&self.name)
         {
             return false;
         }
@@ -241,6 +246,32 @@ fn compact_red_row(pixels: &[u8], pitch: usize, r: crate::matcher::RectI) -> boo
 }
 
 impl AffixView {
+    // A link and its F8 value must refer to the same original guide row.
+    // OCR order is local to the card, and names alone lose the temper suffix.
+    pub(crate) fn paired_stat(&self, position: usize, other: &Self) -> Option<usize> {
+        if self.target_index != other.target_index || self.slot != other.slot {
+            return None;
+        }
+        let (_, name, _) = self.stats.get(position)?;
+        let target = self.traits.stat_targets.get(position)?;
+        if [self, other].iter().any(|view| {
+            view.traits.unmarked.contains(name) || view.traits.pending_targets.contains(target)
+        }) {
+            return None;
+        }
+        let index = other.traits.stat_targets.iter().position(|t| t == target)?;
+        (other.stats.get(index)?.1 == *name).then_some(index)
+    }
+
+    // A green amount belongs to the actual matched affix row. The same
+    // letters can also occur in a skipped effect paragraph or a base stat.
+    fn matched_change_row(&self, name: &str, row: crate::matcher::RectI, height: usize) -> bool {
+        let mark = super::mark_row(self.header.x, row, height);
+        self.stats.iter().any(|(index, key, _)| {
+            key == name && self.rows.get(*index) == Some(&mark)
+        })
+    }
+
     pub(super) fn collect_changes(
         &mut self,
         job: &ScanJob,
@@ -319,6 +350,9 @@ impl AffixView {
                 }
                 roll
             } else {
+                if !self.matched_change_row(&name, r, job.height) {
+                    continue;
+                }
                 // A wrapped delta must close the previous row's opening
                 // parenthesis. Do not join another label or a new stat.
                 let joined;
@@ -377,19 +411,22 @@ impl AffixView {
     ) {
         // Count even a second unmarked occurrence. One normal and one
         // tempered roll must not be paired by order or silently summed.
+        if !marked {
+            self.traits.unmarked.push(name.to_owned());
+        }
         if let Some(index) = self.stats.iter().position(|(_, key, _)| key == name) {
             self.rolls.retain(|r| r.stat != index);
-        } else if marked {
+        } else if marked && !self.traits.unmarked.iter().any(|key| key == name) {
             let joined;
             let wrapped = raw.trim_end().ends_with(['(', '（', '{']);
             let (text, ink) = if wrapped {
-                // Only consume a negative delta immediately below the same
+                // Require the signed continuation immediately below the same
                 // line. The caller already bounded this by the affix area.
                 let Some(next) = next else { return };
                 let (r, n) = (line.rect, next.rect);
                 if job.card != 0 || n.y < r.y + r.h / 2 || n.y > r.y + 2 * r.h
                     || (n.x - r.x).abs() > r.h || next.number_x.is_none()
-                    || !next.text.trim_start().starts_with(['-', '−', '–'])
+                    || !next.text.trim_start().starts_with(['+', '-', '−', '–'])
                 {
                     return;
                 }
@@ -400,18 +437,18 @@ impl AffixView {
             };
             let upgraded = job.card == 1 && self.traits.quality_bonus.is_some_and(|n| n > 0);
             let Some(mut roll) = Roll::parse(text, self.stats.len(), upgraded) else { return };
-            let loss = job.card == 0 && roll.reported_change.is_some_and(|n| n < 0);
+            let delta = roll.reported_change.filter(|&n| job.card == 0 && n != 0);
             let strict = roll.above_base || roll.multiplier || wrapped;
             if strict && label(raw) != name {
                 return;
             }
-            if loss && (strict || label(raw) == name) {
+            if let Some(value) = delta.filter(|_| strict || label(raw) == name) {
                 let local = translated(ink.rect, (-job.crop.x, -job.crop.y));
-                roll.red_delta = crate::native_ocr::change_ink(
-                    &job.pixels, job.crop.w as usize, local, false,
+                roll.verified_delta = crate::native_ocr::change_ink(
+                    &job.pixels, job.crop.w as usize, local, value > 0,
                 );
             }
-            if wrapped && (!roll.red_delta || !roll.ranged) {
+            if wrapped && (!roll.verified_delta || !roll.ranged) {
                 return;
             }
             self.rolls.push(roll);
@@ -433,10 +470,8 @@ impl AffixView {
         {
             for roll in &self.rolls {
                 let name = &self.stats[roll.stat].1;
-                let Some(other) = equipped
-                    .rolls
-                    .iter()
-                    .find(|r| equipped.stats[r.stat].1 == *name)
+                let Some(pair) = self.paired_stat(roll.stat, equipped) else { continue };
+                let Some(other) = equipped.rolls.iter().find(|r| r.stat == pair)
                 else {
                     continue;
                 };
@@ -483,11 +518,11 @@ mod tests {
     };
 
     fn chest(body: &[&str]) -> AffixView {
-        let targets = [target(
-            "胸甲",
-            "冷月",
-            &["怒气回复", "护甲值", "生命上限", "暴击几率"],
-        )];
+        chest_with_targets(body, &["怒气回复", "护甲值", "生命上限", "暴击几率"])
+    }
+
+    fn chest_with_targets(body: &[&str], labels: &[&str]) -> AffixView {
+        let targets = [target("胸甲", "冷月", labels)];
         let lines: Vec<_> = ["冷月的回声", "先祖传奇胸甲", "820 物品强度"]
             .into_iter()
             .chain(body.iter().copied())
@@ -685,6 +720,79 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_rows_never_authorize_a_delta_in_either_order() {
+        // Normal and tempered armor share the same label. Use the ranges
+        // from the item catalog and the recorded armor row from #253.
+        let ordinary = "+899护甲值[780-980]";
+        let tempered = "+2,524护甲值[1,250-2,000]";
+        let plain = chest(&[ordinary, "需要等级 70"]);
+        assert_eq!(compare(&plain, &plain)[1], "持平  护甲值");
+        for rows in [[ordinary, tempered], [tempered, ordinary]] {
+            let two = chest(&[rows[0], rows[1], "需要等级 70"]);
+            assert_eq!(two.stats.len(), 1);
+            assert_eq!(compare(&two, &plain), ["同名词条差值待确认"]);
+            assert_eq!(compare(&plain, &two), ["同名词条差值待确认"]);
+        }
+    }
+
+    #[test]
+    fn same_name_links_and_deltas_follow_the_actual_guide_row() {
+        let ordinary = "+899护甲值[780-980]";
+        let tempered = "+1,875护甲值[1,250-2,000]";
+        for labels in [["护甲值", "护甲值（回火）"], ["护甲值（回火）", "护甲值"]] {
+            let read = |rows: &[&str]| chest_with_targets(rows, &labels);
+            let a = read(&[ordinary, "需要等级 70"]);
+            let b = read(&[tempered, "需要等级 70"]);
+            assert_eq!(a.paired_stat(0, &b), None);
+            assert_eq!(compare(&a, &b), ["同名词条差值待确认"]);
+            assert_eq!(compare(&b, &a), ["同名词条差值待确认"]);
+            assert_eq!(a.paired_stat(0, &a), Some(0));
+            let first = read(&[ordinary, tempered, "需要等级 70"]);
+            let second = read(&[tempered, ordinary, "需要等级 70"]);
+            assert_eq!(first.paired_stat(0, &second), Some(1));
+            assert_eq!(first.paired_stat(1, &second), Some(0));
+            assert_eq!(compare(&first, &second), ["同名词条差值待确认"]);
+            let uncertain = read(&[ordinary, "+1,875护甲值", "需要等级 70"]);
+            assert_eq!(uncertain.paired_stat(1, &second), None);
+        }
+    }
+
+    #[test]
+    fn confirmed_temper_wins_over_an_earlier_unclassified_name() {
+        // The two armor lines on the equipped trousers in equip01.
+        let earlier = "+1,833护甲值[1,561 -1,962]";
+        let temper = "+1,601 护甲值[1,250-2,000]";
+        for rows in [[earlier, temper], [temper, earlier]] {
+            let view = chest_with_targets(&[rows[0], rows[1], "需要等级 70"], &["护甲值（回火）"]);
+            assert_eq!(view.traits.stat_targets, [0]);
+            assert!(view.traits.pending_targets.is_empty());
+            assert_eq!(view.rows[view.stats[0].0].y, if rows[0] == temper { 97 } else { 125 });
+            assert!(view.rolls.is_empty());
+        }
+    }
+
+    #[test]
+    fn explicit_gain_needs_the_matched_row_on_the_same_card() {
+        // The two-line green gain and the strength row come from #253.
+        let mut focus = chest(&["+1,406生命上限[1,226-1,450](", "+1,406)", "需要等级 70"]);
+        let equipped = chest(&["+3 怒气回复 [3-4]", "需要等级 70"]);
+        let row = RectI { x: 48, y: 99, w: 210, h: 19 };
+        assert!(focus.matched_change_row("生命上限", row, 1152));
+        assert!(!focus.matched_change_row("生命上限", RectI { y: 127, ..row }, 1152));
+        let gain = Change { line: 3, name: "生命上限".into(), signed: 140600, percent: false };
+        focus.changes.push(gain.clone());
+        assert!(gain.confirmed(&focus, &equipped));
+        let conflict = chest(&["+1,875生命上限[1,000-1,500]", "需要等级 70"]);
+        assert!(!gain.confirmed(&focus, &conflict));
+        let mut duplicate = chest(&[
+            "+1,406生命上限[1,226-1,450](", "+1,406)",
+            "+1,875生命上限[1,000-1,500]", "需要等级 70",
+        ]);
+        duplicate.changes.push(gain.clone());
+        assert!(!gain.confirmed(&duplicate, &equipped));
+    }
+
+    #[test]
     fn unknown_is_not_a_zero_and_duplicate_rolls_are_not_summed() {
         let equipped = chest(&["+175 护甲值 [120 - 220]", "需要等级 58"]);
         for body in [
@@ -860,20 +968,20 @@ mod tests {
         }
         for row in ["+160点力量[150-180]", "+160点力量[150-180](-64)", "+160点力量(-65)"] {
             let mut roll = Roll::read(row, 0).unwrap();
-            roll.red_delta = roll.reported_change.is_some();
+            roll.verified_delta = roll.reported_change.is_some();
             assert!(roll.difference(&upgraded).is_none());
         }
         let mut focus = Roll::read("+160点力量+[150-180](-65)", 0).unwrap();
         assert!(focus.difference(&upgraded).is_none());
-        focus.red_delta = true;
+        focus.verified_delta = true;
         assert_eq!(focus.difference(&upgraded).as_deref(), Some("减少 65"));
         let multi = Roll::parse("x31%暴击伤害增倍[13-25]%", 0, true).unwrap();
         let mut percent = Roll::read("×18%暴击伤害增倍[13-25]%(-13%)", 0).unwrap();
         assert!(percent.difference(&multi).is_none());
-        percent.red_delta = true;
+        percent.verified_delta = true;
         assert_eq!(percent.difference(&multi).as_deref(), Some("减少 13 个百分点"));
         let mut additive = Roll::read("+18%暴击伤害[13-25]%(-13%)", 0).unwrap();
-        additive.red_delta = true;
+        additive.verified_delta = true;
         assert!(additive.difference(&multi).is_none());
         for row in [
             "×18%暴击伤害[13-25]%(-13%)", "+18%暴击伤害增倍[13-25]%(-13%)",
@@ -908,7 +1016,7 @@ mod tests {
         for y in 84..124 {
             for x in 35..125 { job.pixels[4 * (240 * y + x) + 2] = 220; }
         }
-        assert!(read(&job, &tail)[0].red_delta);
+        assert!(read(&job, &tail)[0].verified_delta);
         tail.rect.x += 35;
         assert!(read(&job, &tail).is_empty());
         tail.rect.x -= 35;

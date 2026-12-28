@@ -1,7 +1,7 @@
 //! One immutable set of targets per selection, and one set of observations
 //! per side. Socket lines never become ordinary stats or comparison rolls.
 use super::{
-    content_stamp, gems, translated, AffixScanner, AffixView, BuildData, Line, RectI, ScanJob,
+    gems, AffixScanner, AffixView, BuildData, Line, RectI, ScanJob,
     TextStamp,
 };
 use crate::build_data::gear_runes::{RuneKind, RuneTarget};
@@ -46,12 +46,20 @@ pub(crate) enum Kind {
 pub(crate) struct Hints {
     pub marks: Vec<(RectI, Kind)>,
     pub runes: [bool; 2],
-    gem_lines: Vec<usize>,
+    gem_lines: Vec<(usize, RectI)>,
+    rune_continuation: Option<RectI>,
     details: Vec<String>,
 }
 
 #[cfg(test)]
 impl Hints {
+    pub(super) fn stamped_bounds(&self, stamp: &TextStamp) -> Vec<[i32; 4]> {
+        self.gem_lines.iter().map(|&(_, r)| {
+            assert!(stamp.regions.iter().any(|(b, s)| *b == r && !s.0.is_empty()));
+            [r.x, r.y, r.w, r.h]
+        }).collect()
+    }
+
     pub(crate) fn group(&self, role: &str) -> Vec<String> {
         let mut details = self.details.clone();
         if let Some(first) = details.first_mut() {
@@ -59,6 +67,30 @@ impl Hints {
         }
         details
     }
+}
+
+// Some complete names wrap after the offering ratio. Only join one
+// immediately aligned alphabetic continuation. The recognizer can return
+// the icon in the first line's gutter as a separate one-character box.
+fn rune_continuation(body: &[&Line], left: i32, height: usize) -> Option<usize> {
+    let title = body.first()?;
+    let a = title.rect;
+    let scale = |n: i32| (n * height as i32 + 576) / 1152;
+    if !super::rune_heading(&title.text) || a.w < scale(240) || a.x < left + scale(15) {
+        return None;
+    }
+    let second = body.get(1)?;
+    let icon = second.rect;
+    let separate_glyph = icon.x + icon.w <= a.x && icon.w <= scale(30)
+        && icon.y >= a.y && icon.y + icon.h / 2 < a.y + a.h
+        && second.text.chars().count() == 1;
+    let n = if separate_glyph { 2 } else { 1 };
+    let next = body.get(n)?;
+    let b = next.rect;
+    let suffix = next.text.trim();
+    ((a.x - b.x).abs() <= scale(6) && b.y >= a.y + a.h / 2 && b.y <= a.y + 2 * a.h
+        && (a.h - b.h).abs() <= a.h / 2 && !suffix.is_empty()
+        && suffix.chars().all(char::is_alphabetic)).then_some(n)
 }
 
 impl AffixView {
@@ -70,24 +102,21 @@ impl AffixView {
         heading: Option<i32>,
         end: Option<i32>,
     ) {
+        self.sockets.gem_lines.clone_from(&gems.rims);
         let Some(end) = end else { return };
-        if self
-            .weapon_type
-            .as_ref()
-            .is_some_and(|kind| !kind.matched())
-        {
-            return;
-        }
-        let Some(Some(target)) = job.vocabulary.sockets.get(self.target_index) else {
-            return;
-        };
+        let same_type = self.weapon_type.as_ref().is_none_or(|kind| kind.matched());
+        let target = job.vocabulary.sockets.get(self.target_index)
+            .and_then(Option::as_ref).filter(|_| same_type);
         if heading.is_none() && gems.start.is_none() {
             if let Some(gear) = job.targets.get(self.target_index) {
                 let empty = gems::empty_rows(job, lines, self.header, end, &gear.slot);
                 if !empty.is_empty() {
+                    // A visible empty socket is an observation of this item.
+                    // Do not recommend the guide's gems for a different weapon.
                     self.sockets.details = match target {
-                        Target::Runes(plan) => vec![plan.goal()],
-                        Target::Gems(plan) => plan.labels(),
+                        Some(Target::Runes(plan)) => vec![plan.goal()],
+                        Some(Target::Gems(plan)) => plan.labels(),
+                        None => Vec::new(),
                     };
                     self.sockets.details.push(format!("可见空插槽 ×{}", empty.len()));
                     self.sockets.gem_lines = empty;
@@ -95,6 +124,7 @@ impl AffixView {
                 }
             }
         }
+        let Some(target) = target else { return };
         let scaled = |n: f32| (n * job.height as f32 / 1152.).round() as i32;
         let left = self.header.x;
         let marker = |r: RectI| {
@@ -123,7 +153,26 @@ impl AffixView {
                     })
                     .collect();
                 let text: Vec<_> = body.iter().map(|l| l.text.as_str()).collect();
-                let evidence = plan.inspect(&text);
+                let mut evidence = plan.inspect(&text);
+                if evidence.details.is_empty() {
+                    if let Some(n) = rune_continuation(&body, left, job.height) {
+                        let title = format!("{}{}", text[0], text[n]);
+                        let joined: Vec<_> = std::iter::once(title.as_str())
+                            .chain(text[n + 1..].iter().copied()).collect();
+                        // The unmodified catalogue still has to identify both
+                        // names, the two numbers and every character of the title.
+                        evidence = plan.inspect(&joined);
+                        if !evidence.details.is_empty() {
+                            self.sockets.rune_continuation = Some(body[n].rect);
+                            for (i, _) in &mut evidence.rows {
+                                if *i > 0 { *i += n; }
+                            }
+                            if evidence.rows.first() == Some(&(0, RuneKind::Pair)) {
+                                evidence.rows.insert(1, (n, RuneKind::Pair));
+                            }
+                        }
+                    }
+                }
                 self.sockets.runes = evidence.matched;
                 self.sockets.details = evidence.details;
                 self.sockets
@@ -137,7 +186,6 @@ impl AffixView {
                 if evidence.observed.is_empty() {
                     return;
                 }
-                self.sockets.gem_lines = evidence.observed;
                 self.sockets.details = evidence.details;
                 self.sockets.marks.extend(
                     evidence
@@ -153,42 +201,18 @@ impl AffixView {
 // A gem's icon is part of the evidence. It sits outside the ordinary
 // text stamp, so a covered/replaced socket must invalidate the cache too.
 impl TextStamp {
-    pub(super) fn include_gem_icons(&mut self, job: &ScanJob, views: &[AffixView], lines: &[Line]) {
-        let mut seen = Vec::new();
+    pub(super) fn include_socket_regions(&mut self, job: &ScanJob, views: &[AffixView], lines: &[Line]) {
         for v in views {
-            for &index in &v.sockets.gem_lines {
-                if seen.contains(&index) {
-                    continue;
-                }
-                seen.push(index);
-                let r = lines[index].rect;
-                // The validated 1440p metal ring spans x=8..20 ±15 from the
-                // header and y=4..12 ±16 from the center of the effect.
-                let icon = RectI {
-                    x: v.header.x - 7,
-                    y: r.y + r.h / 2 - 12,
-                    w: 43,
-                    h: 41,
-                };
+            if let Some(tail) = v.sockets.rune_continuation {
+                self.include_region(job, tail);
+            }
+            for &(index, icon) in &v.sockets.gem_lines {
                 // The first empty label terminates the normal text stamp.
                 // Stamp each additional label as well as the hole itself.
                 if lines[index].text.trim() == "空插槽" {
-                    let local = translated(r, (-job.crop.x, -job.crop.y));
-                    let label = content_stamp(&job.pixels, job.crop.w as usize,
-                        job.crop.h as usize, local, job.height);
-                    self.regions.push((r, label));
+                    self.include_region(job, lines[index].rect);
                 }
-                let local = translated(icon, (-job.crop.x, -job.crop.y));
-                let stamp = content_stamp(
-                    &job.pixels,
-                    job.crop.w as usize,
-                    job.crop.h as usize,
-                    local,
-                    job.height,
-                );
-                if !stamp.0.is_empty() {
-                    self.regions.push((icon, stamp));
-                }
+                self.include_region(job, icon);
             }
         }
     }
@@ -197,7 +221,7 @@ impl TextStamp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::affix::{CardStatus, GearAffixes};
+    use crate::affix::{translated, CardStatus, GearAffixes};
     use crate::desktop_session::Selection;
     use std::{
         path::{Path, PathBuf},
@@ -322,7 +346,7 @@ mod tests {
         let select = |scanner: &mut AffixScanner, alt: bool| {
             scanner.select_live_slot(variant, &build.class_name, &crate::paragon::Frame {
                 width: 2560, height: 1440, pixels: &frame,
-            }, alt);
+            }, crate::scene::PanelInput::KeyboardMouse, alt);
         };
         select(&mut scanner, false);
         let main = scanner.views()[0].expect("main hand");

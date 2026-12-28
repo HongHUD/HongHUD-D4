@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::{CardTrack, OcrLine, RectI};
+use super::{CardTrack, OcrLine, OpeningCard, RectI};
 use std::collections::VecDeque;
 
 // Session-local, focused bag card only. Never retain a translated view or
@@ -137,40 +137,86 @@ impl History {
         pixels: &[u8],
         opaque: bool,
     ) -> Option<Vec<OcrLine>> {
-        let entry = self
-            .0
-            .iter()
-            .find(|e| e.client == client && e.cell == cell)?;
-        if !super::calibrated_fade(client) {
-            return (entry.crop == crop && entry.pixels == pixels).then(|| entry.lines.clone());
-        }
-        if !opaque || !same_rails(entry.crop, crop) {
-            return None;
-        }
-        // The top padding may move as a translucent rail becomes solid.
-        // Compare in absolute screen coordinates, then rebase local OCR boxes.
+        let entry = self.matching(client, cell, crop, crop, pixels, opaque)?;
+        // Rebase local OCR boxes when the top padding moves.
         let dy = entry.crop.y - crop.y;
-        let region = entry.region;
-        if region.y < crop.y
-            || region.y + region.h > crop.y + crop.h
-            || pixels.len() != crop.w as usize * crop.h as usize * 4
-        {
-            return None;
-        }
-        // No average error budget. Even one pixel outside the observed
-        // compositor noise envelope invalidates the entire candidate.
-        let previous = entry.pixels.chunks_exact(region.w as usize * 4);
-        if !rows(pixels, crop, region)
-            .zip(previous)
-            .all(|(a, b)| same_body(a, b))
-        {
-            return None;
-        }
         let mut lines = entry.lines.clone();
         for line in &mut lines {
             line.y += dy;
         }
         Some(lines)
+    }
+
+    pub(super) fn confirm(
+        &self,
+        client: (usize, usize),
+        cell: (i32, i32),
+        card: &OpeningCard,
+        frame: &[u8],
+    ) -> bool {
+        let source = RectI {
+            x: 0,
+            y: 0,
+            w: client.0 as i32,
+            h: client.1 as i32,
+        };
+        self.matching(
+            client,
+            cell,
+            card.bounds,
+            source,
+            frame,
+            card.sample.white == 4,
+        )
+        .is_some()
+    }
+
+    // Both the copied crop at dispatch and the live frame at delivery are
+    // compared to the original OCR pixels. Never accumulate a noise budget
+    // by comparing subsequent cache hits to one another.
+    fn matching(
+        &self,
+        client: (usize, usize),
+        cell: (i32, i32),
+        crop: RectI,
+        source: RectI,
+        pixels: &[u8],
+        opaque: bool,
+    ) -> Option<&Entry> {
+        let entry = self
+            .0
+            .iter()
+            .find(|e| e.client == client && e.cell == cell)?;
+        let calibrated = super::calibrated_fade(client);
+        let registered = if calibrated {
+            opaque && same_rails(entry.crop, crop)
+        } else {
+            entry.crop == crop
+        };
+        if !registered {
+            return None;
+        }
+        let region = entry.region;
+        if region.y < crop.y
+            || region.y + region.h > crop.y + crop.h
+            || region.x < source.x
+            || region.y < source.y
+            || region.x + region.w > source.x + source.w
+            || region.y + region.h > source.y + source.h
+            || pixels.len() != source.w as usize * source.h as usize * 4
+        {
+            return None;
+        }
+        if !calibrated && source == crop {
+            return (entry.pixels == pixels).then_some(entry);
+        }
+        // No average error budget. Even one pixel outside the observed
+        // compositor noise envelope invalidates the entire candidate.
+        let previous = entry.pixels.chunks_exact(region.w as usize * 4);
+        rows(pixels, source, region)
+            .zip(previous)
+            .all(|(a, b)| if calibrated { same_body(a, b) } else { a == b })
+            .then_some(entry)
     }
 }
 

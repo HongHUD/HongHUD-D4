@@ -1,0 +1,119 @@
+{
+  "selectionSha256": "ef6743209ce3af8116f5b5428bbbbe6bfe503a7088de2ee1a252db82a178d27b",
+  "runs": {
+    "equip01": {
+      "events": "c3219a234c66bfbb9c49387645d490a04d5c52e5caddcfcf36e63fafd21ee3f3",
+      "manifest": "1c5de19f6cad3d67e6bddcbf750ebff76ce38afd04318d4e34f65427b3811a64"
+    },
+    "rapid02": {
+      "events": "98c41a858c7c13b3c37b7e603db70473cdabed4080952b0f1a989d8c93ec7108",
+      "manifest": "c86d891a6e9ffe8071fd248a1ecbd41de2f4c6bf2e9767325f6d84b7fb3afef8"
+    }
+  },
+  "cases": [
+    {
+      "id": "f263",
+      "run": "equip01",
+      "frame": 263,
+      "direction": "left",
+      "slot": "剑"
+    },
+    {
+      "id": "r640",
+      "run": "rapid02",
+      "frame": 640,
+      "slot": "剑"
+    },
+    {
+      "id": "f111",
+      "run": "equip01",
+      "frame": 111,
+      "slot": "剑"
+    },
+    {
+      "id": "f616",
+      "run": "equip01",
+      "frame": 616,
+      "direction": "left",
+      "slot": "裤子"
+    },
+    {
+      "id": "f200",
+      "run": "equip01",
+      "frame": 200,
+      "slot": "裤子"
+    },
+    {
+      "id": "f309",
+      "run": "equip01",
+      "frame": 309,
+      "direction": "left",
+      "slot": "戒指一"
+    },
+    {
+      "id": "f356",
+      "run": "equip01",
+      "frame": 356,
+      "direction": "left",
+      "slot": "剑"
+    },
+    {
+      "id": "f410",
+      "run": "equip01",
+      "frame": 410,
+      "slot": "戒指一"
+    },
+    {
+      "id": "f503",
+      "run": "equip01",
+      "frame": 503,
+      "slot": "戒指一"
+    },
+    {
+      "id": "f555",
+      "run": "equip01",
+      "frame": 555,
+      "slot": "戒指一"
+    },
+    {
+      "id": "f655",
+      "run": "equip01",
+      "frame": 655,
+      "slot": "戒指一"
+    },
+    {
+      "id": "f696",
+      "run": "equip01",
+      "frame": 696,
+      "direction": "left",
+      "slot": "双手锤"
+    },
+    {
+      "id": "r353",
+      "run": "rapid02",
+      "frame": 353,
+      "slot": "护符"
+    },
+    {
+      "id": "f775",
+      "run": "equip01",
+      "frame": 775,
+      "direction": "left",
+      "slot": "剑",
+      "worn": "off"
+    },
+    {
+      "id": "f810",
+      "run": "equip01",
+      "frame": 810,
+      "slot": "剑",
+      "worn": "main"
+    },
+    {
+      "id": "r54",
+      "run": "rapid02",
+      "frame": 54,
+      "slot": null
+    }
+  ]
+}

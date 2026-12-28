@@ -135,6 +135,23 @@ fn template_offsets_are_width_independent() {
     );
 }
 
+// A saved WGC capture is already the entire client, in BGRA order. Keep
+// its original bytes and measured dimensions for both static replay paths.
+fn load_original(path: &std::path::Path, [x, y, w, h]: [usize; 4]) -> (Vec<u8>, (usize, usize)) {
+    assert!(h >= 1080 && w > 0);
+    if path.extension().is_some_and(|s| s == "bgra") {
+        assert_eq!((x, y), (0, 0));
+        let pixels = std::fs::read(path).unwrap();
+        assert_eq!(Some(pixels.len()), w.checked_mul(h).and_then(|v| v.checked_mul(4)));
+        (pixels, (w, h))
+    } else {
+        let (pixels, original) = load(path.to_str().unwrap());
+        assert!(x.checked_add(w).is_some_and(|right| right <= original.0));
+        assert!(y.checked_add(h).is_some_and(|bottom| bottom <= original.1));
+        (pixels, original)
+    }
+}
+
 fn load(path: &str) -> (Vec<u8>, (usize, usize)) {
     let mut img = image::load_from_memory(&std::fs::read(path).unwrap())
         .unwrap()

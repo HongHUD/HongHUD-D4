@@ -11,8 +11,9 @@ impl AffixScanner {
         build: &BuildData,
         variant: usize,
         focus: EquipmentFocus,
+        input: crate::scene::PanelInput,
         (x, y): (i32, i32),
-    ) {
+    ) -> Option<slot_selection::SlotChoice> {
         self.clear();
         self.focus = focus;
         self.set_inventory_y(y);
@@ -21,7 +22,7 @@ impl AffixScanner {
         let plan = &build.variants[variant];
         self.read_original(ocr, frame, &plan.gear_affixes, x);
         // No Alt trace. Check default selection with actual worn-slot evidence.
-        self.select_live_slot(plan, &build.class_name, frame, false);
+        self.select_live_slot(plan, &build.class_name, frame, input, false).1
     }
 
     pub(crate) fn read_original(
@@ -57,6 +58,73 @@ impl AffixScanner {
     }
 }
 
+// Optional product comparison on the very same OCR response as the row
+// diagnostics. This does not infer a cursor, Alt state, or an active hand.
+struct Guide {
+    build: BuildData,
+    variant: usize,
+    vocabulary: Arc<AffixVocabulary>,
+}
+
+impl Guide {
+    fn selected() -> Option<&'static Self> {
+        static GUIDE: OnceLock<Option<Guide>> = OnceLock::new();
+        GUIDE.get_or_init(|| {
+            let path = std::env::var_os("D4_REAL_AFFIX_GUIDE")?;
+            let selection: crate::desktop_session::Selection =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let variant = selection.variant;
+            let build = selection.build.with_item_power();
+            build.validate_selection(variant).unwrap();
+            let mut scanner = AffixScanner::new(Path::new("../../data"), false);
+            scanner.apply_selection(&build, variant, build.core_affixes.clone(), true);
+            Some(Self { build, variant, vocabulary: scanner.vocabulary })
+        }).as_ref()
+    }
+
+    fn inspect(&self, job: &mut ScanJob, response: &OcrResponse, focus: &mut Vec<AffixView>) -> serde_json::Value {
+        let variant = &self.build.variants[self.variant];
+        job.vocabulary = self.vocabulary.clone();
+        job.targets = variant.gear_affixes.clone();
+        job.core = self.build.core_affixes.clone();
+        let raw = OcrResponse { lines: response.lines.clone(), timing: None };
+        let Some(result) = finish_scan(job, Some(raw)).unwrap() else {
+            return serde_json::Value::Null;
+        };
+        let rect = |r: RectI| [r.x, r.y, r.w, r.h];
+        let views = result.views.iter().map(|v| {
+            let stats = v.stats.iter().map(|(row, name, core)| {
+                (name, core, rect(v.rows[*row]))
+            }).collect::<Vec<_>>();
+            let sockets = v.sockets.marks.iter().map(|(r, _)| rect(*r)).collect::<Vec<_>>();
+            assert_eq!(v.stats.len(), v.traits.stat_targets.len());
+            let gutters = v.traits.gutters.iter().map(|&r| {
+                assert!(result.stamp.regions.iter().any(|(b, s)| *b == r && !s.0.is_empty()));
+                rect(r)
+            }).collect::<Vec<_>>();
+            let pair = focus.iter().find(|other| other.target_index == v.target_index).map(|other| {
+                let mut changes = Vec::new();
+                other.append_comparison(v, &mut changes);
+                let links = (0..other.stats.len()).filter_map(|a| {
+                    let b = other.paired_stat(a, v)?;
+                    assert_eq!(other.traits.stat_targets[a], v.traits.stat_targets[b]);
+                    Some([a, b])
+                }).collect::<Vec<_>>();
+                serde_json::json!({"changes":changes, "links":links})
+            });
+            serde_json::json!({
+                "pair": pair, "slot": v.slot, "complete": v.complete, "power": v.item_power(),
+                "target_index": v.target_index, "stat_targets": v.traits.stat_targets, "trait_stamps": gutters,
+                "stats": stats, "missing": v.missing, "traits": v.trait_lines(&self.build, variant),
+                "sockets": v.sockets.group("本件"), "socket_marks": sockets, "runes": v.sockets.runes,
+                "socket_stamps": v.sockets.stamped_bounds(&result.stamp),
+            })
+        }).collect::<Vec<_>>();
+        if job.card == 0 { *focus = result.views; }
+        serde_json::json!({"views":views, "issue":result.issue.map(|e| format!("{e:?}"))})
+    }
+}
+
 pub(crate) fn measure(
     ocr: &mut OcrWorker,
     pixels: &[u8],
@@ -70,8 +138,16 @@ pub(crate) fn measure(
     let mut seen = vec![0usize; expected.len()];
     // No cursor was recorded for older screenshots. Keep both candidates,
     // without claiming which card was equipped or under the cursor.
-    let Some(cards) =
-        CardLocator::default().find::<false>(pixels, (width, height), width as i32 / 2)
+    let guide = Guide::selected();
+    // For actual guide comparisons a pair needs a unique equipped banner.
+    let mut focus = Vec::new();
+    let mut locator = CardLocator::default();
+    let cards = if guide.is_some() {
+        locator.find::<false>(pixels, (width, height), -1)
+    } else {
+        locator.unordered(pixels, (width, height))
+    };
+    let Some(cards) = cards
     else {
         assert!(
             expected.is_empty() && markers.is_empty(),
@@ -79,15 +155,21 @@ pub(crate) fn measure(
         );
         return results;
     };
-    for crop in [Some(cards.hovered), cards.equipped].into_iter().flatten() {
+    for (side, crop) in [Some(cards.hovered), cards.equipped].into_iter().flatten().enumerate() {
         let mut job = tests::empty_job(height);
+        job.card = side;
         job.crop = crop;
         for y in crop.y..crop.y + crop.h {
             let i = (y as usize * width + crop.x as usize) * 4;
             job.pixels
                 .extend_from_slice(&pixels[i..i + 4 * crop.w as usize]);
         }
+        let read_start = Instant::now();
         let response = ocr.read_crop(crop, height, &job.pixels, true).unwrap();
+        let read_us = read_start.elapsed().as_micros();
+        let match_start = Instant::now();
+        let applied = guide.zip(response.as_ref()).map(|(g, r)| g.inspect(&mut job, r, &mut focus));
+        let match_us = applied.as_ref().map(|_| match_start.elapsed().as_micros());
         let lines = scan_lines(&job, response).unwrap_or_default();
         let left = lines
             .iter()
@@ -135,7 +217,7 @@ pub(crate) fn measure(
                         let mut fields = kind.split(':');
                         assert_eq!(detected, fields.next().unwrap(), "{id}: marker at text ({x},{y})");
                         if let Some(name) = fields.next() {
-                            if detected == "Ruby" {
+                            if matches!(detected, "Ruby" | "Skull" | "Emerald") {
                                 assert_eq!(line.text, name, "{id}: socket effect at ({x},{y})");
                             } else {
                                 let value = fields.next().expect("missing tempered value");
@@ -148,11 +230,17 @@ pub(crate) fn measure(
                 }
                 Some(serde_json::json!({
                     "badge":badge,"socket":socket,"special_us":special_us,
+                    "text":line.text, "socket_text":socket.as_ref().map(|_| &line.text),
                     "rect":rect(line.rect), "ordinary":hit.is_some(), "hit":hit, "us":us
                 }))
             })
             .collect::<Vec<_>>();
-        results.push(serde_json::json!({"bounds":rect(crop),"left":left,"rows":rows}));
+        let mut result = serde_json::json!({"bounds":rect(crop),"left":left,"rows":rows,
+            "read_us":read_us, "comparison_us":match_us});
+        if let Some(applied) = applied {
+            result["applied"] = applied;
+        }
+        results.push(result);
     }
     // A missing or overlapping OCR row must not pass as a negative sample.
     for (n, label) in matched.into_iter().zip(markers) {

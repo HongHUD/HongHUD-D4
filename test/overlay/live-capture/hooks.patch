@@ -1,93 +1,100 @@
 diff --git a/src/overlay/src/main.rs b/src/overlay/src/main.rs
 --- a/src/overlay/src/main.rs
 +++ b/src/overlay/src/main.rs
-@@ -1,4 +1,5 @@
- #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+@@ -2,2 +2,3 @@
 
 +mod live_capture;
  mod native_ocr;
- mod hero_select;
-@@ -556,4 +557,5 @@
-     let mut last_hud_tick = Instant::now();
+@@ -557,2 +558,4 @@
      let mut capture_pace = CapturePace::default();
 +    let mut probe = live_capture::Probe::new();
++    let mut trace_seq = 0u64;
      let mut input_wake = capture::InputWake::new();
-     let mut capture_failed = false;
-@@ -699,2 +701,3 @@
+@@ -699,2 +702,3 @@
          let surface_changed = update_foreground(&mut active_target, foreground) || reattach || game_exited;
 +        let mut tick = probe.begin(foreground, surface_changed, overlay.visibility.requested(), visible);
          let capture_target = foreground.filter(|t| t.supports_guidance());
-@@ -726,3 +729,4 @@
+@@ -726,2 +730,3 @@
          if reset_context || surface_changed {
 +            probe.stop_frames();
              crafting.clear();
-             investment.clear();
-@@ -763,4 +767,6 @@
-                         || presentation.authorize(window, windows.foreground()),
+@@ -764,2 +769,4 @@
                      );
 +                    tick.submitted = Some((submitted, live_capture::us(Instant::now())));
 +                    tick.cancelled = presentation.cancelled;
                      overlay.report_notice = None;
-                     presentation.record(submitted, Instant::now());
-@@ -790,4 +796,5 @@
-                 });
+@@ -791,2 +798,3 @@
              }
 +            probe.finish(tick, &capturer, overlay.window_shown, Some(state));
              telemetry::count("waiting_game_tick");
-             thread::sleep(Duration::from_millis(60));
-@@ -817,5 +824,7 @@
-             && (button_changed || page.drag_settle.cursor != Some((x, y)));
+@@ -818,3 +826,5 @@
          let now = Instant::now();
 -        if visible && !capture_failed && input_wake.activity(now, previous_input.masks_mouse()) {
 +        let trace_wake = visible && !capture_failed && input_wake.activity(now, previous_input.masks_mouse());
 +        let trace_began = live_capture::us(now);
 +        if trace_wake {
              capture_pace.input_activity(now, page.mode.capture_scene());
-         }
-@@ -889,2 +898,3 @@
+@@ -846,2 +856,3 @@
+         let sampled = snapshot || capture_pace.ready(now);
++        let trace_details = overlay.affix_details;
+         let slot_request = (sampled && visible && page.mode == WorkMode::Equipment && overlay.affix_details)
+@@ -888,2 +899,3 @@
          };
 +        let trace_grabbed = live_capture::us(Instant::now());
          let dimensions_match = (target.width, target.height) == (capturer.width, capturer.height);
-@@ -893,2 +903,5 @@
+@@ -892,2 +904,5 @@
          let (new_frame, usable) = observations.capture(status, dimensions_match);
 +        tick.capture = sampled.then_some(status);
 +        tick.fresh = new_frame;
 +        tick.usable = usable;
          let scene_tracker = &mut observations.scenes;
-@@ -914,4 +927,6 @@
-             gameplay = observed == Scene::GameplayHud;
+@@ -914,2 +929,4 @@
          }
 +        let trace_detected = live_capture::us(Instant::now());
 +        if !visible || !usable { probe.stop_frames(); }
          let input = scene_tracker.input;
-         let (x, y) = input.pointer(mouse);
-@@ -1197,4 +1212,5 @@
-             need_redraw = true;
+@@ -1043,3 +1060,6 @@
+         });
++        let trace_task = card_task.name();
+         let card_update = card_task.run(&mut jobs.cards, scene_tracker.gpu, &frame, (x, y), new_frame, trace_hover, &mut capture_pace, now);
++        let mut trace_alt = None;
++        let mut trace_choice = None;
+         if scanning_affixes || global {
+@@ -1047,3 +1067,5 @@
+             let alternate = !input.masks_mouse() && unsafe { GetAsyncKeyState(VK_MENU.0.into()) < 0 };
+-            let (changed, _) = jobs.cards.select_live_slot(variant, &build.class_name, &frame, input, alternate);
++            let (changed, choice) = jobs.cards.select_live_slot(variant, &build.class_name, &frame, input, alternate);
++            trace_alt = (!input.masks_mouse()).then_some(alternate);
++            trace_choice = choice;
+             need_redraw |= changed;
+@@ -1198,2 +1220,3 @@
          }
 +        tick.guidance = publication.guidance;
          let (show, guidance) = (publication.show, publication.guidance);
-         let runtime::Display { pose: display, affixes: affix_views, feedback, .. } = publication.content;
-@@ -1231,3 +1247,4 @@
-                 || presentation.authorize(target, windows.foreground()),
+@@ -1232,2 +1255,3 @@
              );
 +            tick.submitted = Some((submitted, live_capture::us(Instant::now())));
              if std::mem::take(&mut presentation.cancelled) {
-@@ -1235,4 +1252,7 @@
-                 // feedback or a successful timing for this rejected frame.
+@@ -1236,2 +1260,5 @@
                  overlay.set_window_active(false);
 +                tick.cancelled = true;
 +                probe.stop_frames();
 +                probe.finish(tick, &capturer, overlay.window_shown, None);
                  if let Some(trace) = &mut jobs.warplan_trace { trace.hide(); }
-                 presented = None;
-@@ -1331,4 +1351,26 @@
-             });
+@@ -1337,2 +1364,33 @@
          }
-+        if visible && usable && (sampled || trace_wake || tick.submitted.is_some() || !show) {
++        if visible && usable {
++            trace_seq += 1;
 +            let trace_end = live_capture::us(Instant::now());
 +            let game = scene_tracker.observed();
 +            probe.record(&format!("{game:?}"), new_frame, &frame_bgra, || serde_json::json!({
 +                "start":trace_began, "grab":trace_grabbed, "detect":trace_detected, "end":trace_end,
++                "probe":{
++                    "seq":trace_seq, "task":trace_task,"revoked":input_changed,
++                    "details_before":trace_details,"requested":slot_request.is_some(),
++                    "details":overlay.affix_details,
++                    "panel":tick.submitted.filter(|s|s.0).and(overlay.detail_panel).map(|r|[r.x,r.y,r.w,r.h])
++                },
 +                "source":if new_frame {capturer.trace_source_time().map(live_capture::us)}else{None},
 +                "pad":live_capture::last_pad(),"wake":trace_wake,"pointer":mouse,"down":mouse_down,
 +                "effective":[x,y],"sampled":sampled,"fresh":new_frame,
@@ -97,6 +104,8 @@ diff --git a/src/overlay/src/main.rs b/src/overlay/src/main.rs
 +                "blocked":blocked, "guidance":guidance, "show":show,"dirty":dirty,
 +                "scans":jobs.cards.scans_started(),"global":global,"submitted":tick.submitted,
 +                "cards":format!("{:?}",feedback.cards),
++                "alt":trace_alt,"choice":trace_choice,"generations":jobs.cards.card_generations(),
++                "cache":jobs.cards.cache_diagnostics(),
 +                "views":affix_views.map(|v|v.map(|v|serde_json::json!({"slot":v.slot,
 +                    "index":v.target_index,"rect":[v.card.x,v.card.y,v.card.w,v.card.h],
 +                    "rows":v.rows.iter().map(|r|[r.x,r.y,r.w,r.h]).collect::<Vec<_>>(),
@@ -106,33 +115,69 @@ diff --git a/src/overlay/src/main.rs b/src/overlay/src/main.rs
 +        }
 +        probe.finish(tick, &capturer, overlay.window_shown, Some(state));
          if sampled {
-             let hints = runtime::schedule::CaptureHints {
 diff --git a/src/overlay/src/capture/input.rs b/src/overlay/src/capture/input.rs
 --- a/src/overlay/src/capture/input.rs
 +++ b/src/overlay/src/capture/input.rs
-@@ -90,4 +90,5 @@
-                             .map_or_else(|| controls != Controls::default(), |old| old != &controls)
+@@ -91,2 +91,3 @@
                          {
 +                            crate::live_capture::pad();
                              signal.store(true, Ordering::Release);
-                         }
 diff --git a/src/overlay/src/capture.rs b/src/overlay/src/capture.rs
 --- a/src/overlay/src/capture.rs
 +++ b/src/overlay/src/capture.rs
-@@ -743,4 +743,6 @@
-     }
+@@ -746,2 +746,4 @@
 
 +    pub fn trace_attached(&self) -> bool { self.wgc.is_some() }
 +
      pub fn backend(&self) -> &'static str {
-         "WGC"
 diff --git a/src/overlay/src/overlay.rs b/src/overlay/src/overlay.rs
 --- a/src/overlay/src/overlay.rs
 +++ b/src/overlay/src/overlay.rs
-@@ -209,5 +209,5 @@
-     cached_skill_font: Option<IDWriteTextFormat>,
+@@ -212,3 +212,3 @@
      variant_names: Vec<String>,
 -    window_shown: bool,
 +    pub(crate) window_shown: bool,
      pub(crate) visibility: crate::runtime::Visibility,
-     pub variant_idx: usize,
+diff --git a/src/overlay/src/affix.rs b/src/overlay/src/affix.rs
+--- a/src/overlay/src/affix.rs
++++ b/src/overlay/src/affix.rs
+@@ -347,3 +347,2 @@
+ pub struct AffixScanner {
+-    #[cfg(test)]
+     replay_cache: ReplayCache,
+@@ -379,3 +378,2 @@
+ // not a successful delivery, and neither is evidence of a rendered card.
+-#[cfg(test)]
+ #[derive(Default, Serialize)]
+@@ -400,3 +398,2 @@
+ impl AffixScanner {
+-    #[cfg(test)]
+     pub(crate) fn card_generations(&self) -> [u64; 2] {
+@@ -405,3 +402,2 @@
+
+-    #[cfg(test)]
+     pub(crate) fn cache_diagnostics(&self) -> &ReplayCache {
+@@ -549,3 +545,2 @@
+         Self {
+-            #[cfg(test)]
+             replay_cache: Default::default(),
+@@ -883,3 +878,2 @@
+                     let current = source.is_some() && generation == track.generation;
+-                    #[cfg(test)]
+                     let reused = current && track.opening.as_ref().is_some_and(|o| o.reused_cell.is_some());
+@@ -892,3 +886,2 @@
+                         });
+-                        #[cfg(test)]
+                         if reused && !confirmed { self.replay_cache.reuse_rejected += 1; }
+@@ -896,3 +889,2 @@
+                     });
+-                    #[cfg(test)]
+                     {
+@@ -966,3 +958,2 @@
+             if self.bag_hover.moved(cell, now, tracking) {
+-                #[cfg(test)]
+                 { self.replay_cache.cell_switches += 1; }
+@@ -1118,3 +1109,2 @@
+                 card.reused_cell = reused_cell;
+-                #[cfg(test)]
+                 if reused_cell.is_some() { self.replay_cache.reuse_sent += 1; }
