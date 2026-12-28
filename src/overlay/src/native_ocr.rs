@@ -8,13 +8,53 @@ use unicode_normalization::UnicodeNormalization;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const EQUIPMENT_DETECTOR_HEIGHT: usize = 1280;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Detection {
+    First,
+    FullFallback,
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowPass {
+    Text,
+    LossSign,
+    Multiplier,
+}
+
 #[derive(Default, serde::Serialize)]
 struct ModelTiming {
+    detector_runs: usize,
+    fallback_detection_us: u64,
+    fallback_batches: usize,
+    fallback_recognition_us: u64,
+    loss_sign_batches: usize,
+    loss_sign_us: u64,
+    multiplier_batches: usize,
+    multiplier_us: u64,
     detection_us: u64,
     recognition_us: u64,
     sampling_us: u64,
     decoding_us: u64,
     batches: Vec<(usize, usize)>,
+}
+
+impl ModelTiming {
+    // Only count work actually sent to ORT. A dispatch can be cancelled
+    // before detection, or resolve from verified text without any inference.
+    fn record_batch(&mut self, pass: RowPass, rows: usize, stride: usize, us: u64) {
+        self.batches.push((rows, stride));
+        self.recognition_us += us;
+        // Subsets of recognition_us, not additional elapsed time.
+        let (count, time) = match pass {
+            RowPass::Text if self.detector_runs > 1 => (&mut self.fallback_batches, &mut self.fallback_recognition_us),
+            RowPass::Text => return,
+            RowPass::LossSign => (&mut self.loss_sign_batches, &mut self.loss_sign_us),
+            RowPass::Multiplier => (&mut self.multiplier_batches, &mut self.multiplier_us),
+        };
+        *count += 1;
+        *time += us;
+    }
 }
 
 pub(crate) struct OcrWorker {
@@ -28,6 +68,8 @@ pub(crate) struct OcrWorker {
     boxes: Vec<RectI>,
     lower_boxes: Vec<RectI>,
     timing: Option<ModelTiming>,
+    #[cfg(test)]
+    pub(crate) batch_completed: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 struct OcrThreads;
@@ -119,6 +161,8 @@ impl OcrWorker {
             boxes: Vec::new(),
             lower_boxes: Vec::new(),
             timing: None,
+            #[cfg(test)]
+            batch_completed: None,
         })
     }
 
@@ -154,10 +198,19 @@ impl OcrWorker {
         trace: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<OcrResponse>> {
+        self.timing = trace.then(ModelTiming::default);
         self.infer_crop(crop, screen_height, pixels, equipment, trace, cancelled).inspect_err(|error| {
             let source = if equipment { "Equipment" } else { "Paragon" };
             telemetry::event(Level::Error, "ocr_inference_failed", format_args!("{source} OCR: {error}"));
         })
+    }
+
+    // A failed or superseded read has no OcrResponse. Preserve the cost of
+    // the finished model calls without returning any of its partial text.
+    pub(crate) fn take_partial_timing(&mut self) -> Option<serde_json::Value> {
+        self.timing.take().map(|model| serde_json::json!({
+            "full_fallback":model.detector_runs > 1, "model":model,
+        }))
     }
 
     fn infer_crop(
@@ -186,17 +239,18 @@ impl OcrWorker {
         // Use the original pass when the smaller tensor would save less than 10%.
         let reduced = dw * dh * 10 <= full_w * full_h * 9;
         let (region, dw, dh) = if reduced { (region, dw, dh) } else { (whole, full_w, full_h) };
-        self.timing = trace.then(ModelTiming::default);
         let started = trace.then(std::time::Instant::now);
-        self.detect(pixels, w, region, dw, dh, equipment)?;
+        let pass = if equipment { Detection::First } else { Detection::Other };
+        if !self.detect(pixels, w, region, (dw, dh), pass, cancelled)? { return Ok(None); }
         let detected = started.map(|_| std::time::Instant::now());
         let mut lines = self.recognize_detected(pixels, w, h, screen_height, equipment, cancelled)?;
         // An obsolete partial read must not trigger a full-card fallback.
         if cancelled() { return Ok(None); }
         let fallback = reduced && !has_footer(&lines, screen_height, None);
         if fallback {
-            telemetry::count("ocr_detector_full_fallback");
-            self.detect(pixels, w, whole, full_w, full_h, equipment)?;
+            if !self.detect(pixels, w, whole, (full_w, full_h), Detection::FullFallback, cancelled)? {
+                return Ok(None);
+            }
             lines = self.recognize_detected(pixels, w, h, screen_height, equipment, cancelled)?;
         }
         if equipment && !cancelled() {
@@ -216,23 +270,33 @@ impl OcrWorker {
     }
 
     fn detect(
-        &mut self, pixels: &[u8], pitch: usize, region: RectI, dw: usize, dh: usize, equipment: bool,
-    ) -> Result<()> {
+        &mut self, pixels: &[u8], pitch: usize, region: RectI, (dw, dh): (usize, usize),
+        pass: Detection, cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        let equipment = pass != Detection::Other;
         let det = crate::telemetry::span(if equipment { "ocr_det" } else { "paragon_ocr_det" });
         let len = 3 * dw * dh;
         self.tensor.resize(self.tensor.len().max(len), 0.);
         let tensor = &mut self.tensor[..len];
         sample(pixels, pitch, region, dw, dh, dw, tensor, &mut self.sample_x, &DETECTOR_NORMALIZATION);
+        // The generation can change during sampling. Check again before
+        // starting a non-interruptible detector call, including a fallback.
+        if cancelled() { return Ok(false); }
         let input = TensorRef::from_array_view(([1, 3, dh, dw], &*tensor))?;
+        if pass == Detection::FullFallback { telemetry::count("ocr_detector_full_fallback"); }
         let output = {
             let _infer = crate::telemetry::span(if equipment { "ocr_det_model" } else { "paragon_ocr_det_model" });
             let start = self.timing.as_ref().map(|_| std::time::Instant::now());
-            let result = self.detector.run(ort::inputs![input])?;
+            let result = self.detector.run(ort::inputs![input]);
             if let (Some(t), Some(start)) = (&mut self.timing, start) {
-                t.detection_us += start.elapsed().as_micros() as u64;
+                let us = start.elapsed().as_micros() as u64;
+                t.detection_us += us;
+                if pass == Detection::FullFallback { t.fallback_detection_us += us; }
+                t.detector_runs += 1;
             }
-            result
+            result?
         };
+        if cancelled() { return Ok(false); }
         let (shape, map) = output[0].try_extract_tensor::<f32>()?;
         if shape.as_ref() != [1, 1, dh as i64, dw as i64] {
             return Err("unexpected detector shape".into());
@@ -244,7 +308,7 @@ impl OcrWorker {
             rect.y += region.y;
         }
         drop(det);
-        Ok(())
+        Ok(true)
     }
 
     fn recognize_detected(
@@ -296,7 +360,7 @@ impl OcrWorker {
                 });
             }
         }
-        self.read_rows(pixels, w, boxes, &mut lines, screen_height, equipment, false, cancelled)?;
+        self.read_rows(pixels, w, boxes, &mut lines, screen_height, equipment, RowPass::Text, cancelled)?;
         if !lower.is_empty() {
             if has_footer(&lines, screen_height, None) {
                 // A loss heading ends ordinary affixes. Its signed rows
@@ -312,7 +376,7 @@ impl OcrWorker {
                 for _ in lower.len()..count { crate::telemetry::count("ocr_skip_after_footer"); }
             }
             if !lower.is_empty() {
-                self.read_rows(pixels, w, lower, &mut lines, screen_height, equipment, false, cancelled)?;
+                self.read_rows(pixels, w, lower, &mut lines, screen_height, equipment, RowPass::Text, cancelled)?;
             }
         }
         lines.sort_by_key(|line| (line.y, line.x));
@@ -348,7 +412,7 @@ impl OcrWorker {
             }
             let mut retry = [RectI {x:line.x-pad, y:line.y, w:line.w+pad, h:line.h}];
             let mut second = Vec::new();
-            self.read_rows(pixels, w, &mut retry, &mut second, 0, true, false, cancelled)?;
+            self.read_rows(pixels, w, &mut retry, &mut second, 0, true, RowPass::Multiplier, cancelled)?;
             if let [candidate] = second.as_slice() {
                 if candidate.text.strip_prefix(['×', 'x', 'X']) == Some(tail) {
                     line.text.clone_from(&candidate.text);
@@ -383,7 +447,7 @@ impl OcrWorker {
         }
         if retry.is_empty() { return Ok(()); }
         let mut second = Vec::new();
-        self.read_rows(pixels, w, &mut retry, &mut second, 0, true, true, cancelled)?;
+        self.read_rows(pixels, w, &mut retry, &mut second, 0, true, RowPass::LossSign, cancelled)?;
         for candidate in second {
             if let Some(line) = lines[title + 1..].iter_mut().find(|r| {
                 (r.x, r.y, r.w, r.h) == (candidate.x, candidate.y, candidate.w, candidate.h)
@@ -404,7 +468,7 @@ impl OcrWorker {
         lines: &mut Vec<OcrLine>,
         screen_height: usize,
         equipment: bool,
-        enhance: bool,
+        pass: RowPass,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
         boxes.sort_by(|a, b| (a.w * b.h).cmp(&(b.w * a.h)));
@@ -412,7 +476,7 @@ impl OcrWorker {
         // A geometric hint can postpone right-aligned metadata, never
         // discard it. Confirm the actual level text and the card header
         // before skipping it. Ambiguity reads just the deferred rows.
-        let level = if equipment && !enhance && screen_height == 1440 {
+        let level = if equipment && pass == RowPass::Text && screen_height == 1440 {
             level_hint(boxes, w as i32)
         } else {
             None
@@ -458,24 +522,40 @@ impl OcrWorker {
             for (rect, dst) in group.iter().zip(tensor.chunks_exact_mut(3 * 48 * stride)) {
                 let width = width(rect);
                 sample(pixels, w, *rect, width, 48, stride, dst, &mut self.sample_x, &RECOGNIZER_NORMALIZATION);
-                if enhance {
+                if pass == RowPass::LossSign {
                     enhance_red_text(dst, width, stride);
                 }
-                if equipment { crate::telemetry::count("ocr_rec_line"); }
             }
+            if cancelled() { break; }
             let shape = [group.len(), 3, 48, stride];
             let input = TensorRef::from_array_view((shape, &*tensor))?;
+            if equipment {
+                for _ in group { telemetry::count("ocr_rec_line"); }
+            }
+            match pass {
+                RowPass::Text => {}
+                RowPass::LossSign => telemetry::count("ocr_loss_sign_batch"),
+                RowPass::Multiplier => telemetry::count("ocr_multiplier_batch"),
+            }
             let results = {
                 let _infer = crate::telemetry::span(if equipment { "ocr_rec_model" } else { "paragon_ocr_rec_model" });
                 let infer = start.map(|_| std::time::Instant::now());
-                let result = self.recognizer.run(ort::inputs![input])?;
+                let result = self.recognizer.run(ort::inputs![input]);
                 if let (Some(t), Some(start), Some(infer)) = (&mut self.timing, start, infer) {
                     t.sampling_us += (infer - start).as_micros() as u64;
-                    t.recognition_us += infer.elapsed().as_micros() as u64;
-                    t.batches.push((group.len(), stride));
+                    t.record_batch(pass, group.len(), stride, infer.elapsed().as_micros() as u64);
                 }
-                result
+                result?
             };
+            // Stop a protocol test at a completed ORT call, independently
+            // of how many cancellation checks preceded it.
+            #[cfg(test)]
+            if let Some(flag) = self.batch_completed.take() {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            // No text from this generation may reach the consumer. Avoid CTC
+            // decoding, string allocation and normalization of obsolete rows.
+            if cancelled() { break; }
             let _decode = crate::telemetry::span(if equipment { "ocr_rec_decode" } else { "paragon_ocr_rec_decode" });
             let decode = start.map(|_| std::time::Instant::now());
             let (shape, scores) = results[0].try_extract_tensor::<f32>()?;
@@ -1002,6 +1082,24 @@ fn text_regions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_accounting_separates_full_fallback_and_targeted_retries() {
+        let mut work = ModelTiming::default();
+        work.detector_runs += 1;
+        work.record_batch(RowPass::Text, 6, 320, 10);
+        work.record_batch(RowPass::Text, 3, 480, 20);
+        assert_eq!(work.fallback_batches, 0);
+        work.detector_runs += 1;
+        work.record_batch(RowPass::Text, 4, 320, 30);
+        work.record_batch(RowPass::LossSign, 2, 320, 4);
+        work.record_batch(RowPass::Multiplier, 1, 320, 5);
+        assert_eq!(work.recognition_us, 69);
+        assert_eq!((work.fallback_recognition_us, work.loss_sign_us, work.multiplier_us), (30, 4, 5));
+        assert_eq!((work.detector_runs, work.batches.len()), (2, 5));
+        assert_eq!((work.fallback_batches, work.loss_sign_batches, work.multiplier_batches), (1, 1, 1));
+        assert_eq!(work.batches[1], (3, 480));
+    }
 
     #[test]
     #[ignore = "real equipment cards, requires packaged ONNX Runtime"]

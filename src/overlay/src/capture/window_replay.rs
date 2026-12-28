@@ -87,7 +87,7 @@ fn test_window() {
         .unwrap();
         let window = Window(hwnd, instance);
         let mut capturer = ScreenCapturer::default();
-        let mut pixels = vec![];
+        let mut pixels = ClientBuffer::default();
         for (index, (width, height)) in [(480, 337), (644, 415), (413, 306), (510, 299)]
             .into_iter()
             .enumerate()

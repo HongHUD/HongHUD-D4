@@ -1,35 +1,115 @@
 use super::CaptureStatus;
 use crate::telemetry;
+use std::time::Instant;
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11DeviceContext, ID3D11Texture2D, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
+    ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
 };
 
 #[cfg(test)]
 #[path = "readback/bench.rs"]
 mod bench;
 
-// Always map this grab's copy. Reading a previous staging buffer would add an
-// entire capture interval (16–112 ms), including on a pointer move.
-// SAFETY: staging must contain the specified number of BGRA pixels in
-// each of size.1 rows, already copied on this immediate context.
+// The window frame is never part of the client's BGRA image. Both paths
+// transfer the entire client. A crop is not a partial client readback.
+// SAFETY: origin and size must describe a valid rectangle on src, and the
+// staging texture must have that exact size and a compatible BGRA format.
+pub(super) unsafe fn copy_client(
+    ctx: &ID3D11DeviceContext,
+    src: &ID3D11Texture2D,
+    staging: &ID3D11Texture2D,
+    texture: (usize, usize),
+    (left, top): (usize, usize),
+    size: (usize, usize),
+) {
+    if size == texture {
+        unsafe { ctx.CopyResource(staging, src) };
+    } else {
+        let region = D3D11_BOX {
+            left: left as u32,
+            top: top as u32,
+            front: 0,
+            right: (left + size.0) as u32,
+            bottom: (top + size.1) as u32,
+            back: 1,
+        };
+        unsafe { ctx.CopySubresourceRegion(staging, 0, 0, 0, 0, src, 0, Some(&region)) };
+    }
+}
+
+// The real capture groups distinguish the first use of a pool, the first
+// copy after a resize/recovery, and reuse of an existing staging texture.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Group {
+    First,
+    Rebuilt,
+    Steady,
+}
+
+// One queue item so that Map and its copy cannot fall into different windows.
+// The payload counts useful pixels only, never padding or physical bus traffic.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Transfer {
+    pub group: Option<Group>,
+    pub map_ns: u64,
+    pub copy_ns: Option<u64>,
+    pub pitch: u32,
+    pub payload: usize,
+    pub padded: bool,
+    pub grew: bool,
+}
+
+#[cfg(test)]
 pub(super) unsafe fn receive(
     ctx: &ID3D11DeviceContext,
     staging: &ID3D11Texture2D,
     size: (usize, usize),
     output: &mut Vec<u8>,
 ) -> CaptureStatus {
+    unsafe { receive_timed(ctx, staging, size, output, None, None) }
+}
+
+// Always map this grab's copy. Reading a previous staging buffer would add an
+// entire capture interval (16–112 ms), including on a pointer move.
+// SAFETY: staging must contain the specified number of BGRA pixels in
+// each of size.1 rows, already copied on this immediate context.
+pub(super) unsafe fn receive_timed(
+    ctx: &ID3D11DeviceContext,
+    staging: &ID3D11Texture2D,
+    size: (usize, usize),
+    output: &mut Vec<u8>,
+    group: Option<Group>,
+    observed: Option<&mut Transfer>,
+) -> CaptureStatus {
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    {
-        let _wait = telemetry::span("capture_wgc_map");
-        if unsafe { ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.is_err() {
-            return CaptureStatus::Error;
+    let capacity = output.capacity();
+    let sample = telemetry::start();
+    let start = (sample.is_some() || observed.is_some()).then(Instant::now);
+    let ready = unsafe { ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.is_ok();
+    let mapped_at = start.map(|_| Instant::now());
+    let success = ready && {
+        // SAFETY: staging was created at exactly size; the mapping remains
+        // valid until Unmap and cannot alias the caller's Vec.
+        let copied = unsafe { copy_pixels(&mapped, size, output) };
+        unsafe { ctx.Unmap(staging, 0) };
+        copied
+    };
+    if let (Some(start), Some(at)) = (start, mapped_at) {
+        let transfer = Transfer {
+            group,
+            map_ns: (at - start).as_nanos() as u64,
+            copy_ns: ready.then(|| at.elapsed().as_nanos() as u64),
+            pitch: mapped.RowPitch,
+            payload: if success { output.len() } else { 0 },
+            padded: success && mapped.RowPitch as usize > size.0 * 4,
+            grew: output.capacity() > capacity,
+        };
+        if let Some(result) = observed {
+            *result = transfer;
+        }
+        if let Some(token) = sample {
+            telemetry::readback(token, transfer);
         }
     }
-    let _copy = telemetry::span("capture_wgc_copy");
-    // SAFETY: staging was created at exactly size; the mapping remains
-    // valid until Unmap and cannot alias the caller's Vec.
-    let success = unsafe { copy_pixels(&mapped, size, output) };
-    unsafe { ctx.Unmap(staging, 0) };
     if success {
         CaptureStatus::NewFrame
     } else {

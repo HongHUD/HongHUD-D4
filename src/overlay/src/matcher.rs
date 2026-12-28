@@ -1677,7 +1677,7 @@ mod tests {
                 search.submit(&matcher, &pixels, 2560, 1440, cursor, false, true, start);
                 loop {
                     if let Some((matched, reference)) = search.poll(&mut matcher, Instant::now()) {
-                        assert_eq!(reference, pixels);
+                        assert_eq!(reference.pixels.as_slice(), pixels);
                         assert!(matcher.has_reference());
                         break matched;
                     }

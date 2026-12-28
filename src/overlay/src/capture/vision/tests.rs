@@ -3,6 +3,7 @@ use crate::skill_progress::identity::Reader;
 use std::time::Instant;
 use windows::{core::Interface, Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE};
 
+mod pipeline;
 mod real_frames;
 pub(super) mod skill_profile;
 pub(super) mod slot_probe;

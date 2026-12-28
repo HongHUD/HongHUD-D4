@@ -241,6 +241,7 @@ enum ScanRequest {
 // Share the model and cancellation protocol, never the matching rules.
 enum ScanTarget {
     Equipment(Option<Vec<OcrLine>>),
+    Global,
     Talisman(Arc<crate::talisman::Plan>, usize),
 }
 
@@ -258,6 +259,9 @@ struct ScanJob {
 
 struct ScanDispatch {
     scan: u64,
+    attempt: u8,
+    preview: bool,
+    first_seen: Instant,
     hover_started: Option<Instant>,
     queued_at: Instant,
     copy_ms: f64,
@@ -428,16 +432,21 @@ impl AffixScanner {
                     ScanRequest::Prepare => trace.then(Instant::now),
                     ScanRequest::Read(job, _) => job.timing.as_ref().map(|_| Instant::now()),
                 };
-                let worker = match &mut engine {
-                    Some(worker) => worker,
-                    None => match OcrWorker::start(&assets) {
-                        Ok(worker) => engine.insert(worker),
+                // A superseded global read can be the first command after
+                // launch or a failed session. It still owes a reply, but it
+                // need not load models just to discard them. Prepare stays
+                // independent of any particular card generation.
+                let stale = matches!(&request, ScanRequest::Read(job, _)
+                    if job.generation != current[job.card].load(Ordering::Relaxed));
+                if engine.is_none() && !stale {
+                    match OcrWorker::start(&assets) {
+                        Ok(worker) => engine = Some(worker),
                         Err(_) => {
                             let _ = worker_unavailable.set(AffixIssue::OcrUnavailable);
                             break;
                         }
-                    },
-                };
+                    }
+                }
                 let ScanRequest::Read(job, mut target) = request else {
                     prewarm_ms = started.map(|at| at.elapsed().as_secs_f64() * 1000.0);
                     continue;
@@ -455,27 +464,47 @@ impl AffixScanner {
                 // Skip either queued card on a page change or a different
                 // item. This is only a work-saving hint: the consumer still
                 // validates both the generation and the actual pixels.
-                let cancelled = || job.generation != current[job.card].load(Ordering::Relaxed);
+                let cancelled = || stale || job.generation != current[job.card].load(Ordering::Relaxed);
+                let mut cancelled_at = None;
                 let result = if cancelled() {
+                    cancelled_at = Some("before_read");
+                    crate::telemetry::count("card_cancel_before_read");
                     Ok(Ok(None))
                 } else {
                     let _ocr = crate::telemetry::span("equipment_ocr");
                     let read = if let Some(lines) = reuse {
                         Ok(Some(OcrResponse { lines, timing: None }))
                     } else {
-                        worker.read_cancellable(
-                            job.crop, job.height, &job.pixels, matches!(target, ScanTarget::Equipment(_)),
+                        let worker = engine.as_mut().expect("active card has a model");
+                        crate::telemetry::count(match target {
+                            ScanTarget::Equipment(_) => "card_equipment_read",
+                            ScanTarget::Global => "card_global_read",
+                            ScanTarget::Talisman(..) => "card_talisman_read",
+                        });
+                        let read = worker.read_cancellable(
+                            job.crop, job.height, &job.pixels, !matches!(target, ScanTarget::Talisman(..)),
                             job.timing.is_some(), &cancelled,
-                        )
+                        );
+                        if job.timing.is_some() && !matches!(&read, Ok(Some(_))) {
+                            worker_timing = worker.take_partial_timing();
+                        }
+                        read
                     };
                     read.map(|mut response| {
                         read_complete = opened.map(|_| Instant::now());
-                        if cancelled() { return Ok(None); }
-                        let _match = crate::telemetry::span("ocr_affix_match");
                         if let Some(response) = response.as_mut() {
                             worker_timing = response.timing.take();
                         }
+                        if cancelled() {
+                            cancelled_at = Some("before_match");
+                            crate::telemetry::count("card_cancel_before_match");
+                            return Ok(None);
+                        }
+                        let _match = crate::telemetry::span("ocr_affix_match");
                         match &target {
+                            // Global searches have no bag cell and cannot
+                            // populate the focused inventory history.
+                            ScanTarget::Global => finish_scan(&job, response),
                             ScanTarget::Equipment(_) => {
                                 if !reused && job.card == 0 {
                                     fresh = response.as_ref().map(|r| (job.crop, r.lines.clone()));
@@ -501,12 +530,21 @@ impl AffixScanner {
                         let elapsed = |span: Duration| span.as_secs_f64() * 1000.0;
                         let trace = serde_json::json!({
                             "event":"scan_done", "scan":dispatch.scan, "card":job.card,
+                            "generation":job.generation, "attempt":dispatch.attempt,
+                            "candidate_to_queue_ms":elapsed(dispatch.queued_at - dispatch.first_seen),
+                            "preview":dispatch.preview, "cancelled_at":cancelled_at,
+                            "source":match target {
+                                ScanTarget::Equipment(_) => "equipment",
+                                ScanTarget::Global => "global",
+                                ScanTarget::Talisman(..) => "talisman",
+                            },
                             "ready_ms":dispatch.hover_started.map(|start| elapsed(finished - start)),
                             "copy_ms":dispatch.copy_ms, "queue_ms":elapsed(started - dispatch.queued_at),
                             "startup_ms":elapsed(opened - started), "prewarm_ms":prewarm_ms.take(),
+                            "queued_to_ready_ms":elapsed(finished - dispatch.queued_at),
                             "read_and_match_ms":elapsed(finished - opened),
                             "ocr_ms":read_complete.map(|at| elapsed(at - opened)),
-                            "match_ms":read_complete.map(|at| elapsed(finished - at)),
+                            "match_ms":read_complete.filter(|_| cancelled_at.is_none()).map(|at| elapsed(finished - at)),
                             "issue":match &outcome {
                                 Ok(Some(result)) => result.issue.map(|issue| format!("{issue:?}")),
                                 Err(issue) => Some(format!("{issue:?}")),
@@ -516,7 +554,8 @@ impl AffixScanner {
                             "result":match &outcome {
                                 Ok(Some(result)) if !result.views.is_empty() => "view",
                                 Ok(Some(_)) => "header_only",
-                                Ok(None) if cancelled() => "cancelled",
+                                // A later generation change affects delivery, not work already done.
+                                Ok(None) if cancelled_at.is_some() => "cancelled",
                                 Ok(None) => "no_tooltip",
                                 Err(_) => "error",
                             },
@@ -822,6 +861,7 @@ impl AffixScanner {
         targets: &[GearAffixes], source_x: i32, fresh: bool, hover: Option<Instant>) -> bool {
         let revoked = self.wheel_slot.is_some() && self.clear();
         self.inventory_y = None;
+        if fresh { crate::telemetry::count("card_global_frame"); }
         // The source orders the cards but never restricts the global search.
         revoked | self.update_cards(frame, size, targets, None, source_x, fresh, hover, None)
     }
@@ -879,10 +919,11 @@ impl AffixScanner {
                 Ok(ScanReply { card, generation, outcome, pixels, timing, fresh }) => {
                     self.in_flight = self.queued_equipped.take().map(|generation| (1, generation));
                     self.crop_buffer = pixels;
+                    let received = timing.as_ref().map(|_| Instant::now());
                     let track = &mut self.cards[card];
                     let current = source.is_some() && generation == track.generation;
-                    #[cfg(test)]
                     let reused = current && track.opening.as_ref().is_some_and(|o| o.reused_cell.is_some());
+                    let mut reuse_confirmed = None;
                     let applied = current && source.is_some_and(|(frame, size)| {
                         // A cache hit skips OCR, but matching is still asynchronous.
                         // The current frame must satisfy the same identity test as
@@ -890,16 +931,21 @@ impl AffixScanner {
                         let confirmed = track.opening.as_mut().is_some_and(|opening| {
                             self.bag_hover.confirm_reuse(opening, frame, size, equipment_tab)
                         });
-                        #[cfg(test)]
-                        if reused && !confirmed { self.replay_cache.reuse_rejected += 1; }
+                        if reused { reuse_confirmed = Some(confirmed); }
                         confirmed && track.apply_scan(outcome, frame, size, now)
                     });
+                    let reuse_applied = reused && applied && track.active().is_some();
+                    if reuse_confirmed == Some(false) { crate::telemetry::count("card_reuse_rejected"); }
+                    if reuse_applied { crate::telemetry::count("card_reuse_applied"); }
+                    crate::telemetry::count(if !current { "card_reply_expired" }
+                        else if applied { "card_reply_applied" } else { "card_reply_rejected" });
                     #[cfg(test)]
                     {
+                        self.replay_cache.reuse_rejected += u64::from(reuse_confirmed == Some(false));
                         self.replay_cache.expired_replies += u64::from(!current);
                         self.replay_cache.applied_replies += u64::from(applied);
                         self.replay_cache.rejected_replies += u64::from(current && !applied);
-                        self.replay_cache.reuse_applied += u64::from(reused && applied && track.active().is_some());
+                        self.replay_cache.reuse_applied += u64::from(reuse_applied);
                     }
                     if applied && card == 0 && equipment_tab
                         && self.focus == rune_item::Focus::Equipment
@@ -909,9 +955,14 @@ impl AffixScanner {
                         }
                     }
                     changed |= applied;
-                    if let Some((finished, mut trace)) = timing {
+                    if let (Some((finished, mut trace)), Some(received)) = (timing, received) {
+                        let validated = Instant::now();
+                        trace["receive_ms"] = serde_json::json!((received - finished).as_secs_f64() * 1000.0);
+                        trace["validation_ms"] = serde_json::json!((validated - received).as_secs_f64() * 1000.0);
+                        trace["reuse_confirmed"] = serde_json::json!(reuse_confirmed);
+                        trace["reuse_applied"] = serde_json::json!(reuse_applied);
                         trace["result_delivery_ms"] =
-                            serde_json::json!(finished.elapsed().as_secs_f64() * 1000.0);
+                            serde_json::json!((validated - finished).as_secs_f64() * 1000.0);
                         trace["current_generation"] = serde_json::json!(current);
                         trace["changed"] = serde_json::json!(applied);
                         self.scan_traces.push_back(trace);
@@ -1055,8 +1106,10 @@ impl AffixScanner {
         let crop = card.bounds;
         let mut target = if let Some((plan, index)) = wheel {
             ScanTarget::Talisman(Arc::clone(plan), index)
-        } else {
+        } else if equipment_tab {
             ScanTarget::Equipment(None)
+        } else {
+            ScanTarget::Global
         };
         let copy_started = self.trace.then(Instant::now);
         let (width, height) = size;
@@ -1094,11 +1147,14 @@ impl AffixScanner {
             crop,
             height,
             pixels,
-            core: if matches!(target, ScanTarget::Equipment(_)) { self.core.clone() } else { Vec::new() },
-            targets: if matches!(target, ScanTarget::Equipment(_)) { targets.to_vec() } else { Vec::new() },
+            core: if wheel.is_none() { self.core.clone() } else { Vec::new() },
+            targets: if wheel.is_none() { targets.to_vec() } else { Vec::new() },
             vocabulary: self.vocabulary.clone(),
             timing: copy_started.map(|started| ScanDispatch {
                 scan: self.scans_started + 1,
+                attempt: card.attempts + 1,
+                preview: preview && card_index == 0,
+                first_seen: card.first_seen,
                 hover_started: trace_hover,
                 queued_at: Instant::now(),
                 copy_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -1116,6 +1172,8 @@ impl AffixScanner {
                     card.preview = true;
                 }
                 card.reused_cell = reused_cell;
+                if reused_cell.is_some() { crate::telemetry::count("card_reuse_sent"); }
+                if card.attempts != 0 { crate::telemetry::count("card_retry_sent"); }
                 #[cfg(test)]
                 if reused_cell.is_some() { self.replay_cache.reuse_sent += 1; }
                 card.attempts += 1;
@@ -1206,7 +1264,10 @@ impl AffixScanner {
             } else if !equipment_tab {
                 // In combat the red vignette can erase a luminance edge.
                 // Search chromatic rails as well, in a single global pass.
-                self.locator.find_global(frame, size, cursor_x)
+                let _search = crate::telemetry::span("card_global_search");
+                let cards = self.locator.find_global(frame, size, cursor_x);
+                if cards.is_some() { crate::telemetry::count("card_global_candidate"); }
+                cards
             } else if equipment_tab && self.focus == rune_item::Focus::Equipment
                 && self.bag_hover.cell.is_some()
             {
@@ -3026,6 +3087,33 @@ mod tests {
         assert!(scanner.in_flight.is_none());
         assert!(scanner.cards.iter().all(|track| track.issue.is_none()));
         assert_eq!(scanner.card_status(), [CardStatus::Absent; 2]);
+    }
+
+    #[test]
+    fn expired_reads_reply_without_loading_the_ocr_model() {
+        // Only generation and side are needed. No pixels, guide or ORT
+        // installation may be required to retire an already cancelled pair.
+        let scanner = AffixScanner::new(Path::new(""), true);
+        for (side, target) in [ScanTarget::Global, ScanTarget::Equipment(None)].into_iter().enumerate() {
+            let mut job = empty_job(1080);
+            job.card = side;
+            job.generation = 1;
+            let now = Instant::now();
+            job.timing = Some(ScanDispatch {
+                scan: side as u64 + 1, attempt: 1, preview: false,
+                first_seen: now, hover_started: None, queued_at: now, copy_ms: 0.,
+            });
+            scanner.generations[side].store(2, Ordering::Relaxed);
+            scanner.request.send(ScanRequest::Read(job, target)).unwrap();
+            let reply = scanner.response.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!((reply.card, reply.generation), (side, 1));
+            assert!(matches!(reply.outcome, Ok(None)) && reply.fresh.is_none());
+            let (_, trace) = reply.timing.unwrap();
+            assert_eq!(trace["result"], "cancelled");
+            assert_eq!(trace["cancelled_at"], "before_read");
+            assert!(trace["ocr"].is_null() && trace["match_ms"].is_null());
+            assert!(scanner.unavailable.get().is_none());
+        }
     }
 
     #[test]

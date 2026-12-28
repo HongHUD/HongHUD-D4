@@ -24,6 +24,7 @@ use windows::{
 
 // The source window cannot see the overlay. Only this explicit developer
 // probe uses a monitor item, cropped on the GPU to the requested region.
+#[allow(dead_code, reason = "This standalone example disables readback telemetry")]
 #[path = "../src/capture/readback.rs"]
 mod readback;
 #[path = "../src/capture/wgc.rs"]
@@ -36,6 +37,10 @@ mod telemetry {
         eprintln!("{name} {args}");
     }
     pub fn span(_: &str) {}
+    pub fn start() -> Option<()> { None }
+    pub fn count(_: &str) {}
+    pub fn bytes(_: &str, _: usize) {}
+    pub fn readback(_: (), _: super::readback::Transfer) {}
 }
 #[derive(Clone, Copy)]
 enum CaptureStatus {

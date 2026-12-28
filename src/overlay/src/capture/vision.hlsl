@@ -610,6 +610,29 @@ void skills(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){matchSkills(gid,i,false,f
 void skillProfile(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){matchSkills(gid,i,true,false);}
 [numthreads(256,1,1)]
 void skillBaseline(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){matchSkills(gid,i,true,true);}
+
+// Test-only second dispatch. Its first dispatch evaluated variant zero for
+// every slot and every class. The dispatch boundary, not a group barrier,
+// makes those winners visible to all nine independent offset groups.
+[numthreads(256,1,1)]
+void skillOffsetProfile(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){
+    if(i==0){
+        uint best=0,other=0;
+        [unroll] for(uint hero=0;hero<8;hero++){
+            uint score=result[12+gid.x*16+hero]>>10;
+            other=max(other,min(best,score));
+            best=max(best,score);
+        }
+        // Preserve Detector::vote's 0.85 and 0.16 tests. Require one extra
+        // quantization unit so f32 rounding at either boundary always falls
+        // back to the full search. No CPU decision or readback in between.
+        const uint unit=4194303u;
+        gate=(best*100u>=85u*unit+100u && (best-other)*100u>=16u*unit+100u);
+        if(gate!=0 && gid.y==0) InterlockedOr(result[151],1u<<gid.x);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(gate==0) matchSkills(gid+uint3(0,1,0),i,true,false);
+}
 // Evaluate cached coordinates with one group per possible right trim.
 // The hint never carries an acceptance or a score across frames.
 groupshared int reds[128];

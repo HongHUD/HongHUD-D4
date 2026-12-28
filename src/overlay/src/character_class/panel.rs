@@ -262,10 +262,11 @@ impl PanelReader {
 
     pub(crate) fn observe(
         &mut self,
-        frame: &Frame<'_>,
+        input: &impl crate::capture::FrameSource,
         scene: Scene,
         fresh: bool,
     ) -> Option<CharacterClass> {
+        let frame = input.frame();
         // A board may restore an already known class via PausedCanvas, but
         // must never start a search or accept a late skill-tree result.
         let source = self
@@ -310,7 +311,8 @@ impl PanelReader {
         let request = self.source.as_mut()?;
         if !request.submitted && worker.ready() {
             request.submitted = true;
-            let (width, height, pixels) = (frame.width, frame.height, frame.pixels.to_vec());
+            let (width, height) = (frame.width, frame.height);
+            let pixels = input.snapshot("snapshot_class_shared");
             worker.submit(move |ticket| {
                 let frame = Frame {
                     pixels: &pixels,
@@ -406,5 +408,28 @@ mod tests {
         // so even stationary pixels require fresh authorization to restart.
         assert_eq!(reader.observe(&f, scene, false), None);
         assert!(reader.source.is_none());
+    }
+}
+
+#[cfg(test)]
+impl PanelMatch {
+    /// Check the worker on this one original. Poll only for its answer,
+    /// never feed the image back into the tracker as a second observation.
+    pub(crate) fn worker_once(
+        input: &impl crate::capture::FrameSource,
+        scene: Scene,
+    ) -> Option<CharacterClass> {
+        let mut reader = PanelReader::default();
+        assert!(reader.observe(input, scene, true).is_none());
+        assert!(reader.source.as_ref().is_some_and(|r| r.submitted));
+        let started = std::time::Instant::now();
+        loop {
+            let answer = reader.poll(input.frame());
+            if reader.worker.as_ref().unwrap().ready() {
+                return answer;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::yield_now();
+        }
     }
 }

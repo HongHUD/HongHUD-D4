@@ -164,9 +164,11 @@ pub(crate) fn measure(
             job.pixels
                 .extend_from_slice(&pixels[i..i + 4 * crop.w as usize]);
         }
+        let trace = std::env::var_os("D4_REAL_OCR_TRACE").is_some();
         let read_start = Instant::now();
-        let response = ocr.read_crop(crop, height, &job.pixels, true).unwrap();
+        let mut response = ocr.read_crop_with_trace(crop, height, &job.pixels, true, trace).unwrap();
         let read_us = read_start.elapsed().as_micros();
+        let timing = response.as_mut().and_then(|r| r.timing.take());
         let match_start = Instant::now();
         let applied = guide.zip(response.as_ref()).map(|(g, r)| g.inspect(&mut job, r, &mut focus));
         let match_us = applied.as_ref().map(|_| match_start.elapsed().as_micros());
@@ -239,6 +241,9 @@ pub(crate) fn measure(
             "read_us":read_us, "comparison_us":match_us});
         if let Some(applied) = applied {
             result["applied"] = applied;
+        }
+        if let Some(timing) = timing {
+            result["ocr_trace"] = timing;
         }
         results.push(result);
     }

@@ -354,3 +354,106 @@ fn standalone_override_uses_the_saved_limit_and_has_its_own_enablement() {
     fs::write(settings, b"{").unwrap();
     assert_eq!(config.limit().unwrap(), Some(2 * MIB));
 }
+
+#[test]
+fn readback_window_pairs_map_and_copy_and_flushes_payloads() {
+    let dir = TestDir::new();
+    let path = dir.0.join("readback.jsonl");
+    let exporter = desktop_exporter(path.clone(), &dir.0.join("settings.json"), true);
+    let send = |data| exporter.enqueue(1, Message::Readback(1, data));
+    // Only accounting records. No images, timing replay, or GPU are involved.
+    let complete = ReadbackTransfer {
+        group: Some(ReadbackGroup::First),
+        map_ns: 11_999,
+        copy_ns: Some(2_400),
+        pitch: 32,
+        payload: 48,
+        padded: true,
+        grew: true,
+    };
+    send(complete);
+    send(ReadbackTransfer {
+        group: Some(ReadbackGroup::Steady),
+        pitch: 24,
+        padded: false,
+        grew: false,
+        ..complete
+    });
+    send(ReadbackTransfer {
+        group: Some(ReadbackGroup::Rebuilt),
+        map_ns: 20_000,
+        ..Default::default()
+    });
+    // A rejected mapping is unmapped and timed but never publishes bytes.
+    send(ReadbackTransfer {
+        group: None,
+        map_ns: 17_000,
+        copy_ns: Some(3_000),
+        ..Default::default()
+    });
+    exporter.enqueue(1, Message::Bytes(1, "snapshot", 23));
+    exporter.enqueue(1, Message::Bytes(1, "snapshot", 27));
+    exporter.flush();
+    exporter.flush();
+    let output = records(&path);
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0]["dropped"], 0);
+    let s = &output[0]["stages"];
+    assert_eq!(
+        s["capture_wgc_map"],
+        json!({"count":4,"p50_us":11,"p95_us":20,"max_us":20})
+    );
+    assert_eq!(
+        s["capture_wgc_copy"],
+        json!({"count":3,"p50_us":2,"p95_us":3,"max_us":3})
+    );
+    assert_eq!(s["capture_wgc_bgra"], json!({"count":2,"bytes":96}));
+    assert_eq!(s["capture_wgc_row_pitch"], json!({"count":3,"bytes":56}));
+    assert_eq!(s["capture_wgc_copy_first"]["bytes"], 48);
+    assert_eq!(s["capture_wgc_copy_steady"]["bytes"], 48);
+    assert_eq!(s["capture_wgc_map_rebuilt"]["count"], 1);
+    assert!(s.get("capture_wgc_copy_rebuilt").is_none());
+    for key in [
+        "capture_wgc_map_failed",
+        "capture_wgc_copy_failed",
+        "capture_wgc_padded",
+        "capture_wgc_grew",
+    ] {
+        assert_eq!(s[key], json!({"count":1}));
+    }
+    assert_eq!(s["snapshot"], json!({"count":2,"bytes":50}));
+    exporter.enqueue(1, Message::Bytes(1, "snapshot", 4));
+    exporter.flush();
+    assert_eq!(
+        records(&path)[1]["stages"],
+        json!({"snapshot":{"count":1,"bytes":4}})
+    );
+}
+
+#[test]
+fn readback_queue_keeps_a_transfer_atomic_across_drops_and_sessions() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let exporter = Exporter {
+        tx,
+        sampling: Arc::new(Sampling(AtomicU64::new(1 << 32))),
+        settings: Arc::default(),
+        last_event: Mutex::default(),
+    };
+    let send = |generation| {
+        exporter.enqueue(
+            generation,
+            Message::Readback(generation, Default::default()),
+        )
+    };
+    send(1);
+    send(1);
+    assert_eq!(exporter.sampling.take_drops(), 1);
+    exporter.sampling.switch(3);
+    send(1);
+    assert_eq!(exporter.sampling.take_drops(), 0);
+    assert!(matches!(rx.try_recv(), Ok(Message::Readback(1, _))));
+    send(1);
+    assert!(rx.try_recv().is_err());
+    send(3);
+    assert!(matches!(rx.try_recv(), Ok(Message::Readback(3, _))));
+}

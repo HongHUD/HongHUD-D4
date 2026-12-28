@@ -272,29 +272,46 @@ fn replace_a_running_read_with_a_complete_pair() {
 }
 
 #[test]
-#[ignore = "08 WGC and packaged Windows ORT"]
+#[ignore = "verified release original and packaged Windows ORT"]
 fn cancelled_after_one_batch_drops_partial_lines_and_keeps_the_worker() {
-    let input = img("eternal-helm.png");
-    let crop = CardLocator::default().find::<false>(&input, SIZE, 1992).unwrap().hovered;
+    // input_audit_dec12/train #2. See test/overlay/release-originals.json.
+    // No pointer, transitions or synthetic timing. Each call uses the same
+    // original crop, and only the worker's cancellation protocol is exercised.
+    let mut input = image::open("../../test/fixtures/25cq-helm.png").unwrap().into_rgba8();
+    let size = (2560, 1600);
+    assert_eq!((input.width() as usize, input.height() as usize), size);
+    for pixel in input.pixels_mut() { pixel.0.swap(0, 2); }
+    let cards = CardLocator::default().find::<false>(input.as_raw(), size, -1).unwrap();
+    assert!(cards.equipped.is_none());
+    let crop = cards.hovered;
     let mut pixels = Vec::new();
     for y in crop.y..crop.y + crop.h {
-        let i = (y as usize * SIZE.0 + crop.x as usize) * 4;
-        pixels.extend_from_slice(&input[i..i + crop.w as usize * 4]);
+        let i = (y as usize * size.0 + crop.x as usize) * 4;
+        pixels.extend_from_slice(&input.as_raw()[i..i + crop.w as usize * 4]);
     }
     let mut worker = OcrWorker::start(Path::new("../../data/assets/ocr")).unwrap();
     let read = |worker: &mut OcrWorker| {
-        let response = worker.read_crop(crop, SIZE.1, &pixels, true).unwrap().unwrap();
+        let response = worker.read_crop(crop, size.1, &pixels, true).unwrap().unwrap();
         assert!(response.lines.len() > 6);
         serde_json::to_vec(&response.lines).unwrap()
     };
     let original = read(&mut worker);
-    let checks = std::cell::Cell::new(0);
-    let stop = || {
-        checks.set(checks.get() + 1);
-        checks.get() > 1
-    };
-    let cancelled = worker.read_cancellable(crop, SIZE.1, &pixels, true, true, &stop).unwrap();
-    assert!(checks.get() > 1 && cancelled.is_none());
+    let first_batch = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    worker.batch_completed = Some(first_batch.clone());
+    let stop = || first_batch.load(Ordering::Relaxed);
+    let cancelled = worker.read_cancellable(crop, size.1, &pixels, true, true, &stop).unwrap();
+    assert!(stop() && cancelled.is_none());
+    let trace = worker.take_partial_timing().unwrap();
+    assert_eq!(trace["full_fallback"], false);
+    let model = &trace["model"];
+    assert_eq!(model["detector_runs"], 1);
+    assert_eq!(model["batches"].as_array().unwrap().len(), 1);
+    assert_eq!(model["batches"][0][0], 6);
+    assert_eq!(model["decoding_us"], 0);
+    for key in ["fallback_batches", "loss_sign_batches", "multiplier_batches"] {
+        assert_eq!(model[key], 0);
+    }
+    assert!(worker.take_partial_timing().is_none());
     assert_eq!(original, read(&mut worker));
 }
 

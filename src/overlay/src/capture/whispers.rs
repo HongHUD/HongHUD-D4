@@ -187,6 +187,7 @@ impl Detector {
         };
         unsafe {
             ctx.CopySubresourceRegion(tex, 0, 0, 0, 0, src, 0, Some(&region));
+            crate::telemetry::bytes("capture_whispers_gpu_copy", h * rows * 4);
             ctx.ClearUnorderedAccessViewUint(&self.view, &[0; 4]);
             ctx.CSSetShader(&self.shader, None);
             ctx.CSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
@@ -233,6 +234,7 @@ impl Detector {
             ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut data))?;
             let hit = data.pData.cast::<u32>().read();
             ctx.Unmap(&self.staging, 0);
+            crate::telemetry::bytes("capture_whispers_result", std::mem::size_of_val(&hit));
             Ok(hit)
         }
     }

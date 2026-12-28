@@ -166,12 +166,13 @@ impl ClassTracker {
     /// independently solved skill tree, but cannot advance a two-frame vote.
     pub(crate) fn observe(
         &mut self,
-        frame: &crate::paragon::Frame<'_>,
+        source: &impl crate::capture::FrameSource,
         scenes: &crate::scene::SceneTracker,
         fresh: bool,
         visible: bool,
         now: Instant,
     ) {
+        let frame = source.frame();
         if fresh {
             let _probe = crate::telemetry::span("class_probe");
             if let Some(mut class) = ClassFrame::new(frame.pixels, frame.width, frame.height) {
@@ -195,7 +196,7 @@ impl ClassTracker {
             }
         }
         if visible {
-            self.observe_panel(frame, scenes.actionable(), fresh, now, scenes.gpu);
+            self.observe_panel(source, scenes.actionable(), fresh, now, scenes.gpu);
         } else {
             self.panel.clear();
         }
@@ -203,7 +204,7 @@ impl ClassTracker {
 
     fn observe_panel(
         &mut self,
-        frame: &crate::paragon::Frame<'_>,
+        source: &impl crate::capture::FrameSource,
         scene: Scene,
         fresh: bool,
         now: Instant,
@@ -216,7 +217,8 @@ impl ClassTracker {
             || self.state.candidate().is_some()
         {
             self.panel.clear();
-        } else if let Some(hero) = self.panel.observe(frame, scene, fresh) {
+        } else if let Some(hero) = self.panel.observe(source, scene, fresh) {
+            let frame = source.frame();
             // The action bar may have appeared between scheduled probes or
             // outside the canvas. A cached frame can veto but never add a vote.
             if let Some(mut current) = ClassFrame::new(frame.pixels, frame.width, frame.height) {
@@ -1170,7 +1172,7 @@ mod tests {
         }
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut capture = ScreenCapturer::default();
-        let mut buf = Vec::new();
+        let mut buf = crate::capture::ClientBuffer::default();
         let mut tracker = ClassTracker::default();
         let mut hits = 0;
         let mut last_target = None;

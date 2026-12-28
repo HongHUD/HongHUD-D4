@@ -1,9 +1,12 @@
 use crate::telemetry::{self, Level};
+mod client_buffer;
+pub(crate) use client_buffer::{ClientBuffer, FrameSource};
 mod game_window;
 mod input;
 pub(crate) use input::InputWake;
 pub(crate) use game_window::GameWindows;
 mod readback;
+pub(crate) use readback::{Group as ReadbackGroup, Transfer as ReadbackTransfer};
 mod wgc;
 mod whispers;
 mod hud;
@@ -723,7 +726,10 @@ impl ScreenCapturer {
             return;
         }
         match window_pool(target.hwnd) {
-            Ok(wgc) => {
+            Ok(mut wgc) => {
+                if self.recovery.failures != 0 {
+                    wgc.group = ReadbackGroup::Rebuilt;
+                }
                 self.recovery.started(Instant::now());
                 self.vision = vision::Detector::new(&wgc.device).map_err(|e| {
                     telemetry::event(Level::Warn, "scene_gpu_init", format_args!("{e}"));
@@ -778,35 +784,63 @@ impl ScreenCapturer {
         self.vision.as_ref().map(|v| v.slot).unwrap_or_default()
     }
 
-    pub fn grab(&mut self, out_bgra: &mut Vec<u8>) -> CaptureStatus {
+    pub fn grab(&mut self, out_bgra: &mut ClientBuffer) -> CaptureStatus {
         let (Some(w), Some(target)) = (&mut self.wgc, self.target) else {
             return CaptureStatus::Error;
         };
         let size = (target.width, target.height);
         let mut pending = false;
-        let status = w.grab(size, |size| capture_origin(target, size), out_bgra, |dev, ctx, tex, offset| {
+        let mut pipeline = None;
+        // Rotate on a successful transport copy, before rejecting uniform RGB.
+        // Whether a worker holds the previous image must not change which
+        // canvas the interruption handler sees.
+        let status = out_bgra.capture(|dst| w.grab(size, |size| capture_origin(target, size), dst, |dev, ctx, tex, offset| {
+            pipeline = telemetry::start();
             if let Some(detector) = &mut self.vision {
+                let _dispatch = telemetry::span("capture_vision_submit");
                 pending = detector.dispatch(dev, ctx, tex, offset, size).unwrap_or_else(|error| {
                     telemetry::event(Level::Warn, "scene_gpu_dispatch", format_args!("{error}"));
                     false
                 });
             }
-        });
+        }));
+        if status == CaptureStatus::Error {
+            telemetry::count("capture_wgc_transport_error");
+        }
         let status = self.recovery.observe(Instant::now(), status);
         // A flat loading screen proves the transport is alive, but contains
         // no anchors. Do not let it confirm a vote or trigger a device reset.
         if status == CaptureStatus::NewFrame && !has_visual_detail(out_bgra) {
+            telemetry::elapsed("capture_pipeline_uniform", pipeline);
             self.invalidate();
             return CaptureStatus::InvalidFrame;
         }
         match status {
             CaptureStatus::NewFrame => {
-                self.evidence = self.vision.as_mut().filter(|_| pending)
-                    .and_then(|detector| detector.read(&w.ctx).map_err(|error| {
-                        telemetry::event(Level::Warn, "scene_gpu_read", format_args!("{error}"));
-                    }).ok()).unwrap_or_default();
-                self.evidence.refine(out_bgra, size);
-                self.evidence.set_whispers(w.whispers);
+                let evidence = self.vision.as_mut().filter(|_| pending)
+                    .and_then(|detector| {
+                        let _read = telemetry::span(if detector.request_slot {
+                            "capture_vision_read_slot_requested"
+                        } else {
+                            "capture_vision_read"
+                        });
+                        detector.read(&w.ctx).map_err(|error| {
+                            telemetry::event(Level::Warn, "scene_gpu_read", format_args!("{error}"));
+                        }).ok()
+                    });
+                self.evidence = evidence.unwrap_or_default();
+                {
+                    let _refine = telemetry::span("capture_vision_refine");
+                    self.evidence.refine(out_bgra, size);
+                    self.evidence.set_whispers(w.whispers);
+                }
+                telemetry::elapsed(match (evidence.is_some(), w.group) {
+                    (false, _) if !pending => "capture_pipeline_vision_skipped",
+                    (false, _) => "capture_pipeline_vision_failed",
+                    (true, ReadbackGroup::First) => "capture_pipeline_first",
+                    (true, ReadbackGroup::Rebuilt) => "capture_pipeline_rebuilt",
+                    (true, ReadbackGroup::Steady) => "capture_pipeline_steady",
+                }, pipeline);
                 (self.width, self.height) = (target.width, target.height);
             }
             CaptureStatus::Unchanged => {}

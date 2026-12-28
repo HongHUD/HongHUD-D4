@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::capture::{ReadbackGroup, ReadbackTransfer};
 use crate::diagnostics_log::{self, RollingLog};
 use crate::diagnostics_settings::{self, Settings};
 pub use diagnostics_log::Level;
@@ -20,6 +21,8 @@ static EXPORT: OnceLock<Option<Exporter>> = OnceLock::new();
 
 enum Message {
     Sample(u32, &'static str, Option<u64>),
+    Bytes(u32, &'static str, u64),
+    Readback(u32, ReadbackTransfer),
     Event(u32, serde_json::Value),
     Flush(SyncSender<()>),
 }
@@ -166,11 +169,12 @@ impl Exporter {
     }
 
     fn record(&self, generation: u32, name: &'static str, micros: Option<u64>) {
+        self.enqueue(generation, Message::Sample(generation, name, micros));
+    }
+
+    fn enqueue(&self, generation: u32, message: Message) {
         if self.sampling.generation() == generation
-            && matches!(
-                self.tx.try_send(Message::Sample(generation, name, micros)),
-                Err(TrySendError::Full(_))
-            )
+            && matches!(self.tx.try_send(message), Err(TrySendError::Full(_)))
         {
             self.sampling.drop_sample(generation);
         }
@@ -230,9 +234,13 @@ fn run(
         let message = rx.recv_timeout(timeout);
         match &message {
             Ok(Message::Sample(session, name, micros)) if enabled && *session == generation => {
-                let stage = stages.entry(*name).or_default();
-                stage.count += 1;
-                stage.times.extend(micros);
+                stages.entry(*name).or_default().push(*micros, None);
+            }
+            Ok(Message::Bytes(session, name, bytes)) if enabled && *session == generation => {
+                stages.entry(*name).or_default().push(None, Some(*bytes));
+            }
+            Ok(Message::Readback(session, transfer)) if enabled && *session == generation => {
+                record_readback(&mut stages, *transfer);
             }
             Ok(Message::Event(session, record)) if enabled && *session == generation => {
                 let _ = log.write(record, || config.limit());
@@ -326,9 +334,18 @@ fn exporter() -> Option<&'static Exporter> {
 struct Samples {
     count: u64,
     times: Vec<u64>,
+    bytes: Option<u64>,
 }
 
 impl Samples {
+    fn push(&mut self, micros: Option<u64>, bytes: Option<u64>) {
+        self.count += 1;
+        self.times.extend(micros);
+        if let Some(n) = bytes {
+            *self.bytes.get_or_insert(0) += n;
+        }
+    }
+
     fn summarize(&mut self) -> Stage {
         self.times.sort_unstable();
         let percentile = |p: usize| {
@@ -338,6 +355,7 @@ impl Samples {
         };
         let stats = Stage {
             count: std::mem::take(&mut self.count),
+            bytes: self.bytes.take(),
             p50_us: percentile(50),
             p95_us: percentile(95),
             max_us: self.times.last().copied(),
@@ -350,6 +368,8 @@ impl Samples {
 #[derive(Serialize)]
 struct Stage {
     count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     p50_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -373,6 +393,61 @@ pub fn count(name: &'static str) {
     };
     if let Some(generation) = exporter.sampling.enabled_generation() {
         exporter.record(generation, name, None);
+    }
+}
+
+pub(crate) fn readback(start: SampleTime, transfer: ReadbackTransfer) {
+    if let Some(exporter) = exporter() {
+        exporter.enqueue(start.generation, Message::Readback(start.generation, transfer));
+    }
+}
+
+// Keep Map and copy together, including when the five-second window rolls over.
+// A failed Map has no copy. A rejected mapping still has a pitch and Unmap time,
+// but contributes no pixels. Only the worker expands a transfer into counters.
+fn record_readback(stages: &mut BTreeMap<&'static str, Samples>, transfer: ReadbackTransfer) {
+    use ReadbackGroup::*;
+    let mut add = |key, micros, bytes| stages.entry(key).or_default().push(micros, bytes);
+    let group = transfer.group.map(|g| match g {
+        First => ("capture_wgc_map_first", "capture_wgc_copy_first"),
+        Rebuilt => ("capture_wgc_map_rebuilt", "capture_wgc_copy_rebuilt"),
+        Steady => ("capture_wgc_map_steady", "capture_wgc_copy_steady"),
+    });
+    let map = Some(transfer.map_ns / 1000);
+    add("capture_wgc_map", map, None);
+    if let Some((name, _)) = group {
+        add(name, map, None);
+    }
+    let Some(copy_ns) = transfer.copy_ns else {
+        add("capture_wgc_map_failed", None, None);
+        return;
+    };
+    add("capture_wgc_row_pitch", None, Some(transfer.pitch.into()));
+    let copy = Some(copy_ns / 1000);
+    let bytes = Some(transfer.payload as u64);
+    add("capture_wgc_copy", copy, None);
+    if let Some((_, name)) = group {
+        add(name, copy, bytes);
+    }
+    if transfer.payload == 0 {
+        add("capture_wgc_copy_failed", None, None);
+        return;
+    }
+    add("capture_wgc_bgra", None, bytes);
+    if transfer.padded {
+        add("capture_wgc_padded", None, None);
+    }
+    if transfer.grew {
+        add("capture_wgc_grew", None, None);
+    }
+}
+
+/// Sum payload bytes separately from durations. Each call represents one transfer.
+pub(crate) fn bytes(name: &'static str, len: usize) {
+    if let Some(exporter) = exporter() {
+        if let Some(generation) = exporter.sampling.enabled_generation() {
+            exporter.enqueue(generation, Message::Bytes(generation, name, len as u64));
+        }
     }
 }
 

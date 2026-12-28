@@ -6,6 +6,43 @@ use crate::skill_progress::drawer;
 use std::path::Path;
 use windows::Win32::Graphics::Gdi::{GetObjectW, BITMAP};
 
+/// A single checked fullscreen tree, no invented cursor or subsequent frame.
+/// A successful reply must reference exactly the allocation and bar submitted.
+pub(crate) fn check_worker(
+    source: &impl crate::capture::FrameSource,
+    guide: &Path,
+    bar: Option<crate::capture::BarPose>,
+    direct: &serde_json::Value,
+) {
+    use crate::skill_search::SkillSearch;
+    use std::time::{Duration, Instant};
+    let selection: crate::desktop_session::Selection =
+        serde_json::from_slice(&std::fs::read(guide).unwrap()).unwrap();
+    selection.build.validate_selection(selection.variant).unwrap();
+    let build = selection.build.with_skill_plans();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/assets");
+    let mut matcher = SkillTreeMatcher::for_build(&assets, &assets, &build).unwrap();
+    matcher.set_skill_view(Some(ViewKind::Fullscreen), true);
+    let mut search = SkillSearch::new().unwrap();
+    let start = Instant::now();
+    search.submit_frame(&matcher, source, bar, (-1., -1.), false, true, start);
+    assert!(search.pending());
+    let reply = loop {
+        let result = search.poll(&mut matcher, Instant::now());
+        if !search.pending() {
+            break result;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::yield_now();
+    };
+    assert_eq!(reply.is_some(), direct["locked"]);
+    if let Some((pose, image)) = reply {
+        assert!(std::ptr::eq(image.pixels.as_slice(), source.frame().pixels));
+        assert_eq!(image.bar, bar);
+        assert_eq!(serde_json::json!([pose.scale, pose.tx, pose.ty]), direct["pose"]);
+    }
+}
+
 pub(crate) fn inspect(frame: &RimFrame<'_>, guide: &Path, view: ViewKind) -> serde_json::Value {
     let selection: crate::desktop_session::Selection =
         serde_json::from_slice(&std::fs::read(guide).unwrap()).unwrap();
