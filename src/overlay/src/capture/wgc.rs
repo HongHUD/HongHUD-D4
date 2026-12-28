@@ -1,7 +1,12 @@
 //! WGC frame pool, GPU crop and readback. Callers create their own capture
 //! item. The product only supplies the foreground Diablo IV window.
 use super::{readback, CaptureStatus};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use windows::core::{Error, Interface};
+use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -23,12 +28,14 @@ use windows::Win32::System::WinRT::Direct3D11::{
 pub(super) struct FramePool {
     detector: Option<super::whispers::Detector>,
     pub(super) whispers: Option<super::whispers::Bounds>,
-    trace_frames: bool,
     pub(super) source_time: Option<i64>,
+    latest_timed_sample: Option<i64>,
     pub(super) device: ID3D11Device,
     pub(super) ctx: ID3D11DeviceContext,
     winrt_device: IDirect3DDevice,
-    _item: GraphicsCaptureItem,
+    item: GraphicsCaptureItem,
+    closed: Arc<AtomicBool>,
+    closed_token: EventRegistrationToken,
     frame_pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     staging: Option<((usize, usize), ID3D11Texture2D)>,
@@ -72,7 +79,16 @@ impl FramePool {
             let session = frame_pool.CreateCaptureSession(&item)?;
             let _ = session.SetIsCursorCaptureEnabled(false);
             let _ = session.SetIsBorderRequired(false);
-            session.StartCapture()?;
+            let closed = Arc::new(AtomicBool::new(false));
+            let signal = closed.clone();
+            let closed_token = item.Closed(&TypedEventHandler::new(move |_, _| {
+                signal.store(true, Ordering::Release);
+                Ok(())
+            }))?;
+            if let Err(error) = session.StartCapture() {
+                let _ = item.RemoveClosed(closed_token);
+                return Err(error);
+            }
 
             Ok(Self {
                 detector: super::whispers::Detector::new(&device)
@@ -85,12 +101,14 @@ impl FramePool {
                     })
                     .ok(),
                 whispers: None,
-                trace_frames: std::env::var_os("D4_AFFIX_TRACE").is_some(),
                 source_time: None,
+                latest_timed_sample: None,
                 device,
                 ctx,
                 winrt_device,
-                _item: item,
+                item,
+                closed,
+                closed_token,
                 frame_pool,
                 session,
                 staging: None,
@@ -101,6 +119,9 @@ impl FramePool {
     }
 
     fn drain_latest_frame(&mut self) -> Result<Direct3D11CaptureFrame, CaptureStatus> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(CaptureStatus::Error);
+        }
         let mut latest: Option<Direct3D11CaptureFrame> = None;
         // The pool holds two frames. A successful null frame is exposed by
         // windows-rs as Error::empty(). Preserve actual device errors.
@@ -120,14 +141,22 @@ impl FramePool {
                 }
             }
         }
-        let frame = latest.ok_or(CaptureStatus::Unchanged)?;
+        let Some(frame) = latest else {
+            // A static window need not deliver another frame. Only a definite
+            // transport failure justifies reconnecting after an empty poll.
+            return Err(if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
+                CaptureStatus::Error
+            } else {
+                CaptureStatus::Unchanged
+            });
+        };
         let Ok(size) = frame.ContentSize() else {
             let _ = frame.Close();
             return Err(CaptureStatus::Error);
         };
         if size.Width <= 0 || size.Height <= 0 {
             let _ = frame.Close();
-            return Err(CaptureStatus::Unchanged);
+            return Err(CaptureStatus::InvalidFrame);
         }
         if (self.width, self.height) != (size.Width as usize, size.Height as usize) {
             // The first resized frame still uses the old pool's texture dimensions.
@@ -142,7 +171,7 @@ impl FramePool {
                 .map_err(|_| CaptureStatus::Error)?;
             (self.width, self.height) = (size.Width as usize, size.Height as usize);
             self.staging = None;
-            return Err(CaptureStatus::Unchanged);
+            return Err(CaptureStatus::InvalidFrame);
         }
         Ok(frame)
     }
@@ -158,9 +187,6 @@ impl FramePool {
             Ok(frame) => frame,
             Err(status) => return status,
         };
-        if self.trace_frames {
-            self.source_time = frame.SystemRelativeTime().ok().map(|t| t.Duration);
-        }
         unsafe {
             let Ok(surface) = frame.Surface() else {
                 let _ = frame.Close();
@@ -177,27 +203,20 @@ impl FramePool {
 
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             tex.GetDesc(&mut desc);
-            let fw = desc.Width as usize;
-            let fh = desc.Height as usize;
-            if (fw, fh) != (self.width, self.height) {
+            let texture = (desc.Width as usize, desc.Height as usize);
+            let Some((left, top)) = client_region((self.width, self.height), texture, size, origin) else {
                 let _ = frame.Close();
-                return CaptureStatus::Unchanged;
-            }
-
-            let Some((left, top)) = origin((fw, fh)) else {
-                let _ = frame.Close();
-                return CaptureStatus::Unchanged;
+                return CaptureStatus::InvalidFrame;
             };
-            if size.0 == 0
-                || size.1 == 0
-                || size.0 > fw
-                || size.1 > fh
-                || left > fw - size.0
-                || top > fh - size.1
-            {
+            // Compare source samples only inside this pool. QPC presentation
+            // times can be ahead of the host clock. Never test their age.
+            let source = frame.SystemRelativeTime().ok().map(|t| t.Duration).filter(|t| *t > 0);
+            if let Some(status) = reject_or_advance(&mut self.latest_timed_sample, source) {
                 let _ = frame.Close();
-                return CaptureStatus::Error;
+                return status;
             }
+            // Never attribute a previous timestamp to an untimed diagnostic.
+            self.source_time = source;
             if self.staging.as_ref().map(|s| s.0) != Some(size) {
                 let mut sdesc = desc;
                 sdesc.Width = size.0 as u32;
@@ -232,7 +251,7 @@ impl FramePool {
                     .then_some(detector)
             });
             let _readback = crate::telemetry::span("capture_wgc_readback");
-            if size == (fw, fh) {
+            if size == texture {
                 self.ctx.CopyResource(staging, &tex);
             } else {
                 // The window frame is not part of the client's BGRA image.
@@ -248,7 +267,7 @@ impl FramePool {
                     .CopySubresourceRegion(staging, 0, 0, 0, 0, &tex, 0, Some(&region));
             }
             let status = readback::receive(&self.ctx, staging, size, out_bgra);
-            self.whispers = pending.and_then(|detector| detector.bounds(&self.ctx,size).ok().flatten());
+            self.whispers = pending.and_then(|detector| detector.bounds(&self.ctx, size).ok().flatten());
             let _ = frame.Close();
             status
         }
@@ -257,7 +276,62 @@ impl FramePool {
 
 impl Drop for FramePool {
     fn drop(&mut self) {
+        let _ = self.item.RemoveClosed(self.closed_token);
         let _ = self.session.Close();
         let _ = self.frame_pool.Close();
     }
+}
+
+fn client_region(
+    pool: (usize, usize),
+    texture: (usize, usize),
+    client: (usize, usize),
+    origin: impl FnOnce((usize, usize)) -> Option<(usize, usize)>,
+) -> Option<(usize, usize)> {
+    if pool != texture || client.0 == 0 || client.1 == 0 {
+        return None;
+    }
+    let (x, y) = origin(texture)?;
+    (x <= texture.0.checked_sub(client.0)? && y <= texture.1.checked_sub(client.1)?)
+        .then_some((x, y))
+}
+
+#[test]
+fn only_a_complete_client_on_the_current_texture_is_usable() {
+    let outer = (2562, 1390);
+    let client = (2560, 1351);
+    let window = |_| Some((1, 38));
+    assert_eq!(client_region(outer, outer, client, window), Some((1, 38)));
+    assert_eq!(client_region(client, client, client, |_| Some((0, 0))), Some((0, 0)));
+    assert!(client_region(outer, client, client, |_| panic!("stale texture")).is_none());
+    assert!(client_region(outer, outer, client, |_| None).is_none());
+    assert!(client_region(outer, outer, client, |_| Some((1, 40))).is_none());
+    assert!(client_region(outer, outer, client, |_| Some((3, 38))).is_none());
+    assert!(client_region(client, client, outer, window).is_none());
+    assert!(client_region(outer, outer, (2560, 0), window).is_none());
+}
+
+fn reject_or_advance(latest: &mut Option<i64>, current: Option<i64>) -> Option<CaptureStatus> {
+    let current = current?;
+    match *latest {
+        Some(t) if current == t => Some(CaptureStatus::Unchanged),
+        Some(t) if current < t => Some(CaptureStatus::InvalidFrame),
+        _ => {
+            *latest = Some(current);
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn source_timestamp_filters_repeated_and_older_deliveries_only() {
+    use CaptureStatus::*;
+    let mut latest = None;
+    assert!(reject_or_advance(&mut latest, Some(8)).is_none());
+    assert!(reject_or_advance(&mut latest, None).is_none());
+    assert!(matches!(reject_or_advance(&mut latest, Some(8)), Some(Unchanged)));
+    assert!(matches!(reject_or_advance(&mut latest, Some(7)), Some(InvalidFrame)));
+    assert!(reject_or_advance(&mut latest, Some(9)).is_none());
+    assert_eq!(latest, Some(9));
 }

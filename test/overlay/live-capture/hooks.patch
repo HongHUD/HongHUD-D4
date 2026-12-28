@@ -6,19 +6,36 @@ diff --git a/src/overlay/src/main.rs b/src/overlay/src/main.rs
 
 +mod live_capture;
  mod native_ocr;
- mod panel_text;
-@@ -555,4 +556,5 @@ fn run_overlay(
+ mod hero_select;
+@@ -556,4 +557,5 @@
      let mut last_hud_tick = Instant::now();
      let mut capture_pace = CapturePace::default();
 +    let mut probe = live_capture::Probe::new();
      let mut input_wake = capture::InputWake::new();
      let mut capture_failed = false;
-@@ -713,3 +715,4 @@ fn run_overlay(
+@@ -699,2 +701,3 @@
+         let surface_changed = update_foreground(&mut active_target, foreground) || reattach || game_exited;
++        let mut tick = probe.begin(foreground, surface_changed, overlay.visibility.requested(), visible);
+         let capture_target = foreground.filter(|t| t.supports_guidance());
+@@ -726,3 +729,4 @@
          if reset_context || surface_changed {
-+            probe.stop();
++            probe.stop_frames();
              crafting.clear();
              investment.clear();
-@@ -801,5 +804,7 @@ fn run_overlay(
+@@ -763,4 +767,6 @@
+                         || presentation.authorize(window, windows.foreground()),
+                     );
++                    tick.submitted = Some((submitted, live_capture::us(Instant::now())));
++                    tick.cancelled = presentation.cancelled;
+                     overlay.report_notice = None;
+                     presentation.record(submitted, Instant::now());
+@@ -790,4 +796,5 @@
+                 });
+             }
++            probe.finish(tick, &capturer, overlay.window_shown, Some(state));
+             telemetry::count("waiting_game_tick");
+             thread::sleep(Duration::from_millis(60));
+@@ -817,5 +824,7 @@
              && (button_changed || page.drag_settle.cursor != Some((x, y)));
          let now = Instant::now();
 -        if visible && !capture_failed && input_wake.activity(now, previous_input.masks_mouse()) {
@@ -27,35 +44,46 @@ diff --git a/src/overlay/src/main.rs b/src/overlay/src/main.rs
 +        if trace_wake {
              capture_pace.input_activity(now, page.mode.capture_scene());
          }
-@@ -857,4 +861,5 @@ fn run_overlay(
-             (status, None)
+@@ -889,2 +898,3 @@
          };
 +        let trace_grabbed = live_capture::us(Instant::now());
          let dimensions_match = (target.width, target.height) == (capturer.width, capturer.height);
-         let previous_class = observations.classes.trusted();
-@@ -892,4 +898,6 @@ fn run_overlay(
+@@ -893,2 +903,5 @@
+         let (new_frame, usable) = observations.capture(status, dimensions_match);
++        tick.capture = sampled.then_some(status);
++        tick.fresh = new_frame;
++        tick.usable = usable;
+         let scene_tracker = &mut observations.scenes;
+@@ -914,4 +927,6 @@
              gameplay = observed == Scene::GameplayHud;
          }
 +        let trace_detected = live_capture::us(Instant::now());
-+        if !visible || !usable { probe.stop(); }
++        if !visible || !usable { probe.stop_frames(); }
          let input = scene_tracker.input;
          let (x, y) = input.pointer(mouse);
-@@ -1182,4 +1188,5 @@ fn run_overlay(
-             need_redraw = false;
+@@ -1197,4 +1212,5 @@
+             need_redraw = true;
          }
-+        let mut trace_submitted = None;
-         if dirty && presentation.ready(Instant::now()) {
-             let _render = telemetry::span("render");
-@@ -1189,4 +1196,5 @@ fn run_overlay(
++        tick.guidance = publication.guidance;
+         let (show, guidance) = (publication.show, publication.guidance);
+         let runtime::Display { pose: display, affixes: affix_views, feedback, .. } = publication.content;
+@@ -1231,3 +1247,4 @@
                  || presentation.authorize(target, windows.foreground()),
              );
-+            trace_submitted = Some((submitted, live_capture::us(Instant::now())));
++            tick.submitted = Some((submitted, live_capture::us(Instant::now())));
              if std::mem::take(&mut presentation.cancelled) {
-                 // A target change is not a graphics failure. Never publish
-@@ -1283,4 +1291,25 @@ fn run_overlay(
+@@ -1235,4 +1252,7 @@
+                 // feedback or a successful timing for this rejected frame.
+                 overlay.set_window_active(false);
++                tick.cancelled = true;
++                probe.stop_frames();
++                probe.finish(tick, &capturer, overlay.window_shown, None);
+                 if let Some(trace) = &mut jobs.warplan_trace { trace.hide(); }
+                 presented = None;
+@@ -1331,4 +1351,26 @@
              });
          }
-+        if visible && usable && (sampled || trace_wake || trace_submitted.is_some() || !show) {
++        if visible && usable && (sampled || trace_wake || tick.submitted.is_some() || !show) {
 +            let trace_end = live_capture::us(Instant::now());
 +            let game = scene_tracker.observed();
 +            probe.record(&format!("{game:?}"), new_frame, &frame_bgra, || serde_json::json!({
@@ -67,7 +95,7 @@ diff --git a/src/overlay/src/main.rs b/src/overlay/src/main.rs
 +                "pending":scene_tracker.needs_confirmation(),"mode":format!("{:?}",page.mode),
 +                "input":input,"changed":input!=previous_input,"prompts":scene_tracker.gpu.map(|g|g.prompts),
 +                "blocked":blocked, "guidance":guidance, "show":show,"dirty":dirty,
-+                "scans":jobs.cards.scans_started(),"global":global,"submitted":trace_submitted,
++                "scans":jobs.cards.scans_started(),"global":global,"submitted":tick.submitted,
 +                "cards":format!("{:?}",feedback.cards),
 +                "views":affix_views.map(|v|v.map(|v|serde_json::json!({"slot":v.slot,
 +                    "index":v.target_index,"rect":[v.card.x,v.card.y,v.card.w,v.card.h],
@@ -76,25 +104,35 @@ diff --git a/src/overlay/src/main.rs b/src/overlay/src/main.rs
 +                "locked":display.locked
 +            }));
 +        }
++        probe.finish(tick, &capturer, overlay.window_shown, Some(state));
          if sampled {
              let hints = runtime::schedule::CaptureHints {
 diff --git a/src/overlay/src/capture/input.rs b/src/overlay/src/capture/input.rs
 --- a/src/overlay/src/capture/input.rs
 +++ b/src/overlay/src/capture/input.rs
-@@ -90,5 +90,6 @@ impl InputWake {
+@@ -90,4 +90,5 @@
                              .map_or_else(|| controls != Controls::default(), |old| old != &controls)
                          {
 +                            crate::live_capture::pad();
                              signal.store(true, Ordering::Release);
                          }
-                         *slot = Some(controls);
-diff --git a/src/overlay/src/capture/wgc.rs b/src/overlay/src/capture/wgc.rs
---- a/src/overlay/src/capture/wgc.rs
-+++ b/src/overlay/src/capture/wgc.rs
-@@ -86,5 +86,5 @@ impl FramePool {
-                     .ok(),
-                 whispers: None,
--                trace_frames: std::env::var_os("D4_AFFIX_TRACE").is_some(),
-+                trace_frames: true,
-                 source_time: None,
-                 device,
+diff --git a/src/overlay/src/capture.rs b/src/overlay/src/capture.rs
+--- a/src/overlay/src/capture.rs
++++ b/src/overlay/src/capture.rs
+@@ -743,4 +743,6 @@
+     }
+
++    pub fn trace_attached(&self) -> bool { self.wgc.is_some() }
++
+     pub fn backend(&self) -> &'static str {
+         "WGC"
+diff --git a/src/overlay/src/overlay.rs b/src/overlay/src/overlay.rs
+--- a/src/overlay/src/overlay.rs
++++ b/src/overlay/src/overlay.rs
+@@ -209,5 +209,5 @@
+     cached_skill_font: Option<IDWriteTextFormat>,
+     variant_names: Vec<String>,
+-    window_shown: bool,
++    pub(crate) window_shown: bool,
+     pub(crate) visibility: crate::runtime::Visibility,
+     pub variant_idx: usize,

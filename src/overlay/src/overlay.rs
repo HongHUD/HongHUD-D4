@@ -107,6 +107,8 @@ pub enum OverlayEvent {
 /// Per-node result of the bezel search, kept for the `--rim-dump` pixel audit.
 #[derive(Clone, Debug)]
 pub struct RimRecord {
+    #[cfg(test)]
+    measured: Option<IconRim>,
     pub id: u32,
     pub name: String,
     pub kind: String,
@@ -1461,6 +1463,8 @@ impl Direct2DOverlay {
                             None => (None, 0.0),
                         };
                         records.push(RimRecord {
+                            #[cfg(test)]
+                            measured: rim,
                             id: node.id,
                             name: node.name.clone(),
                             kind: node.kind.clone(),

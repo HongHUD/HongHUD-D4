@@ -703,6 +703,7 @@ fn run_overlay(
         }
         let snapshot = std::mem::take(&mut overlay.snapshot_requested);
         if surface_changed {
+            capture_failed = false;
             previous_hero = if foreground.is_none() && !game_exited { hero.last_visible() } else { None };
             hero.clear();
             reports.reset();
@@ -736,7 +737,6 @@ fn run_overlay(
         let Some(target) = capture_target else {
             if surface_changed {
                 capturer.detach();
-                capture_failed = false;
             }
             let state = if let Some(window) = foreground {
                 // A small window is still the game. Never submit its pixels to
@@ -855,19 +855,30 @@ fn run_overlay(
             });
             capturer.request_slot(slot_request.is_some());
             let status = capturer.grab(&mut frame_bgra);
-            let failed = matches!(status, CaptureStatus::Error);
-            if failed && !capture_failed {
-                // Failed WGC reads preserve the last valid buffer. Save its
-                // panel identity before Observations invalidates the scene.
+            if status.invalidates() && observations.has_frame() {
+                // A malformed surface cannot retain even a same-size overlay.
+                // Revoke once before polling any work scheduled on the old one.
+                page.reset(runtime::Boundary::Session, &mut jobs, &mut overlay, &mut capture_pace);
                 observations.remember_canvas(&paragon::Frame {
                     pixels: &frame_bgra, width: target.width, height: target.height,
                 });
+                crafting.clear();
+                investment.clear();
+                options.clear();
+                reports.reset();
+                gameplay = false;
+                mismatch_since = None;
+                if let Some(trace) = &mut affix_trace { trace.end_hover(); }
+                presented_feedback = feedback::Feedback::default();
+            }
+            if status == CaptureStatus::Error && !capture_failed {
                 telemetry::event(Level::Warn, "capture_failed", format_args!("{} capture failed", capturer.backend()));
             }
-            capture_failed = failed;
+            capture_failed |= status == CaptureStatus::Error;
             telemetry::count(match status {
                 CaptureStatus::NewFrame => "capture_new",
                 CaptureStatus::Unchanged => "capture_empty",
+                CaptureStatus::InvalidFrame => "capture_invalid",
                 CaptureStatus::Error => "capture_error",
             });
             (status, grab_start.map(|start| (start, Instant::now())))
@@ -888,6 +899,7 @@ fn run_overlay(
         };
         let mut input_changed = false;
         if new_frame {
+            capture_failed = false;
             let mut class_frame = ClassFrame::new(frame.pixels, frame.width, frame.height);
             if let Some(class) = &mut class_frame {
                 class.gpu = Some(capturer.evidence());
@@ -1224,6 +1236,11 @@ fn run_overlay(
                 if let Some(trace) = &mut jobs.warplan_trace { trace.hide(); }
                 presented = None;
                 need_redraw = true;
+                if snapshot { reports.notify("游戏窗口已变化，请重新截图"); }
+                // The normal loop footer is skipped. A drag must not turn
+                // rejected submissions into a busy loop of WGC readbacks.
+                if sampled { capture_pace.sampled(now, status, page.mode.capture_scene()); }
+                thread::sleep(runtime::schedule::wait(WorkMode::Idle, status, false, false));
                 continue;
             }
             if let (Some(bench), Some(start)) = (&mut card_bench, bench_started) {
@@ -1296,8 +1313,10 @@ fn run_overlay(
                 reports.request(home, &frame, &publication.content, now, class_tracker.status(), submitted.then_some(&overlay), Some(variant));
             } else { reports.notify("没有可用的游戏画面"); }
         }
+        // Opening a new WGC session is not recovery until it provides a usable frame.
+        let reported = if capture_failed { CaptureStatus::Error } else { status };
         let state = publication.status(&page, presentation.retry_at.is_some(), wrong_class,
-            scanning_affixes, status, jobs.matcher.is_some(), (target.width, target.height));
+            scanning_affixes, reported, jobs.matcher.is_some(), (target.width, target.height));
         note_state(&mut last_state, state);
         if let Some(desktop) = &mut desktop {
             desktop.publish(DesktopStatus {

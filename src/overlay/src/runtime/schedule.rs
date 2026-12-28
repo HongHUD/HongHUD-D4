@@ -26,6 +26,10 @@ pub(crate) struct Observations {
     ready: bool,
 }
 impl Observations {
+    pub(crate) fn has_frame(&self) -> bool {
+        self.ready
+    }
+
     pub(crate) fn remember_canvas(&mut self, frame: &Frame<'_>) {
         if self.ready {
             self.classes
@@ -47,7 +51,7 @@ impl Observations {
         status: CaptureStatus,
         dimensions_match: bool,
     ) -> (bool, bool) {
-        if self.ready && (!dimensions_match || matches!(status, CaptureStatus::Error)) {
+        if self.ready && (!dimensions_match || status.invalidates()) {
             // Never combine a vote from before a capture fault with one after it.
             self.reset_context(true);
         }
@@ -425,7 +429,7 @@ pub(crate) fn wait(
     tracking: bool,
 ) -> Duration {
     Duration::from_millis(match status {
-        CaptureStatus::Error => 8,
+        CaptureStatus::Error | CaptureStatus::InvalidFrame => 8,
         _ if mode == WorkMode::Idle && map_poll => 4,
         _ if mode == WorkMode::Idle => 16,
         CaptureStatus::Unchanged => 3,
@@ -530,6 +534,7 @@ mod tests {
         use CaptureStatus::*;
         for (mode, status, map, tracking, ms) in [
             (WorkMode::Idle, Error, true, true, 8),
+            (WorkMode::Equipment, InvalidFrame, true, true, 8),
             (WorkMode::Idle, NewFrame, false, false, 16),
             (WorkMode::Idle, Unchanged, true, false, 4),
             (WorkMode::Equipment, Unchanged, false, false, 3),
@@ -630,6 +635,7 @@ fn same_surface_can_reuse_confirmed_context_but_not_advance_a_pending_scene() {
     for (status, dimensions, surface) in [
         (Unchanged, true, true),
         (NewFrame, false, false),
+        (InvalidFrame, true, false),
         (Error, true, false),
     ] {
         seen.capture(NewFrame, true);
@@ -639,6 +645,31 @@ fn same_surface_can_reuse_confirmed_context_but_not_advance_a_pending_scene() {
         assert_eq!(seen.capture(status, dimensions), (false, false));
         assert_eq!(seen.capture(Unchanged, true), (false, false));
         assert_eq!(seen.scenes.actionable(), Scene::Unknown);
+    }
+}
+
+#[test]
+fn invalid_frame_revokes_access_without_releasing_the_lobby_guard() {
+    use CaptureStatus::*;
+    for scene in [Scene::CharacterSelection, Scene::Disconnected, Scene::Equipment] {
+        let mut seen = Observations::default();
+        seen.capture(NewFrame, true);
+        seen.scenes.observe(scene);
+        assert!(seen.has_frame());
+        assert_eq!(seen.capture(InvalidFrame, true), (false, false));
+        assert_eq!(seen.scenes.awaiting_game(), scene.ends_character());
+        for status in [Unchanged, InvalidFrame, Error, Unchanged] {
+            let (fresh, usable) = seen.capture(status, true);
+            assert!(!fresh && !usable);
+            let access = FrameAccess::new(&seen.scenes, usable, false);
+            assert!(!access.show && access.page() == Scene::Idle);
+            assert_eq!(access.card_policy(), CardPolicy::Skip);
+            assert_eq!(access.map_task(true, fresh, true), MapTask::Clear);
+        }
+        assert_eq!(seen.capture(NewFrame, true), (true, true));
+        seen.scenes.observe(Scene::Equipment);
+        assert!(seen.scenes.needs_confirmation());
+        assert_eq!(seen.scenes.actionable(), Scene::Idle);
     }
 }
 

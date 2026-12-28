@@ -100,12 +100,27 @@ pub(crate) fn inspect(frame: &RimFrame<'_>, guide: &Path, view: ViewKind) -> ser
         .iter()
         .filter_map(|n| Some((n.id, n.rim?, n.quality)))
         .collect::<Vec<_>>();
+    // Re-read the original glyphs only at measured, drawn skill rims. A blue
+    // numerator is a displayed value and does not establish points invested.
+    let badges = layer.rim_records
+        .iter()
+        .filter_map(|record| {
+            let id = record.id;
+            let rim = record.measured?;
+            let node = build.variants[selection.variant].nodes.iter().find(|n| n.id == id)?;
+            if rim.shape != RimShape::Square || node.max_ranks != 15 {
+                return None;
+            }
+            let value = crate::skill_progress::inspect_badge(frame, rim);
+            Some(serde_json::json!({"id":id, "displayed":value.map(|v| v.0), "bonus":value.map(|v| v.1)}))
+        })
+        .collect::<Vec<_>>();
     // Use the same visible game canvas in both cases. An absent match must
     // never shrink the inspected area and hide stale guidance.
     let canvas = pose
         .clip_rect
         .unwrap_or_else(|| drawer::fullscreen_clip(width, height));
-    let mut result = serde_json::json!({"locked":pose.locked,"nodes":nodes,"control_ink":controls,
+    let mut result = serde_json::json!({"locked":pose.locked,"nodes":nodes,"badges":badges,"control_ink":controls,
         "pose":pose.locked.then_some([pose.scale,pose.tx,pose.ty]),"canvas_ink":ink(canvas)});
     if class == CharacterClass::Sorcerer {
         // Read actual cyan pixels on the overlay, independently of the plan.

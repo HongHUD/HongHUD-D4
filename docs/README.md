@@ -2,7 +2,7 @@
 
 日常使用先读玩家说明，修改代码从开发与启动开始。验收、性能和回放记录反映文中标记的版本、设备与时间，不能替代当前版本的回归结果。
 
-继续游戏画面检测工作，先看[下一步与开发顺序](scene-review-roadmap.md)、[08 页面与任务验收](scene-page-review.md)和[03 遗留项](scene-review-roadmap.md#03-遗留项)。
+继续游戏画面检测工作，先看[下一步与开发顺序](scene-review-roadmap.md)、[Phase 3 捕获与缩放验收](scene-capture-review.md)和[03 遗留项](scene-review-roadmap.md#03-遗留项)。
 
 ## 玩家与运行
 
@@ -14,7 +14,8 @@
 ## 开发与运维
 
 - [游戏画面证据规范](scene-detection.md#游戏画面证据规范)（真实截图、客户反馈、[静态原图与连续记录](scene-detection.md#静态原图与连续记录)、回放统计与缺样处理）
-- [实机连续采集与离线分析](scene-live-capture.md)（Windows 游戏客户区原帧、隔离采集版、启停、事件与清单校验）
+- [实机连续采集与离线分析](scene-live-capture.md)（Windows 游戏客户区原帧、隔离采集版、[只记录捕获事件](scene-live-capture.md#只记录捕获事件)、启停与清单校验）
+- [Phase 3 · 捕获与缩放验收（02、03）](scene-capture-review.md)（失效帧、恢复、高清画面下的技能徽章、实机待验范围）
 - [游戏界面识别与定位规范](scene-detection.md#游戏界面识别与定位规范)（识别容错、像素级定位、正式 GPU 对照）
 - [总表 03 · 分辨率与缩放适配验收](scene-scale-review.md)（真实样本、亡者低语判页、装备卡回火图标与同名词条、红宝石插槽定位、装备卡淡入与手柄切槽、技能树底栏、徽章与细框、佣兵页面、超宽屏、窗口切换与捕获异常、本机功能验收与运行开销）
 - [总表 04 · 键鼠与手柄布局核对](scene-input-review.md)（[共用定位与输入判断](scene-input-review.md#共用定位与输入判断)、[单帧回归](scene-input-review.md#单帧回归)、[焦点与切页](scene-input-review.md#焦点与切页)、[相邻装备图标与卡内图案](scene-input-review.md#相邻装备图标与卡内图案)、[静态读卡与离屏绘制](scene-input-review.md#静态读卡与离屏绘制)、[连续记录与提交时刻](scene-input-review.md#连续记录与提交时刻)、[开销](scene-input-review.md#输入判断与按需搜索开销)、[缺图与未测条件](scene-input-review.md#缺图与未测条件)）

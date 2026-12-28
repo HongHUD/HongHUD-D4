@@ -592,6 +592,21 @@ fn badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<Badge> {
     if let Some(result) = calibrated_badge(frame, rim) {
         return Some(result);
     }
+    read_badge(frame, rim, scale).or_else(|| {
+        // A zoomed SkillRank moves with its node. Retry only on an intact
+        // outer bevel and never accept a potentially truncated single digit.
+        if !rim.has_red_bezel() {
+            return None;
+        }
+        // Diameter measured in the same reference grid as the original
+        // rank offsets. Both radii come from the four fitted sides.
+        const REFERENCE_DIAMETER: f32 = 57.;
+        let zoom = (rim.rx + rim.ry) / REFERENCE_DIAMETER;
+        read_badge(frame, rim, zoom).filter(|r| r.displayed >= 10)
+    })
+}
+
+fn read_badge(frame: &RimFrame<'_>, rim: IconRim, scale: f32) -> Option<Badge> {
     let f = crate::paragon::Frame {
         pixels: frame.pixels,
         width: frame.width,
@@ -630,6 +645,11 @@ fn badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<Badge> {
         displayed: fraction.value,
         bonus: fraction.blue,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn inspect_badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<(u32, bool)> {
+    badge(frame, rim).map(|reading| (reading.displayed, reading.bonus))
 }
 
 fn calibrated_badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<Badge> {

@@ -159,7 +159,7 @@ fn test_window() {
                             break;
                         }
                     }
-                    CaptureStatus::Unchanged => (),
+                    CaptureStatus::Unchanged | CaptureStatus::InvalidFrame => (),
                 }
                 assert!(
                     t.elapsed() < Duration::from_millis(2500),

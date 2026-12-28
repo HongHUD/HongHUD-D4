@@ -142,11 +142,17 @@ impl Snapshot {
                 | OverlayState::ParagonLocked | OverlayState::WarplanTargets | OverlayState::ExpertiseTarget | OverlayState::MercenaryTargets | OverlayState::TalismanTargets
                 | OverlayState::AssignmentTargets | OverlayState::ArsenalTarget | OverlayState::SoulShardTarget);
         let last_match = if recognized { Some(current.state) } else { previous.and_then(|s| s.last_match) };
-        let last_problem = if current.state == OverlayState::WaitingGame || !current.visible {
+        let last_problem = if current.state == OverlayState::WaitingGame {
             previous.and_then(|s| s.last_problem.clone())
+        } else if !current.visible && current.state != OverlayState::CaptureError {
+            // F9 hides guidance, but the foreground window still reports
+            // capture and resolution changes. Retire their reason on recovery.
+            previous.filter(|s| !matches!(s.current.state,
+                OverlayState::ResolutionTooLow | OverlayState::CaptureError))
+                .and_then(|s| s.last_problem.clone())
         } else {
             current.error.as_deref().or(current.affix_issue).or(match current.state {
-                OverlayState::CaptureError => Some("画面捕获失败，请检查游戏显示模式"),
+                OverlayState::CaptureError => Some(current.state.label()),
                 OverlayState::RenderError => Some("高亮提交失败，已隐藏旧标记"),
                 OverlayState::ClassMismatch => Some("游戏职业与配装不符，请切换角色或配装"),
                 OverlayState::WaitingParagonClass => Some(current.state.label()),
@@ -505,6 +511,37 @@ mod tests {
         assert_eq!(background.last_problem.as_deref(), Some(OverlayState::ResolutionTooLow.label()));
         let resumed = Snapshot::next(status(OverlayState::Idle), Some(&background));
         assert!(resumed.last_problem.is_none() && resumed.last_match.is_none());
+    }
+
+    #[test]
+    fn capture_pause_history_follows_recovery_with_highlights_on_or_off() {
+        use OverlayState::{CaptureError, Idle, Locked, ResolutionTooLow, WaitingGame};
+        let configured = |state, switch: crate::runtime::Visibility| DesktopStatus {
+            visible: switch.enabled(), visibility_requested: switch.requested(), ..status(state)
+        };
+        let matched = Snapshot::next(status(Locked), None);
+        for state in [ResolutionTooLow, CaptureError] {
+            let history = (state == CaptureError).then_some(Locked);
+            for (start, toggle) in [(true, false), (false, false), (true, true), (false, true)] {
+                let mut switch = crate::runtime::Visibility::new(start);
+                let paused = Snapshot::next(configured(state, switch), Some(&matched));
+                assert_eq!(paused.last_problem.as_deref(), Some(state.label()));
+                if toggle { switch.toggle(); }
+                let paused = Snapshot::next(configured(state, switch), Some(&paused));
+                let away = Snapshot::next(configured(WaitingGame, switch), Some(&paused));
+                assert_eq!(away.last_problem.as_deref(), Some(state.label()));
+                assert_eq!(away.last_match, history);
+
+                // Recover without losing focus first, so the same revision and
+                // unknown class cannot conceal a stale reason on the next Alt-Tab.
+                let resumed = Snapshot::next(configured(Idle, switch), Some(&paused));
+                assert_eq!(resumed.current.visibility_requested, start != toggle);
+                assert_eq!(resumed.current.visible, start != toggle);
+                assert_eq!(resumed.last_match, history);
+                let away = Snapshot::next(configured(WaitingGame, switch), Some(&resumed));
+                assert!(away.last_problem.is_none());
+            }
+        }
     }
 
     #[test]

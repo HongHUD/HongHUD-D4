@@ -47,6 +47,8 @@ jobs:
           node --test $tests.FullName
       - name: Verify panel resources
         run: node scripts/assets/panel-assets.mjs --check
+      - name: Verify isolated capture hooks
+        run: git apply --check test/overlay/live-capture/hooks.patch
       - name: Desktop Rust tests
         run: cargo test --locked --manifest-path src/desktop/Cargo.toml
       - name: Check overlay test targets
