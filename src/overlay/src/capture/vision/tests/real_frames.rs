@@ -178,7 +178,7 @@ fn replay() {
     let mut gpu = Hardware::new();
     gpu.enable_skill_profile();
     let mut world = whispers::Detector::new(&gpu.dev).unwrap();
-    let mut pixels = Vec::new();
+    let mut pixels = crate::capture::ClientBuffer::default();
     let mut errors = Vec::new();
     let mut reference = std::env::var_os("D4_REAL_COMPARE_CPU").map(|_| Reader::default());
     let mut cards = std::env::var_os("D4_REAL_OCR")
@@ -199,6 +199,7 @@ fn replay() {
             .expect("D4_REAL_RUNE_GUIDE must select a variant with resolved runes");
         (plan, build, variant)
     });
+    let check_workers = std::env::var_os("D4_REAL_WORKERS").is_some();
     let mut ids = std::collections::HashSet::new();
     for Input {
         id,
@@ -241,6 +242,7 @@ fn replay() {
             None,
         )
         .unwrap();
+        gpu.skill_previous_lock(sequence.as_ref().is_some_and(|s| s.class_locked()));
         let t = Instant::now();
         let vision = gpu
             .detector
@@ -261,7 +263,7 @@ fn replay() {
             gpu.ctx
                 .CopySubresourceRegion(&staging, 0, 0, 0, 0, &src, 0, Some(&region));
             assert!(matches!(
-                crate::capture::readback::receive(&gpu.ctx, &staging, size, &mut pixels),
+                pixels.capture(|dst| crate::capture::readback::receive(&gpu.ctx, &staging, size, dst)),
                 CaptureStatus::NewFrame
             ));
         }
@@ -374,6 +376,9 @@ fn replay() {
                 &guide,
                 crate::matcher::ViewKind::Fullscreen,
             );
+            if check_workers {
+                crate::overlay::real_tree::check_worker(&pixels.view(w, h), &guide, found.bar_pose, &draw);
+            }
             let expected_lock = tree_lock.unwrap_or(true);
             if draw["locked"] != expected_lock
                 || draw["control_ink"]
@@ -399,11 +404,7 @@ fn replay() {
                 "legend":rect(drawer.legend),"header_seen":drawer.header_seen,"legend_seen":drawer.legend_seen,
                 "us":now.elapsed().as_micros()}))
         }).flatten();
-        let page = crate::paragon::Frame {
-            pixels: &pixels,
-            width: w,
-            height: h,
-        };
+        let page = pixels.view(w, h);
         let hero = if found.selection {
             hero_reader.as_mut().and_then(|reader| {
                 let rect = crate::hero_select::region(&page)?;
@@ -436,6 +437,10 @@ fn replay() {
         }
         let trace = sequence.as_mut().map(|s| s.observe(detected, f, &page, source, step, &mut errors));
         let identity = identity::inspect(&id, &page, detected, f, identity, &mut errors);
+        if check_workers && check_tree {
+            let class = crate::character_class::PanelMatch::worker_once(&page, detected);
+            assert_eq!(serde_json::json!(class), identity["tree"], "{id}: asynchronous class");
+        }
         let controller_source_left = match (detected, panel_input) {
             (crate::scene::Scene::Equipment | crate::scene::Scene::Talisman, crate::scene::PanelInput::Xbox) =>
                 f.controller_card_source_left(),
@@ -570,6 +575,8 @@ fn replay() {
             "equipment":equipment,"war":war,"crafting":crafting,"craft_labels":labels,"expertise":expertise,"controls":controls,"bar":found.bar_pose, "vote":format!("{:?}",found.vote), "scene":observed, "wall_us":wall
         })).unwrap();
     }
+    // A replay may end before the next periodic telemetry window.
+    crate::telemetry::flush();
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
@@ -588,7 +595,7 @@ fn foreground_client() {
     let prev = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let mut game = GameWindows::default();
     let mut grab = ScreenCapturer::default();
-    let mut pixels = Vec::new();
+    let mut pixels = crate::capture::ClientBuffer::default();
     let t = Instant::now();
     loop {
         assert!(
@@ -609,6 +616,7 @@ fn foreground_client() {
             let size = (grab.width, grab.height);
             let result = grab.evidence();
             eprintln!("{size:?}: {:?} {result:?}", classify(&pixels, size, result));
+            let mut pixels = pixels.to_vec();
             for pixel in pixels.chunks_exact_mut(4) {
                 pixel.swap(0, 2);
             }

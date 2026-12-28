@@ -105,6 +105,10 @@ impl Recording {
         })
     }
 
+    pub(super) fn class_locked(&self) -> bool {
+        self.classes.trusted().is_some()
+    }
+
     pub(super) fn interrupt(&mut self, source: (usize, usize)) -> serde_json::Value {
         let record = self.frames.next().unwrap();
         assert_eq!((record.width, record.height), source);
@@ -126,7 +130,7 @@ impl Recording {
         &mut self,
         scene: Scene,
         class: ClassFrame<'_>,
-        frame: &crate::paragon::Frame<'_>,
+        client: &impl crate::capture::FrameSource,
         source: (usize, usize),
         expected: Option<Expected>,
         errors: &mut Vec<String>,
@@ -138,13 +142,13 @@ impl Recording {
         // schedule asynchronous work on the replay machine's wall clock.
         let now = self.origin + Duration::from_millis(record.timestamp_ms - self.start_ms);
         if !self.tracker.awaiting_game() || scene.ends_character() {
-            self.classes.observe(frame, &self.tracker, true, false, now);
+            self.classes.observe(client, &self.tracker, true, false, now);
         }
         let suspended = self.classes.suspended();
         // Poll only on recorded frames. Completion timing on the replay host
         // cannot be used as a live latency measurement.
         let hero = self.text.as_ref().and_then(|text| {
-            self.hero.observe(text, frame, scene, now);
+            self.hero.observe(text, client.frame(), scene, now);
             self.hero.status(self.classes.trusted().filter(|_| !self.tracker.awaiting_game()), suspended)
         });
         let access = FrameAccess::new(&self.tracker, true, suspended);

@@ -1,10 +1,16 @@
 use crate::background::{Background, SearchBackoff};
 use crate::matcher::{MatchResult, RectI, SkillTreeMatcher};
 use crate::telemetry;
+use std::sync::Arc;
 use std::time::Instant;
 
 type Stamp = [u8; 384];
-type Lock = (SkillTreeMatcher, MatchResult, Vec<u8>);
+type Lock = (SkillTreeMatcher, MatchResult, SolvedImage);
+
+pub(crate) struct SolvedImage {
+    pub pixels: Arc<Vec<u8>>,
+    pub bar: Option<crate::capture::BarPose>,
+}
 
 pub struct SkillSearch {
     worker: Background<Option<Lock>>,
@@ -29,6 +35,8 @@ impl SkillSearch {
 
     pub fn reset(&mut self) {
         self.worker.invalidate();
+        // Drop an already queued pose and its image when leaving the tree.
+        let _ = self.worker.poll();
         self.backoff.reset();
         self.stamp = None;
         self.waiting_class = false;
@@ -72,7 +80,7 @@ impl SkillSearch {
         &mut self,
         matcher: &mut SkillTreeMatcher,
         now: Instant,
-    ) -> Option<(MatchResult, Vec<u8>)> {
+    ) -> Option<(MatchResult, SolvedImage)> {
         match self.worker.poll()? {
             Some((solved, matched, pixels)) => {
                 self.waiting_class = false;
@@ -92,12 +100,34 @@ impl SkillSearch {
         }
     }
 
+    #[cfg(test)]
     pub fn submit(
         &mut self,
         matcher: &SkillTreeMatcher,
         pixels: &[u8],
         width: usize,
         height: usize,
+        cursor: (f32, f32),
+        dragging: bool,
+        unlocked: bool,
+        now: Instant,
+    ) {
+        self.submit_frame(
+            matcher,
+            &crate::paragon::Frame { pixels, width, height },
+            None,
+            cursor,
+            dragging,
+            unlocked,
+            now,
+        );
+    }
+
+    pub fn submit_frame(
+        &mut self,
+        matcher: &SkillTreeMatcher,
+        source: &impl crate::capture::FrameSource,
+        bar: Option<crate::capture::BarPose>,
         cursor: (f32, f32),
         dragging: bool,
         unlocked: bool,
@@ -111,9 +141,11 @@ impl SkillSearch {
             return;
         }
         let start = telemetry::start();
-        self.stamp = Some(stamp(pixels, width, matcher.view_clip(width, height)));
-        let pixels = pixels.to_vec();
-        telemetry::elapsed("skill_dispatch_copy", start);
+        let frame = source.frame();
+        let (width, height) = (frame.width, frame.height);
+        self.stamp = Some(stamp(frame.pixels, width, matcher.view_clip(width, height)));
+        let pixels = source.snapshot("snapshot_skill_shared");
+        telemetry::elapsed("skill_dispatch_share", start);
         let mut matcher = matcher.search_copy();
         self.reanchor = false;
         self.sent_reanchor = reanchor;
@@ -141,7 +173,7 @@ impl SkillSearch {
                 "skill_failed_search"
             };
             telemetry::elapsed(stage, start);
-            matched.map(|m| (matcher, m, pixels))
+            matched.map(|m| (matcher, m, SolvedImage { pixels, bar }))
         });
     }
 }

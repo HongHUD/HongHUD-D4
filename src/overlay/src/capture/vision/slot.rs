@@ -104,6 +104,7 @@ impl Probe {
             ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut data))?;
             let words = data.pData.cast::<Output>().read();
             ctx.Unmap(&self.staging, 0);
+            crate::telemetry::bytes("capture_slot_result", std::mem::size_of_val(&words));
             Ok(words)
         }
     }

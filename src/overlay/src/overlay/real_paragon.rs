@@ -1,7 +1,7 @@
 //! Inspect the real Direct2D output on a verified client after GPU readback.
 use super::*;
 use crate::matcher::RectI;
-use crate::paragon::{Field, Frame, ParagonGuide};
+use crate::paragon::{Field, ParagonGuide};
 use std::{
     path::Path,
     sync::Arc,
@@ -9,7 +9,13 @@ use std::{
 };
 use windows::Win32::Graphics::Gdi::{GetObjectW, BITMAP};
 
-pub(crate) fn inspect(frame: &Frame<'_>, field: Field, path: &Path, id: &str) -> serde_json::Value {
+pub(crate) fn inspect(
+    source: &impl crate::capture::FrameSource,
+    field: Field,
+    path: &Path,
+    id: &str,
+) -> serde_json::Value {
+    let frame = source.frame();
     let selection: crate::desktop_session::Selection =
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let index = selection.variant;
@@ -28,7 +34,7 @@ pub(crate) fn inspect(frame: &Frame<'_>, field: Field, path: &Path, id: &str) ->
     // data or motion. Only finish the worker's reply to the original frame.
     let cursor = (-1., -1.);
     let now = Instant::now();
-    let initial = guide.update(frame, field, &build, variant, true, cursor, false);
+    let initial = guide.update(source, field, &build, variant, true, cursor, false);
     let view = if initial.instruction.is_some() && !initial.controls.is_empty() {
         initial
     } else {
@@ -43,7 +49,7 @@ pub(crate) fn inspect(frame: &Frame<'_>, field: Field, path: &Path, id: &str) ->
             );
             std::thread::yield_now();
         }
-        guide.update(frame, field, &build, variant, true, cursor, false)
+        guide.update(source, field, &build, variant, true, cursor, false)
     };
     let solve_us = now.elapsed().as_micros();
     let mut layer = Direct2DOverlay::layer(

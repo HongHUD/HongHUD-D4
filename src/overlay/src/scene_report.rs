@@ -411,7 +411,9 @@ impl Reporter {
             "skill_tree_scale":display.pose.locked.then_some(display.pose.scale)});
         let path = home.join(diagnostics_settings::SNAPSHOTS);
         let gpu = self.history.back().and_then(|s| s.gpu);
+        // F7 writes and annotates a private copy. Never modify the shared client.
         let mut pixels = frame.pixels.to_vec();
+        crate::telemetry::bytes("snapshot_report_copy", pixels.len());
         let stamp = diagnostics_settings::unix_ms();
         self.worker = std::thread::Builder::new().name("scene-report".into()).spawn(move || {
             fs::create_dir_all(&path)?;

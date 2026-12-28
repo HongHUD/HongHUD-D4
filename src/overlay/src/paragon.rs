@@ -1504,7 +1504,7 @@ impl ParagonTracking {
 
     fn view_with_background(
         &mut self,
-        frame: &Frame<'_>,
+        input: &impl crate::capture::FrameSource,
         field: Field,
         build: &BuildData,
         variant: &BuildVariant,
@@ -1515,7 +1515,8 @@ impl ParagonTracking {
         let now = Instant::now();
         let (cursor, down) = pointer;
         let just_pressed = down && !self.left_was_down;
-        let mut view = self.measured_view(frame, field, build, variant, confirmed, pointer, search);
+        let mut view = self.measured_view(input, field, build, variant, confirmed, pointer, search);
+        let frame = input.frame();
         self.left_was_down = down;
         view.full_board = field.full;
         let pitch_unit = frame.height as f32 * 0.03132;
@@ -1589,7 +1590,7 @@ impl ParagonTracking {
 
     fn measured_view(
         &mut self,
-        frame: &Frame<'_>,
+        input: &impl crate::capture::FrameSource,
         field: Field,
         build: &BuildData,
         variant: &BuildVariant,
@@ -1597,6 +1598,7 @@ impl ParagonTracking {
         pointer: ((f32, f32), bool),
         mut search: Option<&mut guide::ParagonSearch>,
     ) -> ParagonView {
+        let frame = input.frame();
         let mut result = ParagonView {
             clip: field.clip,
             needs_class_confirmation: !confirmed,
@@ -1705,7 +1707,7 @@ impl ParagonTracking {
             self.next_scan = Some(now + Duration::from_millis(if tracked.is_some() { 200 } else { 55 }));
             let atlas = self.atlas.get_or_insert_with(|| Arc::new(Atlas::new(&plans, &models)));
             if let Some(search) = search {
-                search.submit_grid(frame, field, Some(atlas.clone()));
+                search.submit_grid(input, field, Some(atlas.clone()));
                 None
             } else {
                 frame.grid(field).and_then(|grid| locate_grid(frame, field, &models, &grid, Some(atlas)))

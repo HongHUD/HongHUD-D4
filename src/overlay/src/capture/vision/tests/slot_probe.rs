@@ -438,8 +438,12 @@ fn demand() {
         .with_skill_plans();
     let v = &build.variants[plan.variant];
     let plans = Plans::new(&build, plan.variant);
+    // Optional, one recording per file. Use the same scanner and lifecycle
+    // as normal replay. Never wait for OCR at a gap to complete the trace.
+    let mut work = std::env::var_os("D4_SLOT_WORK").map(|p| fs::File::create_new(p).unwrap());
+    let trace_work = work.is_some();
     let make_scanner = || {
-        let mut scanner = AffixScanner::new(std::path::Path::new("../../data"), false);
+        let mut scanner = AffixScanner::new(std::path::Path::new("../../data"), trace_work);
         scanner.apply_selection(&build, plan.variant, build.core_affixes.clone(), true);
         scanner
     };
@@ -712,6 +716,22 @@ fn demand() {
             "pointer":input.pointer(pointer),"mode":format!("{mode:?}"),"category":scenes.gpu.and_then(|g| g.bag).and_then(|b| b.selected),
             "scans":scanner.scans_started(),"equipment":active,
             "requested":request.is_some(),"accepted":accepted,"slot":request.and_then(|_|gpu.detector.slot.bounds()),"bounds":scanner.card_bounds().map(|b|b.map(coords)),"index":scanner.views()[0].map(|v|v.target_index),"direction":direction(scanner.opens_right),"lag_us":start.elapsed().saturating_sub(due).as_micros()})).unwrap();
+        // Record dispatch and delivery independently: a poll can drain two
+        // replies without launching a scan. Scan numbers restart per segment.
+        if let Some(work) = &mut work {
+            let scan = scanner.scans_started();
+            let mut replies = Vec::new();
+            while let Some(reply) = scanner.take_scan_trace() {
+                replies.push(reply);
+            }
+            if scan != scans_before || !replies.is_empty() {
+                writeln!(work, "{}", serde_json::json!({
+                    "segment_start":segment_start, "ordinal":ordinal, "start_us":at,
+                    "fresh":fresh, "input":input,
+                    "dispatched":(scan != scans_before).then_some(scan), "replies":replies,
+                })).unwrap();
+            }
+        }
     }
     reader.join().unwrap();
     assert!(count > 0);

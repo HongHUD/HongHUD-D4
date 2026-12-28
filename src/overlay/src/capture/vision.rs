@@ -86,8 +86,8 @@ impl Default for Evidence {
     }
 }
 
-// Test builds reserve three extra words for optional per-dispatch counters.
-const WORDS: usize = 148 + if cfg!(test) { 3 } else { 0 };
+// Only the instrumented shaders use the three counters and the skipped-slot mask.
+const WORDS: usize = 148 + if cfg!(test) { 4 } else { 0 };
 const ICON_WORDS: usize = 258;
 const EMPTY: [u32; WORDS] = [0; WORDS];
 
@@ -305,6 +305,7 @@ impl Detector {
                     back: 1,
                 };
                 ctx.CopySubresourceRegion(tex, 0, 0, 0, 0, src, 0, Some(&region));
+                crate::telemetry::bytes("capture_vision_gpu_copy", w * h * 4);
                 (srv.clone(), 0, 0)
             };
             let mut constants = [
@@ -459,6 +460,7 @@ impl Detector {
             ctx.Unmap(&self.staging, 0);
             words
         };
+        crate::telemetry::bytes("capture_vision_result", std::mem::size_of_val(&words));
         if self.request_slot {
             if let Some(probe) = &self.slot_probe {
                 self.slot = probe.read(ctx).map(|words| slot::unique(&words)).unwrap_or_default();

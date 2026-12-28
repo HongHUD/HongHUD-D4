@@ -25,8 +25,9 @@ pub fn build() {
                 "alignBar",
                 "rails",
                 "skills",
-                // Only test binaries embed the two instrumented entry points.
+                // Only test binaries embed instrumented entry points.
                 "skillProfile",
+                "skillOffsetProfile",
                 "skillBaseline",
                 "xboxPrompts",
             ][..],

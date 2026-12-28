@@ -356,7 +356,7 @@ impl ParagonSearch {
 
     fn submit(
         &mut self,
-        frame: &Frame<'_>,
+        input: &impl crate::capture::FrameSource,
         stamp_field: Field,
         stage: &'static str,
         solve: impl FnOnce(&Frame<'_>, &BuildData, &BuildVariant) -> Solution + Send + 'static,
@@ -364,10 +364,12 @@ impl ParagonSearch {
         if !self.worker.ready() || !self.backoff.ready(Instant::now()) {
             return;
         }
+        let frame = input.frame();
         self.stamp = Some(frame.board_stamp(stamp_field));
         let start = crate::telemetry::start();
-        let (width, height, pixels) = (frame.width, frame.height, frame.pixels.to_vec());
-        crate::telemetry::elapsed("paragon_dispatch_copy", start);
+        let (width, height) = (frame.width, frame.height);
+        let pixels = input.snapshot("snapshot_paragon_shared");
+        crate::telemetry::elapsed("paragon_dispatch_share", start);
         let build = self.build.clone();
         let variant = self.variant;
         self.worker.submit(move |_| {
@@ -376,8 +378,8 @@ impl ParagonSearch {
         });
     }
 
-    pub(super) fn submit_grid(&mut self, frame: &Frame<'_>, field: Field, atlas: Option<Arc<Atlas>>) {
-        self.submit(frame, field, "paragon_grid_solve", move |frame, build, _| {
+    pub(super) fn submit_grid(&mut self, input: &impl crate::capture::FrameSource, field: Field, atlas: Option<Arc<Atlas>>) {
+        self.submit(input, field, "paragon_grid_solve", move |frame, build, _| {
             let solution = frame.grid(field).and_then(|grid| {
                 let models = models_for(build);
                 let (alignment, matches, origin) = locate_grid(frame, field, &models, &grid, atlas.as_deref())?;
@@ -399,12 +401,12 @@ impl ParagonSearch {
         Some((solution.alignment, matches, solution.origin))
     }
 
-    fn controller(&mut self, frame: &Frame<'_>, field: Field, due: bool) -> Option<Portal> {
+    fn controller(&mut self, input: &impl crate::capture::FrameSource, field: Field, due: bool) -> Option<Portal> {
         if let Some(Solution::Controller(portal)) = self.result.take() {
             return portal;
         }
         if due {
-            self.submit(frame, field, "paragon_controller_solve", move |frame, build, variant| {
+            self.submit(input, field, "paragon_controller_solve", move |frame, build, variant| {
                 Solution::Controller(controller_portal(frame, field, build, variant))
             });
         }
@@ -413,7 +415,7 @@ impl ParagonSearch {
 
     fn preview<'a>(
         &mut self,
-        frame: &Frame<'_>,
+        input: &impl crate::capture::FrameSource,
         field: Field,
         cursor: (f32, f32),
         models: &'a [Rotated<'a>],
@@ -423,7 +425,7 @@ impl ParagonSearch {
             let model = models.iter().find(|m| m.id == pose.board && m.rotation == pose.rotation)?;
             return Some((model, pose.x, pose.y, pose.pitch));
         }
-        self.submit(frame, field, "paragon_preview_solve", move |frame, build, _| {
+        self.submit(input, field, "paragon_preview_solve", move |frame, build, _| {
             let mask = PreviewMask::new(frame, cursor);
             let models = models_for(build);
             Solution::Preview(preview_model(frame, &models, &mask).map(|(model, x, y, pitch)| {
@@ -1000,7 +1002,7 @@ impl ParagonGuide {
 
     pub fn update(
         &mut self,
-        frame: &Frame<'_>,
+        input: &impl crate::capture::FrameSource,
         field: Field,
         build: &BuildData,
         variant: &BuildVariant,
@@ -1008,6 +1010,7 @@ impl ParagonGuide {
         cursor: (f32, f32),
         left_pressed: bool,
     ) -> ParagonView {
+        let frame = input.frame();
         if !confirmed {
             self.clear();
             return ParagonView::waiting_for_class(field);
@@ -1042,7 +1045,7 @@ impl ParagonGuide {
             }
             let Some(search) = &mut self.search else { return result };
             let Some(Solution::Grid(Some(grid))) = &search.result else {
-                search.submit_grid(frame, field, None);
+                search.submit_grid(input, field, None);
                 return result;
             };
             let models = models_for(build);
@@ -1088,7 +1091,7 @@ impl ParagonGuide {
                 }
             }
             let mut result = self.tracking.view_with_background(
-                frame, field, build, variant, confirmed, (cursor, left_pressed), self.search.as_mut(),
+                input, field, build, variant, confirmed, (cursor, left_pressed), self.search.as_mut(),
             );
             result.hover_rect = board_tooltip(frame, field, cursor, &result);
             let portal_expired = self
@@ -1134,7 +1137,7 @@ impl ParagonGuide {
             let now = Instant::now();
             let due = self.next_controller_scan.is_none_or(|time| now >= time);
             self.source = if let Some(search) = &mut self.search {
-                search.controller(frame, field, due)
+                search.controller(input, field, due)
             } else if due {
                 controller_portal(frame, field, build, variant)
             } else {
@@ -1191,7 +1194,7 @@ impl ParagonGuide {
                 });
                 let pose = tracked.or_else(|| {
                     let (model, x, y, pitch) = if let Some(search) = &mut self.search {
-                        search.preview(frame, field, cursor, &models)?
+                        search.preview(input, field, cursor, &models)?
                     } else {
                         let _solve = crate::telemetry::span("paragon_preview_solve");
                         preview_model(frame, &models, &mask)?

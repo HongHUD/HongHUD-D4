@@ -161,23 +161,16 @@ diff --git a/src/overlay/src/affix.rs b/src/overlay/src/affix.rs
          Self {
 -            #[cfg(test)]
              replay_cache: Default::default(),
-@@ -883,3 +878,2 @@
-                     let current = source.is_some() && generation == track.generation;
--                    #[cfg(test)]
-                     let reused = current && track.opening.as_ref().is_some_and(|o| o.reused_cell.is_some());
-@@ -892,3 +886,2 @@
-                         });
--                        #[cfg(test)]
-                         if reused && !confirmed { self.replay_cache.reuse_rejected += 1; }
-@@ -896,3 +889,2 @@
-                     });
+@@ -941,4 +936,3 @@
+                         else if applied { "card_reply_applied" } else { "card_reply_rejected" });
 -                    #[cfg(test)]
                      {
+                         self.replay_cache.reuse_rejected += u64::from(reuse_confirmed == Some(false));
 @@ -966,3 +958,2 @@
              if self.bag_hover.moved(cell, now, tracking) {
 -                #[cfg(test)]
                  { self.replay_cache.cell_switches += 1; }
-@@ -1118,3 +1109,2 @@
-                 card.reused_cell = reused_cell;
+@@ -1175,3 +1168,2 @@
+                 if card.attempts != 0 { crate::telemetry::count("card_retry_sent"); }
 -                #[cfg(test)]
                  if reused_cell.is_some() { self.replay_cache.reuse_sent += 1; }

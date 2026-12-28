@@ -1,6 +1,7 @@
 //! WGC frame pool, GPU crop and readback. Callers create their own capture
 //! item. The product only supplies the foreground Diablo IV window.
 use super::{readback, CaptureStatus};
+use crate::telemetry;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -15,7 +16,7 @@ use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
@@ -28,6 +29,7 @@ use windows::Win32::System::WinRT::Direct3D11::{
 pub(super) struct FramePool {
     detector: Option<super::whispers::Detector>,
     pub(super) whispers: Option<super::whispers::Bounds>,
+    pub(super) group: readback::Group,
     pub(super) source_time: Option<i64>,
     latest_timed_sample: Option<i64>,
     pub(super) device: ID3D11Device,
@@ -112,6 +114,7 @@ impl FramePool {
                 frame_pool,
                 session,
                 staging: None,
+                group: readback::Group::First,
                 width: size.Width as usize,
                 height: size.Height as usize,
             })
@@ -129,6 +132,7 @@ impl FramePool {
             match self.frame_pool.TryGetNextFrame() {
                 Ok(frame) => {
                     if let Some(old) = latest.replace(frame) {
+                        telemetry::count("capture_wgc_superseded");
                         let _ = old.Close();
                     }
                 }
@@ -147,6 +151,7 @@ impl FramePool {
             return Err(if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
                 CaptureStatus::Error
             } else {
+                telemetry::count("capture_wgc_empty");
                 CaptureStatus::Unchanged
             });
         };
@@ -155,6 +160,7 @@ impl FramePool {
             return Err(CaptureStatus::Error);
         };
         if size.Width <= 0 || size.Height <= 0 {
+            telemetry::count("capture_wgc_invalid_size");
             let _ = frame.Close();
             return Err(CaptureStatus::InvalidFrame);
         }
@@ -171,6 +177,8 @@ impl FramePool {
                 .map_err(|_| CaptureStatus::Error)?;
             (self.width, self.height) = (size.Width as usize, size.Height as usize);
             self.staging = None;
+            self.group = readback::Group::Rebuilt;
+            telemetry::count("capture_wgc_resized");
             return Err(CaptureStatus::InvalidFrame);
         }
         Ok(frame)
@@ -205,6 +213,7 @@ impl FramePool {
             tex.GetDesc(&mut desc);
             let texture = (desc.Width as usize, desc.Height as usize);
             let Some((left, top)) = client_region((self.width, self.height), texture, size, origin) else {
+                telemetry::count("capture_wgc_incomplete_client");
                 let _ = frame.Close();
                 return CaptureStatus::InvalidFrame;
             };
@@ -212,12 +221,21 @@ impl FramePool {
             // times can be ahead of the host clock. Never test their age.
             let source = frame.SystemRelativeTime().ok().map(|t| t.Duration).filter(|t| *t > 0);
             if let Some(status) = reject_or_advance(&mut self.latest_timed_sample, source) {
+                telemetry::count(match status {
+                    CaptureStatus::Unchanged => "capture_wgc_duplicate",
+                    _ => "capture_wgc_out_of_order",
+                });
                 let _ = frame.Close();
                 return status;
             }
             // Never attribute a previous timestamp to an untimed diagnostic.
             self.source_time = source;
-            if self.staging.as_ref().map(|s| s.0) != Some(size) {
+            if self.staging.as_ref().map(|s| s.0) == Some(size) {
+                self.group = readback::Group::Steady;
+            } else {
+                if self.staging.is_some() {
+                    self.group = readback::Group::Rebuilt;
+                }
                 let mut sdesc = desc;
                 sdesc.Width = size.0 as u32;
                 sdesc.Height = size.1 as u32;
@@ -245,29 +263,22 @@ impl FramePool {
 
             probe(&self.device, &self.ctx, &tex, (left, top));
             let pending = self.detector.as_mut().and_then(|detector| {
+                let _dispatch = telemetry::span("capture_whispers_submit");
                 detector
                     .dispatch(&self.device, &self.ctx, &tex, (left, top), size)
                     .unwrap_or(false)
                     .then_some(detector)
             });
-            let _readback = crate::telemetry::span("capture_wgc_readback");
-            if size == texture {
-                self.ctx.CopyResource(staging, &tex);
-            } else {
-                // The window frame is not part of the client's BGRA image.
-                let region = D3D11_BOX {
-                    left: left as u32,
-                    top: top as u32,
-                    front: 0,
-                    right: (left + size.0) as u32,
-                    bottom: (top + size.1) as u32,
-                    back: 1,
-                };
-                self.ctx
-                    .CopySubresourceRegion(staging, 0, 0, 0, 0, &tex, 0, Some(&region));
-            }
-            let status = readback::receive(&self.ctx, staging, size, out_bgra);
-            self.whispers = pending.and_then(|detector| detector.bounds(&self.ctx, size).ok().flatten());
+            telemetry::bytes("capture_wgc_requested", size.0 * size.1 * 4);
+            let _readback = telemetry::span("capture_wgc_readback");
+            readback::copy_client(&self.ctx, &tex, staging, texture, (left, top), size);
+            let status = readback::receive_timed(
+                &self.ctx, staging, size, out_bgra, Some(self.group), None,
+            );
+            self.whispers = pending.and_then(|detector| {
+                let _result = telemetry::span("capture_whispers_read");
+                detector.bounds(&self.ctx, size).ok().flatten()
+            });
             let _ = frame.Close();
             status
         }

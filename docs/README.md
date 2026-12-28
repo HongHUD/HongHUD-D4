@@ -2,7 +2,7 @@
 
 日常使用先读玩家说明，修改代码从开发与启动开始。验收、性能和回放记录反映文中标记的版本、设备与时间，不能替代当前版本的回归结果。
 
-继续游戏画面检测工作，先看[下一步与开发顺序](scene-review-roadmap.md)、[Phase 4 背包与装备验收](scene-equipment-review.md)和[03 遗留项](scene-review-roadmap.md#03-遗留项)。
+继续游戏画面检测工作，先看[下一步与开发顺序](scene-review-roadmap.md)、[Phase 5 性能与回归](scene-performance-review.md)、[Phase 4 背包与装备验收](scene-equipment-review.md)和[03 遗留项](scene-review-roadmap.md#03-遗留项)。
 
 ## 玩家与运行
 
@@ -49,6 +49,8 @@
 - [02 · 双卡实机基线与回放](highlight-baseline.md)
 
 ## 性能与历史测量
+
+- [Phase 5 · 悬浮层性能与回归](scene-performance-review.md)（整帧共享、回读顺序、职业 GPU、待机、装备定位与 OCR、[复跑方法](scene-performance-review.md#复跑方法)）
 
 - [活动态抓屏与装备 OCR 实测](active-capture-ocr-performance.md)
 - [08 · 装备页预热和双卡识别时延](highlight-equipment-performance.md)
