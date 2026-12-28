@@ -1,0 +1,89 @@
+'use strict';
+// node check-slots.cjs --prepare logs cases.json
+// node check-slots.cjs logs cases.json selection.json results.jsonl
+// Static replay uses the default keyboard slot. The original recordings lack Alt.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {createHash} = require('node:crypto');
+const base = require('../baselines/phase4-slots.json');
+const args = process.argv.slice(2);
+const prepare = args[0] === '--prepare';
+if (prepare) args.shift();
+assert.equal(args.length, prepare ? 2 : 4, 'See check-slots.cjs for usage');
+const [logs, cases, selection, output] = args;
+const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const lines = file => fs.readFileSync(file, 'utf8').trimEnd().split(/\r?\n/).map(line => JSON.parse(line));
+const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const runs = new Map();
+for (const [name, pins] of Object.entries(base.runs)) {
+  const events = path.join(logs, name, 'events.jsonl');
+  const manifest = path.join(logs, name, 'manifest.json');
+  assert.equal(hash(events), pins.events, name);
+  assert.equal(hash(manifest), pins.manifest, name);
+  runs.set(name, {fresh: lines(events).filter(e => e.fresh), frames: json(manifest)});
+}
+const seen = new Set();
+const inputs = base.cases.map(({id, run, frame, direction}) => {
+  const {fresh, frames} = runs.get(run);
+  const e = fresh[frame - 1], ref = frames[frame - 1];
+  const file = path.resolve(logs, run, ref.file);
+  assert.deepEqual([e.file, e.size, e.start, e.source], [ref.file, ref.client, ref.start_us, ref.source_us], id);
+  assert(e.size[1] >= 1080 && fs.statSync(file).size === e.size[0] * e.size[1] * 4, id);
+  assert.equal(hash(file), ref.sha256, id);
+  assert(!seen.has(ref.sha256), 'Duplicate source ' + id);
+  seen.add(ref.sha256);
+  const item = {id, path: file, client: [0, 0, ...e.size], pointer: e.pointer};
+  if (direction) item.expected = direction;
+  return item;
+});
+if (prepare) {
+  fs.writeFileSync(cases, JSON.stringify(inputs), {flag: 'wx'});
+  console.log('Verified original slot captures', inputs.length);
+  process.exit(0);
+}
+assert.deepEqual(json(cases), inputs, 'Changed original, pointer or direction');
+assert.equal(hash(selection), base.selectionSha256, 'Different guide');
+const {build, variant} = json(selection);
+const targets = build.variants[variant].gearAffixes;
+const rows = lines(output);
+assert.deepEqual(rows.map(r => r.id), inputs.map(i => i.id), 'Replay order');
+const report = {comparisons: 0, worn: 0, nonEquipment: 0, image: 0, text: 0};
+for (const [i, r] of rows.entries()) {
+  const {id, run, frame, slot, worn, direction} = base.cases[i];
+  const e = runs.get(run).fresh[frame - 1];
+  assert.equal(r.input, e.input, id);
+  assert.equal(r.card_transition, false, id);
+  assert.equal(r.scene, 'Equipment', id);
+  assert.equal(r.alt_switch, r.input === 'KeyboardMouse' && slot === '剑', id);
+  if (!slot) {
+    assert.deepEqual(r.targets, [null, null], id);
+    assert.deepEqual([r.index, r.panel, r.paint, r.text_paint, r.choice], Array(5).fill(null), id);
+    report.nonEquipment++;
+    continue;
+  }
+  // Indices are specific to this digest-pinned snapshot, never game slot IDs.
+  const index = slot === '剑' ? (worn === 'off' ? 11 : 6) : targets.findIndex(t => t.slot === slot);
+  assert.equal(targets[index]?.slot, slot, id);
+  assert.equal(r.index, index, id);
+  assert.deepEqual(r.targets, [index, worn ? null : index], id);
+  if (slot === '剑' || slot === '戒指一') {
+    assert.deepEqual(r.choice, {lone_worn: !!worn, rails: [worn === 'main', worn === 'off'],
+      secondary: worn === 'off'}, id);
+  }
+  if (direction) assert.equal(r.new, direction, id);
+  const cards = r.new_cards.filter(Boolean);
+  assert.equal(cards.length, worn ? 1 : 2, id);
+  report[worn ? 'worn' : 'comparisons']++;
+  assert.deepEqual(r.panel, r.paint.layout, id);
+  for (const [mode, paint] of [['image', r.paint], ['text', r.text_paint]]) {
+    assert(paint.ink > 0, id);
+    assert.deepEqual(paint.bounds, paint.layout, id);
+    const [x, y, w, h] = paint.bounds;
+    assert(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= e.size[0] && y + h <= e.size[1], id);
+    assert(cards.every(([left, , width]) => r.new === 'left' ? x + w <= left :
+      r.new === 'right' && x >= left + width), 'Guide overlaps tooltip ' + id);
+    report[mode]++;
+  }
+}
+console.log(JSON.stringify(report));

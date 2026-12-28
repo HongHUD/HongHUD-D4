@@ -48,29 +48,94 @@ pub(crate) struct Plan {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Matches(u64);
-
-fn center(cell: usize, w: i32, h: i32) -> (f32, f32) {
-    let s = h as f32 / 1440.;
-    (
-        w as f32 - (97. + (cell % 11) as f32 * 73.5) * s,
-        (1016. + (cell / 11) as f32 * 108.5) * s,
-    )
+pub(crate) struct Matches {
+    cells: u64,
+    grid: Grid,
+    client: (i32, i32),
 }
-impl Matches {
-    pub fn boxes(self, w: i32, h: i32) -> impl Iterator<Item = RectI> {
-        let px = move |v: f32| (v * h as f32 / 1440.).round() as i32;
-        (0..33)
-            .filter(move |&i| self.0 & (1 << i) != 0)
-            .map(move |i| {
-                let (x, y) = center(i, w, h);
-                RectI {
-                    x: x.round() as i32 - px(33.),
-                    y: y.round() as i32 - px(50.),
-                    w: px(66.),
-                    h: px(100.),
+
+// InventoryGrid (157080). Positions on the 1440 reference grid are search
+// seeds. A paired panel can move the inventory without changing cell pitch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Grid {
+    columns: [i32; 12], // right to left, including the two outer rails
+    rows: [i32; 4],
+}
+
+impl Grid {
+    fn locate(f: &Frame<'_>) -> Option<Self> {
+        let s = f.height as f32 / 1440.;
+        let x = |i: usize| (f.width as f32 - (97. + (i as f32 - 0.5) * 73.5) * s).round() as i32;
+        let y = |i: usize| ((1016. + (i as f32 - 0.5) * 108.5) * s).round() as i32;
+        let radius = (8. * s).ceil() as i32;
+        let gap = (3. * s).round().max(2.) as i32;
+        if x(11) < radius + gap || x(0) + radius + gap >= f.width as i32
+            || y(0) < radius + gap || y(3) + radius + gap >= f.height as i32
+        {
+            return None;
+        }
+        // A divider is a thin bright line with a dark seam on both sides.
+        // Count support over its whole length so an icon, count or highlight
+        // on one item cannot shift the entire column to its own border.
+        let divider = |seed: i32, vertical: bool| {
+            let (start, end, stride, step) = if vertical {
+                (y(0), y(3), 1, f.width)
+            } else {
+                (x(11), x(0), f.width, 1)
+            };
+            let support = |axis: i32| {
+                let mut votes = 0;
+                for i in 0..64 {
+                    let along = start + (end - start) * (i * 2 + 1) / 128;
+                    let g = |p: i32| f.pixels[4 * (along as usize * step + p as usize * stride) + 1];
+                    let peak = g(axis);
+                    if peak >= 40 && peak.saturating_sub(g(axis - gap).max(g(axis + gap))) >= 16 {
+                        votes += 1;
+                    }
                 }
-            })
+                votes
+            };
+            let (mut best, mut pos, mut last) = (0, 0, 0);
+            for p in seed - radius..=seed + radius {
+                let score = support(p);
+                if score > best {
+                    (best, pos, last) = (score, p, p);
+                } else if score == best && p == last + 1 {
+                    last = p;
+                }
+            }
+            if best < 32 { 0 } else { (pos + last + 1) / 2 }
+        };
+        let columns = std::array::from_fn(|i| divider(x(i), true));
+        let rows = std::array::from_fn(|i| divider(y(i), false));
+        Some(Self { columns, rows })
+    }
+
+    fn cell(self, index: usize, h: i32) -> Option<RectI> {
+        let (col, row) = (index % 11, index / 11);
+        let (x, y) = (self.columns[col + 1], self.rows[row]);
+        let (w, height) = (self.columns[col] - x, self.rows[row + 1] - y);
+        let scale = h as f32 / 1440.;
+        if x == 0 || y == 0 || (w as f32 / scale - 73.5).abs() > 4.
+            || (height as f32 / scale - 108.5).abs() > 4.
+        {
+            return None;
+        }
+        Some(RectI { x, y, w, h: height })
+    }
+}
+
+impl Matches {
+    pub(crate) fn cells(self, h: i32) -> impl Iterator<Item = RectI> {
+        (0..33).filter(move |&i| self.cells & (1 << i) != 0).filter_map(move |i| self.grid.cell(i, h))
+    }
+
+    pub fn boxes(self, w: i32, h: i32) -> impl Iterator<Item = RectI> {
+        // Inset the stroke from the four measured dividers.
+        let gap = (4. * h as f32 / 1440.).round() as i32;
+        self.cells(h).filter(move |_| self.client == (w, h)).map(move |r| RectI {
+            x: r.x + gap, y: r.y + gap, w: r.w - 2 * gap, h: r.h - 2 * gap,
+        })
     }
 }
 
@@ -119,18 +184,19 @@ impl Plan {
             return None;
         }
         let _probe = crate::telemetry::span("rune_bag");
-        let mut bits = 0;
+        let grid = Grid::locate(f)?;
+        let mut cells = 0;
         for cell in 0..33 {
-            if self.match_cell(f, cell).is_some() {
-                bits |= 1 << cell;
+            if grid.cell(cell, f.height as i32).and_then(|r| self.match_symbol(f, r)).is_some() {
+                cells |= 1 << cell;
             }
         }
-        (bits != 0).then_some(Matches(bits))
+        (cells != 0).then_some(Matches { cells, grid, client: (f.width as i32, f.height as i32) })
     }
 
-    fn match_cell(&self, f: &Frame<'_>, cell: usize) -> Option<(u32, f32)> {
+    fn match_symbol(&self, f: &Frame<'_>, r: RectI) -> Option<(u32, f32)> {
         let s = f.height as f32 / 1440.;
-        let (cx, cy) = center(cell, f.width as i32, f.height as i32);
+        let (cx, cy) = (r.x as f32 + r.w as f32 * 0.5, r.y as f32 + r.h as f32 * 0.5);
         let pad = offset(SIDE - 1) * s + 2.;
         if cx < pad || cy < pad || cx + pad >= f.width as f32 || cy + pad >= f.height as f32 {
             return None;
@@ -198,13 +264,15 @@ mod tests {
             wanted: expected.to_vec(),
         };
         assert_eq!(TEMPLATES.len(), 44);
-        let found: Vec<_> = (0..11).map(|i| plan.match_cell(&f, i)).collect();
+        let grid = Grid::locate(&f).unwrap();
+        let found: Vec<_> = (0..11).map(|i| grid.cell(i, f.height as i32)
+            .and_then(|r| plan.match_symbol(&f, r))).collect();
         assert_eq!(
             found.iter().map(|v| v.map(|v| v.0)).collect::<Vec<_>>(),
             expected.map(Some),
             "{found:?}"
         );
-        assert_eq!(plan.read(&f), Some(Matches(0x7ff)));
+        assert_eq!(plan.read(&f).map(|m| m.cells), Some(0x7ff));
     }
     #[test]
     fn all_copies_but_no_gems_occluded_slots_or_other_tabs() {
@@ -213,16 +281,16 @@ mod tests {
             wanted: vec![3128664804],
         };
         let first = plan.read(&frame(&im));
-        assert_eq!(first, Some(Matches(1 << 6)));
+        assert_eq!(first.map(|m| m.cells), Some(1 << 6));
         let cell = image::imageops::crop_imm(&im, 1989, 970, 65, 90).to_image();
         image::imageops::overlay(&mut im, &cell, 1989, 1078);
-        assert_eq!(plan.read(&frame(&im)), Some(Matches((1 << 6) | (1 << 17))));
+        assert_eq!(plan.read(&frame(&im)).map(|m| m.cells), Some((1 << 6) | (1 << 17)));
         for y in 995..1035 {
             for x in 1998..2040 {
                 im.put_pixel(x, y, image::Rgba([10, 10, 10, 255]));
             }
         }
-        assert_eq!(plan.read(&frame(&im)), Some(Matches(1 << 17)));
+        assert_eq!(plan.read(&frame(&im)).map(|m| m.cells), Some(1 << 17));
         im.as_mut()[900 * 2560 * 4..960 * 2560 * 4].fill(0);
         assert_eq!(plan.read(&frame(&im)), None);
     }

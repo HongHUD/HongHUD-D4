@@ -1,7 +1,7 @@
 //! Bind the already-read tooltip to the actual source slot. OCR completion
 //! order, item names and affix overlap must not decide which ring is shown.
 use super::{rune_item::white_rail, weapon_slot, AffixScanner, AffixView, WeaponSlot};
-use crate::{build_data::BuildVariant, paragon::Frame};
+use crate::{build_data::BuildVariant, paragon::Frame, scene::PanelInput};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Pair {
@@ -40,7 +40,7 @@ impl Pair {
         }
     }
 
-    fn worn(self, frame: &Frame<'_>) -> Option<bool> {
+    fn rails(self, frame: &Frame<'_>) -> [bool; 2] {
         // Same white side rails and base as the socketable-tab paper doll.
         // Anchor to the right of the client, never to the desktop pointer.
         let scale = frame.height as f32 / 1440.;
@@ -51,14 +51,77 @@ impl Pair {
             Self::Barbarian => [(363., 805., 41.), (287., 805., 41.)],
             Self::Rogue => [(167.5, 802.5, 41.), (85., 802.5, 41.)],
         };
-        let hits = slots.map(|(inset, cy, half)| {
+        slots.map(|(inset, cy, half)| {
             let (x, y) = (frame.width as i32 - px(inset), px(cy));
             rail(x, y, true, -half) && rail(x, y, true, half) && rail(x, y, false, 61.)
-        });
-        match hits {
-            [true, false] => Some(false),
-            [false, true] => Some(true),
-            _ => None,
+        })
+    }
+
+    #[cfg(test)]
+    fn worn(self, frame: &Frame<'_>) -> Option<bool> {
+        SlotChoice::resolve(self.rails(frame), true, PanelInput::KeyboardMouse, false).secondary
+    }
+
+    fn target(
+        self,
+        variant: &BuildVariant,
+        views: &[AffixView],
+        wanted: Option<bool>,
+    ) -> Selection {
+        let Some(wanted) = wanted else {
+            return Selection::Uncertain;
+        };
+        let mut selected = Selection::Missing;
+        for (index, view) in views.iter().enumerate() {
+            // A legacy projection with no source is not a known empty hand.
+            let Some(secondary) = self.secondary(variant, view) else {
+                return Selection::Uncertain;
+            };
+            if secondary == wanted {
+                if selected != Selection::Missing { return Selection::Uncertain; }
+                selected = Selection::View(index);
+            }
+        }
+        selected
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Selection {
+    View(usize),
+    Missing,
+    Uncertain,
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self::View(0)
+    }
+}
+
+// Report the evidence used by this tick, including an inconclusive result.
+// A bag comparison can decorate both compatible items without focusing either.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub(crate) struct SlotChoice {
+    rails: [bool; 2],
+    lone_worn: bool,
+    secondary: Option<bool>,
+}
+
+impl SlotChoice {
+    fn resolve(rails: [bool; 2], lone_worn: bool, input: PanelInput, alt: bool) -> Self {
+        let secondary = match (input, rails) {
+            (PanelInput::Uncertain, _) | (_, [true, true]) => None,
+            (_, [false, false]) if lone_worn => None,
+            (PanelInput::Xbox, _) => Some(rails[1]),
+            // Only an equipped item starts from its actual hand. A keyboard
+            // bag or chat comparison always starts at ring one / main hand.
+            _ => Some((lone_worn && rails[1]) ^ alt),
+        };
+        Self {
+            rails,
+            lone_worn,
+            secondary,
         }
     }
 }
@@ -69,10 +132,11 @@ impl AffixScanner {
         variant: &BuildVariant,
         class: &str,
         frame: &Frame<'_>,
+        input: PanelInput,
         alternate: bool,
-    ) -> bool {
+    ) -> (bool, Option<SlotChoice>) {
         let mut changed = false;
-        let mut desired = None;
+        let mut decision = None;
         for track in &mut self.cards {
             let Some(view) = track.views.first() else {
                 continue;
@@ -83,36 +147,89 @@ impl AffixScanner {
             let Some(pair) = Pair::for_item(class, &target.slot) else {
                 continue;
             };
-            let secondary = *desired.get_or_insert_with(|| {
-                let selected = pair.worn(frame);
-                if self.lone_worn {
-                    selected.map(|s| s ^ alternate)
-                } else {
-                    Some(alternate || selected.unwrap_or(false))
-                }
+            let (owner, choice) = *decision.get_or_insert_with(|| {
+                (
+                    pair,
+                    SlotChoice::resolve(pair.rails(frame), self.lone_worn, input, alternate),
+                )
             });
-            // A missing target is not permission to use the other slot.
-            let next = secondary
-                .and_then(|wanted| {
-                    let mut matches = track
-                        .views
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, v)| pair.secondary(variant, v) == Some(wanted));
-                    let (i, _) = matches.next()?;
-                    matches.next().is_none().then_some(i)
-                })
-                .unwrap_or(usize::MAX);
+            // An unrelated comparison cannot inherit the focused item's slot.
+            let next = if owner == pair {
+                pair.target(variant, &track.views, choice.secondary)
+            } else {
+                Selection::Uncertain
+            };
+            if let Selection::View(index) = next {
+                let alt_switch = !input.masks_mouse() && matches!(
+                    pair.target(variant, &track.views, choice.secondary.map(|v| !v)),
+                    Selection::View(_)
+                );
+                let view = &mut track.views[index];
+                changed |= view.alt_switch != alt_switch;
+                view.alt_switch = alt_switch;
+            }
             changed |= track.selected != next;
             track.selected = next;
         }
-        changed
+        (changed, decision.map(|(_, choice)| choice))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panel_evidence_controls_alt_and_conflicting_or_missing_rails() {
+        use PanelInput::*;
+        for alt in [false, true] {
+            for input in [KeyboardMouse, Xbox, Outside, Uncertain] {
+                for worn in [false, true] {
+                    for rails in [[true, false], [false, true], [true, true], [false, false]] {
+                        let wanted = SlotChoice::resolve(rails, worn, input, alt).secondary;
+                        if input == Uncertain || rails == [true; 2] || (worn && rails == [false; 2])
+                        {
+                            assert_eq!(wanted, None);
+                        } else if input == Xbox {
+                            assert_eq!(wanted, Some(rails[1]));
+                        } else if worn {
+                            assert_eq!(wanted, Some(rails[1] != alt));
+                        } else {
+                            assert_eq!(wanted, Some(alt));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ring_choice_requires_one_target_on_each_side() {
+        use super::super::tests::target;
+        let mut variant: BuildVariant = serde_json::from_value(serde_json::json!({
+            "name":"test", "totalPoints":0, "nodes":[]
+        }))
+        .unwrap();
+        variant.gear_affixes = vec![target("戒指二", "", &[]), target("戒指一", "", &[])];
+        let view = |target_index| AffixView {
+            target_index,
+            ..Default::default()
+        };
+        let choose = |views: &[AffixView], wanted| Pair::Rings.target(&variant, views, wanted);
+        assert_eq!(choose(&[view(0), view(1)], Some(false)), Selection::View(1));
+        assert_eq!(choose(&[view(1), view(0)], Some(false)), Selection::View(0));
+        assert_eq!(choose(&[view(1)], Some(true)), Selection::Missing);
+        assert_eq!(
+            choose(&[view(1), view(1)], Some(false)),
+            Selection::Uncertain
+        );
+        assert_eq!(choose(&[view(0), view(1)], None), Selection::Uncertain);
+        assert_eq!(choose(&[view(0), view(2)], Some(true)), Selection::Uncertain);
+        variant.gear_affixes = vec![target("剑", "", &[])];
+        for hand in [false, true] {
+            assert_eq!(Pair::Barbarian.target(&variant, &[view(0)], Some(hand)), Selection::Uncertain);
+        }
+    }
+
     #[test]
     fn dual_weapons_only_in_the_two_supported_layouts() {
         for c in [

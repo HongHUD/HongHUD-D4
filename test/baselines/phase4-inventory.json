@@ -1,0 +1,122 @@
+{
+  "source": "WGC",
+  "image": [
+    2562,
+    1390
+  ],
+  "client": [
+    1,
+    38,
+    2560,
+    1351
+  ],
+  "labelsSha256": "6fe4598a8c78bd89049d538f4838a8367bf4f11843b6f2510de736175ba7a6f3",
+  "selectionSha256": "e20146cd163f67a9a6f02341021ae496d293481a604fe0cf913d3601554bc9b4",
+  "otherSelectionSha256": "ef6743209ce3af8116f5b5428bbbbe6bfe503a7088de2ee1a252db82a178d27b",
+  "symbols": [
+    "Rune_Condition_CastRepeatSkill",
+    "Rune_Condition_OnStutterStep",
+    "Rune_Effect_CritBuff",
+    "Rune_Effect_MobilityBuff"
+  ],
+  "firstRow": {
+    "top": 903,
+    "bottom": 1004,
+    "Inventory": [
+      [
+        1883,
+        1952
+      ],
+      [
+        1952,
+        2021
+      ],
+      [
+        2159,
+        2228
+      ],
+      [
+        2366,
+        2435
+      ]
+    ],
+    "Paired": [
+      [
+        1880,
+        1949
+      ],
+      [
+        1949,
+        2018
+      ],
+      [
+        2156,
+        2225
+      ],
+      [
+        2362,
+        2431
+      ]
+    ]
+  },
+  "originals": [
+    {"id": "151", "batch": "live_1212_a2051", "frame": 91, "sha256": "029e0d54f9894b31a1d3e64438e45dd6f7d3d5f964312d7c16febb3037a31be4", "scene": "Equipment", "tabs": {"nav": true, "bag": true, "vendor": false, "tree": false, "equipment_tab": true, "bag_confirmed": true, "skills_panel": false, "panel_input": "Xbox", "bag_selected": 1}, "close": false},
+    {"id": "153", "batch": "live_1212_a2051", "frame": 118, "sha256": "ade7f69526362ef5268e50de5b8d5c5930b143ef0d93cb05dcd568375cee1c3a", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}, "runes": "Inventory", "close": false},
+    {"id": "154", "batch": "live_1212_a2051", "frame": 132, "sha256": "d990b9cf6eb6c2427dc7e9a645630660f7bed230c9fc5be8a26b944db2fa483a", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 4}},
+    {"id": "155", "batch": "live_1212_a2051", "frame": 148, "sha256": "d2ebba42a684058f0222590e53644eadfcb74873e475fd80dc4b4d7cf649973c", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 5}},
+    {"id": "156", "batch": "live_1212_a2051", "frame": 154, "sha256": "66e3212eb0cd69e8507bc4f8c4ddfff1ecfdc0b7e4e01f17230aaa8a2db859a0", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 5}},
+    {"id": "157", "batch": "live_1212_b2053", "frame": 1, "sha256": "4c5de51b7ab86bff9cbe3f033f92e17a5c0f6c519d627ece2de025db9d45d1d3", "runes": "Inventory", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}},
+    {"id": "158", "batch": "live_1212_a2051", "frame": 130, "sha256": "70111f3e162a7a338361fa4d2cb2dda3c87f6623bc04484275c81185078209a7", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 4}},
+    {"id": "162", "batch": "live_1212_b2053", "frame": 143, "sha256": "ffd76e1e80417bf9a2fd609d1bfa91f82bc4710bb1d7be9da1108f216ce97cc4", "scene": "Equipment", "tabs": {"nav": false, "bag": true, "vendor": true, "tree": false, "equipment_tab": false, "bag_confirmed": true, "skills_panel": false, "panel_input": "Xbox", "bag_selected": 1, "controller_source_left": false}, "panel": "Paired", "close": false},
+    {"id": "172", "batch": "live_1212_c2055", "frame": 246, "sha256": "18dcc8f88636177b2940b2c06850ca237906246bf0651b864e3efbc8a9a805b3", "scene": "Equipment", "tabs": {"bag_confirmed": true, "bag_selected": 3, "controller_source_left": true, "panel_input": "Xbox"}, "panel": "Paired", "inactive": true, "close": false},
+    {"id": "173", "batch": "live_1212_c2055", "frame": 253, "sha256": "b578631af25338eb7e69ea7da70687f8cec0faf6541b389a227891b70da00b26", "scene": "Equipment", "tabs": {"vendor": "Uncertain", "bag": true, "bag_selected": 1, "panel_input": "Xbox"}},
+    {"id": "174", "batch": "live_1212_a2051", "frame": 97, "sha256": "90625238caf95fcc694f7908bbefe41cb7d1e57c9edc5a6a602850c9f9048411", "scene": "Talisman", "tabs": {"panel_input": "Xbox", "bag_selected": 2}},
+    {"id": "197", "batch": "live_1212_a2051", "frame": 207, "sha256": "13dc703b762e144515822609d3c2e8bdfc5c5153a1a9fc943667ba316325a773", "scene": "SkillTree(Panel)", "tabs": {"nav": true, "bag": false, "vendor": false, "tree": true, "equipment_tab": false, "bag_confirmed": false, "skills_panel": true, "panel_input": "Xbox"}, "close": false},
+    {"id": "260", "batch": "kbm_1212_2106", "frame": 2, "sha256": "034ff28f47b5b47d7dfa071c347f664ae7c7ee66312688d2fed070336d6cfbd2", "scene": "Equipment", "tabs": {"nav": false, "bag": false, "vendor": false, "tree": false, "equipment_tab": true, "bag_confirmed": true, "skills_panel": false, "panel_input": "KeyboardMouse", "bag_selected": 1}, "panel": "Inventory", "close": true},
+    {"id": "275", "batch": "kbm_1212_2106", "frame": 31, "sha256": "f00b6dcace5653f67925531461f08cefbc617e5bf9e9b8271fa3038efad1d097", "scene": "SkillTree(Panel)", "tabs": {"nav": false, "bag": false, "vendor": false, "tree": false, "equipment_tab": false, "bag_confirmed": false, "skills_panel": true, "panel_input": "KeyboardMouse"}, "close": true},
+    {"id": "645", "batch": "kbm_1212_2106", "frame": 56, "sha256": "c768e087852fff9157182cd490207112f34fc826f20442d05994313ac42d1f6e", "scene": "Equipment", "tabs": {"nav": false, "bag": false, "vendor": false, "tree": false, "equipment_tab": true, "bag_confirmed": true, "skills_panel": false, "panel_input": "KeyboardMouse", "bag_selected": 1}, "panel": "Inventory", "close": true},
+    {"id": "646", "batch": "kbm_1212_2106", "frame": 57, "sha256": "914d023a6680c2cd5e48ae2c93725a1e8f5edd852135f02885c734be77c09c74", "scene": "Equipment", "tabs": {"panel_input": "KeyboardMouse", "bag_selected": 1}, "panel": "Inventory"},
+    {"id": "648", "batch": "kbm_1212_2106", "frame": 60, "sha256": "7f09e890cd1230146a56bffb9f10db4ae7d5acd0dcf4414b2080b8bbf31ee509", "scene": "Equipment", "tabs": {"panel_input": "KeyboardMouse", "bag_selected": 1}, "panel": "Inventory", "close": true},
+    {"id": "649", "batch": "kbm_1212_2106", "frame": 61, "sha256": "2bffa6426cd51a4d35fca4ee6da3120e6623e7f991d07cd9983a70229aceb5b4", "scene": "Equipment", "tabs": {"panel_input": "KeyboardMouse", "bag_selected": 1}, "panel": "Inventory"},
+    {"id": "655", "batch": "kbm_1212_2106", "frame": 69, "sha256": "0bc4ae98f19085b24d03a1e0d28e568cb2d71f8719376c3584c54f59083aed31", "scene": "Talisman", "tabs": {"panel_input": "KeyboardMouse", "bag_selected": 2}},
+    {"id": "698", "batch": "kbm_1212_2111", "frame": 11, "sha256": "bce15f18f384804ca6cf0e9b01a3d3e000875b274bcdff4b11e42012c4d62e06", "scene": "Equipment", "tabs": {"bag_confirmed": true, "bag_selected": 1, "panel_input": "KeyboardMouse"}, "panel": "Stash", "close": true},
+    {"id": "705", "batch": "kbm_1212_2111", "frame": 21, "sha256": "11bfba84e54c6cb0cc6c0567d64be462c842ef9f53bfb1ab81cef68ac4d2a065", "scene": "Equipment", "tabs": {"bag_confirmed": true, "bag_selected": 1, "panel_input": "KeyboardMouse"}, "panel": "Stash", "close": true},
+    {"id": "847", "batch": "live_1212_a2051", "frame": 98, "sha256": "f687e56c422804f4d1e2b4024062b78264362e749d1c6da0100abb507a7b03df", "scene": "Talisman", "tabs": {"panel_input": "Xbox", "bag_selected": 2}},
+    {"id": "850", "batch": "live_1212_a2051", "frame": 102, "sha256": "3172bb7aa3eba25910b0fd7b5388bd59a1124be6f03a692f931b93152aff7944", "scene": "Talisman", "tabs": {"panel_input": "Xbox", "bag_selected": 2}},
+    {"id": "856", "batch": "live_1212_a2051", "frame": 111, "sha256": "d200e8bcb05531e3fec0717b23606b9146c737490f6bc9f4fc264c0a922b6e3e", "scene": "Talisman", "tabs": {"panel_input": "Xbox", "bag_selected": 2}},
+    {"id": "858", "batch": "live_1212_a2051", "frame": 114, "sha256": "9a330b909cbfac65f2c778083a294fa9b967b980f4666037babc4ab03870af66", "scene": "Talisman", "tabs": {"panel_input": "Xbox", "bag_selected": 2}},
+    {"id": "860", "batch": "live_1212_a2051", "frame": 116, "sha256": "512ce72a5fb6eb2131556cec065b4324a6c962c33ad6b181c98bcd3b70d6808d", "scene": "Talisman", "tabs": {"panel_input": "Xbox", "bag_selected": 2}},
+    {"id": "862", "batch": "live_1212_a2051", "frame": 119, "sha256": "60db274eb2def321e31a4f5cc32e826d12f91523a29f38ffe650fc60a1b00f59", "runes": "Inventory", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}},
+    {"id": "863", "batch": "live_1212_a2051", "frame": 120, "sha256": "f050e566b8dc412f504e7db8f33e961a12ab758d80c67f82ed7b380712dde228", "runes": "Inventory", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}},
+    {"id": "864", "batch": "live_1212_a2051", "frame": 121, "sha256": "75807e783b3e96e0274dbb309d1e5779ef20ef34ef09c8a4f6b64180517303f7", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}, "runes": "Inventory"},
+    {"id": "865", "batch": "live_1212_a2051", "frame": 122, "sha256": "4f8735bb1fc96621f569fd424ea690951bc0da753eaac5816f48da418ffa847b", "runes": "Inventory", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}},
+    {"id": "866", "batch": "live_1212_a2051", "frame": 123, "sha256": "f58a64a1f712bd488f9fa42f28e762d57f3d6bdb746fd340b9e0c96f45e0f48c", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}, "runes": "Inventory"},
+    {"id": "867", "batch": "live_1212_a2051", "frame": 124, "sha256": "5f2c810e8f5dbd6e9c3488eae62c6b0a0d19b564aa8544705f14e1e5ec379825", "runes": "Inventory", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}},
+    {"id": "868", "batch": "live_1212_a2051", "frame": 125, "sha256": "160dc9663be7a841ad5ba34231d679b37d2806e7e2b5c516628918c6e0fb6f12", "runes": "Inventory", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}},
+    {"id": "869", "batch": "live_1212_a2051", "frame": 126, "sha256": "8a3b3ea3516784e215c267c912e7d4285edd34286d8aa2bd6edc76f8399e8fb3", "runes": "Inventory", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}},
+    {"id": "870", "batch": "live_1212_a2051", "frame": 127, "sha256": "5a2e689701501f27643f8f0486673166676ca56061a907f1961c70848591a9cf", "runes": "Inventory", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}},
+    {"id": "871", "batch": "live_1212_a2051", "frame": 128, "sha256": "e93de01d22562b6162a419dc3647075b983bdb77d55e5100e5459b758f1075d1", "runes": "Inventory", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}},
+    {"id": "872", "batch": "live_1212_a2051", "frame": 129, "sha256": "76a0cb5014f5d40d6af5159423a326ae80a2fd89eeae143f1376967d5e0d7728", "runes": "Inventory", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}},
+    {"id": "873", "batch": "live_1212_a2051", "frame": 131, "sha256": "12d6281495a4894b0f8c5a9b4f6d5bdaad5fba75863368e3260c2cbb7b341b8c", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 4}},
+    {"id": "880", "batch": "live_1212_a2051", "frame": 139, "sha256": "5b2828bb58ed605bfb7934b6c8385fe32faea5ad4f9eab87ef92016a51ff142b", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 4}},
+    {"id": "883", "batch": "live_1212_a2051", "frame": 142, "sha256": "9136130d1338ccbf619eca422c3133af0e09b69827eff959aac25540a9a435aa", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 5}},
+    {"id": "884", "batch": "live_1212_a2051", "frame": 143, "sha256": "b2c2af27425a8eaa5444a2c8c65c40be9c7e21c8537bc679ee9f5670edc66c86", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 5}},
+    {"id": "896", "batch": "live_1212_a2051", "frame": 158, "sha256": "c372e8151493dba111b6acb6cda4aefe58dc0cc605f3bbe64d3ae96889fc976a", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 5}},
+    {"id": "961", "batch": "live_1212_b2053", "frame": 2, "sha256": "a6fa5be1178f1632762922efbed4c6ec81f877c3672667e7888f6677c52c8fc2", "runes": "Inventory", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3}},
+    {"id": "1118", "batch": "live_1212_b2053", "frame": 231, "sha256": "3fec6ca87c19f388e34eb1c606cacb8a9c412408335b1d46e265ed1d48dc904a", "scene": "Equipment", "tabs": {"bag_confirmed": true, "bag": true, "vendor": true, "controller_source_left": true, "panel_input": "Xbox", "bag_selected": 1}, "panel": "Paired"},
+    {"id": "1202", "batch": "live_1212_b2053", "frame": 320, "sha256": "9926b7c8255ecf15c1e680fab76e6b800150bca3820e2d168d7219152358427e", "scene": "Equipment", "tabs": {"bag_confirmed": true, "bag": true, "vendor": true, "controller_source_left": true, "panel_input": "Xbox", "bag_selected": 1}, "panel": "Paired"},
+    {"id": "1335", "batch": "live_1212_c2055", "frame": 173, "sha256": "9428a5ff15049579364a587802a7c3e5f2744a2ee5390a8cfa3bfe64c677ac96", "scene": "Equipment", "tabs": {"bag_confirmed": true, "bag": true, "vendor": true, "controller_source_left": true, "panel_input": "Xbox", "bag_selected": 1}, "panel": "Paired"},
+    {"id": "1342", "batch": "live_1212_c2055", "frame": 183, "sha256": "fe30983d017a48bab1ebabb7cd4822ad3b9fbcd27099a8ca6f6cbfc01770a1da", "tabs": {"bag_confirmed": true, "bag_selected": 5, "bag": true, "panel_input": "Uncertain"}},
+    {"id": "1395", "batch": "live_1212_c2055", "frame": 248, "sha256": "848dd0be3a6ae79ac9e0ea8b3bbc63a5822de5913dab5185b5591d4fcec042cc", "runes": "Paired", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3, "controller_source_left": false}},
+    {"id": "1396", "batch": "live_1212_c2055", "frame": 249, "sha256": "b74f2b34d957364e110f43e98d7039d1894d82c9ec2f35e0732a3369f6ec0976", "scene": "Equipment", "tabs": {"vendor": true, "controller_source_left": false, "panel_input": "Xbox", "bag_selected": 3}, "runes": "Paired", "close": false},
+    {"id": "1400", "batch": "live_1212_c2055", "frame": 256, "sha256": "d49e8f774498cbaacb041ba83e3f1f0167641a0c0778f057a617b29d7a0561c9", "runes": "Paired", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3, "controller_source_left": false}},
+    {"id": "1401", "batch": "live_1212_c2055", "frame": 257, "sha256": "a3272c38639cb92a9487648dfd696255e5f9ece74e12b28d82a651119339be09", "runes": "Paired", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3, "controller_source_left": false}},
+    {"id": "1403", "batch": "live_1212_c2055", "frame": 259, "sha256": "df8adfb3ce40575b9a9530967b83cb2fe59970660c1b03e692559bee6471b6c7", "tabs": {"bag_confirmed": true, "bag_selected": 5, "bag": true, "panel_input": "Uncertain"}},
+    {"id": "1405", "batch": "live_1212_c2055", "frame": 261, "sha256": "1b5ba995c65322538a9dce3df79805d4ce5242fb3d8b07e5470b68a1015a34e2", "scene": "Equipment", "tabs": {"bag_confirmed": true, "bag_selected": 3, "controller_source_left": true, "panel_input": "Xbox"}, "panel": "Paired", "inactive": true, "close": false},
+    {"id": "1412", "batch": "live_1212_c2055", "frame": 268, "sha256": "f2ef5f79c3db30ab9f1a903b3f13bb2d622acf95d5145debd35115ca13a8a39b", "scene": "Equipment", "tabs": {"bag_confirmed": true, "bag_selected": 3, "controller_source_left": true, "panel_input": "Xbox"}, "panel": "Paired", "inactive": true, "close": false},
+    {"id": "1417", "batch": "live_1212_c2055", "frame": 273, "sha256": "2152ceb9f5550f9f20a9150adaf96903009dfd2f0012d9827be11bcb208845f8", "runes": "Paired", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3, "controller_source_left": false}},
+    {"id": "1418", "batch": "live_1212_c2055", "frame": 274, "sha256": "be4356d79122bbfe50836213bf24b86664b04f690853d1337258cae8316927e6", "runes": "Paired", "scene": "Equipment", "tabs": {"panel_input": "Xbox", "bag_selected": 3, "controller_source_left": false}},
+    {"id": "292", "batch": "kbm_1212_2106", "frame": 47, "sha256": "6cbae867b3c6a8933152847d8d1f3777d68b040ed6d76807698503b6ba7002ec", "scene": "Mercenary", "tabs": {"panel_input": "KeyboardMouse"}, "close": true},
+    {"id": "628", "batch": "kbm_1212_2106", "frame": 29, "sha256": "1b8c9a3a62dd59628003ec38aa35157eca962390ed4a9dc75c73c55b26dab989", "scene": "SkillTree(Panel)", "tabs": {"panel_input": "KeyboardMouse", "tree": false, "skills_panel": true}, "close": true}
+  ]
+}

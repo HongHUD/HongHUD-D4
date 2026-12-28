@@ -1,15 +1,22 @@
 {
   "logic": [
     "affix::comparison::tests::above_base_and_multiplier_need_three_consistent_readings",
+    "affix::comparison::tests::ambiguous_rows_never_authorize_a_delta_in_either_order",
+    "affix::comparison::tests::confirmed_temper_wins_over_an_earlier_unclassified_name",
     "affix::comparison::tests::current_values_and_units_are_checked_against_each_card",
+    "affix::comparison::tests::explicit_gain_needs_the_matched_row_on_the_same_card",
     "affix::comparison::tests::one_range_icon_cannot_introduce_a_second_number",
+    "affix::comparison::tests::same_name_links_and_deltas_follow_the_actual_guide_row",
     "affix::comparison::tests::unknown_is_not_a_zero_and_duplicate_rolls_are_not_summed",
     "affix::fade_replay::uniform_gain_needs_final_white_and_the_same_letters",
     "affix::prisms::tests::prism_icons_follow_labels_even_with_wrapped_comparisons",
     "affix::prisms::tests::prism_replay_all_original_templates_with_values",
     "affix::repeat::tests::calibrated_noise_limit_applies_to_every_component",
+    "affix::repeat::tests::entering_the_bag_revokes_a_non_bag_read_only_if_tracked",
     "affix::repeat::tests::matching_rails_keep_the_bottom_and_both_sides_fixed",
     "affix::slot_selection::tests::dual_weapons_only_in_the_two_supported_layouts",
+    "affix::slot_selection::tests::panel_evidence_controls_alt_and_conflicting_or_missing_rails",
+    "affix::slot_selection::tests::ring_choice_requires_one_target_on_each_side",
     "affix::sockets::tests::details_do_not_cross_sides_or_modify_the_cache",
     "affix::talisman_card::tests::ancestral_set_still_needs_all_members_and_a_corroborated_title",
     "affix::talisman_card::tests::corroborate_the_membership_without_guessing_from_the_list",
@@ -35,6 +42,7 @@
     "affix::tests::matches_single_hand_and_focus_targets_by_equipment_slot",
     "affix::tests::multiplier_icons_do_not_extend_matching_into_losses",
     "affix::tests::offering_counts_are_not_percentages_or_equipment_durability",
+    "affix::tests::plain_equipment_requires_the_full_repeated_header_and_power",
     "affix::tests::reports_an_issue_only_when_there_is_equipment_tooltip_evidence",
     "affix::tests::single_card_needs_a_source_outside_the_body",
     "affix::tests::slot_direction_uses_the_single_body_instead_of_ocr_padding",
@@ -292,6 +300,7 @@
     "warplan_display::tests::rank_and_lock_evidence_are_independent"
   ],
   "originals": [
+    "affix::repeat::tests::cache_delivery_checks_the_current_original_without_spending_an_ocr_attempt",
     "affix::repeat::tests::exact_reuse_needs_the_same_client_cell_bounds_and_every_byte",
     "affix_card::tests::helm_ignores_scene_at_screen_top",
     "equipment_replay::both_25cq_screens_enter_equipment_and_locate_the_tooltip",

@@ -189,6 +189,16 @@ fn replay() {
     let mut hero_reader = std::env::var_os("D4_LOBBY_OCR").map(|assets| {
         crate::native_ocr::OcrWorker::start_paragon(std::path::Path::new(&assets)).unwrap()
     });
+    let rune_plan = std::env::var_os("D4_REAL_RUNE_GUIDE").map(|path| {
+        let selection: crate::desktop_session::Selection =
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let variant = selection.variant;
+        let build = selection.build.with_item_power();
+        build.validate_selection(variant).unwrap();
+        let plan = crate::rune_bag::Plan::new(&build, variant)
+            .expect("D4_REAL_RUNE_GUIDE must select a variant with resolved runes");
+        (plan, build, variant)
+    });
     let mut ids = std::collections::HashSet::new();
     for Input {
         id,
@@ -207,7 +217,7 @@ fn replay() {
         marker_rows,
     } in inputs
     {
-        let (p, source) = load(&path);
+        let (p, source) = load_original(std::path::Path::new(&path), [x, y, w, h]);
         assert!(
             ids.insert(id.clone()) && !id.is_empty(),
             "duplicate or empty id {id}"
@@ -326,9 +336,16 @@ fn replay() {
             input_cost(&mut gpu, &src, (x, y), &pixels, size, &id);
         }
         let detected = classify(&pixels, size, found);
+        let global = (global_candidate.is_some() || std::env::var_os("D4_REAL_GLOBAL").is_some()).then(|| {
+            let start = Instant::now();
+            let found = crate::affix_card::CardLocator::default().find_global(&pixels, size, -1);
+            let elapsed = start.elapsed().as_micros();
+            let rect = |r: crate::matcher::RectI| [r.x, r.y, r.w, r.h];
+            serde_json::json!({"candidate":found.is_some(),"us":elapsed,
+                "bounds":found.map(|c| [Some(rect(c.hovered)), c.equipped.map(rect)])})
+        });
         if let Some(expected) = global_candidate {
-            let candidate = crate::affix_card::CardLocator::default()
-                .find_global(&pixels, size, -1).is_some();
+            let candidate = global.as_ref().unwrap()["candidate"].as_bool().unwrap();
             if candidate != expected {
                 errors.push(format!("{id}: expected global candidate {expected}, got {candidate}"));
             }
@@ -336,7 +353,7 @@ fn replay() {
         let observed = format!("{detected:?}");
         let mut f = ClassFrame::new(&pixels, w, h).unwrap();
         f.gpu = Some(found);
-        let inventory = serde_json::json!({"bag":f.equipment_visible(),"stash":f.stash_visible(),
+        let mut inventory = serde_json::json!({"bag":f.equipment_visible(),"stash":f.stash_visible(),
             "gear":f.gear_column_visible(),"tabs":f.character_panel_visible(),"sockets":f.socketables_visible() && f.has_bag_art()});
         assert!(
             check_tree || tree_lock.is_none(),
@@ -396,6 +413,27 @@ fn replay() {
             })
         } else { None };
         let panel_input = crate::scene::PanelInput::detect(detected, f);
+        // A single-frame inspection of the same reader used by the equipment
+        // page. No invented scene confirmation, cursor or display submission.
+        if let Some((plan, build, variant)) = &rune_plan {
+            let panel = (detected == crate::scene::Scene::Equipment)
+                .then(|| crate::scene::EquipmentPanel::detect(f));
+            inventory["panel"] = serde_json::json!(panel.map(|p| format!("{p:?}")));
+            inventory["close"] = serde_json::json!(f.mouse_close_visible());
+            inventory["activity"] = serde_json::json!(f.activity_panel_visible());
+            let now = Instant::now();
+            let matches = plan.read_with_evidence(&page, Some(found));
+            inventory["rune_us"] = serde_json::json!(now.elapsed().as_micros());
+            let boxes: Vec<_> = matches.into_iter()
+                .flat_map(|m| m.boxes(w as i32, h as i32))
+                .map(|r| [r.x, r.y, r.w, r.h])
+                .collect();
+            inventory["rune_boxes"] = serde_json::json!(boxes);
+            inventory["rune_ink"] = serde_json::json!(matches.map(|m| {
+                assert!(panel.is_some(), "{id}: grid outside the equipment panel");
+                crate::overlay::Direct2DOverlay::inspect_rune_paint(build, *variant, &page, m)
+            }).unwrap_or_default());
+        }
         let trace = sequence.as_mut().map(|s| s.observe(detected, f, &page, source, step, &mut errors));
         let identity = identity::inspect(&id, &page, detected, f, identity, &mut errors);
         let controller_source_left = match (detected, panel_input) {
@@ -526,7 +564,7 @@ fn replay() {
             }
         }
         writeln!(log, "{}", serde_json::json!({
-            "identity":identity, "skill_profile":skill_profile,
+            "global":global, "identity":identity, "skill_profile":skill_profile,
             "hero":hero,"sequence":trace,"prompt_seeds":seeds, "prompts":found.prompts, "input_tabs":input_tabs, "id":id, "size":size,"board_start":board_start,"board_draw":board_draw,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
             "world_map":found.world_map,"whispers":found.whispers, "hud":found.hud, "scores":found.hud_scores,
             "equipment":equipment,"war":war,"crafting":crafting,"craft_labels":labels,"expertise":expertise,"controls":controls,"bar":found.bar_pose, "vote":format!("{:?}",found.vote), "scene":observed, "wall_us":wall

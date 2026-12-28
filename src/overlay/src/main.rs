@@ -1044,8 +1044,9 @@ fn run_overlay(
         let card_update = card_task.run(&mut jobs.cards, scene_tracker.gpu, &frame, (x, y), new_frame, trace_hover, &mut capture_pace, now);
         if scanning_affixes || global {
             use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
-            let alternate = unsafe { GetAsyncKeyState(VK_MENU.0.into()) < 0 };
-            need_redraw |= jobs.cards.select_live_slot(variant, &build.class_name, &frame, alternate);
+            let alternate = !input.masks_mouse() && unsafe { GetAsyncKeyState(VK_MENU.0.into()) < 0 };
+            let (changed, _) = jobs.cards.select_live_slot(variant, &build.class_name, &frame, input, alternate);
+            need_redraw |= changed;
         }
         if scanning_affixes && new_frame {
             if let Some(request) = slot_request {

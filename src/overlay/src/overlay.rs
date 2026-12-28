@@ -1245,15 +1245,7 @@ impl Direct2DOverlay {
 
             let variant = &build.variants[self.variant_idx];
 
-            if let Some(runes) = feedback.runes.filter(|_| self.visibility.enabled()) {
-                for r in runes.boxes(self.width, self.height).filter(|r| !feedback.overlaps(*r)) {
-                    let rect = D2D_RECT_F { left:r.x as f32,top:r.y as f32,
-                        right:(r.x+r.w) as f32,bottom:(r.y+r.h) as f32 };
-                    let stroke = (self.height as f32 / 480.).max(1.5);
-                    self.d2d_rt.DrawRectangle(&rect, &self.brushes.badge_bg, stroke + 2., None);
-                    self.d2d_rt.DrawRectangle(&rect, &self.brushes.gold_ring, stroke, None);
-                }
-            }
+            self.draw_bag_runes(feedback);
             let affix_view = affixes[0].or(affixes[1]);
             self.detail_panel = None;
             let mut hidden_details = 0;
@@ -1398,10 +1390,9 @@ impl Direct2DOverlay {
             } else if self.visibility.enabled() && affix_view.is_some_and(|v| v.talisman_slot.is_none()) {
                 if let [Some(a), Some(b)] = affixes {
                     let (left,right) = if a.tooltip_header().x < b.tooltip_header().x { (a,b) } else { (b,a) };
-                    for (position,(index,name,core)) in left.stats.iter().enumerate() {
-                        let occurrence = left.stats[..position].iter().filter(|(_,key,_)| key == name).count();
-                        if let Some((other,_,_)) = right.stats.iter().filter(|(_,key,_)| key == name).nth(occurrence) {
-                            self.draw_affix_link(left.rows[*index], right.rows[*other], *core);
+                    for (position, (index, _, core)) in left.stats.iter().enumerate() {
+                        if let Some(other) = left.paired_stat(position, right) {
+                            self.draw_affix_link(left.rows[*index], right.rows[right.stats[other].0], *core);
                         }
                     }
                 }
@@ -1596,7 +1587,10 @@ impl Direct2DOverlay {
                 String::new()
             } else if !feedback.empty() {
                 let switch = affix_view.filter(|v| v.choices.len() > 1)
-                    .map(|v| format!("{} · 按住 Alt 切换  |  ",  single_line(&v.slot, 135)))
+                    .map(|v| {
+                        let hint = if v.alt_switch { " · 按住 Alt 切换" } else { "" };
+                        format!("{}{hint}  |  ", single_line(&v.slot, 135))
+                    })
                     .unwrap_or_default();
                 // An ordinary card can coexist with the wheel markers. The
                 // wheel's silent HUD applies only to its own slot cards.
@@ -1679,7 +1673,7 @@ impl Direct2DOverlay {
                         feedback.comparison_status(
                             available, affixes.map(|v| v.and_then(AffixView::item_power)),
                             if available >= 176 { &key } else { "" },
-                            available >= 176 && affix_view.is_some_and(|v| v.choices.len() > 1),
+                            available >= 176 && affix_view.is_some_and(|v| v.alt_switch),
                         )
                     };
                     wide = compact.encode_utf16().collect();
@@ -1798,6 +1792,70 @@ impl Direct2DOverlay {
         }
         self.set_window_active(true);
         true
+    }
+
+    unsafe fn draw_bag_runes(&self, feedback: Feedback) {
+        let Some(runes) = feedback.runes.filter(|_| self.visibility.enabled()) else { return };
+        let stroke = (self.height as f32 / 480.).max(1.5);
+        for r in runes.boxes(self.width, self.height).filter(|r| !feedback.overlaps(*r)) {
+            let rect = D2D_RECT_F { left: r.x as f32, top: r.y as f32,
+                right: (r.x + r.w) as f32, bottom: (r.y + r.h) as f32 };
+            self.d2d_rt.DrawRectangle(&rect, &self.brushes.badge_bg, stroke + 2., None);
+            self.d2d_rt.DrawRectangle(&rect, &self.brushes.gold_ring, stroke, None);
+        }
+    }
+
+    // Render only the bag layer against an original frame. Never show it or
+    // blend it into the input. Measure actual non-transparent bounds per cell.
+    #[cfg(test)]
+    pub(crate) fn inspect_rune_paint(
+        build: &BuildData, variant: usize, frame: &crate::paragon::Frame<'_>, runes: crate::rune_bag::Matches,
+    ) -> Vec<[i32; 4]> {
+        use windows::Win32::Graphics::Gdi::{GetObjectW, BITMAP};
+        let (width, height) = (frame.width, frame.height);
+        let mut layer = Self::layer(width as i32, height as i32,
+            build.variants.iter().map(|v| v.name.clone()).collect()).unwrap();
+        layer.variant_idx = variant;
+        let target = WindowTarget { hwnd: layer.hwnd, left: 0, top: 0, width, height };
+        let display = crate::runtime::Display {
+            feedback: Feedback { runes: Some(runes), ..Default::default() },
+            ..Default::default()
+        };
+        let mut finished = false;
+        assert!(!layer.render_if(build, target, Some(frame.pixels), &display, None, || {
+            finished = true;
+            false
+        }));
+        assert!(finished && !layer.board_target_active && layer.detail_panel.is_none());
+        let mut bitmap = BITMAP::default();
+        let bytes = std::mem::size_of::<BITMAP>() as i32;
+        let pixels = unsafe {
+            // The first pass also paints the independent status line. Isolate
+            // the exact production draw call before measuring the bag stroke.
+            layer.d2d_rt.BeginDraw();
+            layer.d2d_rt.Clear(None);
+            layer.draw_bag_runes(display.feedback);
+            layer.d2d_rt.EndDraw(None, None).unwrap();
+            assert_eq!(GetObjectW(layer.bitmap, bytes, Some(std::ptr::addr_of_mut!(bitmap).cast())), bytes);
+            assert_eq!(bitmap.bmWidthBytes as usize, width * 4);
+            assert_eq!(bitmap.bmHeight.unsigned_abs() as usize, height);
+            assert!(!bitmap.bmBits.is_null());
+            std::slice::from_raw_parts(bitmap.bmBits.cast::<u8>(), width * height * 4)
+        };
+        let cells: Vec<_> = runes.cells(height as i32).collect();
+        let mut ink = vec![[width as i32, height as i32, 0, 0]; cells.len()];
+        for (i, p) in pixels.chunks_exact(4).enumerate().filter(|(_, p)| p[3] > 0) {
+            let (x, y) = ((i % width) as i32, (i / width) as i32);
+            let n = cells.iter().position(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+                .unwrap_or_else(|| panic!("unexpected rune ink at {x},{y}, alpha {}", p[3]));
+            let [l,t,r,b] = &mut ink[n];
+            *l = (*l).min(x); *t = (*t).min(y); *r = (*r).max(x + 1); *b = (*b).max(y + 1);
+        }
+        for [l,t,r,b] in &mut ink {
+            assert!(*r > *l && *b > *t, "missing rune ink");
+            *r -= *l; *b -= *t;
+        }
+        ink
     }
 
     unsafe fn draw_affix_link(&self, left: crate::matcher::RectI, right: crate::matcher::RectI, core: bool) {
@@ -1953,16 +2011,20 @@ impl Direct2DOverlay {
         let DetailPanel { rect, padding, blocks } = detail_layout(
             &self.dwrite_factory, &self.hud_font, feedback, (self.width, self.height), heading, groups,
         )?;
+        // Direct2D centers the stroke on the path. Keep its outer edge
+        // inside the same pixel bounds used for avoidance.
+        let stroke = 1.0;
+        let inset = stroke / 2.0;
         let background = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
-                left: rect.x as f32, top: rect.y as f32,
-                right: (rect.x + rect.w) as f32, bottom: (rect.y + rect.h) as f32,
+                left: rect.x as f32 + inset, top: rect.y as f32 + inset,
+                right: (rect.x + rect.w) as f32 - inset, bottom: (rect.y + rect.h) as f32 - inset,
             },
             radiusX: 5.0,
             radiusY: 5.0,
         };
         self.d2d_rt.FillRoundedRectangle(&background, &self.brushes.hud_bg);
-        self.d2d_rt.DrawRoundedRectangle(&background, &self.brushes.hud_border, 1.0, None);
+        self.d2d_rt.DrawRoundedRectangle(&background, &self.brushes.hud_border, stroke, None);
         let mut y = rect.y + padding;
         for (index, block) in blocks.iter().enumerate() {
             self.d2d_rt.DrawTextLayout(

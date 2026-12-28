@@ -201,6 +201,7 @@ impl OcrWorker {
         }
         if equipment && !cancelled() {
             self.retry_loss_signs(pixels, w, &mut lines, cancelled)?;
+            self.retry_multiplier(pixels, w, &mut lines, cancelled)?;
         }
         if cancelled() { return Ok(None); }
         let timing = started.zip(detected).map(|(started, detected)| serde_json::json!({
@@ -316,6 +317,49 @@ impl OcrWorker {
         }
         lines.sort_by_key(|line| (line.y, line.x));
         Ok(lines)
+    }
+
+    // A tight box can clip one stroke of ×, or include the socket as a
+    // leading glyph. Retry the original row, keeping the original region for
+    // icon matching and accepting only a second, complete reading.
+    fn retry_multiplier(
+        &mut self, pixels: &[u8], w: usize, lines: &mut [OcrLine], cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let power = lines.iter().find(|l| l.text.contains("物品强度")).map(|l| l.x);
+        for line in lines {
+            let (tail, pad) = if let Some(tail) = line.text.strip_prefix('<') {
+                (tail, (line.h / 4).min(line.x))
+            } else if line.text.starts_with(|c: char| c.is_ascii_digit()) {
+                (line.text.as_str(), (line.h / 2).min(line.x))
+            } else {
+                let Some(c) = line.text.chars().next() else { continue };
+                if !c.is_alphabetic() || power.is_none_or(|x| line.x.abs_diff(x) > line.h as u32 / 3) {
+                    continue;
+                }
+                let Some(tail) = line.text[c.len_utf8()..].strip_prefix(['×', 'x', 'X']) else { continue };
+                (tail, -line.h * 4 / 5)
+            };
+            let Some((digits, name)) = tail.split_once('%') else { continue };
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit())
+                || !name.ends_with("增倍") || !name.chars().all(char::is_alphabetic)
+                || line.x <= 0 || line.w + pad <= line.h || cancelled()
+            {
+                continue;
+            }
+            let mut retry = [RectI {x:line.x-pad, y:line.y, w:line.w+pad, h:line.h}];
+            let mut second = Vec::new();
+            self.read_rows(pixels, w, &mut retry, &mut second, 0, true, false, cancelled)?;
+            if let [candidate] = second.as_slice() {
+                if candidate.text.strip_prefix(['×', 'x', 'X']) == Some(tail) {
+                    line.text.clone_from(&candidate.text);
+                    if pad > 0 {
+                        line.x = candidate.x;
+                        line.w = candidate.w;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     // A small red '+' can turn into a digit. Preserve the normal read,

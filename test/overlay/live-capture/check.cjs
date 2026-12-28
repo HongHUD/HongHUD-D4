@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const assert = require('node:assert/strict');
+const { recording, checkReplay } = require('./check-replay.cjs');
 
 const args = process.argv.slice(2);
 if (args[0] === '--capture') {
@@ -10,13 +11,15 @@ if (args[0] === '--capture') {
   console.log(JSON.stringify(checkCapture(args[1]), null, 2));
   return;
 }
-const write = args[0] === '--write-manifest';
-if (write) args.shift();
-const segments = !write && args[0] === '--segments';
-const rangesFile = segments ? args.splice(0, 2)[1] : null;
-assert(args.length && args.every(s => !s.startsWith('-')) &&
-  (!segments || (rangesFile && !rangesFile.startsWith('-') && args.length === 1)),
-  'check.cjs [--write-manifest] <run> ... OR --segments <new-ranges.json> <run> OR --capture <run>');
+const option = args[0]?.startsWith('--') ? args.shift() : null;
+const write = option === '--write-manifest';
+const segments = option === '--segments' || option === '--replay';
+assert((!option || write || segments) && args.length && args.every(s => s && !s.startsWith('-')) &&
+  (!segments || args.length === (option === '--replay' ? 3 : 2)),
+  'check.cjs [--write-manifest] <run> ... OR --segments <new-ranges.json> <run> ' +
+  'OR --replay <fresh.jsonl> <polls.jsonl> <run> OR --capture <run>');
+const replay = option === '--replay' ? args.splice(0, 2) : null;
+const rangesFile = option === '--segments' ? args.shift() : null;
 
 const unique = new Set();
 let total = 0;
@@ -137,16 +140,20 @@ for (const dir of args) {
   let ordinal = 0;
   const manifest = [];
   const report = { run: path.basename(dir), masked: 0, leaks: [], gaps: [], changes: [], handoffs: [] };
+  const checkEvent = recording();
+  const retained = [];
   let observe = trackHandoffs(report);
   const text = fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8');
   assert(text.endsWith('\n'), 'Empty or incomplete event log');
   let prev, lastSubmit, start = -1;
   for (const line of text.trimEnd().split(/\r?\n/)) {
     const e = JSON.parse(line);
+    checkEvent(e);
     assert(e.start >= start && e.grab >= e.start && e.detect >= e.grab && e.end >= e.detect,
       'Invalid event timestamps');
-    if (e.submitted) assert(e.detect <= e.submitted[1] && e.submitted[1] <= e.end,
-      'Submission outside event interval');
+    assert(e.submitted === null || (Array.isArray(e.submitted) && e.submitted.length === 2 &&
+      typeof e.submitted[0] === 'boolean' && Number.isSafeInteger(e.submitted[1]) &&
+      e.detect <= e.submitted[1] && e.submitted[1] <= e.end), 'Invalid submission or timestamp');
     start = e.start;
     assert(!e.dropped, 'Dropped frame at ' + start + ' us. Review the gap before using this run.');
     if (e.fresh) {
@@ -198,8 +205,9 @@ for (const dir of args) {
       prev = e;
     } else {
       assert(!e.file, 'File attached to a non-fresh event');
-      if (segments && !prev) continue;
+      if (segments && (!prev || start - prev.start > 500000)) continue;
     }
+    if (replay) retained.push({ event: e, ordinal, first: ranges.at(-1)[0] });
     observe(e, prev, lastSubmit);
     if (e.submitted?.[0]) lastSubmit = e;
   }
@@ -208,10 +216,13 @@ for (const dir of args) {
     assert.equal(ordinal, original.length, 'Incomplete events.jsonl');
     report.segments = ranges.length;
     report.missing = ordinal - manifest.length;
-    fs.writeFileSync(rangesFile, JSON.stringify(ranges) + '\n', { flag: 'wx' });
+    if (replay) {
+      report.replay = checkReplay(retained, ...replay);
+      report.uniqueSha256 = unique.size;
+    } else fs.writeFileSync(rangesFile, JSON.stringify(ranges) + '\n', { flag: 'wx' });
   } else if (write) fs.writeFileSync(index, JSON.stringify(manifest, null, 1) + '\n', { flag: 'wx' });
   else assert.deepEqual(original, manifest, 'Manifest mismatch in ' + dir);
   total += manifest.length;
   console.log(JSON.stringify({ ...report, frames: manifest.length }, null, 2));
 }
-console.log(JSON.stringify({ total, uniqueSha256: unique.size }));
+if (!replay) console.log(JSON.stringify({ total, uniqueSha256: unique.size }));

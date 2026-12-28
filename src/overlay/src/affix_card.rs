@@ -266,8 +266,24 @@ impl CardLocator {
     pub(crate) fn find<const COLOR: bool>(
         &mut self,
         frame: &[u8],
-        (width, height): (usize, usize),
+        size: (usize, usize),
         cursor_x: i32,
+    ) -> Option<LocatedCards> {
+        self.locate::<COLOR>(frame, size, Some(cursor_x))
+    }
+
+    // Raw OCR diagnostics can inspect both regions even when their roles
+    // cannot be established. This ordering never authorizes a comparison.
+    #[cfg(test)]
+    pub(crate) fn unordered(&mut self, frame: &[u8], size: (usize, usize)) -> Option<LocatedCards> {
+        self.locate::<false>(frame, size, None)
+    }
+
+    fn locate<const COLOR: bool>(
+        &mut self,
+        frame: &[u8],
+        (width, height): (usize, usize),
+        cursor: Option<i32>,
     ) -> Option<LocatedCards> {
         let _locate = crate::telemetry::span("equipment_card_locate");
         if self.size != (width, height) {
@@ -417,8 +433,11 @@ impl CardLocator {
         let focus_left = match banners {
             (true, false) => false,
             (false, true) => true,
-            _ if cursor_x < 0 || cursor_x >= width as i32 => return None,
-            _ => cursor_x < (left.x + left.w + right.x) / 2,
+            _ => match cursor {
+                Some(x) if (0..width as i32).contains(&x) => x < (left.x + left.w + right.x) / 2,
+                Some(_) => return None,
+                None => true,
+            },
         };
         let (hovered, equipped) = if focus_left {
             (left, right)

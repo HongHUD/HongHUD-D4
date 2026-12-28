@@ -31,18 +31,7 @@ struct Case {
 }
 impl Case {
     fn pixels(&self) -> (Vec<u8>, (usize, usize)) {
-        let [x, y, w, h] = self.client;
-        assert!(h >= 1080 && w > 0);
-        if self.path.extension().is_some_and(|s| s == "bgra") {
-            assert_eq!((x, y), (0, 0));
-            let pixels = fs::read(&self.path).unwrap();
-            assert_eq!(pixels.len(), w * h * 4);
-            (pixels, (w, h))
-        } else {
-            let (p, source) = load(self.path.to_str().unwrap());
-            assert!(x + w <= source.0 && y + h <= source.1);
-            (p, source)
-        }
+        load_original(&self.path, self.client)
     }
 }
 fn cases() -> Vec<Case> {
@@ -168,6 +157,7 @@ fn compare() {
         let mut resolve_us = None;
         let mut icon_audit = None;
         let mut body_edges = None;
+        let mut choice = None;
         let (new_cards, new) = if let Some((ocr, build, (_, _, variant))) = guide.as_mut() {
             // Check which task this panel could own, without inventing a
             // second frame for the page confirmation in route().
@@ -182,7 +172,7 @@ fn compare() {
             let scanner = selection.as_mut().unwrap();
             let inspected = matches!(task, CardTask::Equipment(..));
             let request = if let CardTask::Equipment(_, focus) = task {
-                scanner.inspect_cards(ocr, &frame, build, *variant, focus, source);
+                choice = scanner.inspect_cards(ocr, &frame, build, *variant, focus, input, source);
                 let [hovered, equipped] = scanner.card_bounds();
                 old_cards = hovered.map(|hovered| LocatedCards { hovered, equipped });
                 old = scanner.opens_right;
@@ -272,7 +262,9 @@ fn compare() {
         let mut rails = None;
         let mut panel = None;
         let mut paint = None;
+        let mut text_paint = None;
         let index = reading.views[0].map(|view| view.target_index);
+        assert!(!input.masks_mouse() || reading.views.iter().flatten().all(|v| !v.alt_switch));
         if let (Some((_, build, (dir, revision, variant))), Some(view), Some(c)) =
             (&guide, reading.views[0], new_cards)
         {
@@ -311,10 +303,22 @@ fn compare() {
                         reading.views,
                         feedback,
                         &frame,
-                        rect,
+                        Some(rect),
                         slot.or(icon.map(|m| m.bounds)),
                     ));
                 }
+            }
+            if !case.card_transition && (paint_all || case.expect_panel == Some(true)) {
+                text_paint = Some(crate::overlay::Direct2DOverlay::inspect_target_paint(
+                    dir,
+                    (*revision, *variant, view.target_index),
+                    build,
+                    reading.views,
+                    feedback,
+                    &frame,
+                    None,
+                    slot.or(icon.map(|m| m.bounds)),
+                ));
             }
         }
         if case.card_transition {
@@ -347,10 +351,17 @@ fn compare() {
                 }
             }
         }
+        if !case.card_transition && paint_all && case.expect_panel.is_some() {
+            assert_eq!(text_paint.as_ref().is_some_and(|v| !v.is_null()), case.expect_panel.unwrap(),
+                "{}: text guide visibility", case.id);
+        }
+        let targets = reading.views.map(|v| v.map(|v| v.target_index));
+        if let [Some(a), Some(b)] = targets { assert_eq!(a, b, "{}: mixed guide slots", case.id); }
         writeln!(log,"{}",serde_json::json!({"id":case.id,"requested":requested,"index":index,"slot":slot,"count":words[0],"peaks":candidates(&words),
+            "targets":targets, "choice":choice, "alt_switch":reading.views[0].is_some_and(|v| v.alt_switch),
             "scene":format!("{scene:?}"),"input":input,"origin":origin,"old":direction(old),"new":direction(new),
             "old_cards":old_cards.map(card_bounds),"new_cards":new_cards.map(card_bounds),"expected":case.expected,
-            "card_transition":case.card_transition,"rails":rails,"panel":panel.map(coords),"paint":paint,
+            "card_transition":case.card_transition,"rails":rails,"panel":panel.map(coords),"paint":paint,"text_paint":text_paint,
             "icon":icon.map(|m|(m.bounds,m.score)),"resolve_us":resolve_us,"icon_audit":icon_audit})).unwrap();
     }
     eprintln!("Direction checks: {checked}, excluded card transitions: {excluded:?}");
@@ -452,25 +463,36 @@ fn demand() {
         segments.is_none() || restarts.is_empty(),
         "use segment boundaries instead of D4_SLOT_RESTART in segmented mode"
     );
+    // Optional sidecar keeps the historical one-row-per-frame output intact.
+    // Only replay polls actually recorded after a retained capture.
+    let mut polls = std::env::var_os("D4_SLOT_POLLS").map(|p| fs::File::create_new(p).unwrap());
+    let with_polls = polls.is_some();
     let (send, recv) = std::sync::mpsc::sync_channel(24);
     let reader = std::thread::spawn(move || {
         let mut ordinal = 0;
         let mut previous = None;
+        let mut retained = None;
         for line in fs::read_to_string(path.join("events.jsonl"))
             .unwrap()
             .lines()
         {
             let row: serde_json::Value = serde_json::from_str(line).unwrap();
             assert_ne!(row["dropped"], true, "missing fresh capture");
+            let at = row["start"].as_u64().unwrap();
+            assert!(previous.replace(at).is_none_or(|prev| prev <= at));
             let Some(name) = row["file"].as_str() else {
                 assert_eq!(row["fresh"], false);
+                if let Some((first, captured)) = retained {
+                    if with_polls && (!segmented || at - captured <= 500_000) {
+                        send.send((ordinal, first, row, None)).unwrap();
+                    }
+                }
                 continue;
             };
+            retained = None;
             assert_eq!(row["fresh"], true);
             ordinal += 1;
             assert_eq!(name, format!("{ordinal:05}.bgra"));
-            let at = row["start"].as_u64().unwrap();
-            assert!(previous.replace(at).is_none_or(|prev| prev < at));
             let first = if let Some(s) = &segments {
                 let Some(first) = s.selected(ordinal, &row) else {
                     continue;
@@ -480,7 +502,8 @@ fn demand() {
                 1
             };
             let bytes = fs::read(path.join(name)).unwrap();
-            send.send((ordinal, first, row, bytes)).unwrap();
+            retained = Some((first, at));
+            send.send((ordinal, first, row, Some(bytes))).unwrap();
         }
         if let Some(s) = segments {
             assert_eq!(ordinal, s.manifest.len(), "incomplete events.jsonl");
@@ -490,11 +513,16 @@ fn demand() {
     let mut count = 0;
     let mut last = None;
     let mut segment_start = 1;
-    for (ordinal, first, row, p) in recv {
-        let name = row["file"].as_str().unwrap();
+    let mut p = Vec::new();
+    for (ordinal, first, row, pixels) in recv {
+        let fresh = pixels.is_some();
+        let name = row["file"].as_str().unwrap_or("poll");
         let at = row["start"].as_u64().unwrap();
         let size: (usize, usize) = serde_json::from_value(row["size"].clone()).unwrap();
-        if restarts.remove(name) || ordinal == first {
+        if !fresh {
+            let (prev, _, dimensions) = last.expect("poll without original");
+            assert_eq!((ordinal, size), (prev, dimensions));
+        } else if restarts.remove(name) || ordinal == first {
             segment_start = ordinal;
             if count > 0 {
                 // No OCR replies, card caches, GPU hints or scene votes cross a gap.
@@ -516,34 +544,47 @@ fn demand() {
                 );
             }
         }
-        last = Some((ordinal, at, size));
+        if let Some(bytes) = pixels {
+            last = Some((ordinal, at, size));
+            p = bytes;
+            count += 1;
+        }
         let (first, start) = *base.get_or_insert_with(|| (at, Instant::now()));
         let due = Duration::from_micros(at - first);
         std::thread::sleep(due.saturating_sub(start.elapsed()));
         let (w, h) = size;
         assert!(h >= 1080 && p.len() == w * h * 4);
-        let tex = gpu.upload(&p, size);
-        let request = (page.mode == WorkMode::Equipment)
+        // Only a fresh capture can supply slot evidence. Honour the pre-capture
+        // details switch when recorded. Legacy recordings use the historical
+        // always-open comparison and retain null in the output.
+        let probe = row.get("probe");
+        let details = probe.is_none_or(|p| p["details_before"].as_bool().unwrap());
+        let request = (fresh && details && page.mode == WorkMode::Equipment)
             .then(|| scanner.slot_request(scenes.input, h))
             .flatten();
-        gpu.detector.request_slot = request.is_some();
-        let mut found = gpu.run(&tex, size);
-        found.refine(&p, size);
-        let mut f = ClassFrame::new(&p, w, h).unwrap();
-        f.gpu = Some(found);
         let frame = crate::paragon::Frame {
             pixels: &p,
             width: w,
             height: h,
         };
-        let scene = crate::scene::classify(&frame, f);
-        let revoked = scenes.observe_frame(scene, Some(f));
+        let revoked = if fresh {
+            let tex = gpu.upload(&p, size);
+            gpu.detector.request_slot = request.is_some();
+            let mut found = gpu.run(&tex, size);
+            found.refine(&p, size);
+            let mut f = ClassFrame::new(&p, w, h).unwrap();
+            f.gpu = Some(found);
+            let scene = crate::scene::classify(&frame, f);
+            scenes.observe_frame(scene, Some(f))
+        } else {
+            false
+        };
         let input = scenes.input;
         if revoked {
             scanner.revoke_input();
         }
-        // Reuse only the recorded class gate. This card probe does not verify
-        // class recognition, Alt, non-frame polls, or a rendered submission.
+        // Class gating comes from the recorder. Old logs didn't store Alt.
+        // Their default comparison is not proof of the actual keyboard state.
         let blocked = row["blocked"].as_bool().unwrap();
         let pointer = serde_json::from_value(row["pointer"].clone()).unwrap();
         let started = Instant::now();
@@ -578,17 +619,23 @@ fn demand() {
         let now = Instant::now();
         task.run(
             &mut scanner,
-            Some(found),
+            scenes.gpu,
             &frame,
             input.pointer(pointer),
-            true,
+            fresh,
             None,
             &mut pace,
             now,
         );
         let mut accepted = false;
-        if active || global {
-            scanner.select_live_slot(v, &build.class_name, &frame, false);
+        let alt = row["alt"].as_bool();
+        let decision = if active || global {
+            scanner.select_live_slot(v, &build.class_name, &frame, input, alt.unwrap_or_default()).1
+        } else {
+            None
+        };
+        if !fresh {
+            assert_eq!(scans_before, scanner.scans_started(), "scan on a cached frame");
         }
         if active {
             if let Some(r) = request {
@@ -612,6 +659,7 @@ fn demand() {
             .content
             .affixes
             .map(|view| view.map(|v| v.target_index));
+        assert!(!input.masks_mouse() || publication.content.affixes.iter().flatten().all(|v| !v.alt_switch));
         // There is no recorded render or class verdict for this replay.
         // Check the desktop decision only on unblocked equipment frames.
         let equipment_state = (mode == WorkMode::Equipment && !blocked).then(|| {
@@ -620,7 +668,8 @@ fn demand() {
                 false,
                 false,
                 active,
-                crate::capture::CaptureStatus::NewFrame,
+                if fresh { crate::capture::CaptureStatus::NewFrame }
+                else { crate::capture::CaptureStatus::Unchanged },
                 false,
                 size,
             )
@@ -648,15 +697,21 @@ fn demand() {
                 "{name}: stale card"
             );
         }
-        writeln!(log,"{}",serde_json::json!({"file":row["file"],"input":input,"revoked":revoked,
+        let recorded = row["views"].as_array().map(|views| {
+            views.iter().map(|v| v["index"].as_u64()).collect::<Vec<_>>()
+        });
+        let target = if fresh { &mut log } else { polls.as_mut().unwrap() };
+        writeln!(target,"{}",serde_json::json!({"file":row["file"],"input":input,"revoked":revoked,
+            "fresh":fresh,"alt":alt,"choice":decision,"recorded":recorded,"submitted":row["submitted"],
+            "recorder":probe,
+            "cache":scanner.cache_diagnostics(),"generations":scanner.card_generations(),
             "ordinal":ordinal,"segment_start":segment_start,"start_us":at,"policy":format!("{policy:?}"),
             "pending":scenes.needs_confirmation(),"global":global,"skipped":skipped,
             "show":publication.show,"guidance":publication.guidance,"published":published,
             "equipment_state":equipment_state,"route_ns":route_ns,
-            "pointer":input.pointer(pointer),"mode":format!("{mode:?}"),"category":found.bag.and_then(|b| b.selected),
+            "pointer":input.pointer(pointer),"mode":format!("{mode:?}"),"category":scenes.gpu.and_then(|g| g.bag).and_then(|b| b.selected),
             "scans":scanner.scans_started(),"equipment":active,
-            "requested":request.is_some(),"accepted":accepted,"slot":gpu.detector.slot.bounds(),"bounds":scanner.card_bounds().map(|b|b.map(coords)),"index":scanner.views()[0].map(|v|v.target_index),"direction":direction(scanner.opens_right),"lag_us":start.elapsed().saturating_sub(due).as_micros()})).unwrap();
-        count += 1;
+            "requested":request.is_some(),"accepted":accepted,"slot":request.and_then(|_|gpu.detector.slot.bounds()),"bounds":scanner.card_bounds().map(|b|b.map(coords)),"index":scanner.views()[0].map(|v|v.target_index),"direction":direction(scanner.opens_right),"lag_us":start.elapsed().saturating_sub(due).as_micros()})).unwrap();
     }
     reader.join().unwrap();
     assert!(count > 0);

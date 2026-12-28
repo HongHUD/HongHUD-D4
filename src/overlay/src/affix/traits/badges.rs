@@ -6,6 +6,8 @@ use super::{contains, roll_box, Grid, RectI, ScanJob};
 pub(super) enum Badge {
     Greater,
     TemperGreater,
+    // Star shape confirmed, but the tint cannot identify the subtype.
+    Star,
     Defense,
     Offensive,
     Weapon,
@@ -23,7 +25,7 @@ impl Badge {
             Self::Resource => Some("resource"),
             Self::Mobility => Some("mobility"),
             Self::Utility => Some("utility"),
-            Self::Greater | Self::TemperGreater => None,
+            Self::Greater | Self::TemperGreater | Self::Star => None,
         }
     }
 
@@ -103,7 +105,9 @@ thread_local! {
     static GLYPHS: std::cell::RefCell<Option<Bank>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn badge(job: &ScanJob, left: i32, row: RectI) -> Option<(Badge, i32, i32)> {
+// The stamp covers the same search region as the matcher, including
+// negative observations. A new star may appear outside an unchanged OCR box.
+fn search(job: &ScanJob, left: i32, row: RectI) -> Option<(std::ops::RangeInclusive<i32>, std::ops::RangeInclusive<i32>, RectI)> {
     let grid = Grid::new(job)?;
     let crop = job.crop;
     if !contains(crop, row) || !roll_box(grid, left, row) {
@@ -115,7 +119,6 @@ pub(super) fn badge(job: &ScanJob, left: i32, row: RectI) -> Option<(Badge, i32,
     let max = grid.px(18);
     let xs = left + grid.px(7)..=left + grid.px(14);
     let ys = mid - grid.px(2)..=mid + grid.px(5);
-    let offset = |x: i32, y: i32| ((y - crop.y) * crop.w + x - crop.x) as usize * 4;
     let x0 = (*xs.start() - max / 2).max(crop.x);
     let x1 = (*xs.end() + (max + 1) / 2).min(crop.x + crop.w);
     let y0 = (*ys.start() - max / 2).max(crop.y);
@@ -123,6 +126,20 @@ pub(super) fn badge(job: &ScanJob, left: i32, row: RectI) -> Option<(Badge, i32,
     if x0 >= x1 || y0 >= y1 {
         return None;
     }
+    Some((xs, ys, RectI { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }))
+}
+
+pub(super) fn bounds(job: &ScanJob, left: i32, row: RectI) -> Option<RectI> {
+    Some(search(job, left, row)?.2)
+}
+
+pub(super) fn badge(job: &ScanJob, left: i32, row: RectI) -> Option<(Badge, i32, i32)> {
+    let grid = Grid::new(job)?;
+    let (xs, ys, region) = search(job, left, row)?;
+    let crop = job.crop;
+    let offset = |x: i32, y: i32| ((y - crop.y) * crop.w + x - crop.x) as usize * 4;
+    let (x0, y0) = (region.x, region.y);
+    let (x1, y1) = (x0 + region.w, y0 + region.h);
     GLYPHS.with_borrow_mut(|cache| {
         if cache.as_ref().is_none_or(|b| b.height != job.height) {
             *cache = Some(Bank::new(grid, job.height));
@@ -149,73 +166,87 @@ pub(super) fn badge(job: &ScanJob, left: i32, row: RectI) -> Option<(Badge, i32,
         }
         let mut best = 0.80;
         let mut hit = None;
-        // Only a silver match needs a second pass. A highlighted star can
-        // lose its red core and must still veto a similar resource icon.
-        for veto in [false, true] {
-            for (side, glyphs) in sizes.iter() {
-                let n = *side;
-                let area = i64::from(n) * i64::from(n);
-                let w = n as usize;
-                for y in ys.clone() {
-                    let v = y - n / 2;
-                    if v < y0 || v + n > y1 {
+        let mut silver_star = (0f32, 0, 0);
+        let mut category_peak = 0f32;
+        let mut star_peak = 0f32;
+        // Compare all candidates in one pass. Under a tint the star loses its
+        // red core. Both native star shapes must then agree at the same scale
+        // and position, and outperform competing silver category glyphs.
+        for (side, glyphs) in sizes.iter() {
+            let n = *side;
+            let area = i64::from(n) * i64::from(n);
+            let w = n as usize;
+            for y in ys.clone() {
+                let v = y - n / 2;
+                if v < y0 || v + n > y1 {
+                    continue;
+                }
+                for x in xs.clone() {
+                    let u = x - n / 2;
+                    if u < x0 || u + n > x1 {
                         continue;
                     }
-                    for x in xs.clone() {
-                        let u = x - n / 2;
-                        if u < x0 || u + n > x1 {
+                    let a = (v - y0) as usize * stride + (u - x0) as usize;
+                    let b = a + w * stride;
+                    let total =
+                        |i: usize| sums[b + w][i] - sums[b][i] - sums[a + w][i] + sums[a][i];
+                    let (red, silver) = (total(0), total(1));
+                    let star = red * 25 >= area && silver * 25 >= area;
+                    let enhanced = red * 10 >= area && silver >= 1;
+                    let pale = silver * 10 >= area;
+                    if !star && !enhanced && !pale {
+                        continue;
+                    }
+                    let variance = total(3) as f32 - (total(2) as f32).powi(2) / area as f32;
+                    if variance < 625. * area as f32 {
+                        continue;
+                    }
+                    let norm = variance.sqrt();
+                    let mut other_star: Option<f32> = None;
+                    for glyph in glyphs {
+                        let valid = match glyph.kind {
+                            Badge::Greater if glyph.enhanced => enhanced || pale,
+                            Badge::Greater | Badge::TemperGreater => star || pale,
+                            _ => pale,
+                        };
+                        if !valid {
                             continue;
                         }
-                        let a = (v - y0) as usize * stride + (u - x0) as usize;
-                        let b = a + w * stride;
-                        let total =
-                            |i: usize| sums[b + w][i] - sums[b][i] - sums[a + w][i] + sums[a][i];
-                        let (red, silver) = (total(0), total(1));
-                        let star = red * 25 >= area && silver * 25 >= area;
-                        let enhanced = red * 10 >= area && silver >= 1;
-                        let category = red == 0 && silver * 10 >= area;
-                        if !veto && !star && !enhanced && !category {
-                            continue;
-                        }
-                        let variance = total(3) as f32 - (total(2) as f32).powi(2) / area as f32;
-                        if variance < 625. * area as f32 {
-                            continue;
-                        }
-                        let norm = variance.sqrt();
-                        for glyph in glyphs {
-                            let valid = match glyph.kind {
-                                Badge::Greater if glyph.enhanced => veto || enhanced,
-                                Badge::Greater | Badge::TemperGreater => veto || star,
-                                _ => !veto && category,
-                            };
-                            if !valid {
-                                continue;
+                        let mut dot = 0.;
+                        for (j, weights) in glyph.weights.chunks_exact(w).enumerate() {
+                            let start = offset(u, v + j as i32);
+                            let pixels = job.pixels[start..start + 4 * w].chunks_exact(4);
+                            for (p, weight) in pixels.zip(weights) {
+                                dot += p[2] as f32 * weight;
                             }
-                            let mut dot = 0.;
-                            for (j, weights) in glyph.weights.chunks_exact(w).enumerate() {
-                                let start = offset(u, v + j as i32);
-                                let pixels = job.pixels[start..start + 4 * w].chunks_exact(4);
-                                for (p, weight) in pixels.zip(weights) {
-                                    dot += p[2] as f32 * weight;
+                        }
+                        let score = dot / norm;
+                        let colored = if glyph.enhanced { enhanced } else { star };
+                        if glyph.kind.is_category() {
+                            category_peak = category_peak.max(score);
+                            if red != 0 || score < 0.90 { continue; }
+                        } else {
+                            star_peak = star_peak.max(score);
+                            if pale && !colored && !glyph.enhanced {
+                                if let Some(previous) = other_star {
+                                    let both = previous.min(score);
+                                    if both > silver_star.0 { silver_star = (both, x, y); }
                                 }
+                                other_star = Some(score);
                             }
-                            let score = dot / norm;
-                            if veto {
-                                if score >= best {
-                                    return None;
-                                }
-                            } else if score > best && (!glyph.kind.is_category() || score >= 0.90) {
-                                best = score;
-                                hit = Some((glyph.kind, x, y));
-                            }
+                            if !colored { continue; }
+                        }
+                        if score > best {
+                            best = score;
+                            hit = Some((glyph.kind, x, y));
                         }
                     }
                 }
             }
-            if !hit?.0.is_category() {
-                break;
-            }
         }
-        hit
+        if silver_star.0 >= 0.85 && silver_star.0 > best && silver_star.0 >= category_peak + 0.10 {
+            return Some((Badge::Star, silver_star.1, silver_star.2));
+        }
+        hit.filter(|(kind, _, _)| !kind.is_category() || best > star_peak)
     })
 }

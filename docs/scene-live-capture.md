@@ -127,15 +127,20 @@ if ($LASTEXITCODE) { throw '片段校验失败，检查原清单、事件和原�
 Remove-Item Env:D4_SLOT_RESTART -ErrorAction SilentlyContinue
 $env:D4_SLOT_EVENTS = (Resolve-Path -LiteralPath $run).Path
 $env:D4_SLOT_SEGMENTS = (Resolve-Path -LiteralPath $ranges).Path
+$env:D4_SLOT_POLLS = "$($env:D4_SLOT_RESULTS).polls.jsonl"
 try {
     cargo test --locked --release --manifest-path src/overlay/Cargo.toml -- --ignored --exact capture::vision::tests::slot_probe::demand --nocapture
     if ($LASTEXITCODE) { throw '片段回放失败' }
+    node test/overlay/live-capture/check.cjs --replay $env:D4_SLOT_RESULTS $env:D4_SLOT_POLLS $run
+    if ($LASTEXITCODE) { throw '回放结果不符合原记录或撤销规则' }
 } finally {
-    Remove-Item Env:D4_SLOT_SEGMENTS
+    Remove-Item Env:D4_SLOT_SEGMENTS, Env:D4_SLOT_POLLS
 }
 ```
 
-[回放器](../src/overlay/src/capture/vision/tests/slot_probe.rs)对照事件和清单元数据，按段重建场景、卡片读取器、GPU 检测状态及采样节奏。`D4_SLOT_SEGMENTS` 与 `D4_SLOT_RESTART` 互斥。`ordinal` 是原始新帧号，`segment_start` 是本段首帧号。`published` 为准备绘制的两个目标索引，`equipment_state` 只记录职业未阻塞的装备模式状态。`route_ns` 仅计从决定工作模式到选出卡片任务的主机耗时。回放不还原未记录的 Alt、缓存轮询或显示器呈现。`accepted` 表示请求身份仍然有效，不能据此认定找到了槽框。只报告各段实有样本，保留整轮缺失数，禁止跨段统计撤标、换槽及响应时间。
+[回放器](../src/overlay/src/capture/vision/tests/slot_probe.rs)对照事件和清单元数据，按段重建场景、卡片读取器、GPU 检测状态及采样节奏。`D4_SLOT_SEGMENTS` 与 `D4_SLOT_RESTART` 互斥。`ordinal` 是原始新帧号，`segment_start` 是本段首帧号。`published` 为准备绘制的两个目标索引，`equipment_state` 只记录职业未阻塞的装备模式状态。`route_ns` 仅计从决定工作模式到选出卡片任务的主机耗时。设置 `D4_SLOT_POLLS` 后，另存原记录中有留存画面可用的无新帧轮询。仅允许处理原有任务和选槽，不新增扫描或场景投票。没有实录 Alt 时保留 null，静态默认槽位不证明真实按键。回放不证明实际呈现。`accepted` 表示请求身份仍然有效，不能据此认定找到了槽框。只报告各段实有样本，保留整轮缺失数，禁止跨段统计撤标、换槽及响应时间。
+
+`--replay` 会重新核对原清单、原帧摘要、事件顺序及分段。`fresh` 与 `polls` 分别统计新帧和轮询。`recordedOnly` 和 `replayOnly` 表示只有一边有目标，`differentTargets` 仅列两边均有目标且索引不同的事件。异步读取完成时刻会影响可比事件数。遇到目标差异须回查原帧、按键和提交记录，不能凭原程序输出判定当前选择错误。
 
 ## 怎样读事件
 
@@ -147,6 +152,9 @@ try {
 | `source / pad / wake` | WGC 的 SystemRelativeTime 经 QPC 换算后可能晚于读取时刻。pad 是最近一次 XInput 活动被观察到的时刻，0 表示暂无记录。wake 表示请求加速采样。均不能还原物理按键时刻 |
 | `scene / pending / mode / input / prompts` | 本帧观察、待确认状态、工作模式、面板输入判断、分区提示。程序输出与人工标注分开保存 |
 | `pointer / down / effective` | 客户区指针、原始左键状态、实际传入识别的坐标。屏蔽时有效坐标为 (-1, -1) |
+| `probe` | 隔离采集版记录轮次内序号、任务类型、输入撤销、捕获前详情开关、槽位请求、更新后详情开关及成功提交的详情区域。开关也受常开设置和卡片存在性影响，不代表按下 F8。 |
+| `alt / choice` | 键鼠实际参与选槽的 Alt 状态、两侧白框、是否直看已装备物品、选择结果。手柄不读取 Alt。缺失的旧字段不补值。 |
+| `generations / cache` | 两张卡的任务代次和扫描器累计计数。分段回放时各段独立。缓存请求、复核拒绝、应用及过期回复分别记录，应用不等于上屏。 |
 | `views / cards / submitted` | 词缀卡片及行、反馈状态、绘制调用结果。未尝试提交时为 null。只有 [true, 时间] 才算成功提交。卡片字段只适用于词缀，其他指引需另核对应绘制内容 |
 
 校验输出 `changes` 列出相邻新帧的场景或输入变化，`gaps` 标出超过 500 毫秒的采样间隔供人工检查。该值只用于提示，较短的中断也要单独核对。首次入页、重新进入和短暂未知都可能产生变化记录，不直接统计为设备切换。
