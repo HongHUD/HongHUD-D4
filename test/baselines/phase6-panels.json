@@ -1,0 +1,275 @@
+{
+  "selectionSha256": "e20146cd163f67a9a6f02341021ae496d293481a604fe0cf913d3601554bc9b4",
+  "secondSelectionSha256": "4e2361927cf440a396b59513b3941daebc062994ed17aba857dd671c85964003",
+  "barPowers": [211938, 375484, 184600, 211871, 206504, 206435],
+  "wheelMembers": [
+    null,
+    "斐尔",
+    null,
+    "斐尔",
+    null,
+    "弗巴",
+    "秘络"
+  ],
+  "groups": {
+    "sidebar": [
+      {
+        "id": "197",
+        "source": "client",
+        "sha256": "13dc703b762e144515822609d3c2e8bdfc5c5153a1a9fc943667ba316325a773",
+        "client": [1, 38, 2560, 1351],
+        "scene": "SkillTree(Panel)",
+        "lock": true
+      },
+      {
+        "id": "198",
+        "source": "client",
+        "sha256": "db3cfefcfd0720cc490e144596d05abd1440ac5e9676d5196ab9deae66f32a03",
+        "client": [1, 38, 2560, 1351],
+        "scene": "SkillTree(Panel)",
+        "lock": true
+      },
+      {
+        "id": "274",
+        "source": "client",
+        "sha256": "ee3767f7c7590505b661455c40d7987d4fca68e963025d90c739cf7f2a9d88e3",
+        "client": [1, 38, 2560, 1351],
+        "scene": "SkillTree(Panel)",
+        "lock": true
+      },
+      {
+        "id": "275",
+        "source": "client",
+        "sha256": "f00b6dcace5653f67925531461f08cefbc617e5bf9e9b8271fa3038efad1d097",
+        "client": [1, 38, 2560, 1351],
+        "scene": "SkillTree(Panel)",
+        "lock": true
+      },
+      {
+        "id": "626",
+        "source": "client",
+        "sha256": "4599313d9cc25076d06c66344e14a1f19b371238c92d76ca8f80eb3711af96cd",
+        "client": [1, 38, 2560, 1351],
+        "scene": "SkillTree(Panel)",
+        "lock": true
+      },
+      {
+        "id": "628",
+        "source": "client",
+        "sha256": "1b8c9a3a62dd59628003ec38aa35157eca962390ed4a9dc75c73c55b26dab989",
+        "client": [1, 38, 2560, 1351],
+        "scene": "SkillTree(Panel)",
+        "lock": false
+      },
+      {
+        "id": "live11",
+        "source": "live",
+        "sha256": "f1e56ee8592d93561257e7612c3ea59a96879a463ede28f4a456d828405ecbf6",
+        "client": [0, 0, 2560, 1440],
+        "scene": "SkillTree(Panel)",
+        "lock": true
+      }
+    ],
+    "left": [
+      {
+        "id": "live19",
+        "source": "live",
+        "sha256": "9d92d597aa5d6126a5afce5d2d795fcea0cd7453076bdc73154fc90041a81b8b",
+        "client": [0, 0, 2560, 1440],
+        "scene": "GameplayHud"
+      },
+      {
+        "id": "live20",
+        "source": "live",
+        "sha256": "792f83f14af40a98db82da26305bdf2f7739492016546255b862869d0467ffdd",
+        "client": [0, 0, 2560, 1440],
+        "scene": "Equipment"
+      },
+      {
+        "id": "live21",
+        "source": "live",
+        "sha256": "1ececb086cf83423ddf5fa0afca942e14fbefcd5c977d7ccd50697cca4e60304",
+        "client": [0, 0, 2560, 1440],
+        "scene": "GameplayHud"
+      }
+    ],
+    "partial": [
+      {
+        "id": "9",
+        "source": "identical",
+        "sha256": "eee6f7ec09d40e93769abeb87da9e3e7070c56f05fedf45542d80d3b1451169a",
+        "client": [0, 0, 2048, 1152],
+        "scene": "Equipment",
+        "barPowers": [null, null, null, 211871, 512222, 206435]
+      },
+      {
+        "id": "102",
+        "source": "identical",
+        "sha256": "d93c29692eb561249a172abfc7d9e1a7a05373c1fd694c6cf7cb51f148d99f65",
+        "client": [0, 0, 1920, 1080],
+        "scene": "Equipment",
+        "barPowers": [211938, 184600, 375484, 211871, null, null]
+      },
+      {
+        "id": "163",
+        "source": "client",
+        "sha256": "368166040f7f84ff3aa4075d83c06c35287bf59dd24c3aa47a1a8fd6e6644b3a",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Equipment",
+        "barPowers": [211938, 375484, 184600, null, 206504, 206435]
+      }
+    ],
+    "wheel": [
+      {
+        "id": "174",
+        "source": "client",
+        "sha256": "90625238caf95fcc694f7908bbefe41cb7d1e57c9edc5a6a602850c9f9048411",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": null,
+        "members": [1, 3, 5, 6]
+      },
+      {
+        "id": "285",
+        "source": "client",
+        "sha256": "968f73e6bdcc0ab15352d2fafdbd9c82fa56487fced65b26e78c95cbf84faeb1",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": null,
+        "members": [1, 3, 5, 6]
+      },
+      {
+        "id": "288",
+        "source": "client",
+        "sha256": "4efd561e91dfc57ddb5606b39b837be520934f153e38f5420b85c0dd3ad46bb4",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": null,
+        "members": [1, 3]
+      },
+      {
+        "id": "655",
+        "source": "client",
+        "sha256": "0bc4ae98f19085b24d03a1e0d28e568cb2d71f8719376c3584c54f59083aed31",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": null,
+        "members": [1, 3, 5, 6]
+      },
+      {
+        "id": "847",
+        "source": "client",
+        "sha256": "f687e56c422804f4d1e2b4024062b78264362e749d1c6da0100abb507a7b03df",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": null,
+        "members": [1, 3, 5, 6]
+      },
+      {
+        "id": "850",
+        "source": "client",
+        "sha256": "3172bb7aa3eba25910b0fd7b5388bd59a1124be6f03a692f931b93152aff7944",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": null,
+        "members": [1, 3, 5, 6]
+      },
+      {
+        "id": "856",
+        "source": "client",
+        "sha256": "d200e8bcb05531e3fec0717b23606b9146c737490f6bc9f4fc264c0a922b6e3e",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": null,
+        "members": [1, 3, 5, 6]
+      },
+      {
+        "id": "858",
+        "source": "client",
+        "sha256": "9a330b909cbfac65f2c778083a294fa9b967b980f4666037babc4ab03870af66",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": null,
+        "members": [1, 3, 5, 6]
+      },
+      {
+        "id": "860",
+        "source": "client",
+        "sha256": "512ce72a5fb6eb2131556cec065b4324a6c962c33ad6b181c98bcd3b70d6808d",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": null,
+        "members": [1, 3, 5, 6]
+      },
+      {
+        "id": "1346",
+        "source": "client",
+        "sha256": "8940600441344625c1cfeea07ffee8eff3a796bcf3ef80f58cfc11eefaa265bd",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": null,
+        "members": []
+      },
+      {
+        "id": "1347",
+        "source": "client",
+        "sha256": "6f2a3dc759b3f1e3801f485597b64a6eb9ff7b1d44db722fb0659c22deca9b23",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": null,
+        "members": []
+      },
+      {
+        "id": "1348",
+        "source": "client",
+        "sha256": "4ef1c8c2bceb9894f9a15e660c6542ff3effd7ad1c64a62278f78d2b89789949",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": null,
+        "members": []
+      },
+      {
+        "id": "178",
+        "source": "client",
+        "sha256": "a35c1170dcb6f80689397a87cec0558ba8ed95de2c5afb9daa986f9b5687e635",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": 4,
+        "members": [1, 3, 5, 6]
+      },
+      {
+        "id": "854",
+        "source": "client",
+        "sha256": "7253fc6632c01bf65944a69023a3983689f7598650064111a369f98cefa47548",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": 4,
+        "members": [1, 3, 5, 6]
+      },
+      {
+        "id": "855",
+        "source": "client",
+        "sha256": "29a58901df650eccd65ae3adf5c7cd6d6c16cec94aee7c390ec8ed085d13db18",
+        "client": [1, 38, 2560, 1351],
+        "scene": "Talisman",
+        "locks": [2, 4],
+        "focus": 4,
+        "members": [1, 3, 5, 6]
+      }
+    ]
+  }
+}

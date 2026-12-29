@@ -15,6 +15,7 @@
 | 游戏客户区连续采集 | [准备隔离副本与校验原帧](../docs/scene-live-capture.md)。`test/overlay/live-capture/Prepare-LiveCapture.ps1` 只构建测试副本，`check.cjs` 离线校验指定轮次。均不随常规测试启动游戏采集 |
 | Phase 4 背包与装备 | [专项复跑](../docs/scene-equipment-review.md#复跑方法)用 `check-inventory.cjs`、`check-slots.cjs` 和 `check-affixes.cjs` 校验原图与攻略摘要、单帧结果和离屏绘制。连续回放另用 `live-capture/check.cjs --replay` 核对新帧与轮询。原图、事件和选择文件只保存在本机。 |
 | Phase 5 性能 | 按[性能复跑方法](../docs/scene-performance-review.md#复跑方法)核对同帧复制、后台共享、技能偏移与 OCR 的实际工作量。`D4_REAL_WORKERS=1` 在已标注 `check_tree` 的原图上追加技能树和职业面板后台核对。定向运行已审核原图及忽略测试，保留同版波动和缺失证据。 |
+| Phase 6 护身符盘、技能与巅峰盘 | 见[专项复跑](../docs/scene-skills-review.md#复跑方法)。`check-phase6-panels.cjs` 核对七槽和绿勾、手柄焦点、侧栏及完整或部分遮挡的底栏。`check-skill-badges.cjs` 的 `--phase6` 与 `--phase6-second` 分别检查主回放和另一份攻略下的投入。`check-paragon-diff.cjs --phase6` 比对四组原图回放，逐项限定可转为未知的标记。部件纠错与页面实际发布分开核对。 |
 | 02 捕获中断 | 先执行 `git apply --check test/overlay/live-capture/hooks.patch`，再对照[只记录捕获事件](../docs/scene-live-capture.md#只记录捕获事件)。经同意取得的事件轮用 `node test/overlay/live-capture/check.cjs --capture $run` 检查，不能混用原图分段记录。 |
 | 03 技能徽章 | [标注](baselines/phase3-skill-badges.json)的每个技能 ID 对应显示值和是否蓝字。按摘要和客户区匹配原图，按原轮次分别绑定对应的真实攻略选择，启动带 `check_tree` 的[产品回放](../docs/scene-detection.md#真实原图逐帧回放)。用 `node test/overlay/check-skill-badges.cjs $historyManifest $historyResults $liveManifest $liveResults` 复核两组清单和输出。错误读数或已确认项退化报错，[仍未知项](../docs/scene-capture-review.md#缩放与徽章)单列，不能充当正确读数。 |
 | 攻略库拖拽 | 本机可用 playwright-core 和 Chromium 时，设置 `$env:D4_SHELF_DRAG='1'` 并执行 `node --test test/desktop/shelf_drag.test.cjs`。桌面端 Rust 单测另用独立进程验证重启后的顺序和收藏状态。 |

@@ -85,6 +85,49 @@ fn example() -> Plan {
 }
 
 #[test]
+fn wheel_checks_reject_conflicts_but_allow_an_unknown_inscription() {
+    let plan = example();
+    let goal = plan.slots[1].as_ref().unwrap();
+    let mut view = View { locks: 1 << 2, matched: 0, conflicts: 0 };
+    view.observe_member(1, goal, Some("斐尔"));
+    view.observe_member(3, goal, Some("弗巴"));
+    view.observe_member(4, plan.slots[4].as_ref().unwrap(), Some("秘络"));
+    view.observe_member(5, plan.slots[5].as_ref().unwrap(), None);
+    assert!(view.confirmed(1, None));
+    assert_eq!(view.conflicts, (1 << 3) | (1 << 4));
+    let mut card = crate::affix::AffixView::default();
+    card.talisman_slot = Some(1);
+    assert!(!view.confirmed(1, Some(&card)));
+    card.rows.push(Default::default());
+    for index in [2, 3, 4, 7] {
+        card.talisman_slot = Some(index);
+        assert!(!view.confirmed(index, Some(&card)));
+        assert!(view.confirmed(1, Some(&card)));
+    }
+    assert!(!view.confirmed(5, Some(&card)));
+    card.talisman_slot = Some(5);
+    assert!(view.confirmed(5, Some(&card)));
+    assert!(!view.confirmed(5, None));
+}
+
+#[test]
+fn wheel_checks_bind_the_seal_type_and_the_catalog_inscription() {
+    let plan = example();
+    let seal = plan.slots[0].as_ref().unwrap();
+    assert!(seal.matches(0, "灭绝之抗性赫拉迪姆封印", None, "稀有赫拉迪姆封印"));
+    assert!(!seal.matches(0, &seal.name, None, "传奇赫拉迪姆封印"));
+    let mut target = plan.slots[1].clone().unwrap();
+    assert!(target.matches(1, "屠戮之斐尔", Some("Set"), "先祖套装神符"));
+    assert!(!target.matches(1, "屠戮之弗巴", Some("Set"), "套装神符"));
+    assert!(!target.matches(7, &target.name, Some("Set"), "套装神符"));
+    target.icon = plan.slots[5].as_ref().unwrap().icon;
+    assert_eq!(target.member(), None);
+    assert!(!target.matches(1, &target.name, Some("Set"), "套装神符"));
+    target.verified = false;
+    assert!(!target.matches(1, &target.name, Some("Set"), "套装神符"));
+}
+
+#[test]
 fn ignore_only_the_set_prefix_and_keep_the_literal_slot() {
     let mut plan = example();
     let target = plan.slots[1].as_ref().unwrap();

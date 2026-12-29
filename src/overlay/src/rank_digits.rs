@@ -151,6 +151,43 @@ impl Search<'_> {
         }
         (bright, blue, dim)
     }
+
+    // On a learned skill a blue single digit must also explain the space
+    // reserved for a possible tens digit. A neutral link can shine through
+    // there. Require the intact horizontal trim above it, no blue strokes
+    // anywhere in the leading cell and no recognizable competing digit.
+    fn clear_blue_prefix(&self, slash: Reading, units: Reading) -> bool {
+        let x = slash.x - 1.9 * self.w;
+        let left = (x - self.w * 0.45).round() as usize;
+        let right = (x + self.w * 0.45).round() as usize;
+        let top = (slash.y - self.h * 0.65).round() as usize;
+        let bottom = (units.y + self.h * 0.5).round() as usize;
+        let stride = self.f.width * 4;
+        let mut trim = false;
+        for y in top..bottom {
+            let mut neutral = true;
+            let (mut ridge, mut above, mut below) = (0u32, 0u32, 0u32);
+            for u in left..right {
+                let at = (y * self.f.width + u) * 4;
+                let [b, g, r, _] = self.f.pixels[at..at + 4] else {
+                    unreachable!()
+                };
+                if b > 78 && b.saturating_sub(r) >= 37 && b.saturating_sub(g) >= 28 {
+                    return false;
+                }
+                neutral &= r.abs_diff(g) < 32 && b.abs_diff(g) < 40;
+                ridge += u32::from(g);
+                above += u32::from(self.f.pixels[at - stride + 1]);
+                below += u32::from(self.f.pixels[at + stride + 1]);
+            }
+            // Contrast on both sides of the ridge survives the dark top
+            // gradient of the tree. A flat occluder has no such edge.
+            trim |= neutral
+                && (y as f32) < slash.y - self.h * 0.35
+                && ridge > above.max(below) + 2 * 9 * (right - left) as u32;
+        }
+        trim && self.digit(slash, -1.9).is_none()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +200,27 @@ pub(crate) struct Fraction {
 /// from one to two digits. A visible prefix cannot be dropped to salvage a
 /// suffix. All dimensions are client pixels, independent of monitor DPI.
 pub(crate) fn read(f: &Frame<'_>, x: f32, y: f32, limit: u32, height: f32) -> Option<Fraction> {
+    read_fraction(f, x, y, limit, height, false)
+}
+
+pub(crate) fn read_skill(
+    f: &Frame<'_>,
+    x: f32,
+    y: f32,
+    height: f32,
+    red_bezel: bool,
+) -> Option<Fraction> {
+    read_fraction(f, x, y, 15, height, red_bezel)
+}
+
+fn read_fraction(
+    f: &Frame<'_>,
+    x: f32,
+    y: f32,
+    limit: u32,
+    height: f32,
+    red_bezel: bool,
+) -> Option<Fraction> {
     if !crate::ui_layout::valid(f)
         || !matches!(limit, 3 | 15 | 25)
         || height < 6.
@@ -214,8 +272,16 @@ pub(crate) fn read(f: &Frame<'_>, x: f32, y: f32, limit: u32, height: f32) -> Op
         Some(b * 3 >= n * 2)
     };
     let blue = classify(units)?;
-    let (prefix, _, blank) = search.ink(slash.x - 1.9 * width, units.y);
-    if prefix >= 3 {
+    let (prefix, leading_blue, blank) = search.ink(slash.x - 1.9 * width, units.y);
+    if red_bezel && blue && leading_blue == 0 {
+        // A narrow 1 on an active bezel is ambiguous with a clipped 41.
+        if value == 1
+            || blank as f32 > width * height * 0.42
+            || !search.clear_blue_prefix(slash, units)
+        {
+            return None;
+        }
+    } else if prefix >= 3 {
         if limit < 10 {
             return None;
         }

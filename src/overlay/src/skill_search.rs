@@ -12,6 +12,14 @@ pub(crate) struct SolvedImage {
     pub bar: Option<crate::capture::BarPose>,
 }
 
+impl SolvedImage {
+    // The capture buffer cannot be overwritten while this Arc is alive.
+    // A fresh allocation, even with the same bar origin, needs tracking.
+    pub(crate) fn is_current(&self, frame: &crate::paragon::Frame<'_>, bar: Option<crate::capture::BarPose>) -> bool {
+        std::ptr::eq(self.pixels.as_slice(), frame.pixels) && self.bar == bar
+    }
+}
+
 pub struct SkillSearch {
     worker: Background<Option<Lock>>,
     backoff: SearchBackoff,
@@ -76,6 +84,12 @@ impl SkillSearch {
         }
     }
 
+    pub fn rejected_reference(&mut self, now: Instant) {
+        // A successful solve on an older image is still a failed acquisition
+        // if it cannot be tracked on the live client. Retain normal backoff.
+        self.backoff.failed(now);
+    }
+
     pub fn poll(
         &mut self,
         matcher: &mut SkillTreeMatcher,
@@ -84,7 +98,6 @@ impl SkillSearch {
         match self.worker.poll()? {
             Some((solved, matched, pixels)) => {
                 self.waiting_class = false;
-                self.backoff.reset();
                 matcher.take_lock(solved);
                 Some((matched, pixels))
             }
@@ -184,4 +197,22 @@ fn stamp(pixels: &[u8], width: usize, clip: RectI) -> Stamp {
         let y = clip.y as usize + (i / 24 * 2 + 1) * clip.h as usize / 32;
         pixels[(y * width + x) * 4 + 1]
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_reference_delays_reacquisition_until_recovery() {
+        let mut search = SkillSearch::new().unwrap();
+        let now = Instant::now();
+        search.rejected_reference(now);
+        assert!(!search.backoff.ready(now));
+        search.recovered_tracking();
+        assert!(search.backoff.ready(now));
+        search.rejected_reference(now);
+        search.reset();
+        assert!(search.backoff.ready(now));
+    }
 }

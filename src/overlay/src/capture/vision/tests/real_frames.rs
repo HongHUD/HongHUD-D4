@@ -6,6 +6,7 @@ use std::{fs, io::Write, path::PathBuf, time::Duration};
 
 mod identity;
 mod sequence;
+mod talisman;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,7 +150,7 @@ fn enchant_panel() {
     let view = crate::matcher::ViewKind::Panel;
     assert_eq!(classify(&pixels, size, gpu.run(&src, size)), crate::scene::Scene::SkillTree(view));
     let frame = crate::icon_rim::RimFrame { pixels: &pixels, width: size.0, height: size.1 };
-    let draw = crate::overlay::real_tree::inspect(&frame, &guide, view);
+    let draw = crate::overlay::real_tree::inspect(&frame, &guide, view, None, None);
     println!("{draw}");
     assert_eq!(draw["locked"], true);
     assert_eq!(draw["control_ink"], serde_json::json!([0]));
@@ -200,6 +201,16 @@ fn replay() {
         (plan, build, variant)
     });
     let check_workers = std::env::var_os("D4_REAL_WORKERS").is_some();
+    let wheel_guide = talisman::load_guide();
+    let mut skill_ocr = std::env::var_os("D4_REAL_SKILL_OCR").map(|assets| {
+        crate::native_ocr::OcrWorker::start_paragon(std::path::Path::new(&assets)).unwrap()
+    });
+    let assignment_guide = std::env::var_os("D4_REAL_ASSIGNMENT_GUIDE").map(|path| {
+        let selection: crate::desktop_session::Selection =
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        selection.build.validate_selection(selection.variant).unwrap();
+        (selection.build.with_skill_plans(), selection.variant)
+    });
     let mut ids = std::collections::HashSet::new();
     for Input {
         id,
@@ -362,7 +373,14 @@ fn replay() {
             "{id}: tree_lock requires check_tree"
         );
         let drawn = check_tree.then(|| {
-            assert_eq!(observed, "SkillTree(Fullscreen)", "{id}");
+            // Panel replays need an explicit human page label. Existing
+            // unlabelled check_tree requests still require a fullscreen tree.
+            let (view, protected) = if scene.as_deref() == Some("SkillTree(Panel)") {
+                (crate::matcher::ViewKind::Panel, 1)
+            } else {
+                (crate::matcher::ViewKind::Fullscreen, 5)
+            };
+            assert_eq!(detected, crate::scene::Scene::SkillTree(view), "{id}");
             let guide = PathBuf::from(
                 std::env::var_os("D4_REAL_TREE_GUIDE")
                     .expect("check_tree requires D4_REAL_TREE_GUIDE"),
@@ -374,16 +392,18 @@ fn replay() {
                     height: h,
                 },
                 &guide,
-                crate::matcher::ViewKind::Fullscreen,
+                view,
+                found.bar_pose,
+                skill_ocr.as_mut(),
             );
             if check_workers {
-                crate::overlay::real_tree::check_worker(&pixels.view(w, h), &guide, found.bar_pose, &draw);
+                crate::overlay::real_tree::check_worker(&pixels.view(w, h), &guide, view, found.bar_pose, &draw);
             }
             let expected_lock = tree_lock.unwrap_or(true);
             if draw["locked"] != expected_lock
                 || draw["control_ink"]
                     .as_array()
-                    .is_none_or(|c| c.len() != 5 || c.iter().any(|n| n != 0))
+                    .is_none_or(|c| c.len() != protected || c.iter().any(|n| n != 0))
                 || draw["nodes"]
                     .as_array()
                     .is_none_or(|r| r.is_empty() == expected_lock)
@@ -405,6 +425,21 @@ fn replay() {
                 "us":now.elapsed().as_micros()}))
         }).flatten();
         let page = pixels.view(w, h);
+        // Discover existing cards in unlabelled material without installing
+        // a guide, inferring a class or treating detection as ground truth.
+        let detail_candidate = skill_ocr.as_mut()
+            .filter(|_| !check_tree && matches!(detected, crate::scene::Scene::SkillTree(_)))
+            .map(|ocr| crate::skill_progress::contribution::inspect(ocr, &page, None).1);
+        let panel_input = crate::scene::PanelInput::detect(detected, f);
+        let wheel = matches!(detected, crate::scene::Scene::Talisman)
+            .then(|| talisman::inspect(&page, found, panel_input, wheel_guide.as_ref()));
+        // Each static observation is independent. The supplied guide fixes
+        // the previously verified class, never the scene or the actual slots.
+        let assignment = assignment_guide.as_ref().map(|(build, index)| {
+            crate::skill_progress::assignment::Reader::default().inspect(
+                &page, build, *index, Some(&build.class_name), found.bar_pose,
+            )
+        });
         let hero = if found.selection {
             hero_reader.as_mut().and_then(|reader| {
                 let rect = crate::hero_select::region(&page)?;
@@ -413,7 +448,6 @@ fn replay() {
                 crate::hero_select::parse(&response.lines, rect)
             })
         } else { None };
-        let panel_input = crate::scene::PanelInput::detect(detected, f);
         // A single-frame inspection of the same reader used by the equipment
         // page. No invented scene confirmation, cursor or display submission.
         if let Some((plan, build, variant)) = &rune_plan {
@@ -569,6 +603,7 @@ fn replay() {
             }
         }
         writeln!(log, "{}", serde_json::json!({
+            "wheel":wheel, "assignment":assignment, "detail_candidate":detail_candidate,
             "global":global, "identity":identity, "skill_profile":skill_profile,
             "hero":hero,"sequence":trace,"prompt_seeds":seeds, "prompts":found.prompts, "input_tabs":input_tabs, "id":id, "size":size,"board_start":board_start,"board_draw":board_draw,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
             "world_map":found.world_map,"whispers":found.whispers, "hud":found.hud, "scores":found.hud_scores,

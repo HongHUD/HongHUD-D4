@@ -1,11 +1,12 @@
 use super::{
     draw_selected, gate_cell, locate_grid, match_board, models_for, Atlas, Alignment, BuildData,
     BuildVariant, Field, Frame, Gate, Grid, GridFit, Match, ParagonTracking, ParagonView, Portal,
-    RectI, Rotated, SIDE, SIDES,
+    Placement, RectI, Rotated, SIDE, SIDES,
 };
 use crate::background::{Background, SearchBackoff};
 use crate::native_ocr::OcrWorker;
 use crate::build_data::{ParagonBoard, ParagonConnection};
+use super::evidence::{glyph_matches, GlyphStamp};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::Arc;
@@ -563,6 +564,7 @@ fn controller_portal(frame: &Frame<'_>, mut field: Field, build: &BuildData, var
         let found = match_board(&grid, &models, col - gx, row - gy)?;
         (found.board.id == parent.id && found.board.rotation == parent.rotation).then(|| Portal {
             target: child.id.clone(), side, x, y, pitch: grid.pitch,
+            facing: grid.point(col + SIDES[side][0], row + SIDES[side][1]),
         })
     });
     let portal = candidates.next()?;
@@ -778,6 +780,29 @@ fn preview_model<'a>(
     compare(&grid, &origins)
 }
 
+// The rotation check is independent of gate state. An absent button cannot
+// establish that the gate is locked, and a cached parent is for layout only.
+#[derive(Debug, PartialEq, Eq)]
+enum PreviewConnection {
+    CheckGate,
+    CheckParent,
+    Unlock,
+    CheckButton,
+    Attach,
+}
+
+impl PreviewConnection {
+    fn observe(gate: Gate, parent_confirmed: bool, button_visible: bool) -> Self {
+        match (gate, parent_confirmed, button_visible) {
+            (Gate::Empty | Gate::Unknown, _, _) => Self::CheckGate,
+            (_, false, _) => Self::CheckParent,
+            (Gate::Inactive, true, _) => Self::Unlock,
+            (Gate::Active, true, false) => Self::CheckButton,
+            (Gate::Active, true, true) => Self::Attach,
+        }
+    }
+}
+
 // Verify the existing board at the neighboring grid position. A cropped
 // parent can also be identified by the gate used to open the picker.
 fn preview_parent<'a>(
@@ -814,8 +839,8 @@ pub struct ParagonGuide {
     left_pressed: bool,
     refund_pressed: bool,
     reader: NameReader,
-    reading_glyph: bool,
-    confirmed_glyphs: Vec<super::evidence::GlyphProof>,
+    reading_glyph: Option<GlyphStamp>,
+    confirmed_glyphs: Vec<GlyphStamp>,
     last_portals: Vec<Portal>,
     last_cursor: (f32, f32),
     source: Option<Portal>,
@@ -840,7 +865,7 @@ impl ParagonGuide {
             left_pressed: false,
             refund_pressed: false,
             reader,
-            reading_glyph: false,
+            reading_glyph: None,
             confirmed_glyphs: Vec::new(),
             last_portals: Vec::new(),
             last_cursor: (0.0, 0.0),
@@ -890,20 +915,24 @@ impl ParagonGuide {
 
     fn invalidate_glyphs(&mut self) {
         self.confirmed_glyphs.clear();
-        if self.reading_glyph {
+        if self.reading_glyph.take().is_some() {
             self.reader.invalidate();
-            self.reading_glyph = false;
         }
     }
 
     fn check_glyph(&mut self, frame: &Frame<'_>, cursor: (f32, f32), view: &mut ParagonView) {
-        use super::evidence::{glyph_matches, GlyphProof};
-        self.confirmed_glyphs.retain(|proof| view.marks.iter().any(|m| proof.matches(m, frame)));
+        let (w, h) = (frame.width as i32, frame.height as i32);
+        self.confirmed_glyphs.retain(|proof| view.visible_marks(w, h).any(|(m, _)| proof.matches(m, frame)));
         let mut reading = false;
-        for mark in view.marks.iter_mut().filter(|m| m.kind == super::MarkKind::Glyph) {
+        for i in 0..view.marks.len() {
+            let mark = &view.marks[i];
+            if mark.kind != super::MarkKind::Glyph || view.screen_position(mark, w, h).is_none() {
+                continue;
+            }
+            let mark = &mut view.marks[i];
             mark.glyph_matched = self.confirmed_glyphs.iter().any(|proof| proof.matches(mark, frame));
             let Some(card) = view.hover_rect.filter(|_| mark.glyph_under_pointer(frame, cursor)) else {continue};
-            let Some(name) = mark.label.as_deref() else {continue};
+            let Some((socket, name)) = mark.glyph_key() else { continue };
             // Read only the title. The body can mention another glyph or a bonus.
             let x = card.x.max(0);
             let y = card.y.max(0);
@@ -912,16 +941,22 @@ impl ParagonGuide {
             if w <= 0 || h <= 0 {continue;}
             reading = true;
             let crop = RectI {x, y, w, h};
-            if let Some(text) = self.reader.title(frame, crop, name, false) {
-                self.confirmed_glyphs.retain(|proof| !proof.matches(mark, frame));
-                mark.glyph_matched = glyph_matches(text, name);
-                if mark.glyph_matched {
-                    self.confirmed_glyphs.push(GlyphProof::new(mark, frame));
-                }
+            // Several slots may show the same artwork and title. Tie an
+            // in-flight read to this board, cell, pose and socket image too.
+            if !self.reading_glyph.as_ref().is_some_and(|stamp| stamp.matches(mark, frame)) {
+                self.reader.invalidate();
+                self.reading_glyph = Some(GlyphStamp::new(socket, name, mark, frame));
             }
+            let matched = self.reader.title(frame, crop, name, false).is_some_and(|s| glyph_matches(s, name));
+            if matched && !mark.glyph_matched {
+                self.confirmed_glyphs.push(GlyphStamp::new(socket, name, mark, frame));
+            } else if !matched && mark.glyph_matched {
+                // A new title awaiting OCR no longer confirms an older match.
+                self.confirmed_glyphs.retain(|stamp| stamp.socket != *socket);
+            }
+            mark.glyph_matched = matched;
         }
-        if !reading && self.reading_glyph { self.reader.invalidate(); }
-        self.reading_glyph = reading;
+        if !reading && self.reading_glyph.take().is_some() { self.reader.invalidate(); }
     }
 
     pub fn invalidate_background(&mut self) {
@@ -941,7 +976,7 @@ impl ParagonGuide {
     }
 
     fn clear_modal(&mut self) {
-        if !self.reading_glyph { self.reader.invalidate(); }
+        if self.reading_glyph.is_none() { self.reader.invalidate(); }
         self.last_portals.clear();
         self.source = None;
         self.modal_open = false;
@@ -1028,7 +1063,7 @@ impl ParagonGuide {
         self.left_pressed = left_pressed;
         let mode = modal(frame, field);
         if mode.is_some() || left_pressed { self.invalidate_glyphs(); }
-        if !self.reading_glyph && !matches!(mode, Some(Modal::Picker { .. })) {
+        if self.reading_glyph.is_none() && !matches!(mode, Some(Modal::Picker { .. })) {
             self.reader.invalidate();
         }
         if let Some(search) = &mut self.search {
@@ -1046,6 +1081,7 @@ impl ParagonGuide {
             let Some(search) = &mut self.search else { return result };
             let Some(Solution::Grid(Some(grid))) = &search.result else {
                 search.submit_grid(input, field, None);
+                self.invalidate_glyphs();
                 return result;
             };
             let models = models_for(build);
@@ -1063,14 +1099,14 @@ impl ParagonGuide {
                     continue;
                 }
                 let before = result.marks.len();
-                draw_selected(frame, field, board, &matched, &grid.alignment, &mut result.marks,
+                draw_selected(frame, field, board, &matched, &grid.alignment, &mut result.marks, Placement::Attached,
                     |x, y, kind| kind != super::MarkKind::Gate && frame.shows_rim(x, y, pitch, false, field),
                     |_, _, _, _| None);
                 if result.marks.len() > before {
                     result.boards.push(build.paragon_boards[id].name.clone());
                 }
             }
-            result.hover_rect = board_tooltip(frame, field, cursor, &result);
+            result.mask_tooltip(board_tooltip(frame, field, cursor, &result));
             self.check_glyph(frame, cursor, &mut result);
             return result;
         }
@@ -1093,7 +1129,10 @@ impl ParagonGuide {
             let mut result = self.tracking.view_with_background(
                 input, field, build, variant, confirmed, (cursor, left_pressed), self.search.as_mut(),
             );
-            result.hover_rect = board_tooltip(frame, field, cursor, &result);
+            result.mask_tooltip(board_tooltip(frame, field, cursor, &result));
+            if let Some(card) = result.hover_rect {
+                self.last_portals.retain(|gate| !gate.covered_by(card));
+            }
             let portal_expired = self
                 .portals_seen
                 .is_none_or(|time| time.elapsed() >= Duration::from_secs(2));
@@ -1230,14 +1269,14 @@ impl ParagonGuide {
                 let preview_field = mask.field;
                 // Once the layout is matched, the guide supplies every cell.
                 // Fog may hide individual rims in either half of the preview.
-                let highlight = |result: &mut ParagonView, board, matched: &Match<'_>| {
+                let highlight = |result: &mut ParagonView, board, matched: &Match<'_>, placement| {
                     result.reserve_board(matched, &alignment);
-                    draw_selected(frame, preview_field, board, matched, &alignment, &mut result.marks,
+                    draw_selected(frame, preview_field, board, matched, &alignment, &mut result.marks, placement,
                         |x, y, _| !preview_title_covers(frame, x, y), |_, _, _, _| None);
                 };
                 if turns == 0 {
                     result.orientation_ok = Some(rotate);
-                    highlight(&mut result, target, &matched);
+                    highlight(&mut result, target, &matched, Placement::Preview);
                 }
                 if turns != 0 {
                     result.controls.push(rotate);
@@ -1261,35 +1300,32 @@ impl ParagonGuide {
                 let existing = preview_parent(frame, &mask, &models, variant, link, &alignment,
                     from_source || variant.paragon.iter().any(|b| b.id == link.parent && track.has_parent(b)));
                 track.set_parent(frame, &mask, existing.as_ref().map(|(_, matched)| matched), &alignment);
-                if let Some((board, matched)) = &existing {
-                    if matched.score > 0.0 {
-                        result.record_board(build, matched, &alignment, Some(board), true);
-                    }
-                    highlight(&mut result, board, matched);
+                // A remembered portal can anchor the preview geometry but
+                // cannot prove which parent nodes are visible in this frame.
+                let parent_match = existing.as_ref().filter(|(_, m)| m.score > 0.0);
+                if let Some((board, matched)) = parent_match {
+                    result.record_board(build, matched, &alignment, Some(board), true);
+                    highlight(&mut result, board, matched, Placement::Attached);
+                    result.mask_tooltip(mask.card);
                 }
                 if turns > 0 { return result; }
                 let [dx, dy] = SIDES[side];
                 let (gx, gy) = gate_cell((side + 2) % SIDES.len());
                 let gate = (x + (gx - dx) as f32 * pitch, y + (gy - dy) as f32 * pitch);
-                let parent = if mask.visible(frame, gate.0, gate.1, pitch * 0.45) {
-                    frame.gate(gate, pitch, field)
+                let parent = if mask.visible(frame, gate.0, gate.1, pitch * super::RIM_REACH) {
+                    frame.gate(gate, pitch, preview_field)
                 } else { Gate::Unknown };
-                if !matches!(parent, Gate::Active | Gate::Inactive) {
-                    result.instruction = Some(format!("「{name}」已识别，等待确认预览接门"));
-                    return result;
-                }
-                if let Some(attach) = attach.filter(|_| parent == Gate::Active) {
-                    if existing.is_some() {
-                        result.controls.push(attach);
-                        result.instruction =
-                            Some(format!("「{name}」方向和接门一致，可选择「附接面板」"));
-                    } else {
-                        result.instruction =
-                            Some(format!("「{name}」方向正确，移动视图露出相邻盘以确认接入"));
+                let confirmed = parent_match.is_some();
+                result.instruction = Some(match PreviewConnection::observe(parent, confirmed, attach.is_some()) {
+                    PreviewConnection::CheckGate => format!("「{name}」已识别，等待确认预览接门"),
+                    PreviewConnection::CheckParent => format!("「{name}」方向正确，移动视图露出相邻盘以确认接入"),
+                    PreviewConnection::Unlock => format!("「{name}」方向正确，先解锁连接关口"),
+                    PreviewConnection::CheckButton => format!("「{name}」方向和接门一致，等待确认「附接面板」按钮"),
+                    PreviewConnection::Attach => {
+                        result.controls.extend(attach);
+                        format!("「{name}」方向和接门一致，可选择「附接面板」")
                     }
-                } else {
-                    result.instruction = Some(format!("「{name}」方向正确，先解锁连接关口"));
-                }
+                });
             }
         }
         result
@@ -1299,6 +1335,25 @@ impl ParagonGuide {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_requires_current_gate_parent_and_attach_action() {
+        use PreviewConnection::*;
+        for parent in [false, true] {
+            for button in [false, true] {
+                let status = |gate| PreviewConnection::observe(gate, parent, button);
+                assert_eq!(status(Gate::Unknown), CheckGate);
+                assert_eq!(status(Gate::Empty), CheckGate);
+                assert_eq!(status(Gate::Inactive), if parent { Unlock } else { CheckParent });
+                let expected = match (parent, button) {
+                    (false, _) => CheckParent,
+                    (true, false) => CheckButton,
+                    (true, true) => Attach,
+                };
+                assert_eq!(status(Gate::Active), expected);
+            }
+        }
+    }
 
     #[test]
     fn square_preview_preserves_the_measured_centre_after_cropping() {

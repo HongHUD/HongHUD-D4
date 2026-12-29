@@ -43,6 +43,14 @@ fn scene(f: &Frame<'_>) -> Scene {
     classify(f, ClassFrame::new(f.pixels, f.width, f.height).unwrap())
 }
 
+fn pose(f: &Frame<'_>) -> Option<crate::capture::BarPose> {
+    crate::capture::gpu_reader()(f.pixels, (f.width, f.height)).bar_pose
+}
+
+fn centers(view: assignment::View, variant: &crate::build_data::BuildVariant) -> Vec<(i32, usize)> {
+    view.marks(variant).map(|(r, goal)| (r.x + r.w / 2, goal)).collect()
+}
+
 #[test]
 fn seasonal_assignment_requires_visible_categories() {
     let mut data = pixels("seasonal-assign");
@@ -59,6 +67,7 @@ fn seasonal_assignment_reuses_pixels_but_not_a_previous_plan() {
     let build = load();
     let data = pixels("seasonal-assign");
     let f = frame(&data);
+    let bar = pose(&f);
     let mut reader = Reader::default();
     for (idx, count, marks, missing) in [
         (4, 4, vec![(1238, 2), (1154, 3)], vec![]),
@@ -83,8 +92,8 @@ fn seasonal_assignment_reuses_pixels_but_not_a_previous_plan() {
         (4, 4, vec![(1238, 2), (1154, 3)], vec![]),
     ] {
         let variant = &build.variants[idx];
-        let v = reader.read(&f, variant, Some("Barbarian")).unwrap();
-        assert_eq!(v.marks(variant).collect::<Vec<_>>(), marks);
+        let v = reader.read(&f, variant, Some("Barbarian"), bar).unwrap();
+        assert_eq!(centers(v, variant), marks);
         let summary = v.summary(variant).unwrap();
         println!("25BM/{} {summary}", idx + 1);
         assert!(summary.starts_with(&format!("技能栏 {count}/6 同位")));
@@ -92,7 +101,7 @@ fn seasonal_assignment_reuses_pixels_but_not_a_previous_plan() {
         for name in missing {
             assert!(summary.contains(&format!("{name} 未装")));
         }
-        assert!(reader.read(&f, variant, Some("Druid")).is_none());
+        assert!(reader.read(&f, variant, Some("Druid"), bar).is_none());
     }
 }
 
@@ -128,9 +137,9 @@ fn assignment_changes_realms_with_the_same_class_and_reader() {
         let f = frame(pixels);
         assert_eq!(scene(&f), Scene::Assignment);
         let variant = &build.variants[index];
-        let view = reader.read(&f, variant, Some("Barbarian")).unwrap();
+        let view = reader.read(&f, variant, Some("Barbarian"), pose(&f)).unwrap();
         assert_eq!(view.summary(variant).as_deref(), Some(text));
-        assert_eq!(view.marks(variant).collect::<Vec<_>>(), marks);
+        assert_eq!(centers(view, variant), marks);
     }
 }
 
@@ -152,20 +161,21 @@ fn assignment_routes_with_and_without_hover_and_drops_unseen_slots() {
         if name == "assign" {
             assert_eq!(tracker.actionable(), Scene::Idle);
         }
-        assert!(reader.read(&f, variant, None).is_none());
-        assert!(reader.read(&f, variant, Some("Rogue")).is_none());
-        let view = reader.read(&f, variant, class).unwrap();
+        let bar = pose(&f);
+        assert!(reader.read(&f, variant, None, bar).is_none());
+        assert!(reader.read(&f, variant, Some("Rogue"), bar).is_none());
+        let view = reader.read(&f, variant, class, bar).unwrap();
         println!(
             "{name}: {:?} {:?}",
             view.summary(variant),
-            view.marks(variant).collect::<Vec<_>>()
+            centers(view, variant)
         );
         assert_eq!(
             view.summary(variant).unwrap(),
             "技能栏 4/6 同位 · 战吼 3→2 · 挑战怒吼 2→3"
         );
         assert_eq!(
-            view.marks(variant).collect::<Vec<_>>(),
+            centers(view, variant),
             [(1238, 2), (1154, 3)]
         );
         feedback.assignment = Some(view);
@@ -174,30 +184,32 @@ fn assignment_routes_with_and_without_hover_and_drops_unseen_slots() {
         assert!(!feedback.visible_in(Scene::Equipment, true, false));
         let other = &build.variants[0];
         assert!(reader
-            .read(&f, other, class)
+            .read(&f, other, class, bar)
             .unwrap()
             .summary(other)
             .unwrap()
             .contains("钢铁之肤 未装"));
-        assert_eq!(reader.read(&f, variant, class), Some(view));
+        assert_eq!(reader.read(&f, variant, class, bar), Some(view));
         for y in 1300..1380 {
             data[(y * 2560 + 1115) * 4..(y * 2560 + 1194) * 4].fill(0);
         }
         let f = frame(&data);
-        let partial = reader.read(&f, variant, class).unwrap();
-        assert_eq!(partial.marks(variant).collect::<Vec<_>>(), [(1238, 2)]);
+        let bar = pose(&f);
+        let partial = reader.read(&f, variant, class, bar).unwrap();
+        assert_eq!(centers(partial, variant), [(1238, 2)]);
         assert_eq!(
             partial.summary(variant).unwrap(),
             "技能栏 4/6 同位 · 战吼 3→2 · 1 项待确认"
         );
         assert!(!reader
-            .read(&f, other, class)
+            .read(&f, other, class, bar)
             .unwrap()
             .summary(other)
             .unwrap()
             .contains("未装"));
         data[1300 * 2560 * 4..].fill(0);
-        assert!(reader.read(&frame(&data), variant, class).is_none());
+        let f = frame(&data);
+        assert!(reader.read(&f, variant, class, pose(&f)).is_none());
     }
     assert!(feedback.visible_in(tracker.actionable(), true, false));
     for name in [
@@ -212,7 +224,7 @@ fn assignment_routes_with_and_without_hover_and_drops_unseen_slots() {
         let f = frame(&data);
         let page = scene(&f);
         assert_ne!(page, Scene::Assignment);
-        assert!(reader.read(&f, variant, class).is_none());
+        assert!(reader.read(&f, variant, class, pose(&f)).is_none());
         tracker.observe(page);
         assert!(!feedback.visible_in(tracker.actionable(), true, false));
     }
@@ -221,7 +233,8 @@ fn assignment_routes_with_and_without_hover_and_drops_unseen_slots() {
         data[(y * 2560 + 1020) * 4..(y * 2560 + 1110) * 4].fill(0);
     }
     assert!(!assignment::page(&frame(&data)));
-    assert!(reader.read(&frame(&data), variant, class).is_none());
+    let f = frame(&data);
+    assert!(reader.read(&f, variant, class, pose(&f)).is_none());
 }
 
 #[test]
@@ -247,7 +260,7 @@ fn offscreen_assignment_only_marks_swapped_skills_and_clears_on_exit() {
     for name in ["assign", "assign-kick", "tree-side"] {
         let data = pixels(name);
         let f = frame(&data);
-        let assignment = reader.read(&f, &build.variants[4], Some("Barbarian"));
+        let assignment = reader.read(&f, &build.variants[4], Some("Barbarian"), pose(&f));
         assert!(layer.render(
             &build,
             &MatchResult::idle(0.),
@@ -352,7 +365,7 @@ fn offscreen_arsenal_switches_targets_without_carrying_the_bar_or_old_line() {
     ] {
         layer.variant_idx = index;
         let f = frame(data);
-        let (assignment, arsenal) = reader.views(&f, &build, index, actual.map(|c| c.id()));
+        let (assignment, arsenal) = reader.views(&f, &build, index, actual.map(|c| c.id()), pose(&f));
         assert_eq!(arsenal.map(|v| (v.x, v.y, v.matched)), expected);
         let on_bar = std::ptr::eq(data, &bar);
         assert_eq!(assignment.is_some(), on_bar);
@@ -418,7 +431,8 @@ fn static_assignment_cost() {
     let other = pixels("tree-side");
     let f = frame(&data);
     let g = frame(&other);
-    let read = |r: &mut Reader| r.read(black_box(&f), variant, Some("Barbarian")).unwrap();
+    let bar = pose(&f);
+    let read = |r: &mut Reader| r.read(black_box(&f), variant, Some("Barbarian"), bar).unwrap();
     let mut reader = Reader::default();
     let expected = read(&mut reader);
     let sample = |name: &str, times: usize, check: &mut dyn FnMut()| {

@@ -24,6 +24,13 @@ fn text(v: &Value) -> Option<&str> {
         .filter(|s| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
 }
 
+// One template can appear under more than one skill key. Check the full
+// class catalog, including skills the selected variant does not request.
+fn unique_icon(skills: &[Value], class: &str, icon: u32) -> bool {
+    let mut owners = skills.iter().filter(|s| s["char"] == class && number(&s["icon"]) == Some(icon));
+    owners.next().is_some() && owners.next().is_none()
+}
+
 impl BuildData {
     // Build or replace all variant targets before publishing this snapshot.
     // Changing the selected variant only changes which plan we borrow.
@@ -41,11 +48,12 @@ impl Plan {
         let source = variant.source.as_ref()?;
         let catalog = &build.class_catalog;
         let table = &catalog["skills"];
+        let skills = table.as_array()?;
         let class = build.class_name.as_str();
         if build.source.as_ref()?.version != 1
             || source.number != index + 1
             || catalog["char"] != class
-            || table.as_array()?.len() > 128
+            || skills.len() > 128
         {
             return None;
         }
@@ -68,6 +76,9 @@ impl Plan {
             }
             let row = definition(table, class, key)?;
             let icon = number(&row["icon"])?;
+            if !unique_icon(skills, class, icon) {
+                return None;
+            }
             let shown = number(&target["icon"])?;
             // Some major branches change the planner art. Do not bind an
             // unexplained icon to a base ability, even on a matching key.
@@ -92,7 +103,7 @@ impl Plan {
         });
         let mut rewards = HashMap::new();
         if let Some(points) = source.fields.get("skill").and_then(Value::as_object) {
-            for row in table.as_array()? {
+            for row in skills {
                 if row["char"] != class {
                     continue;
                 }
@@ -169,7 +180,9 @@ impl Bar {
             .filter(|(_, observed)| **observed == Some(icon));
         match (positions.next(), positions.next()) {
             (Some((i, _)), None) => Binding::Equipped(i + 1),
-            (None, None) if self.0.iter().all(Option::is_some) => Binding::Absent,
+            (None, None) if self.0.iter().enumerate().all(|(i, slot)| {
+                slot.is_some() && !self.0[..i].contains(slot)
+            }) => Binding::Absent,
             _ => Binding::Unknown,
         }
     }
@@ -383,7 +396,7 @@ fn visit_icons<const AREA: bool>(
 
 fn observe_bar(frame: &RimFrame<'_>, class: &str, view: ViewKind, bar_pose: Option<crate::capture::BarPose>) -> Bar {
     if view != ViewKind::Panel
-        || frame.height < 720
+        || frame.height < 1080
         || frame.width < frame.height
         || frame.pixels.len() != frame.width * frame.height * 4
     {
@@ -581,46 +594,118 @@ impl Badge {
     }
 }
 
+/// A blue badge reports the total. Only an unambiguous, complete detail
+/// card for this node may explain how much of it came from equipment.
+fn paid_rank(
+    id: u32,
+    limit: u32,
+    badge: Option<Badge>,
+    detail: Option<contribution::Investment>,
+) -> Option<Points> {
+    if let Some(card) = detail.filter(|card| card.id == id) {
+        let consistent = badge.is_none_or(|b| b.bonus && b.displayed == card.displayed);
+        return (consistent && card.spent < card.displayed && card.spent <= limit)
+            .then_some(Points::Exact(card.spent));
+    }
+    badge?.investment(limit).map(Points::Exact)
+}
+
 fn badge(frame: &RimFrame<'_>, rim: IconRim) -> Option<Badge> {
     let scale = frame.height as f32 / 1440.;
     if rim.shape != RimShape::Square
-        || !(23.0..=38.0).contains(&(rim.rx / scale))
+        || rim.rx < 23.0 * scale
         || frame.width.checked_mul(frame.height)?.checked_mul(4)? != frame.pixels.len()
     {
         return None;
     }
-    if let Some(result) = calibrated_badge(frame, rim) {
-        return Some(result);
-    }
-    read_badge(frame, rim, scale).or_else(|| {
-        // A zoomed SkillRank moves with its node. Retry only on an intact
-        // outer bevel and never accept a potentially truncated single digit.
-        if !rim.has_red_bezel() {
-            return None;
+    let standard = rim.rx <= 38.0 * scale;
+    if standard {
+        if let Some(result) = calibrated_badge(frame, rim).or_else(|| read_badge(frame, rim, scale, 0)) {
+            return Some(result);
         }
-        // Diameter measured in the same reference grid as the original
-        // rank offsets. Both radii come from the four fitted sides.
-        const REFERENCE_DIAMETER: f32 = 57.;
-        let zoom = (rim.rx + rim.ry) / REFERENCE_DIAMETER;
-        read_badge(frame, rim, zoom).filter(|r| r.displayed >= 10)
+    }
+    // SkillRank follows the four measured sides. The reference diameter
+    // uses the same coordinates as the slash and digit offsets below.
+    const REFERENCE_DIAMETER: f32 = 57.;
+    let zoom = (rim.rx + rim.ry) / REFERENCE_DIAMETER;
+    let measured = read_badge(frame, rim, zoom, 0);
+    if let Some(rank) = measured.filter(|r| r.displayed >= 10 || r.bonus) {
+        return rim.has_red_bezel().then_some(rank);
+    }
+    if standard && measured.is_none() {
+        return None;
+    }
+    // A single paid digit needs two adjacent, complete fractions at the
+    // fitted scale. One font-size step (1/20) also covers the narrower
+    // inner metal trim of an enlarged, unlearned square.
+    let next = read_badge(frame, rim, zoom, 1)?;
+    if next.bonus || next.displayed >= 10 {
+        return None;
+    }
+    let other = measured.or_else(|| read_badge(frame, rim, zoom, 2))?;
+    (other == next && single_rank_frame(frame, rim, next.displayed > 0)).then_some(next)
+}
+
+// The frame fitter may lock to the metal trim of a compressed red square.
+// Look along all four measured sides. A connection touching one side is
+// insufficient for a positive rank, and a partial red band vetoes zero.
+fn single_rank_frame(frame: &RimFrame<'_>, rim: IconRim, learned: bool) -> bool {
+    if rim.has_red_bezel() {
+        return learned;
+    }
+    let margin = rim.stroke_width().ceil();
+    if rim.x - rim.rx < margin || rim.y - rim.ry < margin
+        || rim.x + rim.rx + margin >= frame.width as f32
+        || rim.y + rim.ry + margin >= frame.height as f32
+    {
+        return false;
+    }
+    let margin = margin as i32;
+    let edge = |horizontal: bool, sign: f32| {
+        let (x, y, rx, ry) = if horizontal {
+            (rim.x, rim.y, rim.rx, rim.ry)
+        } else {
+            (rim.y, rim.x, rim.ry, rim.rx)
+        };
+        let middle = (y + sign * ry).floor() as i32;
+        let span = (rx * 0.56).floor() as i32;
+        (-margin..=margin).any(|dy| {
+            let hits = (-span..=span).filter(|&dx| {
+                let (u, v) = (x.floor() as i32 + dx, middle + dy);
+                let (u, v) = if horizontal { (u, v) } else { (v, u) };
+                red_trim(&frame.pixels[4 * (v as usize * frame.width + u as usize)..])
+            }).count();
+            hits * 2 > (2 * span + 1) as usize
+        })
+    };
+    [false, true].into_iter().all(|axis| {
+        [-1., 1.].into_iter().all(|sign| edge(axis, sign) == learned)
     })
 }
 
-fn read_badge(frame: &RimFrame<'_>, rim: IconRim, scale: f32) -> Option<Badge> {
+fn red_trim(p: &[u8]) -> bool {
+    p[2] > 100 && p[2].saturating_sub(p[1]) > 55 && p[2].saturating_sub(p[0]) > 50
+}
+
+fn read_badge(frame: &RimFrame<'_>, rim: IconRim, scale: f32, font_steps: u8) -> Option<Badge> {
     let f = crate::paragon::Frame {
         pixels: frame.pixels,
         width: frame.width,
         height: frame.height,
     };
-    let fraction = crate::rank_digits::read(
+    // Only the template changes size. Moving the search window at the same
+    // time would shift both the slash and the measured rim off the text.
+    const SKILL_RANK_FONT_SIZE: f32 = 20.;
+    let glyph_scale = scale * (1. + f32::from(font_steps) / SKILL_RANK_FONT_SIZE);
+    let fraction = crate::rank_digits::read_skill(
         &f,
         rim.x + 10.5 * scale,
         rim.y + 39.5 * scale,
-        15,
-        13.7 * scale,
+        13.7 * glyph_scale,
+        rim.has_red_bezel(),
     )?;
-    // A cut-away tens digit can look like a single digit. Don't certify
-    // a learned rank on a dormant square or a bonus-only rank on a lit one.
+    // Don't certify a learned rank on a dormant square. A blue total alone
+    // says nothing about how many points were paid.
     let y = (rim.y - 28. * scale).round() as i32;
     if !(0..frame.height as i32).contains(&y) {
         return None;
@@ -632,12 +717,12 @@ fn read_badge(frame: &RimFrame<'_>, rim: IconRim, scale: f32) -> Option<Badge> {
                 return false;
             }
             let p = &frame.pixels[4 * (y as usize * frame.width + x as usize)..];
-            p[2] > 100 && p[2].saturating_sub(p[1]) > 55 && p[2].saturating_sub(p[0]) > 50
+            red_trim(p)
         })
         .count()
         >= 8;
     if (!fraction.blue && (fraction.value > 0) != red)
-        || (red && fraction.blue && fraction.value < 10)
+        || (red && fraction.blue && fraction.value < 10 && !rim.has_red_bezel())
     {
         return None;
     }
@@ -850,6 +935,7 @@ fn branch(frame: &RimFrame<'_>, rim: IconRim, max: u32) -> Option<Points> {
 
 pub(crate) struct SkillFeedback<'a> {
     plan: &'a Plan,
+    skills: &'a [Value],
     bar: Bar,
     focus: Option<String>,
     pub investment: Option<contribution::Investment>,
@@ -875,6 +961,7 @@ impl<'a> SkillFeedback<'a> {
         };
         Some(Self {
             plan,
+            skills: build.class_catalog["skills"].as_array()?,
             bar,
             focus: None,
             investment: None,
@@ -883,6 +970,10 @@ impl<'a> SkillFeedback<'a> {
 
     pub(crate) fn summary(&self) -> Option<String> {
         self.focus.clone().or_else(|| self.bar.summary(self.plan))
+    }
+
+    fn identifiable(&self, icon: u32) -> bool {
+        supported(&self.plan.class, icon) && unique_icon(self.skills, &self.plan.class, icon)
     }
 
     /// Only called after the regular fit failed on a visible node. A
@@ -911,7 +1002,7 @@ impl<'a> SkillFeedback<'a> {
         {
             return None;
         }
-        if !supported(&self.plan.class, target.icon)
+        if !self.identifiable(target.icon)
             || icon_at(frame, templates(&self.plan.class)?, x, y, 50. * scale) != Some(target.icon)
         {
             return None;
@@ -959,7 +1050,7 @@ impl<'a> SkillFeedback<'a> {
         }
         let rank = (node.max_ranks == 15).then(|| badge(frame, rim)).flatten();
         if hover {
-            let binding = if supported(&self.plan.class, source.icon) {
+            let binding = if self.identifiable(source.icon) {
                 self.bar.binding(source.icon)
             } else {
                 Binding::Unknown
@@ -971,13 +1062,7 @@ impl<'a> SkillFeedback<'a> {
             };
             self.focus = Some(format!("{} · 目标 {} · {slot}", node.name, node.points));
         }
-        if let Some(value) = self.investment.filter(|v| v.id == node.id) {
-            return rank
-                .is_none_or(|badge| badge.bonus && badge.displayed == value.displayed)
-                .then_some(Points::Exact(value.spent));
-        }
-        rank.and_then(|level| level.investment(node.max_ranks))
-            .map(Points::Exact)
+        paid_rank(node.id, node.max_ranks, rank, self.investment)
     }
 }
 
@@ -985,6 +1070,27 @@ impl<'a> SkillFeedback<'a> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn paid_rank_requires_the_same_skill_and_a_consistent_total() {
+        let card = contribution::Investment {
+            id: 1,
+            displayed: 6,
+            spent: 0,
+            rect: Default::default(),
+        };
+        let boosted = Some(Badge { displayed: 6, bonus: true });
+        let paid = Some(Badge { displayed: 6, bonus: false });
+        assert_eq!(paid_rank(1, 15, boosted, Some(card)), Some(Points::Exact(0)));
+        assert_eq!(paid_rank(1, 15, boosted, None), None);
+        assert_eq!(paid_rank(2, 15, boosted, Some(card)), None);
+        assert_eq!(paid_rank(2, 15, paid, Some(card)), Some(Points::Exact(6)));
+        assert_eq!(paid_rank(1, 15, paid, Some(card)), None);
+        let mixed = contribution::Investment { displayed: 20, spent: 15, ..card };
+        assert_eq!(paid_rank(1, 15, boosted, Some(mixed)), None);
+        assert_eq!(paid_rank(1, 15, None, Some(mixed)), Some(Points::Exact(15)));
+        assert_eq!(paid_rank(1, 10, None, Some(mixed)), None);
+    }
 
     #[test]
     fn bonus_or_out_of_range_badges_are_never_investment() {
@@ -1113,6 +1219,36 @@ mod tests {
         assert_eq!(bar.binding(4), Binding::Equipped(4));
         bar.0[4] = Some(4);
         assert_eq!(bar.binding(4), Binding::Unknown);
+        assert_eq!(bar.binding(10), Binding::Unknown);
+    }
+
+    #[test]
+    fn shared_base_art_never_claims_two_guide_slots() {
+        let mut raw = synthetic();
+        let mut second = raw["classCatalog"]["skills"][0].clone();
+        second["id"] = json!(20);
+        second["key"] = json!("b");
+        second["node"] = json!(5);
+        second["mods"] = json!([]);
+        raw["classCatalog"]["skills"].as_array_mut().unwrap().push(second);
+        // Even a single requested slot is ambiguous when an unrequested
+        // ability could have produced the same observation.
+        let b: BuildData = serde_json::from_value(raw.clone()).unwrap();
+        let plan = Plan::read(&b, 0).unwrap();
+        assert_eq!(plan.requested, 1);
+        assert!(plan.slots[0].is_none());
+        let catalog = b.class_catalog["skills"].as_array().unwrap();
+        assert!(!unique_icon(catalog, &plan.class, 11));
+        raw["classCatalog"]["skills"][1]["char"] = json!("Druid");
+        let other: BuildData = serde_json::from_value(raw.clone()).unwrap();
+        assert!(Plan::read(&other, 0).unwrap().slots[0].is_some());
+        raw["classCatalog"]["skills"][1]["char"] = json!("Barbarian");
+        raw["variants"][0]["source"]["equipSkills"][1] = json!({"key":"b","icon":11});
+        let b: BuildData = serde_json::from_value(raw).unwrap();
+        let plan = Plan::read(&b, 0).unwrap();
+        assert_eq!(plan.requested, 2);
+        assert!(plan.slots.iter().all(Option::is_none));
+        assert!(plan.reward(&b.variants[0].nodes[0]).is_some());
     }
 
     // The normal desktop export and the standalone replay generator use

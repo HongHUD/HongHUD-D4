@@ -1,6 +1,6 @@
 //! The red rim, not the node artwork or the surrounding red fog, indicates
 //! allocation. Glyph artwork is shared by several names in the same class.
-use super::{Field, Frame, Mark, MarkKind};
+use super::{Field, Frame, GlyphSocket, Mark, MarkKind, RIM_REACH};
 use std::{collections::HashMap, sync::LazyLock};
 
 #[derive(serde::Deserialize)]
@@ -17,7 +17,7 @@ pub(crate) fn glyph_art(class: &str, name: &str) -> Option<u32> {
 }
 
 impl Frame<'_> {
-    pub(super) fn allocated(&self, x: f32, y: f32, pitch: f32, field: Field) -> bool {
+    pub(super) fn allocated(&self, x: f32, y: f32, pitch: f32, field: Field) -> Option<bool> {
         // Sample between the horizontal/vertical links. Reject a uniform
         // wash, a red line and a clipped or partly covered ring.
         const RAYS: [(f32, f32); 4] = [
@@ -27,6 +27,7 @@ impl Frame<'_> {
             (0.19509, 0.980785),
         ];
         let mut hits = 0;
+        let mut all_quadrants = true;
         for (sx, sy) in [(1., 1.), (1., -1.), (-1., 1.), (-1., -1.)] {
             let before = hits;
             for (dx, dy) in RAYS {
@@ -39,33 +40,47 @@ impl Frame<'_> {
                         0.
                     }
                 };
-                if !field.covers(x + dx * 0.52, y + dy * 0.52, self) {
-                    return false;
+                if !field.covers(x + dx * RIM_REACH, y + dy * RIM_REACH, self) {
+                    return None;
                 }
+                // After a missing quadrant we still need to distinguish a
+                // complete negative from a clipped ring, without more reads.
+                if !all_quadrants { continue; }
                 let peak = (0..8)
                     .map(|i| sample(0.29 + 0.023 * i as f32))
                     .fold(0f32, f32::max);
-                let background = (sample(0.19) + sample(0.52)) * 0.5;
+                let background = (sample(0.19) + sample(RIM_REACH)) * 0.5;
                 if peak >= 36. && peak - background >= 24. {
                     hits += 1;
                 }
             }
-            if hits == before {
-                return false;
-            }
+            all_quadrants &= hits > before;
         }
-        hits >= 10
+        Some(all_quadrants && hits >= 10)
     }
 }
 
+// An unreadable rim neither confirms a prior socket observation nor authorizes
+// a new title read. Compare the original, unrotated catalog cell within its board.
+fn glyph_key<'a>(
+    socket: Option<&'a GlyphSocket>, name: Option<&'a str>, active: Option<bool>,
+) -> Option<(&'a GlyphSocket, &'a str)> {
+    if active != Some(true) { return None; }
+    Some((socket?, name.filter(|name| !name.trim().is_empty())?))
+}
+
 impl Mark {
+    pub(super) fn glyph_key(&self) -> Option<(&GlyphSocket, &str)> {
+        glyph_key(self.socket.as_ref(), self.label.as_deref(), self.active)
+    }
+
     pub(super) fn glyph_under_pointer(&self, frame: &Frame<'_>, cursor: (f32, f32)) -> bool {
-        if self.kind != MarkKind::Glyph
-            || !self.active
-            || (self.x - cursor.0).hypot(self.y - cursor.1) > self.pitch * 0.42
-        {
-            return false;
-        }
+        self.kind == MarkKind::Glyph && self.active == Some(true)
+            && (self.x - cursor.0).hypot(self.y - cursor.1) <= self.pitch * 0.42
+            && self.filled_socket(frame)
+    }
+
+    fn filled_socket(&self, frame: &Frame<'_>) -> bool {
         // An unlocked, still-empty socket also has an allocated rim.
         let filled = (-3..=3)
             .flat_map(|dx| (-3..=3).map(move |dy| (dx, dy)))
@@ -83,12 +98,13 @@ impl Mark {
 
 // Hold an exact OCR result only while the same socket, icon and scale
 // remain visible. Clicking, changing context or losing the board clears it.
-pub(super) struct GlyphProof {
+pub(super) struct GlyphStamp {
+    pub(super) socket: GlyphSocket,
     name: String,
     position: (f32, f32, f32),
     pixels: [u8; 49],
 }
-impl GlyphProof {
+impl GlyphStamp {
     fn sample(mark: &Mark, frame: &Frame<'_>) -> [u8; 49] {
         std::array::from_fn(|i| {
             let x = mark.x + (i % 7) as f32 * mark.pitch * 0.064 - mark.pitch * 0.192;
@@ -96,19 +112,19 @@ impl GlyphProof {
             frame.neutral(x as usize, y as usize)
         })
     }
-    pub(super) fn new(mark: &Mark, frame: &Frame<'_>) -> Self {
+    pub(super) fn new(socket: &GlyphSocket, name: &str, mark: &Mark, frame: &Frame<'_>) -> Self {
         Self {
-            name: mark.label.clone().unwrap_or_default(),
+            socket: socket.clone(),
+            name: name.to_owned(),
             position: (mark.x, mark.y, mark.pitch),
             pixels: Self::sample(mark, frame),
         }
     }
     pub(super) fn matches(&self, mark: &Mark, frame: &Frame<'_>) -> bool {
-        mark.kind == MarkKind::Glyph
-            && mark.active
-            && mark.label.as_deref() == Some(self.name.as_str())
+        mark.glyph_key() == Some((&self.socket, self.name.as_str()))
             && (self.position.0 - mark.x).hypot(self.position.1 - mark.y) < 1.
             && (self.position.2 - mark.pitch).abs() < 0.25
+            && mark.filled_socket(frame)
             && self
                 .pixels
                 .iter()
@@ -136,6 +152,30 @@ pub(super) fn glyph_matches(header: &str, name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::matcher::RectI;
+
+    #[test]
+    fn glyph_title_belongs_only_to_the_observed_socket() {
+        let selection: crate::desktop_session::Selection = serde_json::from_str(
+            include_str!("../../../../test/fixtures/paragon/25bm-v5.json")).unwrap();
+        let boards = &selection.build.variants[selection.variant].paragon;
+        let socket = |b: &crate::build_data::ParagonBoard| GlyphSocket {
+            board: b.id.clone(), cell: b.glyphs[0].cell,
+        };
+        let first = socket(&boards[0]);
+        let last = socket(boards.last().unwrap());
+        assert_eq!(first.cell, last.cell);
+        let title = boards[0].glyphs[0].name.as_str();
+        let confirmed = Some((&first, title));
+        assert_eq!(glyph_key(Some(&first), Some(title), Some(true)), confirmed);
+        assert_ne!(glyph_key(Some(&last), Some(title), Some(true)), confirmed);
+        let other_name = boards[1].glyphs[0].name.as_str();
+        assert_ne!(glyph_key(Some(&first), Some(other_name), Some(true)), confirmed);
+        for active in [Some(false), None] {
+            assert_eq!(glyph_key(Some(&first), Some(title), active), None);
+        }
+        assert_eq!(glyph_key(None, Some(title), Some(true)), None);
+        assert_eq!(glyph_key(Some(&first), Some(" "), Some(true)), None);
+    }
 
     #[test]
     fn real_rims_distinguish_active_common_magic_and_rare_nodes_from_neighbours() {
@@ -177,7 +217,7 @@ mod tests {
                 for &(x, y) in points {
                     assert_eq!(
                         frame.allocated(x, y, pitch, field),
-                        expected,
+                        Some(expected),
                         "{name} {x} {y}"
                     );
                 }
@@ -207,7 +247,7 @@ mod tests {
                 width: 64,
                 height: 64,
             };
-            assert!(!frame.allocated(32., 32., 40., field));
+            assert_eq!(frame.allocated(32., 32., 40., field), Some(false));
         }
     }
     #[test]

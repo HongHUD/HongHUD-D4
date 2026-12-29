@@ -1,0 +1,6 @@
+[
+  {"id": "28", "source": "l1_dec12/0173.png", "sha256": "4c0ab51d992c34ad9d9d7b80d4b9808381cf61d6b1a4c78dba3a9e1a506a7505", "client": [0, 0, 2560, 1440], "badges": {"396": [4, false], "484": [1, false]}, "additional": {"485": [0, false]}, "investmentUnknown": [490]},
+  {"id": "29", "source": "l1_dec12/0186.png", "sha256": "076293a668e710f6f8a8f646e09f736948feb169b6832d4e54d88278dcf1600d", "client": [0, 0, 2560, 1440], "badges": {"474": [4, true], "396": [15, false], "484": [15, false], "482": [10, false]}, "investmentUnknown": [485, 490]},
+  {"id": "251", "source": "l1_dec12/0348.png", "sha256": "cb9e58098606a0268839baa8ebd8f0e7e7e68b7280d349c2d46c6038b2ab1a17", "client": [0, 0, 2560, 1440], "badges": {"471": [0, false]}},
+  {"id": "256", "source": "l1_dec12/0218.jpg", "sha256": "8085915b32fcbdcb4f2146fb8c22d3a9681074b17ce72e60cef5fc616a2713aa", "client": [0, 0, 2560, 1440], "badges": {"474": [15, false], "396": [19, true], "484": [15, false], "482": [3, false]}, "additional": {"485": [2, false]}, "investmentUnknown": [490]}
+]

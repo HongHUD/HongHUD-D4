@@ -1101,15 +1101,25 @@ fn run_overlay(
         let (readings, feedback, affix_issue) = page.feedback(&jobs.cards, scanning_cards && !global,
             matches!(event, OverlayEvent::AffixHelp), Instant::now());
         let live_bar = scene_tracker.gpu.and_then(|g| g.bar_pose);
-        let mut solved_frame = None;
         if let Some(matcher) = jobs.matcher.as_mut().filter(|_| usable && page.mode == WorkMode::SkillCandidate) {
             if new_frame {
                 jobs.skills.observe(&frame_bgra, target.width, matcher.view_clip(target.width, target.height));
             }
-            if let Some((matched, image)) = jobs.skills.poll(matcher, Instant::now()) {
-                page.current = matched;
-                solved_frame = Some(image);
-            } else if new_frame && matcher.has_reference() {
+            // A background match establishes a reference, not permission to
+            // paint old pixels. Revalidate it against the current client even
+            // on an empty poll if a newer capture arrived during the search.
+            let reply = jobs.skills.poll(matcher, Instant::now());
+            let rechecking = reply.is_some();
+            let track_current = match reply {
+                Some((matched, image)) if image.is_current(&frame, live_bar) => {
+                    jobs.skills.recovered_tracking();
+                    page.current = matched;
+                    false
+                }
+                Some(_) => true,
+                None => new_frame && matcher.has_reference(),
+            };
+            if track_current {
                 let _track = telemetry::span("skill_track");
                 let tracked = matcher.track_bgra(
                     &frame_bgra, target.width, target.height, cursor,
@@ -1119,13 +1129,18 @@ fn run_overlay(
                     if markers_moved(page.current, matched, target.width, target.height) {
                         capture_pace.activity(now, CaptureScene::Tree);
                     }
-                    if !page.current.locked {
+                    if rechecking || !page.current.locked {
                         jobs.skills.recovered_tracking();
                     }
                     page.current = matched;
-                } else if page.current.locked {
-                    page.current = MatchResult::idle(0.0);
-                    need_redraw = true;
+                } else {
+                    if rechecking {
+                        jobs.skills.rejected_reference(Instant::now());
+                    }
+                    if page.current.locked {
+                        page.current = MatchResult::idle(0.0);
+                        need_redraw = true;
+                    }
                 }
             }
             if new_frame {
@@ -1151,12 +1166,8 @@ fn run_overlay(
             }
             page.drag_settle.check_at = None;
         }
-        // The bezel search needs the exact frame the pose was solved on.
-        let overlay_frame: Option<&[u8]> = if usable {
-            Some(solved_frame.as_ref().map_or(&frame_bgra[..], |f| f.pixels.as_slice()))
-        } else {
-            None
-        };
+        // Badge, bezel, pointer and tooltip all refer to this client image.
+        let overlay_frame = usable.then_some(&frame_bgra[..]);
 
         let hud_due = page.current.locked && last_hud_tick.elapsed() >= Duration::from_millis(250)
             || visible && overlay.boss_notice.is_some_and(|badge| badge.pulses())
@@ -1196,13 +1207,7 @@ fn run_overlay(
         let content = &mut publication.content;
         let read_points = class_confirmed && !card_present && matches!(access.page(), Scene::SkillTree(_)) && content.pose.locked
             && content.affixes.iter().all(Option::is_none);
-        // A tree lock can return after the bar has moved or disappeared. Never
-        // sample a solved image at an origin from a different capture.
-        content.feedback.bar_pose = match &solved_frame {
-            Some(image) => image.bar.filter(|pose| live_bar.is_some_and(|live|
-                pose.sampling_key() == live.sampling_key())),
-            None => live_bar,
-        };
+        content.feedback.bar_pose = live_bar;
         content.feedback.investment = investment.update(&panel_ocr, read_points.then_some(variant), &frame, new_frame, now);
         let can_read_options = class_confirmed && !card_present
             && content.affixes.iter().all(Option::is_none) && !plans.mechanics.goals.is_empty();
@@ -1232,8 +1237,8 @@ fn run_overlay(
             pos != target || had_guidance != guidance
                 || markers_moved(previous, display, target.width, target.height)
         });
-        // Only the locked skill overlay reads the bar during rendering.
-        // Entering or leaving that view already invalidates markers above.
+        // Assignment uses panel.redraw for its measured slot bounds. Only
+        // the locked tree samples the action bar while rendering.
         let bar = feedback.bar_pose.map(capture::BarPose::sampling_key);
         let dirty = show && (need_redraw || presented_feedback.bounds != feedback.bounds || changed || hud_due || paragon_redraw || card_update.changed
             || (display.locked && presented_feedback.bar_pose.map(capture::BarPose::sampling_key) != bar)

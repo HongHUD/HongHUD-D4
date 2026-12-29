@@ -109,6 +109,8 @@ pub enum OverlayEvent {
 pub struct RimRecord {
     #[cfg(test)]
     measured: Option<IconRim>,
+    #[cfg(test)]
+    spent: Option<crate::skill_progress::Points>,
     pub id: u32,
     pub name: String,
     pub kind: String,
@@ -1268,13 +1270,20 @@ impl Direct2DOverlay {
                     }, brush);
                 });
             } else if let Some(view) = feedback.assignment.filter(|_| self.visibility.enabled()) {
-                self.with_panel(Anchor::Center, || {
-                    for (x, slot) in view.marks(variant) {
-                        self.draw_label(&format!("目标{slot}"), crate::matcher::RectI {
-                            x: x - 26, y: 1282, w: 52, h: 20,
-                        }, &self.brushes.gold_ring);
-                    }
-                });
+                // The assignment popup is centered, but its action bar may be
+                // docked on the left. Translate to each measured slot first.
+                let scale = self.height as f32 / 1440.;
+                for (rect, slot) in view.marks(variant) {
+                    self.d2d_rt.SetTransform(&Matrix3x2 {
+                        M11: scale, M22: scale,
+                        M31: rect.x as f32 + rect.w as f32 * 0.5, M32: rect.y as f32,
+                        ..Default::default()
+                    });
+                    self.draw_label(&format!("目标{slot}"), crate::matcher::RectI {
+                        x: -26, y: -22, w: 52, h: 20,
+                    }, &self.brushes.gold_ring);
+                }
+                self.d2d_rt.SetTransform(&Matrix3x2 { M11: 1., M22: 1., ..Default::default() });
             } else if let Some(view) = feedback.mercenary.filter(|_| self.visibility.enabled()) {
                 self.with_panel(Anchor::Right, || {
                     use crate::mercenary_panel::Mark;
@@ -1346,7 +1355,8 @@ impl Direct2DOverlay {
                             rect.w -= 32;
                         }
                     }
-                    self.draw_label(text, rect, self.goal_brush(if glyph { mark.glyph_matched } else { mark.active }));
+                    let met = if glyph { Some(mark.glyph_matched) } else { mark.active };
+                    self.draw_label(text, rect, met.map_or(&self.brushes.hud_idle, |v| self.goal_brush(v)));
                 }
                 self.d2d_rt.PopAxisAlignedClip();
                 if let Some(rect) = view.orientation_ok {
@@ -1453,9 +1463,12 @@ impl Direct2DOverlay {
                             Some((rim, quality)) => (Some(rim), quality),
                             None => (None, 0.0),
                         };
+                        let spent = rim.and_then(|r| progress.as_mut()?.inspect(&frame, node, r, skill_cursor));
                         records.push(RimRecord {
                             #[cfg(test)]
                             measured: rim,
+                            #[cfg(test)]
+                            spent,
                             id: node.id,
                             name: node.name.clone(),
                             kind: node.kind.clone(),
@@ -1467,7 +1480,6 @@ impl Direct2DOverlay {
                             stroke: rim.map(|r| r.stroke_width()).unwrap_or(0.0),
                         });
                         if let Some(rim) = rim {
-                            let spent = progress.as_mut().and_then(|p| p.inspect(&frame, node, rim, skill_cursor));
                             let brush = self.rank_brush(spent.and_then(|rank| rank.for_color(node.points)), node.points);
                             if enchant {
                                 self.draw_enchant(rim.x, rim.y, rim.rx, rim.ry, false);
@@ -2084,11 +2096,12 @@ impl Direct2DOverlay {
         let center = D2D_POINT_2F { x, y };
         let stroke = mark.stroke();
         let radius = mark.radius();
+        let brush = mark.active.map_or(&self.brushes.hud_idle, |v| self.goal_brush(v));
         match mark.kind {
             MarkKind::Node | MarkKind::Glyph => {
                 // Keep the ring well inside the cell so the game's red
                 // pre-connection markers at the cell edges stay visible.
-                self.d2d_rt.DrawEllipse(&D2D1_ELLIPSE { point: center, radiusX: radius, radiusY: radius }, self.goal_brush(mark.active), stroke, None);
+                self.d2d_rt.DrawEllipse(&D2D1_ELLIPSE { point: center, radiusX: radius, radiusY: radius }, brush, stroke, None);
             }
             MarkKind::Gate => {
                 let reach = radius;
@@ -2099,7 +2112,7 @@ impl Direct2DOverlay {
                     D2D_POINT_2F { x: x - reach, y },
                 ];
                 for i in 0..4 {
-                    self.d2d_rt.DrawLine(corners[i], corners[(i + 1) % 4], self.goal_brush(mark.active), stroke, None);
+                    self.d2d_rt.DrawLine(corners[i], corners[(i + 1) % 4], brush, stroke, None);
                 }
             }
         }

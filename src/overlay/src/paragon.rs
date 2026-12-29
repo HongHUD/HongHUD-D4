@@ -21,12 +21,26 @@ const GATE: u8 = 6;
 const SOCKET: u8 = 5;
 const START: u8 = 7;
 const SIDES: [[i32; 2]; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+// Both rim classification and its background comparison need this margin.
+const RIM_REACH: f32 = 0.52;
+
+fn rim_covered(card: RectI, x: f32, y: f32, pitch: f32) -> bool {
+    let reach = pitch * RIM_REACH;
+    x + reach >= card.x as f32 && x - reach < (card.x + card.w) as f32
+        && y + reach >= card.y as f32 && y - reach < (card.y + card.h) as f32
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkKind {
     Node,
     Gate,
     Glyph,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GlyphSocket {
+    board: String,
+    cell: [u8; 2],
 }
 
 #[derive(Debug, PartialEq)]
@@ -36,7 +50,8 @@ pub struct Mark {
     pub pitch: f32,
     pub kind: MarkKind,
     pub label: Option<String>,
-    pub active: bool,
+    pub active: Option<bool>,
+    socket: Option<GlyphSocket>,
     pub glyph_matched: bool,
 }
 
@@ -85,6 +100,26 @@ impl ParagonView {
         Self { clip: field.clip, needs_class_confirmation: true, ..Self::default() }
     }
 
+    // The tooltip is located after the board. Its edge can cover the outer
+    // samples even when the smaller route ring remains entirely visible.
+    fn mask_tooltip(&mut self, card: Option<RectI>) {
+        self.hover_rect = card;
+        let Some(card) = card else { return };
+        self.portals.retain(|gate| !gate.covered_by(card));
+        for mark in &mut self.marks {
+            // Sample coordinates precede the pixel-centre offset for drawing.
+            if rim_covered(card, mark.x - 0.5, mark.y - 0.5, mark.pitch) {
+                mark.active = None;
+                mark.glyph_matched = false;
+            }
+            if mark.kind == MarkKind::Gate && mark.label.is_some()
+                && !self.portals.iter().any(|p| p.x + 0.5 == mark.x && p.y + 0.5 == mark.y)
+            {
+                mark.label = None;
+            }
+        }
+    }
+
     pub fn visible_marks(
         &self,
         width: i32,
@@ -131,6 +166,15 @@ struct Portal {
     x: f32,
     y: f32,
     pitch: f32,
+    facing: (f32, f32),
+}
+
+impl Portal {
+    fn covered_by(&self, card: RectI) -> bool {
+        // An exit also depends on the facing cell being visibly empty.
+        rim_covered(card, self.x, self.y, self.pitch)
+            || rim_covered(card, self.facing.0, self.facing.1, self.pitch)
+    }
 }
 
 pub struct Frame<'a> {
@@ -223,6 +267,16 @@ enum Gate {
     Inactive,
     Active,
     Unknown,
+}
+
+impl Gate {
+    fn active(self) -> Option<bool> {
+        match self {
+            Self::Active => Some(true),
+            Self::Inactive => Some(false),
+            Self::Empty | Self::Unknown => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -545,7 +599,7 @@ impl Frame<'_> {
     }
 
     fn gate(&self, (x, y): (f32, f32), pitch: f32, field: Field) -> Gate {
-        let reach = pitch * 0.52;
+        let reach = pitch * RIM_REACH;
         if ![-reach, reach].into_iter().all(|dx| {
             [-reach, reach].into_iter().all(|dy| field.covers(x + dx, y + dy, self))
         }) {
@@ -2056,14 +2110,16 @@ fn draw_board(
 ) {
     let pitch = alignment.pitch();
     result.reserve_board(m, alignment);
-    draw_selected(frame, field, plan.board, m, alignment, &mut result.marks,
+    draw_selected(frame, field, plan.board, m, alignment, &mut result.marks, Placement::Attached,
         |x, y, kind| frame.shows_rim(x, y, pitch, kind == MarkKind::Gate, field), |c, r, x, y| {
         let (side, active, next) = observed.iter().enumerate().find_map(|(side, state)| {
             let ConnectionState::Pending(active) = state else { return None };
             if gate_cell(side) != (c, r) { return None; }
             Some((side, *active, plans[plan.neighbors[side]?].board))
         })?;
-        result.portals.push(Portal { target: next.id.clone(), side, x, y, pitch });
+        let [dx, dy] = SIDES[side];
+        let facing = alignment.point(m.x + c + dx, m.y + r + dy);
+        result.portals.push(Portal { target: next.id.clone(), side, x, y, pitch, facing });
         let name = &build.paragon_boards[&next.id].name;
         // Keep the cue on its gate so it disappears with the mark. Multiple
         // exits never compete for the HUD or replace a positioning hint.
@@ -2072,9 +2128,15 @@ fn draw_board(
     });
 }
 
+#[derive(Clone, Copy)]
+enum Placement {
+    Attached,
+    Preview,
+}
+
 fn draw_selected(
     frame: &Frame<'_>, field: Field, board: &ParagonBoard, m: &Match<'_>,
-    alignment: &Alignment, marks: &mut Vec<Mark>,
+    alignment: &Alignment, marks: &mut Vec<Mark>, placement: Placement,
     visible: impl Fn(f32, f32, MarkKind) -> bool,
     mut gate_label: impl FnMut(i32, i32, f32, f32) -> Option<String>,
 ) {
@@ -2107,17 +2169,29 @@ fn draw_selected(
         if kind == MarkKind::Glyph && label.as_ref().is_none_or(|name| name.trim().is_empty()) {
             continue;
         }
-        let active = match kind {
-            MarkKind::Gate => frame.gate((x, y), pitch, field) == Gate::Active,
+        let socket = (kind == MarkKind::Glyph).then(|| GlyphSocket { board: board.id.clone(), cell: *cell });
+        let active = match (placement, kind) {
+            // The picker shows a planned route, with no observed allocation.
+            // The attached parent still has its own observed state.
+            (Placement::Preview, _) => None,
+            (_, MarkKind::Gate) => frame.gate((x, y), pitch, field).active(),
             _ => frame.allocated(x, y, pitch, field),
         };
-        marks.push(Mark { x: x + 0.5, y: y + 0.5, pitch, kind, label, active, glyph_matched: false });
+        marks.push(Mark { x: x + 0.5, y: y + 0.5, pitch, kind, label, active, socket, glyph_matched: false });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unobserved_gate_is_not_an_inactive_gate() {
+        assert_eq!(Gate::Unknown.active(), None);
+        assert_eq!(Gate::Empty.active(), None);
+        assert_eq!(Gate::Inactive.active(), Some(false));
+        assert_eq!(Gate::Active.active(), Some(true));
+    }
 
     #[test]
     fn eternal_zoom_shows_a_planner_glyph_only_after_class_confirmation() {
@@ -2413,7 +2487,7 @@ mod tests {
             hover_rect: Some(RectI { x: 160, y: 80, w: 50, h: 50 }),
             ..ParagonView::default()
         };
-        let mark = Mark { x: 100.0, y: 100.0, pitch: 30.0, kind: MarkKind::Node, label: None, active: false, glyph_matched: false };
+        let mark = Mark { x: 100.0, y: 100.0, pitch: 30.0, kind: MarkKind::Node, label: None, active: Some(false), socket: None, glyph_matched: false };
         assert_eq!(view.screen_position(&mark, 800, 600), Some((100.0, 100.0)));
         view.display_offset = (52.0, 0.0);
         assert_eq!(view.screen_position(&mark, 800, 600), None);
