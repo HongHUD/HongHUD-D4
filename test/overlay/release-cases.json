@@ -236,6 +236,7 @@
     "runtime::display::tests::board_transition_keeps_intent_but_not_last_pose_or_marks",
     "runtime::display::tests::desktop_does_not_report_a_retained_branch_after_revocation",
     "runtime::display::tests::only_an_ordinary_card_overrides_the_wheel_status",
+    "runtime::live::surface::only_supported_foreground_clients_can_be_sampled",
     "runtime::page::input_handoff_revokes_pointer_and_jobs_without_leaving_the_page",
     "runtime::page::invalidation_clears_all_page_outputs_and_retains_workers",
     "runtime::scenarios::a_board_view_change_carries_paragon_without_authorizing_either_board",

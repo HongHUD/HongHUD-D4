@@ -4,7 +4,7 @@
 
 ## 采集到什么
 
-[产品捕获入口](../src/overlay/src/capture.rs)通过 Windows Graphics Capture（WGC）读取前台游戏窗口，按实际客户区裁取原生像素。[主循环](../src/overlay/src/main.rs)按正常节奏采样、分类、调度和绘制。[测试补丁](../test/overlay/live-capture/hooks.patch)在源码副本里记录关键时刻。[写入器](../test/overlay/live-capture/live_capture.rs)只在有效新帧上复制同一份 `frame_bgra`，交给后台线程原样保存。未另开录屏，也不向游戏发送输入。
+[产品捕获入口](../src/overlay/src/capture.rs)通过 Windows Graphics Capture（WGC）读取前台游戏窗口，按实际客户区裁取原生像素。[主循环](../src/overlay/src/runtime/live.rs)按正常节奏采样、分类、调度和绘制。[测试补丁](../test/overlay/live-capture/hooks.patch)在源码副本里记录关键时刻。[写入器](../test/overlay/live-capture/live_capture.rs)只在有效新帧上复制 `Surface::pixels` 持有的同一份客户区像素，交给后台线程原样保存。未另开录屏，也不向游戏发送输入。
 
 - 原帧为客户区 BGRA8，左上角为原点，无文件头，每行 `宽 × 4` 字节。2560 × 1440 每帧 14,745,600 字节。预留每轮 12 GB 以上磁盘空间。复制、日志与写盘会影响性能。
 - 核对失焦、窗口移出、尺寸越过 1080 像素下限或高亮开关时，选择[只记录捕获事件](#只记录捕获事件)。该模式跨中断记录助手的决定和提交结果，不保存原帧。每轮只选一种模式。

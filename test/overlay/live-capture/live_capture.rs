@@ -61,6 +61,15 @@ pub struct Tick {
     pub guidance: bool,
     pub submitted: Option<(bool, u64)>,
     pub cancelled: bool,
+    // Frame-only trace fields. The event-only @capture log must ignore these.
+    pub began: u64,
+    pub wake: bool,
+    pub details: bool,
+    pub grabbed: u64,
+    pub detected: u64,
+    pub revoked: bool,
+    pub alt: Option<bool>,
+    pub choice: Option<crate::affix::SlotChoice>,
 }
 
 pub struct Probe {
