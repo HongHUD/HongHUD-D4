@@ -53,7 +53,17 @@ impl Pair {
         };
         slots.map(|(inset, cy, half)| {
             let (x, y) = (frame.width as i32 - px(inset), px(cy));
-            rail(x, y, true, -half) && rail(x, y, true, half) && rail(x, y, false, 61.)
+            let focused = |cx| {
+                rail(cx, y, true, -half) && rail(cx, y, true, half) && rail(cx, y, false, 61.)
+            };
+            if focused(x) { return true; }
+            // The paper doll can shift horizontally in a crafting panel. Search
+            // a narrow band around the right anchor for the entire ring outline,
+            // never widen a single edge test or borrow the adjacent slot's rim.
+            let reach = px(half / 6.);
+            self == Self::Rings && (x - reach..=x + reach).any(|cx| {
+                rail(cx, y, false, -61.) && focused(cx)
+            })
         })
     }
 

@@ -22,6 +22,13 @@ struct Candidate {
 }
 
 impl Candidate {
+    // Different trim edges of the same tooltip can be interrupted at different heights.
+    fn same_rails(self, other: Self) -> bool {
+        self.left.abs_diff(other.left) <= 8
+            && self.right.abs_diff(other.right) <= 9
+            && self.bottom.min(other.bottom) >= self.top.max(other.top) + MIN_BORDER
+    }
+
     fn bounds(self) -> RectI {
         RectI {
             x: self.left as i32,
@@ -396,25 +403,16 @@ impl CardLocator {
             }
         }
         let strongest = *self.candidates.iter().max_by_key(|card| card.score)?;
-        let neighbor = self
-            .candidates
-            .iter()
-            .copied()
-            .filter(|card| {
-                is_left_comparison(strongest.bounds(), card.bounds(), rows)
-                    || is_left_comparison(card.bounds(), strongest.bounds(), rows)
-            })
-            .max_by_key(|card| card.score);
-        let Some(other) = neighbor else {
+        let pair = self.comparison(strongest).or_else(|| {
+            // Leave global color searches on their existing power-label gate.
+            if COLOR { return None; }
+            self.recover_comparison(frame, strongest)
+        });
+        let Some((left, right)) = pair else {
             return Some(LocatedCards {
                 hovered: self.crop(strongest, (width, height)),
                 equipped: None,
             });
-        };
-        let (left, right) = if strongest.left < other.left {
-            (strongest, other)
-        } else {
-            (other, strongest)
         };
         // A controller can move focus without moving the Windows pointer.
         // Prefer a unique equipped banner. A hidden pointer without a
@@ -441,6 +439,29 @@ impl CardLocator {
             (right, left)
         };
         Some(LocatedCards { hovered, equipped: Some(equipped) })
+    }
+
+    fn comparison(&self, item: Candidate) -> Option<(Candidate, Candidate)> {
+        let other = self.candidates.iter().copied().filter(|card| {
+            is_left_comparison(item.bounds(), card.bounds(), self.ys.len())
+                || is_left_comparison(card.bounds(), item.bounds(), self.ys.len())
+        }).max_by_key(|card| card.score)?;
+        Some(if item.left < other.left { (item, other) } else { (other, item) })
+    }
+
+    // A bright lower section can outrank the complete card and start too far
+    // below its neighbor to pair. Try one earlier span on the same rails. A
+    // unique equipped banner and two power labels must corroborate the pair.
+    fn recover_comparison(&self, frame: &[u8], fragment: Candidate) -> Option<(Candidate, Candidate)> {
+        let full = self.candidates.iter().copied()
+            .filter(|c| c.top + self.ys.len() / 16 < fragment.top && c.same_rails(fragment))
+            .max_by_key(|c| c.score)?;
+        let (left, right) = self.comparison(full)?;
+        let top = left.top.min(right.top);
+        (self.equipped_banner(left, top) != self.equipped_banner(right, top)
+            && power_label::present(frame, self.size, self.crop(left, self.size))
+            && power_label::present(frame, self.size, self.crop(right, self.size)))
+            .then_some((left, right))
     }
 
     pub(crate) fn lone_equipped_banner(&self) -> bool {
@@ -547,11 +568,7 @@ impl CardLocator {
         let mut top = best.top;
         let mut bottom = best.bottom;
         for card in &self.candidates {
-            if card.left.abs_diff(best.left) <= 8
-                && card.right.abs_diff(best.right) <= 9
-                && card.bottom.min(best.bottom) >= card.top.max(best.top) + MIN_BORDER
-                && card.score * 3 >= best.score * 2
-            {
+            if card.same_rails(best) && card.score * 3 >= best.score * 2 {
                 top = top.min(card.top);
                 bottom = bottom.max(card.bottom);
             }
