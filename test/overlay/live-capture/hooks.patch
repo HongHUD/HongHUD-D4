@@ -170,40 +170,40 @@ diff --git a/src/overlay/src/overlay.rs b/src/overlay/src/overlay.rs
 diff --git a/src/overlay/src/affix.rs b/src/overlay/src/affix.rs
 --- a/src/overlay/src/affix.rs
 +++ b/src/overlay/src/affix.rs
-@@ -24,2 +24,3 @@
- mod slot_selection;
+@@ -45,2 +45,3 @@
+ pub(crate) use slot_request::{single_card_direction, SlotRequest};
 +pub(crate) use slot_selection::SlotChoice;
  use slot_selection::Selection;
-@@ -347,3 +347,2 @@
+@@ -137,3 +138,2 @@
  pub struct AffixScanner {
 -    #[cfg(test)]
      replay_cache: ReplayCache,
-@@ -379,3 +378,2 @@
+@@ -169,3 +169,2 @@
  // not a successful delivery, and neither is evidence of a rendered card.
 -#[cfg(test)]
  #[derive(Default, Serialize)]
-@@ -400,3 +398,2 @@
+@@ -190,3 +189,2 @@
  impl AffixScanner {
 -    #[cfg(test)]
      pub(crate) fn card_generations(&self) -> [u64; 2] {
-@@ -405,3 +402,2 @@
+@@ -195,3 +193,2 @@
 
 -    #[cfg(test)]
      pub(crate) fn cache_diagnostics(&self) -> &ReplayCache {
-@@ -549,3 +545,2 @@
+@@ -217,3 +214,2 @@
          Self {
 -            #[cfg(test)]
              replay_cache: Default::default(),
-@@ -941,4 +936,3 @@
+@@ -570,4 +566,3 @@
                          else if applied { "card_reply_applied" } else { "card_reply_rejected" });
 -                    #[cfg(test)]
                      {
                          self.replay_cache.reuse_rejected += u64::from(reuse_confirmed == Some(false));
-@@ -966,3 +958,2 @@
+@@ -646,3 +641,2 @@
              if self.bag_hover.moved(cell, now, tracking) {
 -                #[cfg(test)]
                  { self.replay_cache.cell_switches += 1; }
-@@ -1175,3 +1168,2 @@
+@@ -805,3 +799,2 @@
                  if card.attempts != 0 { crate::telemetry::count("card_retry_sent"); }
 -                #[cfg(test)]
                  if reused_cell.is_some() { self.replay_cache.reuse_sent += 1; }
