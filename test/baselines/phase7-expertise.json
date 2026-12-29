@@ -1,0 +1,64 @@
+{
+  "selectionSha256": "e20146cd163f67a9a6f02341021ae496d293481a604fe0cf913d3601554bc9b4",
+  "client": [1, 38, 2560, 1351],
+  "target": "Barbarian_WeaponExpertise_2HPolearm",
+  "titleInk": [2090, 843, 136, 22],
+  "separatorY": 882,
+  "level": 10,
+  "samples": [
+    {
+      "id": "185",
+      "sha256": "ab9a1fb1a5b3bf64b5b8e5db8420798a6ef8222e70a319cb386de8751ab2fb93",
+      "input": "Xbox",
+      "note": "单手斧焦点框，技巧槽和长柄行图案一致。",
+      "selected": true,
+      "badge": true
+    },
+    {
+      "id": "187",
+      "sha256": "ace6c4974c6776df04c5cc6a85ab0ab78c9ac91e95726e0b74988e70afbd675e",
+      "input": "Xbox",
+      "note": "双手斧悬停说明遮住技巧槽，正文经过攻略侧标范围。",
+      "selected": null,
+      "badge": false
+    },
+    {
+      "id": "190",
+      "sha256": "00e9bde47bdac54e8680d2efadb90a3d06e52cb1f8153a1f59bd435f9082997b",
+      "input": "Xbox",
+      "note": "单手锤说明挡住技巧槽，未挡侧标。",
+      "selected": null,
+      "badge": true
+    },
+    {
+      "id": "289",
+      "sha256": "708e3f504c4a90cfcf3db503183494def98af4c2b0b5cd78689b1c27c84688e5",
+      "input": "KeyboardMouse",
+      "note": "精通页签悬停，长柄技巧槽完整可见。",
+      "selected": true,
+      "badge": true
+    },
+    {
+      "id": "290",
+      "sha256": "120ee4d7efe02fd2215c320b8920dcc2323d4f5e2476cfcbf98424d374a2832c",
+      "input": "KeyboardMouse",
+      "note": "单手剑说明挡住技巧槽下部，侧标落点仍可用。",
+      "selected": null,
+      "badge": true
+    },
+    {
+      "id": "906",
+      "sha256": "ffbc97d9d688bef43a2e039a40685bec37c8b64d04889f750ee7b8d6c92a136d",
+      "input": "Xbox",
+      "note": "双手斧提示框变化中，正文仍处在侧标范围。仅检查避让和独立目标行。",
+      "badge": false
+    },
+    {
+      "id": "908",
+      "sha256": "8b563571a9852cdbecc2ab042e716fe252d2501ca479200216fe6127b6491867",
+      "input": "Xbox",
+      "note": "长柄提示框变化中，标题经过侧标标签。仅检查避让和独立目标行。",
+      "badge": false
+    }
+  ]
+}

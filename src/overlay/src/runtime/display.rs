@@ -117,10 +117,21 @@ impl<'a> Publication<'a> {
         };
     }
 
-    pub(crate) fn crafting(&mut self, view: Option<crate::artisan::View>) {
-        if self.show && self.content.affixes.iter().all(Option::is_none) && view.is_some() {
+    pub(crate) fn crafting(&mut self, authorized: bool, view: Option<crate::artisan::View>) {
+        let feedback = &mut self.content.feedback;
+        // The synchronous recipe reader and the OCR worker share one gate.
+        // A foreground card can already be visible while it has no OCR view.
+        if !authorized || !self.show || feedback.bounds.iter().any(Option::is_some)
+            || self.content.affixes.iter().any(Option::is_some)
+        {
+            if feedback.temper.is_some() || feedback.artisan.is_some() {
+                feedback.temper = None;
+                feedback.artisan = None;
+                self.guidance &= !feedback.empty() || self.content.affixes.iter().any(Option::is_some);
+            }
+        } else if view.is_some() {
             self.guidance = true;
-            self.content.feedback.artisan = view;
+            feedback.artisan = view;
         }
     }
 
@@ -451,8 +462,14 @@ mod tests {
             )
         };
         assert_eq!(status(&result), OverlayState::WaitingTemper);
-        result.crafting(Some(Default::default()));
+        result.crafting(false, Some(Default::default()));
+        assert_eq!(status(&result), OverlayState::WaitingTemper);
+        result.crafting(true, Some(Default::default()));
         assert_eq!(status(&result), OverlayState::TemperCandidates);
+        result.crafting(false, None);
+        assert!(!result.guidance);
+        assert_eq!(status(&result), OverlayState::WaitingTemper);
+        result.crafting(true, Some(Default::default()));
         result.cover_page();
         assert_eq!(status(&result), OverlayState::WaitingTemper);
     }

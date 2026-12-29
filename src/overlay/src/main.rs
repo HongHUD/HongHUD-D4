@@ -579,7 +579,6 @@ fn run_overlay(
     let mut traced_scans = 0;
     let mut boss_poll = None;
     let mut boss_notice = None;
-    let mut gameplay = false;
     let mut mismatch_since = None;
     let mut reports = scene_report::Reporter::default();
     let mut windows = GameWindows::default();
@@ -707,7 +706,6 @@ fn run_overlay(
             previous_hero = if foreground.is_none() && !game_exited { hero.last_visible() } else { None };
             hero.clear();
             reports.reset();
-            gameplay = false;
             if let Some(target) = foreground {
                 if game_window != Some(target.hwnd) {
                     observations = runtime::schedule::Observations::default();
@@ -876,7 +874,6 @@ fn run_overlay(
                 investment.clear();
                 options.clear();
                 reports.reset();
-                gameplay = false;
                 mismatch_since = None;
                 if let Some(trace) = &mut affix_trace { trace.end_hover(); }
                 presented_feedback = feedback::Feedback::default();
@@ -928,7 +925,6 @@ fn run_overlay(
             };
             input_changed = scene_tracker.observe_frame(observed, class_frame);
             observations.warplan.observe(observed, now);
-            gameplay = observed == Scene::GameplayHud;
         }
         let input = scene_tracker.input;
         let (x, y) = input.pointer(mouse);
@@ -970,7 +966,7 @@ fn run_overlay(
             }
             MapTask::Poll => overlay.hellwyrm.poll(&frame, now),
         };
-        let notice = boss_notice.filter(|_| !settings.boss_gameplay_only || gameplay);
+        let notice = boss_notice.filter(|_| access.show_boss(settings.boss_gameplay_only));
         if notice != overlay.boss_notice {
             overlay.boss_notice = notice;
             need_redraw = true;
@@ -1050,8 +1046,10 @@ fn run_overlay(
             &frame, mouse,
         );
         let global = matches!(card_task, runtime::schedule::CardTask::Global(_));
+        let task_name = card_task.name();
         if new_frame {
-            reports.observe(scene_tracker, class_tracker.status(), now, access, page.mode, card_task.name());
+            reports.observe(scene_tracker, class_tracker.status(), now, access, page.mode,
+                task_name, capturer.source_time_100ns());
         }
         let scanning_affixes = matches!(card_task, runtime::schedule::CardTask::Equipment(..));
         let scanning_cards = !matches!(card_task, runtime::schedule::CardTask::Skip);
@@ -1190,7 +1188,8 @@ fn run_overlay(
         // when it has no guide target. Its bounds are independent of a match.
         let card_present = jobs.cards.card_bounds().iter().any(Option::is_some);
         let craft_active = access.can_craft(page.mode, card_present);
-        publication.crafting(crafting.update(&plans.artisan, &frame, craft_active, new_frame, now));
+        publication.crafting(craft_active,
+            crafting.update(&plans.artisan, &frame, craft_active, new_frame, now));
         // A recheck suspends page jobs. Publish the same instruction as a
         // cold start without authorizing a board search or exposing old marks.
         let waiting_board;
@@ -1220,7 +1219,9 @@ fn run_overlay(
             content.feedback.enchant_slots = Some(centered);
         }
         let owner = game_class.filter(|_| can_read_options && (slots || content.feedback.mechanic.is_some()));
-        content.feedback.mechanic_marks = options.update(&frame, &plans.mechanics, owner, centered, new_frame, now);
+        content.feedback.mechanic_marks = options.update(
+            &frame, &plans.mechanics, owner, (access.page(), input), new_frame, now,
+        );
         let message = reports.poll(now);
         if overlay.report_notice != message {
             overlay.report_notice = message;
@@ -1287,6 +1288,7 @@ fn run_overlay(
                 bench.record(elapsed, bench_due, submitted, &overlay, feedback, affix_views[1].is_some());
             }
             presentation.record(submitted, Instant::now());
+            if submitted { reports.submitted(); }
             if submitted && overlay.hellwyrm.marks.visible() {
                 telemetry::count(if overlay.composited_board() { "hellwyrm_gpu" } else { "hellwyrm_dc" });
                 let marks = &overlay.hellwyrm.marks;
@@ -1348,8 +1350,16 @@ fn run_overlay(
         }
         if snapshot {
             if let Some(home) = map_dir.as_deref().filter(|_| usable && windows.foreground() == Some(target)) {
-                let submitted = show && presented.is_some() && presentation.retry_at.is_none();
-                reports.request(home, &frame, &publication.content, now, class_tracker.status(), submitted.then_some(&overlay), Some(variant));
+                let state = scene_report::Snapshot {
+                    layer: (show && presented.is_some()).then_some(&overlay),
+                    fresh: new_frame,
+                    redrawn: dirty,
+                    retrying: presentation.retry_at.is_some(),
+                    decision: Some((access, page.mode, task_name)),
+                    craft_allowed: craft_active,
+                    card_present,
+                };
+                reports.request(home, &frame, &publication.content, now, class_tracker.status(), state, Some(variant));
             } else { reports.notify("没有可用的游戏画面"); }
         }
         // Opening a new WGC session is not recovery until it provides a usable frame.

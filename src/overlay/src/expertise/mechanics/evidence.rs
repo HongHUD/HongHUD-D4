@@ -7,6 +7,7 @@ use crate::{
     character_class::CharacterClass,
     matcher::RectI,
     paragon::Frame,
+    scene::{PanelInput, Scene},
     scene_symbols,
     ui_layout::{self, Anchor},
 };
@@ -26,13 +27,20 @@ pub(crate) struct Evidence {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Mark {
     pub rect: RectI,
-    pub matched: bool,
+    // The goal can be visible while the selector is hidden. False requires
+    // positive evidence of a different choice, not just a missing texture.
+    pub selected: Option<bool>,
     pub confidence: u8,
+}
+impl Mark {
+    pub fn matched(self) -> bool {
+        self.selected == Some(true)
+    }
 }
 impl Evidence {
     pub fn matches(&self) -> u8 {
         self.marks.iter().enumerate().fold(0, |bits, (i, m)| {
-            bits | (u8::from(m.is_some_and(|m| m.matched)) << i)
+            bits | (u8::from(m.is_some_and(Mark::matched)) << i)
         })
     }
 }
@@ -46,7 +54,7 @@ struct Hit {
     score: f32,
 }
 impl Hit {
-    fn mark(self, matched: bool) -> Mark {
+    fn mark(self, selected: Option<bool>) -> Mark {
         Mark {
             rect: RectI {
                 x: ORIGIN + self.x * 2 - self.w,
@@ -54,7 +62,7 @@ impl Hit {
                 w: self.w * 2,
                 h: self.h * 2,
             },
-            matched,
+            selected,
             confidence: (self.score * 100.).round().clamp(0., 100.) as u8,
         }
     }
@@ -292,7 +300,7 @@ fn druid(f: &Sheet, goal: &Goal, cancel: &dyn Fn() -> bool) -> Option<Mark> {
     let hit = find_goal(f, goal, &[41, 39, 43], cancel)?;
     let selected = Shapes::square(&scene(3203525655), &[54, 52, 56]);
     let met = selected.nearby(f, hit.x, hit.y, 2, 0.88).is_some();
-    Some(hit.mark(met))
+    Some(hit.mark(met.then_some(true)))
 }
 fn rogue(f: &Sheet, goal: &Goal, cancel: &dyn Fn() -> bool) -> Option<Mark> {
     let hit = find_goal(f, goal, &[42, 43, 40], cancel)?;
@@ -300,7 +308,7 @@ fn rogue(f: &Sheet, goal: &Goal, cancel: &dyn Fn() -> bool) -> Option<Mark> {
     let framing = rim.nearby(f, hit.x, hit.y, 2, 0.902)?;
     let active = Shapes::new(&scene(2097220756), &[(330, 84), (330, 87)], false);
     let met = active.nearby(f, framing.x, framing.y, 8, 0.934).is_some();
-    Some(hit.mark(met))
+    Some(hit.mark(met.then_some(true)))
 }
 fn oath(f: &Sheet, goal: &Goal, cancel: &dyn Fn() -> bool) -> Option<Mark> {
     let key = match goal.key.as_str() {
@@ -327,14 +335,14 @@ fn oath(f: &Sheet, goal: &Goal, cancel: &dyn Fn() -> bool) -> Option<Mark> {
         true,
     );
     let shown = portrait.find(f, [198, 198, 285, 492], 3, 0.895, cancel);
-    Some(icon.mark(one(shown).is_some()))
+    Some(icon.mark(one(shown).map(|_| true)))
 }
 fn necromancer(f: &Sheet, goal: &Goal, cancel: &dyn Fn() -> bool) -> Option<Mark> {
     let icon = find_goal(f, goal, &[62, 64, 60, 58], cancel)?;
     let row = Shapes::new(&scene(1081803986), &[(420, 132)], false);
     let selected = row.find(f, [210, icon.y - 30, 271, icon.y + 31], 1, 0.93, cancel);
     let Some(plate) = one(selected) else {
-        return Some(icon.mark(false));
+        return Some(icon.mark(None));
     };
     // Both upgrade buttons must be recognizable, in the same active row,
     // and exactly one of all three options must carry selected artwork.
@@ -357,7 +365,7 @@ fn necromancer(f: &Sheet, goal: &Goal, cancel: &dyn Fn() -> bool) -> Option<Mark
         }
         _ => None,
     };
-    Some(icon.mark(result == Some(true)))
+    Some(icon.mark(result))
 }
 fn sorcerer(f: &Sheet, goal: &Goal, cancel: &dyn Fn() -> bool) -> Option<Mark> {
     let icons = Shapes::square(goal.art.as_ref()?, &[36, 38, 39]);
@@ -374,7 +382,7 @@ fn sorcerer(f: &Sheet, goal: &Goal, cancel: &dyn Fn() -> bool) -> Option<Mark> {
             decor.nearby(f, edge.x, edge.y, 4, 0.919).is_some()
         });
     let first = witnessed.next()?;
-    witnessed.next().is_none().then_some(first.mark(true))
+    witnessed.next().is_none().then_some(first.mark(Some(true)))
 }
 fn spiritborn(f: &Sheet, goal: &Goal, cancel: &dyn Fn() -> bool) -> Option<Mark> {
     // The preview stack is separate from the four radio buttons. Never
@@ -396,7 +404,7 @@ fn spiritborn(f: &Sheet, goal: &Goal, cancel: &dyn Fn() -> bool) -> Option<Mark>
     let point = previews[role];
     let art = Shapes::square(goal.art.as_ref()?, &[42, 44, 46]);
     let selected = art.nearby(f, point.x, point.y, 2, 0.925).is_some();
-    Some(point.mark(selected))
+    Some(point.mark(selected.then_some(true)))
 }
 
 fn measure(
@@ -424,14 +432,70 @@ fn measure(
     view
 }
 
+struct Snapshot {
+    owner: CharacterClass,
+    scene: Scene,
+    input: PanelInput,
+    size: (usize, usize),
+    goals: Arc<Vec<Goal>>,
+    sample: Vec<[u8; 3]>,
+}
+impl Snapshot {
+    fn current(
+        &self,
+        class: CharacterClass,
+        context: (Scene, PanelInput),
+        size: (usize, usize),
+        plan: &Plan,
+    ) -> bool {
+        self.owner == class
+            && (self.scene, self.input) == context
+            && self.size == size
+            && Arc::ptr_eq(&self.goals, &plan.goals)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Reader {
     background: Option<Background<Evidence>>,
-    snapshot: Option<(CharacterClass, usize, usize, bool, Vec<[u8; 3]>)>,
+    snapshot: Option<Snapshot>,
     due: Option<Instant>,
     view: Evidence,
 }
 impl Reader {
+    /// Finish only the work for this original. Polling the worker does not
+    /// submit another capture or turn a still into a second page vote.
+    #[cfg(test)]
+    pub(crate) fn inspect_once(
+        f: &Frame<'_>,
+        plan: &Plan,
+        class: CharacterClass,
+        context: (Scene, PanelInput),
+    ) -> Evidence {
+        let mut reader = Self::default();
+        let start = Instant::now();
+        let mut fresh = true;
+        loop {
+            let view = reader.update(f, plan, Some(class), context, fresh, Instant::now());
+            if reader.snapshot.is_none() {
+                return view;
+            }
+            let worker = reader
+                .background
+                .as_ref()
+                .expect("missing class option reader");
+            if reader.due.is_none() && worker.ready() {
+                return view;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "class options timeout"
+            );
+            fresh = false;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     pub fn clear(&mut self) {
         if self.snapshot.take().is_some() {
             if let Some(bg) = &mut self.background {
@@ -446,20 +510,37 @@ impl Reader {
         f: &Frame<'_>,
         plan: &Plan,
         class: Option<CharacterClass>,
-        centered: bool,
+        context: (Scene, PanelInput),
         fresh: bool,
         now: Instant,
     ) -> Evidence {
-        let Some(class) = class.filter(|_| !plan.goals.is_empty() && ui_layout::valid(f)) else {
+        let (scene, input) = context;
+        let Some(class) = class.filter(|&owner| {
+            !plan.goals.is_empty()
+                && ui_layout::valid(f)
+                && match scene {
+                    Scene::SkillTree(_) | Scene::Assignment => owner == CharacterClass::Sorcerer,
+                    Scene::Mechanic(c) => c == owner && owner != CharacterClass::Sorcerer,
+                    _ => false,
+                }
+        }) else {
             self.clear();
             return Evidence::default();
         };
+        let centered = scene == Scene::Assignment;
         let anchor = if centered {
             Anchor::Center
         } else {
             Anchor::Right
         };
-        if fresh || self.snapshot.is_none() {
+        // A selection or layout change can occur on a cached WGC frame.
+        // Revoke before polling, even if the sampled colors did not change.
+        let size = (f.width, f.height);
+        let current = self
+            .snapshot
+            .as_ref()
+            .filter(|s| s.current(class, context, size, plan));
+        if fresh || current.is_none() {
             let sample = || {
                 let left = if centered { 800 } else { 1600 };
                 (200..1370).step_by(9).flat_map(move |y| {
@@ -468,18 +549,24 @@ impl Reader {
                         .map(move |x| anchor.sample(f, x, y))
                 })
             };
-            let changed = self.snapshot.as_ref().is_none_or(|(c, w, h, center, p)| {
-                (*c, *w, *h, *center) != (class, f.width, f.height, centered)
-                    || sample()
-                        .zip(p)
-                        .filter(|(a, b)| difference(*a, **b) > 110)
-                        .take(8)
-                        .count()
-                        >= 8
+            let changed = current.is_none_or(|s| {
+                sample()
+                    .zip(&s.sample)
+                    .filter(|(a, b)| difference(*a, **b) > 110)
+                    .take(8)
+                    .count()
+                    >= 8
             });
             if changed {
                 self.clear();
-                self.snapshot = Some((class, f.width, f.height, centered, sample().collect()));
+                self.snapshot = Some(Snapshot {
+                    owner: class,
+                    scene,
+                    input,
+                    size,
+                    goals: Arc::clone(&plan.goals),
+                    sample: sample().collect(),
+                });
                 self.due = Some(now + Duration::from_millis(30));
             }
         }
@@ -514,6 +601,34 @@ impl Reader {
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn panel_context_never_crosses_input_layout_or_goal_identity() {
+        let plan = Plan::default();
+        let snapshot = Snapshot {
+            owner: CharacterClass::Sorcerer,
+            scene: Scene::SkillTree(crate::matcher::ViewKind::Panel),
+            input: PanelInput::KeyboardMouse,
+            size: (2560, 1440),
+            goals: Arc::clone(&plan.goals),
+            sample: Vec::new(),
+        };
+        let view = (snapshot.scene, snapshot.input);
+        let hero = snapshot.owner;
+        let size = snapshot.size;
+        assert!(snapshot.current(hero, view, size, &plan));
+        assert!(!snapshot.current(hero, view, size, &Plan::default()));
+        assert!(!snapshot.current(CharacterClass::Rogue, view, size, &plan));
+        assert!(!snapshot.current(hero, view, (1920, 1080), &plan));
+        assert!(!snapshot.current(hero, (view.0, PanelInput::Xbox), size, &plan));
+        for page in [
+            Scene::SkillTree(crate::matcher::ViewKind::Fullscreen),
+            Scene::Assignment,
+        ] {
+            assert!(!snapshot.current(hero, (page, view.1), size, &plan));
+        }
+    }
+
     fn goal(key: &str) -> Goal {
         Goal {
             key: key.to_string(),
@@ -547,7 +662,7 @@ mod tests {
         }
     }
     fn read(bg: &RgbaImage, c: CharacterClass, g: &Goal) -> Option<bool> {
-        measure(&sheet(bg), std::slice::from_ref(g), c, &|| false).marks[0].map(|m| m.matched)
+        measure(&sheet(bg), std::slice::from_ref(g), c, &|| false).marks[0].map(Mark::matched)
     }
     #[test]
     fn an_icon_alone_never_confirms_an_option_and_conflicting_icons_are_not_guessed() {

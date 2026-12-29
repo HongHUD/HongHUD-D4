@@ -46,6 +46,7 @@ pub(super) struct Recording {
     hero: crate::hero_select::Reader,
     text: Option<std::sync::Arc<crate::panel_text::Engine>>,
     origin: Instant,
+    last_observation: Option<Instant>,
     start_ms: u64,
     mode: WorkMode,
 }
@@ -93,6 +94,7 @@ impl Recording {
         Some(Self {
             start_ms: frames[0].timestamp_ms,
             origin: Instant::now(),
+            last_observation: None,
             classes: ClassTracker::default(),
             hero: Default::default(),
             text: std::env::var_os("D4_LOBBY_OCR").map(|dir| {
@@ -109,10 +111,33 @@ impl Recording {
         self.classes.trusted().is_some()
     }
 
+    pub(super) fn observation(&self) -> (&SceneTracker, crate::character_class::ClassStatus, Instant) {
+        (&self.tracker, self.classes.status(), self.last_observation.expect("no current observation"))
+    }
+
+    pub(super) fn class_access(
+        &self,
+    ) -> (FrameAccess<'_>, Option<crate::character_class::CharacterClass>) {
+        (
+            FrameAccess::new(&self.tracker, true, self.classes.suspended()),
+            self.classes.trusted(),
+        )
+    }
+
+    /// The recording holds the original observations, never a replacement
+    /// vote. Apply the same guide/class conflict gate as the live loop.
+    pub(super) fn guide_access(&self, class: &str) -> (FrameAccess<'_>, WorkMode) {
+        let blocked = self.classes.suspended()
+            || self.classes.trusted().is_some_and(|c| c.id() != class);
+        let access = FrameAccess::new(&self.tracker, true, blocked);
+        (access, if blocked { WorkMode::Idle } else { self.mode })
+    }
+
     pub(super) fn interrupt(&mut self, source: (usize, usize)) -> serde_json::Value {
         let record = self.frames.next().unwrap();
         assert_eq!((record.width, record.height), source);
         self.tracker.interrupt();
+        self.last_observation = None;
         self.classes.interrupt_sampling();
         self.hero.clear();
         let access = FrameAccess::new(&self.tracker, false, self.classes.suspended());
@@ -141,6 +166,7 @@ impl Recording {
         // Consume direct observations at the original WGC spacing. Do not
         // schedule asynchronous work on the replay machine's wall clock.
         let now = self.origin + Duration::from_millis(record.timestamp_ms - self.start_ms);
+        self.last_observation = Some(now);
         if !self.tracker.awaiting_game() || scene.ends_character() {
             self.classes.observe(client, &self.tracker, true, false, now);
         }

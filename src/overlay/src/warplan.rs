@@ -3,6 +3,7 @@
 use crate::build_data::{BuildData, BuildVariant, WarplanBranch};
 use crate::paragon::Frame;
 
+#[cfg_attr(test, derive(serde::Serialize))]
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct WarplanView {
     pub branch: Option<String>,
@@ -12,9 +13,12 @@ pub(crate) struct WarplanView {
     pub located: bool,
     pub has_targets: bool,
     pub omitted: bool,
+    #[cfg(test)]
+    pub tooltip: Option<[i32;4]>,
     pub marks: Vec<WarplanMark>,
 }
 
+#[cfg_attr(test, derive(serde::Serialize))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct WarplanMark {
     pub id: u32,
@@ -1048,6 +1052,8 @@ impl Mouse<'_> {
     }
 }
 
+mod header;
+mod hover;
 mod pan;
 
 impl WarplanView {
@@ -1124,6 +1130,8 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
         view.level = panel.level();
         view.available = panel.available();
     }
+    view.level = view.level.or_else(|| mouse.activity_level());
+    view.available = view.available.or_else(|| mouse.points());
     let Some(branch) = build.warplan_branch(key) else {
         return view;
     };
@@ -1156,6 +1164,12 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
     };
     let Some(nodes) = nodes else { return view };
     view.located = true;
+    let tip = panel.panned_tooltip();
+    let instruction = tip.and_then(|t| t.focused(&mouse, branch, &nodes));
+    #[cfg(test)]
+    {
+        view.tooltip = tip.map(|t| t.bounds());
+    }
     for (id, x, y) in nodes {
         let Some(&target) = targets.get(&id) else { continue };
         let current=branch.nodes.iter().find(|node|node.id==id).and_then(|node|{
@@ -1176,7 +1190,7 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
             let rank=crate::rank_digits::read(frame,x as f32+dx*unit,y as f32+dy*unit,max,16.8*unit)?;
             (!rank.blue).then_some(rank.value)
         });
-        view.marks.push(WarplanMark {
+        let mut mark = WarplanMark {
             id,
             x,
             y,
@@ -1184,7 +1198,13 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
             target,
             current,
             locked: None,
-        });
+        };
+        if let Some((_, state)) = instruction.filter(|&(at, _)| at == id) {
+            (mark.current, mark.locked) = state.reconcile(mark.current);
+        }
+        if tip.is_none_or(|t| !t.intersects(&mark, panel.height)) {
+            view.marks.push(mark);
+        }
     }
     view
 }

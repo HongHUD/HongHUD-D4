@@ -20,8 +20,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+mod replay;
+
 #[derive(Clone, Copy)]
 struct Sample {
+    frame_id: u64,
+    source_time_100ns: Option<i64>,
+    last_submission: Option<u64>,
     at: Instant,
     observed: Scene,
     gpu: Option<crate::capture::Evidence>,
@@ -36,9 +42,46 @@ struct Sample {
     identity: ClassStatus,
 }
 
+/// A valid desktop layer can outlive the pixels that produced it. A retained
+/// submission isn't proof that the latest capture was rendered.
+#[derive(Default)]
+pub(crate) struct Snapshot<'a> {
+    pub layer: Option<&'a crate::overlay::Direct2DOverlay>,
+    pub fresh: bool,
+    pub redrawn: bool,
+    pub retrying: bool,
+    pub decision: Option<(FrameAccess<'a>, WorkMode, &'static str)>,
+    pub craft_allowed: bool,
+    pub card_present: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Submission {
+    id: u64,
+    frame_id: u64,
+}
+
+fn presentation_state(
+    frame_id: u64,
+    receipt: Option<Submission>,
+    redrawn: bool,
+    retrying: bool,
+) -> (&'static str, bool) {
+    match receipt {
+        _ if retrying => ("retrying", false),
+        None => ("none", false),
+        Some(s) if s.frame_id != frame_id => ("retained", false),
+        Some(_) if redrawn => ("submitted", true),
+        Some(_) => ("reused", true),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Reporter {
     history: VecDeque<Sample>,
+    frame_id: u64,
+    submission_id: u64,
+    last: Option<Submission>,
     worker: Option<JoinHandle<io::Result<()>>>,
     message: Option<(&'static str, Instant)>,
 }
@@ -46,6 +89,7 @@ pub(crate) struct Reporter {
 impl Reporter {
     pub fn reset(&mut self) {
         self.history.clear();
+        self.last = None;
     }
 
     pub fn observe(
@@ -56,11 +100,16 @@ impl Reporter {
         access: FrameAccess<'_>,
         mode: WorkMode,
         task: &'static str,
+        source_time_100ns: Option<i64>,
     ) {
         if self.history.len() == 12 {
             self.history.pop_front();
         }
+        self.frame_id += 1;
         self.history.push_back(Sample {
+            frame_id: self.frame_id,
+            source_time_100ns,
+            last_submission: None,
             at,
             observed: tracker.observed(),
             gpu: tracker.gpu,
@@ -74,6 +123,15 @@ impl Reporter {
             task,
             identity,
         });
+    }
+
+    /// Called after a successful submission, including a redraw on cached
+    /// pixels. Hidden, cancelled and failed draws do not receive an ID.
+    pub fn submitted(&mut self) {
+        let Some(frame) = self.history.back_mut() else { return };
+        self.submission_id += 1;
+        frame.last_submission = Some(self.submission_id);
+        self.last = Some(Submission { id: self.submission_id, frame_id: frame.frame_id });
     }
 
     pub fn notify(&mut self, text: &'static str) {
@@ -101,7 +159,7 @@ impl Reporter {
         display: &Display<'_>,
         now: Instant,
         identity: ClassStatus,
-        drawn: Option<&crate::overlay::Direct2DOverlay>,
+        snapshot: Snapshot<'_>,
         variant: Option<&crate::build_data::BuildVariant>,
     ) {
         if self.worker.is_some() {
@@ -109,14 +167,21 @@ impl Reporter {
             return;
         }
         let (w, h) = (frame.width, frame.height);
-        if self.history.is_empty()
-            || w == 0
-            || h == 0
+        let Some(latest) = self.history.back() else {
+            self.notify("没有可用的游戏画面");
+            return;
+        };
+        if w == 0 || h == 0
             || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(frame.pixels.len())
         {
             self.notify("没有可用的游戏画面");
             return;
         }
+        let receipt = snapshot.layer.and(self.last).filter(|_| !snapshot.retrying);
+        let (presentation, same_frame) = presentation_state(
+            latest.frame_id, receipt, snapshot.redrawn, snapshot.retrying,
+        );
+        let drawn = snapshot.layer.filter(|_| same_frame);
         let mut boxes = Vec::new();
         let mut add = |name: &'static str, r: RectI| {
             if r.w > 0 && r.h > 0 {
@@ -223,7 +288,7 @@ impl Reporter {
         };
         for m in feedback.mechanic_marks.marks.into_iter().flatten() {
             add(
-                if m.matched {
+                if m.matched() {
                     "class_choice_match"
                 } else {
                     "class_choice"
@@ -387,6 +452,8 @@ impl Reporter {
             .iter()
             .map(|s| {
                 json!({
+                    "frame_id":s.frame_id,"source_time_100ns":s.source_time_100ns,
+                    "last_submission_id":s.last_submission,
                     "age_ms":now.saturating_duration_since(s.at).as_millis() as u64,
                     "observed":format!("{:?}",s.observed), "stable":format!("{:?}",s.stable),
                     "awaiting_game":s.awaiting_game, "authorized":format!("{:?}",s.authorized),
@@ -395,9 +462,33 @@ impl Reporter {
                 })
             })
             .collect();
-        let mut meta = json!({"format":2, "capture":"WGC", "width":w, "height":h,
+        let capture = if cfg!(test) { "original_replay" } else { "WGC" };
+        let mut meta = json!({"format":3, "capture":capture, "width":w, "height":h,
+            "frame_id":latest.frame_id, "source_time_100ns":latest.source_time_100ns,
+            "fresh":snapshot.fresh, "presentation":presentation,
+            "submission_id":receipt.map(|s| s.id),
+            "submission_frame_id":receipt.map(|s| s.frame_id),
+            "decision":snapshot.decision.map(|(access, mode, task)| json!({
+                "show":access.show, "authorized":format!("{:?}",access.page()),
+                "mode":format!("{mode:?}"), "card_policy":format!("{:?}",access.card_policy()),
+                "card_task":task, "card_present":snapshot.card_present,
+                "craft_allowed":snapshot.craft_allowed,
+            })),
             "identity":identity,
             "panel_scale_1440":h as f32/1440., "class_option_similarity_percent":scores,
+            "class_options":feedback.mechanic_marks.marks.map(|m| m.map(|m| {
+                let r = mapped(anchor, m.rect);
+                json!({"selected":m.selected, "similarity_percent":m.confidence, "xywh":[r.x,r.y,r.w,r.h]})
+            })),
+            "expertise_badge_visible":display.expertise.map(|view| view.badge_visible),
+            "mercenary":feedback.mercenary.map(|view| view.report()),
+            "warplan":display.warplan.map(|v| json!({
+                "branch":v.branch, "level":v.level, "available":v.available, "located":v.located,
+                "nodes":v.marks.iter().map(|m| json!({
+                    "id":m.id, "center":[m.x,m.y], "target":m.target,
+                    "current":m.current, "locked":m.locked
+                })).collect::<Vec<_>>()
+            })),
             "skill_investment":feedback.investment.map(|v| json!({"node":v.id, "displayed":v.displayed, "spent":v.spent})),
             "skill_rim_quality":rim_scores,"layer_drawn":drawn.is_some(),
             "ui_scale_1152":h as f32 / 1152., "history":history, "boxes_xywh":boxes,
@@ -411,7 +502,7 @@ impl Reporter {
             })),
             "skill_tree_scale":display.pose.locked.then_some(display.pose.scale)});
         let path = home.join(diagnostics_settings::SNAPSHOTS);
-        let gpu = self.history.back().and_then(|s| s.gpu);
+        let gpu = latest.gpu;
         // F7 writes and annotates a private copy. Never modify the shared client.
         let mut pixels = frame.pixels.to_vec();
         crate::telemetry::bytes("snapshot_report_copy", pixels.len());
@@ -490,6 +581,16 @@ impl Drop for Reporter {
 }
 
 #[test]
+fn only_current_receipts_supply_drawn_geometry() {
+    let receipt = Some(Submission { frame_id: 12, id: 8 });
+    assert_eq!(presentation_state(12, receipt, true, false), ("submitted", true));
+    assert_eq!(presentation_state(12, receipt, false, false), ("reused", true));
+    assert_eq!(presentation_state(13, receipt, false, false), ("retained", false));
+    assert_eq!(presentation_state(13, None, false, false), ("none", false));
+    assert_eq!(presentation_state(12, receipt, true, true), ("retrying", false));
+}
+
+#[test]
 fn recent_decisions_distinguish_a_retained_scene_from_an_authorized_page() {
     let mut report = Reporter::default();
     let identity = crate::character_class::ClassTracker::default().status();
@@ -505,9 +606,13 @@ fn recent_decisions_distinguish_a_retained_scene_from_an_authorized_page() {
             access,
             WorkMode::Idle,
             "skip",
+            None,
         );
     }
     assert_eq!(report.history.len(), 12);
+    assert_eq!(report.history.front().unwrap().frame_id, 2);
+    assert_eq!(report.history.back().unwrap().frame_id, 13);
+    assert!(report.history.iter().all(|s| s.last_submission.is_none()));
     assert!(report.history.iter().all(|s| s.awaiting_game
         && s.stable == Scene::Unknown
         && s.authorized == Scene::Idle
@@ -515,6 +620,7 @@ fn recent_decisions_distinguish_a_retained_scene_from_an_authorized_page() {
         && s.task == "skip"));
     report.reset();
     assert!(report.history.is_empty());
+    assert!(report.last.is_none());
 }
 
 #[test]
@@ -536,6 +642,7 @@ fn report_is_opt_in_bounded_and_keeps_the_original_separate() {
             FrameAccess::new(&tracker, false, false),
             WorkMode::Idle,
             "skip",
+            None,
         );
     }
     assert!(!dir.exists());
@@ -557,7 +664,7 @@ fn report_is_opt_in_bounded_and_keeps_the_original_separate() {
         &display,
         now,
         identity,
-        None,
+        Snapshot::default(),
         None,
     );
     drop(report);

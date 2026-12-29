@@ -112,6 +112,11 @@ pub(super) fn install(zones: Vec<Zone>, dir: std::path::PathBuf) {
 }
 
 #[cfg(test)]
+pub(super) fn uses_pack(dir: &std::path::Path) -> bool {
+    ATLAS.get().and_then(|a| a.cache.as_deref()) == Some(dir)
+}
+
+#[cfg(test)]
 mod fixtures;
 
 impl Index {

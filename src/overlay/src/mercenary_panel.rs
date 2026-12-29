@@ -7,6 +7,7 @@ use crate::build_data::{
 use crate::paragon::Frame;
 use crate::{scene_symbols::Symbol, ui_layout::Anchor};
 use std::sync::LazyLock;
+mod names;
 mod reinforce;
 mod tree;
 
@@ -77,7 +78,8 @@ pub(crate) struct Plan {
     #[cfg(test)]
     pub(crate) selected: Vec<u32>,
     free: Option<tree::Target>,
-    nodes: Vec<tree::Target>,
+    // Each non-free author pick owns a slot, even if its icon is unknown.
+    nodes: Vec<Option<tree::Target>>,
     targets: [Option<&'static str>; 2],
     reinforcement: Option<reinforce::Target>,
 }
@@ -120,14 +122,14 @@ impl Plan {
             .selected
             .iter()
             .filter(|p| !p.node.no_interact)
-            .filter_map(|p| tree::Target::new(p.node))
+            .map(|p| tree::Target::new(p.node))
             .collect::<Vec<_>>();
-        nodes.sort_by_key(|n| n.node);
+        nodes.sort_by_key(|n| n.as_ref().map(|target| target.node));
         Some(Self {
             #[cfg(test)]
             primary: primary.map_or("", |p| p.0),
             #[cfg(test)]
-            selected: nodes.iter().map(|n| n.node).collect(),
+            selected: nodes.iter().flatten().map(|n| n.node).collect(),
             free,
             nodes,
             support: details,
@@ -159,19 +161,24 @@ impl Plan {
         }
         let rows = std::array::from_fn(|i| {
             let target = self.targets[i]?;
-            let active = active(f, i)?;
-            Some(Reading { target, active })
+            let owner = active(f, i)?;
+            let active = PORTRAITS[owner].0;
+            let line = names::line(f, i, owner, active == target)?;
+            Some(Reading { target, active, line })
         });
         rows.iter().any(Option::is_some).then_some(View::Home(rows))
     }
 }
 
+#[cfg_attr(test, derive(serde::Serialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Reading {
     target: &'static str,
     active: &'static str,
+    line: (i32, i32, i32),
 }
 
+#[cfg_attr(test, derive(serde::Serialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum View {
     Home([Option<Reading>; 2]),
@@ -179,6 +186,7 @@ pub(crate) enum View {
     Reinforcement(reinforce::Reading),
 }
 
+#[cfg_attr(test, derive(serde::Serialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mark {
     Line {
@@ -196,6 +204,21 @@ pub(crate) enum Mark {
 }
 
 impl View {
+    pub(crate) fn report(self) -> serde_json::Value {
+        match self {
+            Self::Tree(tree) => tree.report(),
+            Self::Reinforcement(view) => view.report(),
+            Self::Home(rows) => {
+                let role = |r: Reading| serde_json::json!({
+                    "active": r.active, "matched": r.active == r.target,
+                });
+                serde_json::json!({
+                    "page": "home", "primary": rows[0].map(role), "reinforcement": rows[1].map(role),
+                })
+            }
+        }
+    }
+
     pub fn member_met(self, role: usize) -> bool {
         matches!(self,Self::Home(rows) if rows.get(role).copied().flatten().is_some_and(|r|r.target==r.active))
     }
@@ -218,13 +241,7 @@ impl View {
             let Some(row) = row else { continue };
             // A mismatch points to the role caption, never the wrong name.
             let matched = row.active == row.target;
-            let (x, y, w) = match (i, matched) {
-                (0, true) => (2006, 414, 67),
-                (1, true) if row.active == VARYANA.1 => (2001, 906, 91),
-                (1, true) => (2001, 906, 67),
-                (0, false) => (1925, 376, 158),
-                _ => (1919, 868, 44),
-            };
+            let (x, y, w) = row.line;
             marks[i] = Some(Mark::Line { x, y, w, matched });
         }
         marks
@@ -238,7 +255,7 @@ impl View {
         };
         let mut parts = Vec::new();
         for (role, row) in ["主佣兵", "援兵"].into_iter().zip(rows) {
-            let Some(Reading { target, active }) = row else {
+            let Some(Reading { target, active, .. }) = row else {
                 continue;
             };
             parts.push(if target == active {
@@ -321,19 +338,31 @@ pub(crate) fn page(f: &Frame<'_>) -> bool {
     tab(f) && (home(f) || tree::page(f) || reinforce::page(f))
 }
 
+#[cfg(test)]
+pub(crate) fn replay_panel(f: &Frame<'_>) -> Option<&'static str> {
+    if !tab(f) {
+        return None;
+    }
+    if home(f) {
+        Some("home")
+    } else if tree::page(f) {
+        Some("tree")
+    } else {
+        reinforce::page(f).then_some("reinforcement")
+    }
+}
+
 const PORTRAITS: [(&str, u32); 4] = [
     (RAHEIR.1, 368947344),
     (VARYANA.1, 2084470855),
     (ALDKIN.1, 4012941160),
     ("苏波", 3642488718),
 ];
-fn active(f: &Frame<'_>, row: usize) -> Option<&'static str> {
+fn active(f: &Frame<'_>, row: usize) -> Option<usize> {
     let y = 492 * row;
     let x = 1922 - 5 * row;
     if !rail(f, row)
         || !text_band(f, x, 351 + y, if row == 0 { 145 } else { 42 }, 22)
-        || !text_band(f, x, 388 + y, 57, 22)
-        || !text_band(f, x + 84, 388 + y, 61, 22)
     {
         return None;
     }
@@ -354,44 +383,12 @@ fn active(f: &Frame<'_>, row: usize) -> Option<&'static str> {
     });
     scores.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
     let (i, score) = scores[0];
-    let name = PORTRAITS[i].0;
     // Portrait and printed name must agree. With a moving tooltip a partial
     // portrait from the previous role is not reliable by itself.
     if score < 0.82 || score - scores[1].1 < 0.13 {
         return None;
     }
-    let x = x + 84;
-    let y = 388 + y;
-    let reference: &[u64] = match name {
-        "拉赫尔" => &[0x00f8105240002000, 0x0014070f06207e20, 0x0008492a08087e00],
-        "奥德金" => &[0x0024fe424a424200, 0x000e4e7f7a601010, 0x007f2a08087f1408],
-        "瓦尔亚纳" => &[
-            0x009e800004040400,
-            0x0000400220407e00,
-            0x007f143614141400,
-            0x0005040714163d10,
-        ],
-        "苏波" => &[],
-        _ => return None,
-    };
-    if !(0..name.chars().count()).all(|i| text_band(f, x + 23 * i, y, 21, 22)) {
-        return None;
-    }
-    if !reference.is_empty() {
-        let mut mask = Vec::new();
-        let mut samples = Vec::new();
-        for (block, &bits) in reference.iter().enumerate() {
-            for i in 0..64 {
-                mask.push(if bits & (1 << i) != 0 { 255 } else { 0 });
-                samples.push(pixel(f, x + 3 * (8 * block + i % 8), y + 3 * (i / 8))[1]);
-            }
-        }
-        let score = crate::ui_layout::correlation(&mask, &samples)?;
-        if score < 0.48 {
-            return None;
-        }
-    }
-    Some(name)
+    Some(i)
 }
 
 #[cfg(test)]

@@ -158,29 +158,16 @@ impl Direct2DOverlay {
         plan: &crate::expertise::mechanics::Plan,
         matches: u8,
     ) {
-        let (scale, left) = crate::ui_layout::Anchor::Right.mapping(self.width, self.height);
-        let x = if left + 1316. * scale >= 0. {
-            1464
-        } else {
-            1830
-        };
         for (i, goal) in plan.goals.iter().enumerate() {
-            let y = 376 + i as i32 * 108;
+            let [icon, label] = crate::expertise::mechanics::badge_layout(
+                self.width, self.height, i, &goal.name,
+            );
             let brush = self.goal_brush(i < 8 && matches & (1 << i) != 0);
             if let Some(key) = &goal.art {
-                self.draw_art(key, x as f32, y as f32, 54.);
+                self.draw_art(key, (icon.x + icon.w / 2) as f32,
+                    (icon.y + icon.h / 2) as f32, icon.w as f32);
             }
-            let w = (goal.name.chars().count() as i32 * self.cached_font_px + 20).clamp(90, 280);
-            self.draw_label(
-                &goal.name,
-                crate::matcher::RectI {
-                    x: x - w / 2,
-                    y: y + 31,
-                    w,
-                    h: 26,
-                },
-                brush,
-            );
+            self.draw_label(&goal.name, label, brush);
         }
     }
 

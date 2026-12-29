@@ -34,6 +34,34 @@ fn sample() -> BuildData {
     .with_class_hints()
 }
 
+#[test]
+fn fragment_identity_and_order_follow_verified_power_keys() {
+    let mut build = sample();
+    let expected = (0..build.variants.len())
+        .map(|i| Plan::new(&build, i).unwrap())
+        .collect::<Vec<_>>();
+    // The catalog may present the raw identifier instead of a localized
+    // label. Input order and translation cannot identify a primary shard.
+    for row in build.class_catalog["expertise"].as_array_mut().unwrap() {
+        if row["char"] == "Warlock" {
+            row["name"] = row["key"].clone();
+        }
+    }
+    for (i, plan) in expected.into_iter().enumerate() {
+        let source = build.variants[i].source.as_mut().unwrap();
+        source.fields.get_mut("expertise").unwrap().as_array_mut().unwrap().reverse();
+        assert_eq!(Plan::new(&build, i), Some(plan));
+        let options = crate::expertise::mechanics::Plan::new(&build, i);
+        assert_eq!(options.goals[0].key, SHARDS[plan.target].key);
+        let text = build.class_plan(i).unwrap().summary().unwrap();
+        assert!(text.starts_with(&options.goals[0].key));
+        let index = plan.fragment.unwrap();
+        assert_eq!(options.goals[1].key, format!("{}_{}", SHARDS[plan.target].key, ["A","B","C"][index]));
+        build.variants[i].source.as_mut().unwrap().fields.remove("expertise");
+        assert!(Plan::new(&build, i).is_none());
+    }
+}
+
 fn image(folder: &Path, name: &str) -> Vec<u8> {
     let mut im = image::open(folder.join(format!("{name}.png")))
         .unwrap()

@@ -11,8 +11,30 @@ use crate::{
 mod evidence;
 pub(crate) use evidence::{Evidence, Reader};
 
+// Use the exact same footprint to guard the text underneath the optional
+// side badge and to render it. Positions are in the right-anchored panel.
+pub(crate) const BADGE_SIZE: i32 = 54;
+pub(crate) const BADGE_FONT: i32 = 15;
+
+pub(crate) fn badge_layout(
+    width: i32,
+    height: i32,
+    index: usize,
+    name: &str,
+) -> [crate::matcher::RectI; 2] {
+    use crate::matcher::RectI;
+    let (scale, left) = crate::ui_layout::Anchor::Right.mapping(width, height);
+    let x = if left + 1316. * scale >= 0. { 1464 } else { 1830 };
+    let y = 376 + index as i32 * 108;
+    let w = (name.chars().count() as i32 * BADGE_FONT + 20).clamp(90, 280);
+    [
+        RectI { x: x - BADGE_SIZE / 2, y: y - BADGE_SIZE / 2, w: BADGE_SIZE, h: BADGE_SIZE },
+        RectI { x: x - w / 2, y: y + 31, w, h: 26 },
+    ]
+}
+
 pub(crate) struct Goal {
-    key: String,
+    pub(crate) key: String,
     pub name: String,
     pub art: Option<String>,
     enchant_node: Option<u32>,
@@ -40,11 +62,7 @@ impl Plan {
         let Some(plan) = build.class_plan(index) else {
             return Self::default();
         };
-        let mut choices = plan.choices;
-        if build.class_name == "Warlock" {
-            choices.sort_by_key(|c| c.name.ends_with("残片"));
-        }
-        let goals = choices
+        let goals = plan.choices
             .into_iter()
             .map(|choice| {
                 let name = if choice.group.is_empty() {

@@ -199,6 +199,28 @@ mod tests {
     }
 
     #[test]
+    fn delayed_pinned_deadline_only_rolls_during_its_own_spawn_notice() {
+        use boss_notice::ANCHOR;
+        let notice = BossNotice { target: Some(ANCHOR), pinned_next: Some(ANCHOR), preview_until: None };
+        for elapsed in [0, 1, 59] {
+            assert_eq!(
+                DesktopSession::badge_at(notice, ANCHOR + elapsed),
+                Some(BossBadge::Spawn { elapsed, next: Some(PERIOD - elapsed) })
+            );
+        }
+        assert_eq!(DesktopSession::badge_at(notice, ANCHOR + 60), None);
+        assert_eq!(DesktopSession::badge_at(BossNotice { target: None, ..notice }, ANCHOR + 1), None);
+        for pinned_next in [None, Some(ANCHOR - 1)] {
+            let stale = BossNotice { pinned_next, ..notice };
+            assert_eq!(DesktopSession::badge_at(stale, ANCHOR + 1),
+                Some(BossBadge::Spawn { elapsed: 1, next: None }));
+        }
+        let off_cycle = BossNotice { target: Some(ANCHOR + 1), pinned_next: Some(ANCHOR + 1), ..notice };
+        assert_eq!(DesktopSession::badge_at(off_cycle, ANCHOR + 2),
+            Some(BossBadge::Spawn { elapsed: 1, next: None }));
+    }
+
+    #[test]
     fn pinned_countdown_rolls_over_without_hiding_the_spawn() {
         use BossBadge::*;
         let text = DesktopSession::boss_badge;
@@ -648,6 +670,19 @@ impl DesktopSession {
 
     fn boss_badge(raw: &[u8], now: i64) -> Option<BossBadge> {
         let notice: BossNotice = serde_json::from_slice(raw).ok()?;
+        Self::badge_at(notice, now)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_pinned_badge() -> BossBadge {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        Self::badge_at(BossNotice {
+            pinned_next: Some(boss_notice::next_spawn(now)), target: None, preview_until: None,
+        }, now).unwrap()
+    }
+
+    fn badge_at(notice: BossNotice, now: i64) -> Option<BossBadge> {
         let remaining = |at: i64| at.saturating_sub(now);
         if let Some(t) = notice.preview_until.map(remaining).filter(|t| (1..=10).contains(t)) {
             return Some(BossBadge::Preview(t));
@@ -655,6 +690,15 @@ impl DesktopSession {
         // The desktop may publish the next deadline a fraction of a second after the overlay ticks.
         let next = match notice.pinned_next.map(remaining) {
             Some(0) => Some(PERIOD),
+            // A delayed desktop tick can still carry the old pinned deadline
+            // during a valid spawn notice. Keep counting down, but only for
+            // this exact scheduled event and only while its notice is valid.
+            Some(-59..=-1) if notice.target == notice.pinned_next && now >= 0
+                && now <= i64::MAX - PERIOD
+                && notice.target == Some(boss_notice::next_spawn(now) - PERIOD) =>
+            {
+                Some(boss_notice::next_spawn(now) - now)
+            }
             Some(t @ 1..=PERIOD) => Some(t),
             _ => None,
         };

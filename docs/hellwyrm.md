@@ -18,7 +18,7 @@
 
 桌面端和悬浮层共用格式校验，优先选择有效的用户数据，其次尝试安装包内的数据。两个目录的文件不会混用。两份数据都无效时禁用开关。替换数据后需重启。请在发布前对指定数据运行下列专项测试。
 
-启动时若两项开关均关闭，悬浮层会推迟加载地图和启动搜索线程。后台搜索按需读取对应尺度的 `terrain-3.idx` 或 `terrain-2.idx`。校验项包含地形、点位、尺度和索引内容。索引缺失、损坏或与本地数据不匹配时，在内存中重建，不写入安装目录。每个特征键只保留搜索实际访问的前 100 个候选。用 `cargo test --release --locked --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- compact_index_preserves_search_order --nocapture` 核对顺序、桶内存和构建耗时。可设置 `D4_HELLWYRM_ATLAS` 指向预处理目录，否则使用合成数据。
+启动时若两项开关均关闭，悬浮层会推迟加载地图和启动搜索线程。后台搜索按需读取对应尺度的 `terrain-3.idx` 或 `terrain-2.idx`。校验项包含地形、点位、尺度和索引内容。索引缺失、损坏或与本地数据不匹配时，在内存中重建，不写入安装目录。每个特征键只保留搜索实际访问的前 100 个候选。核对顺序、桶内存和构建耗时时，先将 `D4_HELLWYRM_ATLAS` 指向已核实的正式地图目录，再定向运行 `compact_index_preserves_search_order`。
 
 ## 游戏内验证
 
@@ -39,17 +39,16 @@
 - [图层](../src/overlay/src/hellwyrm.rs) 在原项目捕获的画面内定位，后台仅复制所需地图区域。[地形匹配](../src/overlay/src/hellwyrm/terrain.rs) 使用多尺度描述子和传送点辅助判断。结果在当前画面上复核后交由原 Direct2D 悬浮层绘制。切到其他窗口、打开装备页或关闭图层会使旧结果失效。
 - 构建使用项目原打包脚本。自动测试包括设置写入与重载、两种地图的投影、移动、裁剪、遮挡和失焦清理。实景回放为[攻略截图](https://www.gamersky.com/handbook/202306/1603050.shtml)，反例为[带红色装饰的截图](https://www.gamersky.com/handbook/202607/2166115.shtml)。参考图不随包分发，截图回放未覆盖全部实机条件。
 
-```powershell
-./scripts/build/Build-HongHUD.ps1
-cargo test --locked --manifest-path src/desktop/Cargo.toml --bin HongHUD-D4
-cargo test --locked --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay
-cargo test --locked --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- offscreen_hellwyrm_rings --ignored
-```
+### 当前回放
 
-默认单元测试使用确定性生成的地形，无需任何外部素材。本地实景回放需要 D3D11 硬件和以下三个环境变量。
+按 [Phase 7 复跑方法](scene-activities-review.md#复跑方法)，用核实过的完整原帧执行产品 GPU 判页，再按当前帧地图任务进行地形匹配与 Direct2D 离屏绘制。地图回放使用仓库内置数据，并校验本次进程未混入历史测试地形。判页、候选点位置、箭头、倒计时和撤标分别核对。没有区域及位置真值时，只报告程序输出和已核实的限制。
+
+### 历史输入说明
+
+以下参数用于追溯旧实验。旧入口包含生成地形、补边和指定页面的路径，不能批量运行或计入现版验收。仅在重新核对来源后，取其中完整原始画面走当前回放。
 
 - `D4_HELLWYRM_ATLAS` 指向本地 S16 转换输出目录。
 - `D4_HELLWYRM_REPLAY` 指向七张对应版本的 WebP、`world-real.jpg`、`mini-real.jpg` 和六张反例所在的目录。
 - `D4_MINI_CASES` 是用分号分隔的测试用例。每项写成 `路径|[区域索引,地图中心X,地图中心Y,比例]`，无地图反例写作 `路径|empty`。使用 1920×1080 游戏客户区右上角 400×300 原尺寸图。区域索引从 0 开始，中心坐标以底图像素计，比例为屏幕像素与底图像素之比。局部回放从无位置提示的状态开始，校验区域、位置、候选点或箭头，以及 Direct2D 实际绘制和隐藏后的像素。样本仅保存在本机。
 
-运行 `cargo test --locked --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- hellwyrm --include-ignored --test-threads=1`。
+原始材料只保留在本机。不要用局部图构造完整客户区。

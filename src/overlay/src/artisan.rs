@@ -10,6 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+pub(crate) mod replay;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ink {
     Pending,
@@ -40,6 +43,62 @@ impl View {
     }
 }
 
+/// A title and a numeric roll may both belong to a tooltip overlapping
+/// the vendor. OCR has no concept of the Z order of those two controls.
+/// Validate only a would-be highlight when OCR also saw an item-power row.
+struct Candidate {
+    view: View,
+    conflicting_rows: bool,
+    card: Option<RectI>,
+    #[cfg(test)]
+    card_check_us: Option<u128>,
+}
+impl Candidate {
+    fn check(view: View, f: &Frame<'_>, lines: &[OcrLine], enchant: Option<EnchantRows>) -> Self {
+        let mut powers = lines
+            .iter()
+            .filter(|line| {
+                line.text.contains("物品强度") && line.text.bytes().any(|c| c.is_ascii_digit())
+            })
+            .peekable();
+        let has_power = powers.peek().is_some();
+        let conflicting_rows =
+            has_power && enchant.is_some_and(|rows| rows.conflicts(&view, f.height));
+        let check = has_power && !conflicting_rows;
+        #[cfg(test)]
+        let started = check.then(Instant::now);
+        let card = check
+            .then(|| {
+                // Reuse the global locator's paired rails and power glyphs on
+                // this client, without inferring a pointer or queueing item OCR.
+                let cards = crate::affix_card::CardLocator::default().find_global(
+                    f.pixels,
+                    (f.width, f.height),
+                    -1,
+                )?;
+                powers.find_map(|line| {
+                    let (x, y) = (line.x + line.w / 2, line.y + line.h / 2);
+                    [Some(cards.hovered), cards.equipped]
+                        .into_iter()
+                        .flatten()
+                        .find(|r| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y))
+                })
+            })
+            .flatten();
+        Self {
+            view,
+            conflicting_rows,
+            card,
+            #[cfg(test)]
+            card_check_us: started.map(|t| t.elapsed().as_micros()),
+        }
+    }
+
+    fn verified(self) -> Option<View> {
+        (!self.conflicting_rows && self.card.is_none()).then_some(self.view)
+    }
+}
+
 #[derive(Default)]
 struct Gear {
     name: String,
@@ -47,7 +106,45 @@ struct Gear {
     paired: bool,
     ordinary: Vec<(String, bool)>,
     recipes: Vec<(String, String)>,
-    master: Option<String>,
+    master: Option<MasterTarget>,
+}
+
+// The masterwork belongs to the original mod, not to every instance of
+// its translated label. Even a hidden temper or a transfigured affix can
+// have the same name. Count possible owners before filtering visible rows.
+struct MasterTarget {
+    key: String,
+    label: String,
+    label_unique: Option<bool>,
+}
+impl MasterTarget {
+    fn new(build: &BuildData, mods: &[serde_json::Value], key: &str, label: String) -> Self {
+        let mut label_unique = Some(true);
+        for other in mods.iter().filter(|other| other["name"] != key) {
+            let other = other["name"]
+                .as_str()
+                .and_then(|key| build.gear_mods[key]["label"].as_str())
+                .map(words)
+                .filter(|text| !text.is_empty());
+            match other {
+                Some(other) if other == label => {
+                    label_unique = Some(false);
+                    break;
+                }
+                None => label_unique = None,
+                _ => {}
+            }
+        }
+        Self {
+            key: key.to_owned(),
+            label,
+            label_unique,
+        }
+    }
+
+    fn matches_label(&self, label: &str) -> bool {
+        !self.key.is_empty() && self.label_unique == Some(true) && self.label == label
+    }
 }
 #[derive(Default)]
 pub(crate) struct Plan {
@@ -73,6 +170,10 @@ enum Panel {
     Enchant,
 }
 impl Panel {
+    fn confirmed(sheet: Sheet, lines: &[OcrLine], height: usize) -> Option<Self> {
+        Self::identify(lines, height).filter(|&p| (p == Self::Recipes) == (sheet == Sheet::Recipes))
+    }
+
     fn identify(lines: &[OcrLine], height: usize) -> Option<Self> {
         let at = |name: &str, x: i32, y: i32, dx: i32, dy: i32| {
             lines.iter().any(|line| {
@@ -186,6 +287,46 @@ enum EnchantRows {
     Choices { top: i32, bottom: i32 },
 }
 impl EnchantRows {
+    // Crafting_EnchantItems (1762937) lays out Affix_Entry_1..4 in a
+    // vertical stack. Each has a radio button and one Affix_Name column.
+    // A second column beside a row cannot establish another choice, even
+    // if its letters happen to match the same guide. The replacement modal
+    // has its own stack and is not part of this check.
+    fn conflicts(self, view: &View, height: usize) -> bool {
+        if !matches!(self, Self::Current { .. }) {
+            return false;
+        }
+        // Affix_Name wraps within a 300-unit text block. A long label can
+        // produce several lines of OCR, so line count alone is insufficient.
+        const NAME_WIDTH: i32 = 300;
+        let mut entries = view.marks.iter().flatten();
+        let Some(first) = entries.next() else {
+            return false;
+        };
+        let (left, right) = entries.fold(
+            (first.rect.x, first.rect.x + first.rect.w),
+            |(left, right), m| (left.min(m.rect.x), right.max(m.rect.x + m.rect.w)),
+        );
+        if (right - left) * 1200 <= NAME_WIDTH * height as i32 {
+            return false;
+        }
+        const CURRENT_ENTRIES: usize = 4;
+        if view.marks[CURRENT_ENTRIES].is_some() {
+            return true;
+        }
+        let mut marks = view.marks.iter().flatten();
+        while let Some(mark) = marks.next() {
+            let a = mark.rect;
+            if marks.clone().any(|other| {
+                let b = other.rect;
+                (a.x + a.w <= b.x || b.x + b.w <= a.x) && a.y < b.y + b.h && b.y < a.y + a.h
+            }) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn read(f: &Frame<'_>, lines: &[OcrLine]) -> Option<Self> {
         let inside = |row: &&OcrLine| (238..=1190).contains(&(row.y * 1440 / f.height as i32));
         let mut title = None;
@@ -342,14 +483,13 @@ impl Plan {
                     if let Some(group) = row["groupName"].as_str().filter(|s| !s.is_empty()) {
                         gear.recipes.push((words(group), label.clone()));
                     }
-                    if master {
-                        gear.master = Some(label.clone());
-                    }
                 } else if row["tempered"] == false {
-                    if master {
-                        gear.master = Some(label.clone());
-                    }
-                    gear.ordinary.push((label, false));
+                    gear.ordinary.push((label.clone(), false));
+                } else {
+                    continue;
+                }
+                if master {
+                    gear.master = Some(MasterTarget::new(build, mods, key, label));
                 }
             }
             if !gear.recipes.is_empty() || !gear.ordinary.is_empty() || gear.master.is_some() {
@@ -409,8 +549,13 @@ impl Plan {
         let gear = candidates.next()?;
         candidates.next().is_none().then_some(gear)
     }
+    #[cfg(test)]
     fn read(&self, f: &Frame<'_>, lines: &[OcrLine]) -> Option<View> {
-        let panel = Panel::identify(lines, f.height)?;
+        self.read_panel(f, lines, Panel::identify(lines, f.height)?)?
+            .verified()
+    }
+
+    fn read_panel(&self, f: &Frame<'_>, lines: &[OcrLine], panel: Panel) -> Option<Candidate> {
         let mut view = View::default();
         let body = |l: &OcrLine| (238..=1190).contains(&(l.y * 1440 / f.height as i32));
         let selected = if panel == Panel::Recipes {
@@ -475,7 +620,7 @@ impl Plan {
                     }
                 }
                 Panel::Master => {
-                    if !roll || selected?.master.as_ref() != Some(&label) {
+                    if !roll || !selected?.master.as_ref()?.matches_label(&label) {
                         continue;
                     }
                     if lines
@@ -504,7 +649,9 @@ impl Plan {
                 }
             }
         }
-        view.marks[0].is_some().then_some(view)
+        view.marks[0]
+            .is_some()
+            .then(|| Candidate::check(view, f, lines, enchant))
     }
 }
 
@@ -552,33 +699,6 @@ enum Sheet {
 #[cfg(test)]
 pub(crate) fn replay_sheet(f: &Frame<'_>) -> Option<String> {
     sheet(f).map(|v| format!("{v:?}"))
-}
-#[cfg(test)]
-pub(crate) fn replay_labels(
-    f: &Frame<'_>,
-    worker: &mut crate::native_ocr::OcrWorker,
-) -> Option<serde_json::Value> {
-    let kind = sheet(f)?;
-    let roi = region(f)?;
-    let lines = worker
-        .read_cancellable(
-            roi,
-            f.height,
-            &panel_text::copy(f, roi),
-            false,
-            false,
-            &|| false,
-        )
-        .unwrap()?
-        .lines;
-    let page = Panel::identify(&lines, f.height)
-        .filter(|p| (*p == Panel::Recipes) == (kind == Sheet::Recipes));
-    let titles = lines
-        .iter()
-        .filter(|l| l.y * 1200 < 205 * f.height as i32)
-        .map(|l| &l.text)
-        .collect::<Vec<_>>();
-    Some(serde_json::json!({"panel":page.map(|p| format!("{p:?}")), "titles":titles}))
 }
 fn sheet(f: &Frame<'_>) -> Option<Sheet> {
     if !crate::ui_layout::valid(f) || region(f).is_none() {
@@ -766,11 +886,8 @@ impl Reader {
         }
         if let Some(reply) = self.text.poll() {
             self.view = reply.and_then(|lines| {
-                let page = Panel::identify(&lines, f.height)?;
-                if (page == Panel::Recipes) != (self.stamp.as_ref()?.sheet == Sheet::Recipes) {
-                    return None;
-                }
-                plan.read(f, &lines)
+                let panel = Panel::confirmed(self.stamp.as_ref()?.sheet, &lines, f.height)?;
+                plan.read_panel(f, &lines, panel)?.verified()
             });
         }
         if self.due.is_some_and(|t| now >= t) && self.text.submit(&self.engine, f, region(f)?) {
@@ -818,7 +935,11 @@ mod tests {
                 paired: false,
                 ordinary: vec![("生命上限".into(), false), ("护甲值".into(), true)],
                 recipes: vec![("老练持久".into(), "生命上限".into())],
-                master: Some("护甲值".into()),
+                master: Some(MasterTarget {
+                    key: "S04_Armor".into(),
+                    label: "护甲值".into(),
+                    label_unique: Some(true),
+                }),
             }],
         }
     }
@@ -839,8 +960,11 @@ mod tests {
             gear.ordinary,
             [("生命上限".to_owned(), true), ("护甲值".to_owned(), false)]
         );
-        assert_eq!(gear.master.as_deref(), Some("护甲值"));
-        assert_eq!(gear.recipes, [("老练持久".to_owned(), "生命上限".to_owned())]);
+        assert!(gear.master.as_ref().unwrap().matches_label("护甲值"));
+        assert_eq!(
+            gear.recipes,
+            [("老练持久".to_owned(), "生命上限".to_owned())]
+        );
 
         reader.view = Some(View::default());
         reader.refresh_core(&mut current, &selected);
@@ -986,7 +1110,7 @@ mod tests {
         let armor = exported("25BM-5.json");
         let life = exported("25Cq-4.json");
         let helm = armor.gear.iter().find(|g| g.slot == "头盔").unwrap();
-        assert_eq!(helm.master.as_deref(), Some("点全元素抗性"));
+        assert!(helm.master.as_ref().unwrap().matches_label("点全元素抗性"));
         assert!(helm
             .recipes
             .iter()
