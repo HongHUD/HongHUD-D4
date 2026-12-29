@@ -2,6 +2,16 @@
 
 日常只使用 `Start-HongHUD.bat`。源码目录会自动编译并启动，完整解压的 ZIP 直接运行同目录程序。切换版本或重新编译前先退出助手。关闭桌面窗口时，它会通知自己启动的悬浮层退出。
 
+## 第一次开发
+
+使用 Windows x64、稳定版 Rust、匹配的链接器与资源编译器、VC 运行库和 WebView2。贡献检查另需 PowerShell 7、Windows PowerShell 5.1、Git、Node.js 22 以上及 npm。MSVC 在有 `rc.exe` 的开发者终端运行，GNU 在 PATH 或下文工具目录准备好 `windres` 及配套工具。
+
+1. 仓库根目录打开 PowerShell 7，执行 `./scripts/dev/Test-HongHUD.ps1`。首次运行需要联网获取锁定依赖，不要求启动游戏。
+2. 只做前端预览可执行 `node scripts/dev/preview-panel.mjs --sample`，仅在浏览器本地预览示例，不读玩家缓存。修改面板后运行 `./scripts/dev/Test-HongHUD.ps1 -Scope Panel` 和 `-Scope Node` 对应的两轮检查。
+3. 检查整套开发构建可运行 `./scripts/dev/Start-HongHUD.ps1 -BuildOnly -Source $PWD.Path`。这个参数明确选择当前工作区，不会启动程序。运行开发版前留意下面的配置共享说明。
+
+[工具路径准备](../scripts/dev/Set-DevToolPath.ps1)供开发启动、贡献检查和隔离采集构建共用。若直接用 Cargo 运行某个核准的精确测试，可在新的 PowerShell 窗口先执行 `./scripts/dev/Set-DevToolPath.ps1`。它只调整本进程的环境，不修改系统 PATH。
+
 ## 工程入口
 
 | 用途 | 目录 |
@@ -49,7 +59,7 @@ HongHUD-Overlay.exe  游戏画面采集、识别、浮层绘制
 从入口所在仓库运行以下 PowerShell 命令可切换后续双击使用的工作区。将示例目录替换为已存在的源码目录。改回当前仓库时将第一行改为 `$source = $PWD.Path`。清理 dist 不会改变工作区选择。旧版的 dist/dev-source.txt 可手动迁移到 .local/dev-source.txt。
 
 ```powershell
-$source = (Resolve-Path -LiteralPath 'D:\Projects\HongHUD-D4').Path
+$source = (Resolve-Path -LiteralPath "<工作区根目录>").Path
 New-Item -ItemType Directory -Force -Path ./.local | Out-Null
 [IO.File]::WriteAllText((Join-Path $PWD '.local/dev-source.txt'), $source)
 ```

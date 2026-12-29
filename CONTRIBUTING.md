@@ -36,24 +36,20 @@
 
 ## 如何验证
 
-文档改动请检查链接、命令和预览。代码改动请在 Windows x64 上使用 Node.js 22 或更新的 LTS、稳定版 Rust 和 Windows 资源编译器。MSVC 用户可在安装了 Windows SDK 的开发者 PowerShell 中运行。完整打包步骤见 [README](README.md#构建与复测)。
+文档改动请检查链接、命令和预览。代码改动请在 Windows x64 上使用 PowerShell 7、Node.js 22 或更新的 LTS、npm、稳定版 Rust 和 Windows 资源编译器。MSVC 用户可在安装了 Windows SDK 的开发者 PowerShell 中运行。GNU 工具配置见[开发环境](docs/development.md)。完整打包步骤见 [README](README.md#构建与复测)。
 
-在仓库根目录按改动范围运行以下检查。桌面更新测试还需要 PowerShell 7 和 Windows PowerShell。
+从仓库根目录运行下面的命令。它与 Windows 贡献 CI 共用入口，包含资源校验、Node、桌面测试、采集补丁检查和经审核的悬浮层测试。桌面更新测试还使用系统的 Windows PowerShell。按组件选择和扩展输入见[回归测试入口](test/README.md)。
 
 ```powershell
-$tests = Get-ChildItem test -Recurse -File -Filter '*.test.cjs'
-node --test $tests.FullName
-cargo test --locked --manifest-path src/desktop/Cargo.toml
-cargo check --locked --tests --manifest-path src/overlay/Cargo.toml
-cargo test --locked --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- matcher::tests
+./scripts/dev/Test-HongHUD.ps1
 ```
 
-涉及识别时，请补充能复现问题的样本或测试，说明分辨率、缩放、窗口模式和预期高亮位置。截图仅保留必要区域，遮盖角色名、聊天和账号信息。请勿提交完整诊断日志、用户配置、密钥、安装包或构建目录。无法运行的测试请注明原因。
+涉及识别时按[游戏画面证据规范](docs/scene-detection.md#游戏画面证据规范)保留源文件、采集信息和实际客户区。脱敏或标注图仅作说明，不能回灌为测试输入。请勿提交私人原图、完整诊断日志、用户配置、密钥、安装包或构建目录。无法运行的测试请注明原因。
 
 ## 审查与发布
 
 - 正式 PR 由 @hongge-ai 负责审查。草稿可用于讨论。每次新增提交后重新检查最新差异，等待负责人明确同意该版本，再由维护者使用 **Squash and merge**。不得直接推送主线或启用自动合并。
-- 自动检查覆盖桌面测试、悬浮层编译与匹配测试，以及新增依赖的已知漏洞。实机画面和完整 OCR 验证仍需单独进行。检查通过不代表已获合并许可。
+- 自动检查还会审查新增依赖。实机画面和包内 OCR 验证需单独进行。检查通过不代表已获合并许可。
 - 外部 PR 可能需要维护者先批准运行工作流。批准前应检查工作流、构建脚本、依赖和测试的改动。请勿在有生产凭据的机器上运行不受信任的代码。
 - 构建与测试使用 GitHub 托管的临时运行器和只读仓库权限。不得引入生产环境、签名密钥、自托管运行器或发布操作，也不得在高权限工作流中执行外部 PR 代码。
 

@@ -33,13 +33,7 @@ try {
     git apply --directory=$relative "$PSScriptRoot/hooks.patch"
     if ($LASTEXITCODE) { throw 'Review the capture hooks against this checkout before continuing.' }
     Copy-Item -LiteralPath "$PSScriptRoot/live_capture.rs" -Destination "$work/src/overlay/src"
-    $tools = Join-Path $env:LOCALAPPDATA 'HongHUD-Dev/tools'
-    if (Test-Path -LiteralPath $tools) {
-        $env:Path = "$tools;$env:Path"
-        if (!$oldCpp -and (Test-Path -LiteralPath "$tools/cpp-passthrough.exe")) {
-            $env:WINDRES_PREPROCESSOR = "$tools/cpp-passthrough.exe"
-        }
-    }
+    & "$root/scripts/dev/Set-DevToolPath.ps1"
     cargo build --release --locked --manifest-path "$work/src/overlay/Cargo.toml" --target-dir $target --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' | Out-Host
     if ($LASTEXITCODE) { throw 'Capture overlay build failed.' }
     Copy-Item -LiteralPath "$target/release/HongHUD-Overlay.exe" -Destination "$work/bin"

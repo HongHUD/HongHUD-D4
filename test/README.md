@@ -2,6 +2,21 @@
 
 从仓库根目录运行。desktop 和 overlay 分别验证桌面与悬浮层，integration 验证跨端导入与工作区选择，performance 保存性能回放，Rust 模块单测跟随源码。普通贡献检查不依赖游戏客户端。
 
+## 先跑哪一组
+
+在 Windows x64 PowerShell 7 中运行 `./scripts/dev/Test-HongHUD.ps1` 即可执行与贡献 CI 相同的检查。环境准备见[本地开发](../docs/development.md#第一次开发)。没有自备外部资料时保留跳过和忽略计数。自动发现的 Node 测试会显式跳过模拟悬停时序的历史用例，保留基于实际日志的检查。结果只证明相应用例的行为。
+
+| 改动 | 在统一入口后追加的参数 | 实际执行 |
+| --- | --- | --- |
+| WebView 组件和面板资源 | `-Scope Panel` | 检查正式资源索引 |
+| JS 行为、导入、更新、工程边界 | `-Scope Node` | 从 `test/` 递归发现 `*.test.cjs` |
+| 桌面、缓存及协议 | `-Scope Desktop` | 锁定桌面工程的构建和默认 Rust 测试 |
+| 捕获、识别、调度和绘制 | `-Scope Overlay` | 采集补丁适用性、锁定程序与测试目标的编译、逐项审核的逻辑与原图用例 |
+
+Rust 组可加 `-Release`。共享模块改动跑完整入口，覆盖两个程序的锁定构建、测试和发布清单反例检查。需要核对包内 OCR 时见[悬浮层发布检查](#悬浮层发布检查)。
+
+## 场景与回放
+
 游戏画面实验与回放先按[游戏画面证据规范](../docs/scene-detection.md#游戏画面证据规范)逐项核实来源。只选真实游戏截图或客户反馈图，缺少对应画面就记录待补。历史夹具、基线和测试脚本可能含改图、合成或模拟输入，不得直接整批用于画面验证。常规代码测试结果与实图验收分开报告。正式支持范围从游戏客户区高度 1080 像素起。低于此高度只检查暂停和恢复规则，不使用缩放画面验证。运行悬浮层测试前核对每个用例，不按模块批跑含改图的历史测试。
 
 界面检测方案按[游戏界面识别与定位规范](../docs/scene-detection.md#游戏界面识别与定位规范)在获准的管线上对照。正式分支用[同一套产品入口逐帧回放](../docs/scene-detection.md#真实原图逐帧回放)，清单、原图、诊断、攻略和输出保存在本机，均不加入构建资源。两组使用相同原图，允许缩放模板。分别报告识别与误检、定位与绘制误差、GPU 耗时。缺少原图标注或实测计时时注明缺项。
@@ -28,13 +43,7 @@
 | 实机与外部输入 | 先按 docs/highlight-* 中对应场景准备采样、游戏数据或导入快照，再单独指定测试名及 --ignored。避免对全部忽略项批量执行 |
 
 ```powershell
-$tests = Get-ChildItem test -Recurse -File -Filter '*.test.cjs'
-node --test $tests.FullName
-node scripts/assets/panel-assets.mjs --check
-./test/integration/Test-ReleasePayload.ps1
-cargo test --locked --manifest-path src/desktop/Cargo.toml
-cargo test --locked --manifest-path src/overlay/Cargo.toml --no-run
-cargo test --locked --manifest-path src/overlay/Cargo.toml -- capture::tests:: tests::window_change_during_draw tests::failed_submission_stays desktop_session::tests:: runtime::page::invalidation runtime::schedule::
+./scripts/dev/Test-HongHUD.ps1
 ```
 
 ## 悬浮层发布检查

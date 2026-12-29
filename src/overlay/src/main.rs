@@ -475,7 +475,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // A retired diagnostic command must never start a live overlay.
     if args.iter().any(|arg| arg == "--verify") {
-        return Err("--verify 已退役，请在 src/overlay 运行 cargo test --release -- matcher::tests".into());
+        return Err("--verify 已退役，请在源码根目录运行 ./test/overlay/Test-ReleaseChecks.ps1 -Contribution".into());
     }
     let data_dir = find_data_dir();
     let desktop_dir = args
