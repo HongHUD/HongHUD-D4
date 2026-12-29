@@ -1,7 +1,10 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {"strict": true},
-  "include": [
+  "include": [],
+  "files": [
+    "panel.d.ts",
+    "node_modules/.cache/honghud/controls.d.ts",
     "../../../src/desktop/web/panel/bridge.js",
     "../../../src/desktop/web/panel/dom.js",
     "../../../src/desktop/web/panel/guide_text.js",

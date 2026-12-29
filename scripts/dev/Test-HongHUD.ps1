@@ -30,7 +30,7 @@ try {
         $tsc = Join-Path $prefix 'node_modules/typescript/package.json'
         $version = (Get-Content -LiteralPath "$prefix/package.json" -Raw | ConvertFrom-Json).devDependencies.typescript
         if ($env:CI -or !(Test-Path -LiteralPath $tsc) -or (Get-Content -LiteralPath $tsc -Raw | ConvertFrom-Json).version -cne $version) {
-            npm ci --prefix $prefix --ignore-scripts --no-audit --no-fund
+            npm ci --prefix $prefix --include=dev --ignore-scripts --no-audit --no-fund
             if ($LASTEXITCODE) { throw 'Could not install the locked panel type checker.' }
         }
         npm --prefix $prefix run check

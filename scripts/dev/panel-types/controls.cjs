@@ -26,8 +26,9 @@ for (const config of ['tsconfig.json','tsconfig.strict.json']) {
     ...ts.sys, onUnRecoverableConfigFileDiagnostic: error => { throw Error(error.messageText); }
   });
   const files = parsed.fileNames.filter(name => name.endsWith('.js')).map(name => path.resolve(name));
-  if (!files.length || files.some(name => !scripts.has(name)) ||
-      (config === 'tsconfig.json' && files.length !== scripts.size)) {
+  const unknown = files.find(name => !scripts.has(name));
+  if (unknown) throw Error(config + ': script not in panel-scripts.txt: ' + path.relative(root, unknown));
+  if (!files.length || (config === 'tsconfig.json' && files.length !== scripts.size)) {
     throw Error(config + ' does not match the embedded scripts');
   }
   console.log(config + ' · ' + files.length + ' scripts · ' + controls.size + ' controls');
