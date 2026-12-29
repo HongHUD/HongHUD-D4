@@ -615,6 +615,12 @@ if (process.env.HONGHUD_PLANNER_FIXTURES) {
     const {builds} = require("../integration/highlight-inventory.cjs");
     const catalogs = require(require("node:path").resolve(process.env.HONGHUD_PLANNER_FIXTURES, "dirs.json"));
     const talisman = catalogs.zhCN_talisman;
+    // Two empty bar modifiers in the 01 originals have independent evidence in
+    // the spent rewards and the alternate icon. Keep every other field exact.
+    const recovered = {
+        "25At": {variant:4, slot:0, skill:1663210, mod:2686060811, icon:2647914824, name:"Sky and Soil"},
+        "26b0": {variant:2, slot:2, skill:1627075, mod:2686060810, icon:4008354426, name:"Fast As Lightning"},
+    };
     for (const id of builds) test("offline 01 capture " + id, async () => {
         const {sample, result} = await replay(process.env.HONGHUD_PLANNER_FIXTURES, id);
         assert.ok(Buffer.byteLength(JSON.stringify(result)) < 4_000_000);
@@ -736,6 +742,20 @@ if (process.env.HONGHUD_PLANNER_FIXTURES) {
         assert.equal(Object.keys(source.catalogs).length, 15);
         const projected = variants.map(({source, ...v}, index) => {
             const {desc, guideSections, video, filters, name, ...structured} = sample.variants[index];
+            const expected = recovered[id];
+            if (expected?.variant === index + 1) {
+                const bar = structured.equipSkills[expected.slot];
+                assert.deepEqual(bar.mods, []);
+                assert.equal(bar.icon, expected.icon);
+                assert.equal(structured.skill[expected.skill], 1);
+                assert.equal(structured.skill[expected.skill + "_" + expected.mod], 1);
+                const row = catalogs.zhCN_skills.find(s => s.char === build.class && s.id === expected.skill);
+                assert.equal(row.key, bar.key);
+                assert.notEqual(row.icon, bar.icon);
+                assert.deepEqual(row.mods.filter(m => m.icon === bar.icon).map(m => [m.id, m.engName]),
+                    [[expected.mod, expected.name]]);
+                structured.equipSkills = structured.equipSkills.with(expected.slot, {...bar, mods:[expected.name]});
+            }
             assert.deepEqual(source, {number:index+1, name:name ?? null, ...structured,
                 filters:filters.map(({title, config}) => ({title, config}))});
             return v;

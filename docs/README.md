@@ -2,7 +2,7 @@
 
 日常使用先读玩家说明，修改代码从开发与启动开始。验收、性能和回放记录反映文中标记的版本、设备与时间，不能替代当前版本的回归结果。
 
-继续游戏画面检测工作，先看[下一步与开发顺序](scene-review-roadmap.md)、[Phase 7 专属与常驻功能](scene-activities-review.md)、[Phase 6 盘面与技能验收](scene-skills-review.md)、[Phase 5 性能与回归](scene-performance-review.md)和[03 遗留项](scene-review-roadmap.md#03-遗留项)。
+继续游戏画面检测工作，先看[Phase 8 非实机验收与待补项](phase8-validation.md)、[下一步与开发顺序](scene-review-roadmap.md)和[03 遗留项](scene-review-roadmap.md#03-遗留项)。
 
 ## 玩家与运行
 
@@ -42,6 +42,7 @@
 
 ## 计划与验收
 
+- [Phase 8 · 整体验收与维护](phase8-validation.md) · [原图与连续记录回放](phase8-replay.md) · [客户端、导入目录与攻略修订](phase8-season.md) · [Windows x64 便携包](phase8-release.md)
 - [游戏画面检测 · 52 项审查总表](scene-review-roadmap.md#52-项审查总表) · [五阶段开发顺序](scene-review-roadmap.md#五阶段开发顺序) · [7 项技术待办](scene-review-roadmap.md#技术待办) · [人工验收与回归基线](scene-review-roadmap.md#验收与回归基线)
 - [HongHUD 暗黑核高亮执行总清单](highlight-roadmap.md)
 - [装备卡逐项验收](equipment-highlight-todo.md)
