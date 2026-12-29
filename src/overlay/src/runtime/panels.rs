@@ -69,9 +69,9 @@ impl Page {
             }
             WorkMode::Assignment => {
                 let _probe = telemetry::span("assignment_probe");
-                let views =
-                    self.assignment_reader
-                        .views(frame, build, index, class.map(|c| c.id()));
+                let views = self.assignment_reader.views(
+                    frame, build, index, class.map(|c| c.id()), gpu.and_then(|g| g.bar_pose),
+                );
                 let redraw = (self.panels.assignment, self.panels.arsenal) != views;
                 (self.panels.assignment, self.panels.arsenal) = views;
                 Change {

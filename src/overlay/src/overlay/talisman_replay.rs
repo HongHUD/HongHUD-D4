@@ -5,6 +5,62 @@ use crate::paragon::Frame;
 use crate::talisman::Plan;
 use windows::Win32::Graphics::Gdi::GetPixel;
 
+impl Direct2DOverlay {
+    /// Inspect the actual overlay DIB for one authorized original. No card
+    /// or pointer is supplied. Never composite the overlay into the source.
+    pub(crate) fn inspect_wheel_paint(
+        selection: &Selection,
+        plans: &crate::runtime::Plans,
+        frame: &Frame<'_>,
+        view: crate::talisman::View,
+    ) -> serde_json::Value {
+        use crate::{talisman::{LABELS, SLOTS}, ui_layout::Anchor};
+        let build = &selection.build;
+        let (width, height) = (frame.width, frame.height);
+        let mut layer = Self::layer(width as i32, height as i32,
+            build.variants.iter().map(|v| v.name.clone()).collect()).unwrap();
+        layer.variant_idx = selection.variant;
+        let target = WindowTarget { hwnd: layer.hwnd, left: 0, top: 0, width, height };
+        let display = crate::runtime::Display {
+            feedback: Feedback { talisman: Some(view), ..Default::default() },
+            plans: Some(plans),
+            ..Default::default()
+        };
+        let mut finished = false;
+        assert!(!layer.render_if(build, target, Some(frame.pixels), &display, None, || {
+            finished = true;
+            false
+        }));
+        assert!(finished && !layer.board_target_active);
+        let pixel = |u: i32, v: i32| {
+            // SAFETY: the memory DC and its rendered bitmap live until layer drops.
+            let color = unsafe { GetPixel(layer.mem_dc, u, v) }.0;
+            assert_ne!(color, u32::MAX, "wheel sample outside client");
+            color
+        };
+        let map = |x, y| Anchor::Right.xy(width as i32, height as i32, x, y);
+        let center_ink = |(x, y): (i32, i32)| {
+            let (l, t) = map(x - 8, y - 8);
+            let (r, b) = map(x + 8, y + 8);
+            (l..=r).any(|u| (t..=b).any(|v| pixel(u, v) != 0))
+        };
+        // Search each icon's entire lower-right quadrant for the mint-green
+        // check stroke. Count both absent targets and slots with no match.
+        let checks = LABELS.map(|(x, y)| {
+            let (l, t) = map(x, y);
+            let (r, b) = map(x + 40, y + 40);
+            (l..=r).flat_map(|u| (t..=b).map(move |v| (u, v)))
+                .filter(|&(u, v)| {
+                    let [r, g, b, _] = pixel(u, v).to_le_bytes();
+                    (87..=117).contains(&r) && (211..=238).contains(&g) && (148..=180).contains(&b)
+                }).count()
+        });
+        serde_json::json!({
+            "green":checks, "icons":LABELS.map(center_ink), "slots":SLOTS.map(center_ink),
+        })
+    }
+}
+
 #[test]
 #[ignore = "Windows Direct2D, packaged ORT and D4_IMPORT_EXPORT"]
 fn offscreen_talisman_icons_stay_outside_the_original_slots() {

@@ -10,7 +10,7 @@ fn offset(n: usize) -> f32 {
     (n as f32 - 8.) * 2.6
 }
 struct Template {
-    member: String,
+    member: &'static str,
     samples: [f32; N],
 }
 fn normalize(mut samples: [f32; N]) -> Option<[f32; N]> {
@@ -29,12 +29,18 @@ fn normalize(mut samples: [f32; N]) -> Option<[f32; N]> {
     }
     Some(samples)
 }
+static MEMBERS: LazyLock<BTreeMap<u32, String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../data/scene-charms.json"))
+        .expect("client set member table")
+});
+
+pub(super) fn catalog_member(icon: u32) -> Option<&'static str> {
+    MEMBERS.get(&icon).map(String::as_str)
+}
+
 static SETS: LazyLock<Vec<Template>> = LazyLock::new(|| {
-    let members: BTreeMap<u32, String> =
-        serde_json::from_str(include_str!("../../../../data/scene-charms.json"))
-            .expect("client set member table");
-    members
-        .into_iter()
+    MEMBERS
+        .iter()
         .filter_map(|(id, member)| {
             let art = image::load_from_memory(panel_assets::get(&format!("talisman-{id}"))?)
                 .ok()?
@@ -51,7 +57,35 @@ static SETS: LazyLock<Vec<Template>> = LazyLock::new(|| {
         .collect()
 });
 
-pub(super) fn read(f: &Frame<'_>, index: usize, member: &str) -> bool {
+// Many different templates share the same inscription. Only the strongest
+// *other* member is a rival, never an alternate design of the same member.
+#[derive(Default)]
+struct Scores {
+    member: Option<&'static str>,
+    best: f32,
+    rival: f32,
+}
+
+impl Scores {
+    fn observe(&mut self, member: &'static str, value: f32) {
+        if self.member == Some(member) {
+            self.best = self.best.max(value);
+        } else if value > self.best {
+            self.rival = self.best;
+            self.best = value;
+            self.member = Some(member);
+        } else {
+            self.rival = self.rival.max(value);
+        }
+    }
+
+    fn winner(&self) -> Option<&'static str> {
+        self.member
+            .filter(|_| self.best >= 0.75 && self.best - self.rival >= 0.14)
+    }
+}
+
+pub(super) fn read(f: &Frame<'_>, index: usize) -> Option<&'static str> {
     let (s, left) = Anchor::Right.mapping(f.width as i32, f.height as i32);
     let (x, y) = SLOTS[index];
     let (x, y) = (
@@ -65,10 +99,9 @@ pub(super) fn read(f: &Frame<'_>, index: usize, member: &str) -> bool {
     );
     let margin = offset(SIDE - 1) * s + 2.;
     if x < margin || y < margin || x + margin >= f.width as f32 || y + margin >= f.height as f32 {
-        return false;
+        return None;
     }
-    let mut best = 0f32;
-    let mut rival = 0f32;
+    let mut scores = Scores::default();
     for dy in -1..=1 {
         for dx in -1..=1 {
             let Some(samples) = normalize(std::array::from_fn(|i| {
@@ -83,14 +116,30 @@ pub(super) fn read(f: &Frame<'_>, index: usize, member: &str) -> bool {
                 for i in 0..N {
                     dots[i % 4] += samples[i] * t.samples[i];
                 }
-                let value = dots.iter().sum::<f32>();
-                if t.member == member {
-                    best = best.max(value);
-                } else {
-                    rival = rival.max(value);
-                }
+                scores.observe(t.member, dots.iter().sum::<f32>());
             }
         }
     }
-    best >= 0.75 && best - rival >= 0.14
+    scores.winner()
+}
+
+#[test]
+fn wheel_members_require_a_distinct_confident_winner() {
+    let mut s = Scores::default();
+    assert_eq!(s.winner(), None);
+    s.observe("斐尔", 0.72);
+    assert_eq!(s.winner(), None);
+    s.observe("斐尔", 0.83);
+    s.observe("斐尔", 0.86);
+    assert_eq!(s.winner(), Some("斐尔"));
+    s.observe("弗巴", 0.87);
+    assert_eq!(s.winner(), None);
+    s.observe("秘络", 0.87);
+    assert_eq!(s.winner(), None);
+    let mut other = Scores::default();
+    other.observe("弗巴", 0.78);
+    other.observe("秘络", 0.96);
+    assert_eq!(other.winner(), Some("秘络"));
+    other.observe("弗巴", 0.89);
+    assert_eq!(other.winner(), None);
 }

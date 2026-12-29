@@ -32,20 +32,18 @@ pub(crate) struct Goal {
 }
 impl Goal {
     pub fn matches(&self, index: usize, name: &str, quality: Option<&str>, role: &str) -> bool {
-        if !self.verified {
+        if !self.verified || index >= SLOTS.len() {
             return false;
         }
         if index == 0 {
-            return role.ends_with("赫拉迪姆封印") && (role == self.name || name == self.name);
+            // The rolled title cannot override a contradictory seal type.
+            return role.ends_with("赫拉迪姆封印") && role == self.name;
         }
         if quality.is_none() || quality != self.quality.as_deref() {
             return false;
         }
-        if name == self.name {
-            return true;
-        }
         if quality != Some("Set") {
-            return false;
+            return name == self.name;
         }
         let Some(member) = self.member() else {
             return false;
@@ -58,7 +56,7 @@ impl Goal {
         (self.verified
             && self.quality.as_deref() == Some("Set")
             && !set.is_empty()
-            && suffix.chars().count() == 2)
+            && insignia::catalog_member(self.icon) == Some(suffix))
             .then_some(suffix)
     }
 }
@@ -151,15 +149,13 @@ impl Plan {
                 locks |= 1 << index;
             }
         }
-        let mut view = View { locks, matched: 0 };
+        let mut view = View { locks, matched: 0, conflicts: 0 };
         for (index, goal) in self.slots.iter().enumerate().skip(1) {
             if view.locked(index) {
                 continue;
             }
-            if let Some(member) = goal.as_ref().and_then(Goal::member) {
-                if insignia::read(frame, index, member) {
-                    view.matched |= 1 << index;
-                }
+            if let Some(goal) = goal.as_ref().filter(|g| g.verified) {
+                view.observe_member(index, goal, insignia::read(frame, index));
             }
         }
         Some(view)
@@ -170,13 +166,32 @@ impl Plan {
 pub(crate) struct View {
     pub(crate) locks: u8,
     pub(crate) matched: u8,
+    pub(crate) conflicts: u8,
 }
 impl View {
+    // A covered or ambiguous inscription is unknown. A distinct, positively
+    // identified set member contradicts a different member or a unique goal.
+    fn observe_member(&mut self, index: usize, goal: &Goal, visible: Option<&str>) {
+        if let Some(member) = visible {
+            if goal.member() == Some(member) {
+                self.matched |= 1 << index;
+            } else {
+                self.conflicts |= 1 << index;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn members(self, frame: &Frame<'_>) -> [Option<&'static str>; 7] {
+        std::array::from_fn(|i| {
+            if i == 0 || self.locked(i) { None } else { insignia::read(frame, i) }
+        })
+    }
     pub fn locked(self, index: usize) -> bool {
         index < SLOTS.len() && self.locks & (1 << index) != 0
     }
     pub fn confirmed(self, index: usize, reading: Option<&crate::affix::AffixView>) -> bool {
-        if index >= SLOTS.len() || self.locked(index) {
+        if index >= SLOTS.len() || self.locked(index) || self.conflicts & (1 << index) != 0 {
             return false;
         }
         if let Some(card) = reading.filter(|v| v.talisman_slot == Some(index)) {

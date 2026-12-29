@@ -292,6 +292,28 @@ impl Reader {
     }
 }
 
+/// A single static detail card. Do not synthesize pointer events, timer
+/// ticks or new frames to make the asynchronous reader fire in a replay.
+#[cfg(test)]
+pub(crate) fn inspect(
+    worker: &mut crate::native_ocr::OcrWorker,
+    f: &Frame<'_>,
+    variant: Option<&BuildVariant>,
+) -> (Option<Investment>, serde_json::Value) {
+    let Some(rect) = locate(f) else {
+        return (None, serde_json::json!({"located":false}));
+    };
+    let pixels = panel_text::copy(f, rect);
+    let result = worker.read_crop(rect, f.height, &pixels, false).unwrap();
+    let tip = result.and_then(|r| Tooltip::read(&r.lines, rect));
+    let bound = tip.as_ref().and_then(|t| t.bind(variant?, rect));
+    (bound, serde_json::json!({
+        "located":true, "bounds":[rect.x,rect.y,rect.w,rect.h],
+        "node":bound.map(|v| v.id), "displayed":tip.as_ref().map(|t| t.displayed),
+        "spent":bound.map(|v| v.spent),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

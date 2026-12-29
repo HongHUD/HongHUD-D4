@@ -320,8 +320,8 @@ impl Reporter {
             }
         }
         if let (Some(view), Some(variant)) = (feedback.assignment, variant) {
-            for (x, _) in view.marks(variant) {
-                add("assignment", mapped(Anchor::Center, disc(x, 1344, 34)));
+            for (rect, _) in view.marks(variant) {
+                add("assignment", rect);
             }
         }
         for rect in display.feedback.bounds.into_iter().flatten() {
@@ -356,7 +356,8 @@ impl Reporter {
                         crate::paragon::MarkKind::Gate => "gate",
                         crate::paragon::MarkKind::Glyph if m.glyph_matched => "glyph_match",
                         crate::paragon::MarkKind::Glyph => "glyph",
-                        _ if m.active => "node_allocated",
+                        _ if m.active == Some(true) => "node_allocated",
+                        _ if m.active.is_none() => "node_unknown",
                         _ => "node",
                     },
                     RectI {

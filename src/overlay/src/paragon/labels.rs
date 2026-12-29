@@ -527,7 +527,7 @@ mod tests {
                 y: 318.,
                 pitch: 32.,
                 kind: MarkKind::Glyph,
-                label: Some("利用".into()), active: false, glyph_matched: false,
+                label: Some("利用".into()), active: Some(false), socket: None, glyph_matched: false,
             }],
             ..Default::default()
         };

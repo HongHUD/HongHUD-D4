@@ -385,6 +385,7 @@ mod tests {
             talisman: Some(crate::talisman::View {
                 locks: 0,
                 matched: 0,
+                conflicts: 0,
             }),
             cards: [CardStatus::MarkedOnly, CardStatus::Absent],
             ..Default::default()
@@ -499,6 +500,7 @@ mod tests {
         let wheel = crate::talisman::View {
             locks: 0,
             matched: 0,
+            conflicts: 0,
         };
         publication.content.feedback.talisman = Some(wheel);
         publication.cover_page();

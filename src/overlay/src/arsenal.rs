@@ -22,7 +22,7 @@ enum Skill {
 struct Card {
     skill: Skill,
     x: usize,
-    y: usize,
+    automatic_y: Option<usize>,
 }
 
 fn green(f: &Frame<'_>, x: usize, y: usize) -> u8 {
@@ -172,6 +172,8 @@ fn footer(f: &Frame<'_>, x: usize, y: usize) -> bool {
         )
 }
 
+// The focused skill and its own card identify an obstruction even if the
+// weapon choice is unreadable. Only a confirmed automatic row can guide.
 fn observe(f: &Frame<'_>) -> Option<Card> {
     if !crate::ui_layout::valid(f) {
         return None;
@@ -186,24 +188,41 @@ fn observe(f: &Frame<'_>) -> Option<Card> {
     }
     // Try the verified row positions first. A different number of wrapped
     // lines shifts the body independently from the fixed assignment footer.
-    let y = std::iter::once(row_y)
+    let automatic_y = std::iter::once(row_y)
         .chain(500..1170)
-        .find(|&y| auto_row(f, x, y))?;
-    std::iter::once(footer_y)
-        .chain(y + 90..1360)
-        .any(|t| t > y + 80 && footer(f, x, t))
-        .then_some(Card { skill, x, y })
+        .find(|&y| auto_row(f, x, y))
+        .filter(|&y| std::iter::once(footer_y)
+            .chain(y + 90..1360)
+            .any(|t| t > y + 80 && footer(f, x, t)));
+    Some(Card { skill, x, automatic_y })
 }
 
 pub(crate) fn page(f: &Frame<'_>) -> bool {
-    observe(f).is_some()
+    observe(f).is_some_and(|card| card.automatic_y.is_some())
 }
 
-pub(crate) fn read(f: &Frame<'_>, build: &BuildData, index: usize, class: Option<&str>) -> Option<View> {
+#[cfg(test)]
+fn read(f: &Frame<'_>, build: &BuildData, index: usize, class: Option<&str>) -> Option<View> {
+    guide(observe(f)?, build, index, class)
+}
+
+pub(crate) enum Focus {
+    Skills,
+    Weapon(Option<View>),
+}
+
+pub(crate) fn focus(f: &Frame<'_>, build: &BuildData, index: usize, class: Option<&str>) -> Focus {
+    match observe(f) {
+        Some(card) => Focus::Weapon(guide(card, build, index, class)),
+        None => Focus::Skills,
+    }
+}
+
+fn guide(card: Card, build: &BuildData, index: usize, class: Option<&str>) -> Option<View> {
+    let y = card.automatic_y?;
     if class != Some("Barbarian") || build.class_name != "Barbarian" {
         return None;
     }
-    let card = observe(f)?;
     let (key, name, id, base) = match card.skill {
         Skill::Whirlwind => ("barbarian_whirlwind", "旋风斩", 206435, 3374508764u32),
         Skill::Lunge => ("barbarian_lunging_strike", "突刺打击", 206504, 3162284554u32),
@@ -230,7 +249,7 @@ pub(crate) fn read(f: &Frame<'_>, build: &BuildData, index: usize, class: Option
     };
     Some(View {
         x: card.x as i32 + offset,
-        y: card.y as i32,
+        y: y as i32,
         matched: goal.weapon == "自动",
         summary,
     })
