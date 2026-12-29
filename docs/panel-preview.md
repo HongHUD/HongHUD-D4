@@ -2,7 +2,7 @@
 
 在仓库根目录使用 Node.js 运行 `node scripts/dev/preview-panel.mjs`，打开 [本机面板](http://127.0.0.1:4180/)。无需安装 npm 依赖。按 Ctrl+C 停止。端口占用时可先在 PowerShell 设置 `$env:PANEL_PORT = '4181'`。
 
-直接编辑 `src/desktop/web/panel.html`、`panel.css` 和 `panel.js`。CSS 保存后原地更新，HTML 和 JS 保存后自动刷新，并尝试恢复同一攻略的方案和页签。桌面端仍按原流程重新编译。修改服务端脚本后需重启预览服务。
+页面和样式在 `src/desktop/web/panel.html`、`panel.css`。业务按职责拆在 [panel/](../src/desktop/web/panel/)，[panel.js](../src/desktop/web/panel.js) 最后注册宿主回调并发出就绪消息。Rust 构建、浏览器预览和测试都按[脚本清单](../src/desktop/panel-scripts.txt)组装。新增组件时同步清单和类型声明，执行 `./scripts/dev/Test-HongHUD.ps1 -Scope Panel`。CSS 保存后原地更新，HTML 和 JS 保存后自动刷新，并尝试恢复同一攻略的方案和页签。桌面端仍按原流程重新编译。修改服务端脚本后需重启预览服务。
 
 服务只监听本机回环地址。浏览器通过本机 HTTP 读取正式图标包、技能目录和最近一次缓存的攻略。刷新页面会重新读取 `%LOCALAPPDATA%\HongHUD-D4\last.json`。缺少缓存时或启动时附加 `--sample` 会使用仓库中的旧示例，主要展示技能树，其他页签可能为空。
 

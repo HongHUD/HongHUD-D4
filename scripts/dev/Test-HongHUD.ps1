@@ -4,7 +4,7 @@
 Run the same contribution checks as the Windows CI job.
 .DESCRIPTION
 Use -Scope Panel, Node, Desktop or Overlay for one part. The default runs all
-four.
+four. First use installs the locked TypeScript checker in its own directory.
 The overlay test inventory is reviewed per case, never run by module prefix.
 #>
 [CmdletBinding()]
@@ -25,7 +25,16 @@ try {
         if ($LASTEXITCODE -or [int]$major -lt 22) { throw 'Install Node.js 22 or newer.' }
     }
     if ($Scope -in 'All','Panel') {
-        Write-Host '== Panel assets =='
+        Write-Host '== Panel types and assets =='
+        $prefix = Join-Path $PSScriptRoot 'panel-types'
+        $tsc = Join-Path $prefix 'node_modules/typescript/package.json'
+        $version = (Get-Content -LiteralPath "$prefix/package.json" -Raw | ConvertFrom-Json).devDependencies.typescript
+        if ($env:CI -or !(Test-Path -LiteralPath $tsc) -or (Get-Content -LiteralPath $tsc -Raw | ConvertFrom-Json).version -cne $version) {
+            npm ci --prefix $prefix --ignore-scripts --no-audit --no-fund
+            if ($LASTEXITCODE) { throw 'Could not install the locked panel type checker.' }
+        }
+        npm --prefix $prefix run check
+        if ($LASTEXITCODE) { throw 'Panel type check failed.' }
         node scripts/assets/panel-assets.mjs --check
         if ($LASTEXITCODE) { throw 'Panel resources failed validation.' }
     }

@@ -1,3 +1,4 @@
+const {panelScript, launchPanelBrowser} = require('./panel-harness.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -22,8 +23,7 @@ test('74542 equipment symbols use the tooltip atlas bindings and recipe groups',
 });
 
 if (process.env.D4_IMPORT_EXPORT) test('offline equipment legend shows client art and searches both languages', async t => {
-  const {chromium} = require('playwright-core');
-  const browser = await chromium.launch({headless:true});
+  const browser = await launchPanelBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage({viewport:{width:1040,height:660}});
   await page.context().setOffline(true);
@@ -36,7 +36,7 @@ if (process.env.D4_IMPORT_EXPORT) test('offline equipment legend shows client ar
     return route.fulfill({body:pack.subarray(start,start+length),contentType:'image/webp'});
   });
   const read = name => fs.readFileSync(path.join(__dirname,'../../src/desktop/web',name),'utf8');
-  const js = (read('panel.js')+'\n'+read('target_card.js')).replace('/* OVERLAY_STATES */','const overlayStates={};window.ipc={postMessage(){}};');
+  const js = panelScript('window.ipc={postMessage(){}};');
   await page.setContent(read('panel.html').replace('/* PANEL_CSS */',read('panel.css')).replace('/* PANEL_JS */',js));
   await page.click('#settings-btn');
   await page.click('#settings-gear-key');
@@ -64,11 +64,11 @@ if (process.env.D4_IMPORT_EXPORT) test('offline equipment legend shows client ar
   const session = JSON.parse(fs.readFileSync(path.join(process.env.D4_IMPORT_EXPORT,'25BM-5.json')));
   const sample=await page.evaluate(({build})=>{
     const v=build.variants[0], item=v.gearAffixes[0], g=v.source.gear[0];
-    const render=()=>targetPreview(item,build,v).rows.filter(r=>r.label);
+    const render=()=>targetCards.targetPreview(item,build,v).rows.filter(r=>r.label);
     const card=document.createElement('aside');
     card.className='preview-item';
     $('import-dialog').append(card);
-    itemCard(item,false,build,v,card);
+    equipment.itemCard(item,false,build,v,card);
     const desktop=Array.from(card.querySelectorAll('.core-affix'),line=>[
       line.dataset.icon,getComputedStyle(line.querySelector('.roll').lastElementChild).color,
       getComputedStyle(line.querySelector('input')).backgroundImage
@@ -98,7 +98,7 @@ if (process.env.D4_IMPORT_EXPORT) test('offline equipment legend shows client ar
     // as well as the serialized native runs above.
     card.replaceChildren();
     $('import-dialog').append(card);
-    itemCard(item,false,build,v,card);
+    equipment.itemCard(item,false,build,v,card);
     const desktopBoost=Array.from(card.querySelectorAll('.core-affix'),line=>
       getComputedStyle(line.querySelector('.roll').lastElementChild).color);
     card.remove();
@@ -144,7 +144,9 @@ if (process.env.D4_IMPORT_EXPORT) test('offline equipment legend shows client ar
   assert.ok(sample.ambiguous.every(row=>!['card-masterwork','card-enhanced'].includes(row.icon)));
   for(const tones of sample.boosted)assert.deepEqual(tones,['roll-lilac',...Array(4).fill('roll-yellow')]);
   for(const tones of sample.unknown)assert.deepEqual(tones,sample.absent);
-  await page.evaluate(({build,variant})=>{show(build,variant,1,true,null);gameText={}},session);
+  await page.evaluate(({build,variant})=>show(build,variant,1,true,null),session);
+  await page.evaluate(pack=>loadLanguagePack(pack,true),
+    fs.readFileSync(path.join(__dirname,'../../data/import-enUS.json.gz'),'base64'));
   await page.click('#gear-key');
   assert.equal(await search.inputValue(),'');
   await search.fill('强效 精造');

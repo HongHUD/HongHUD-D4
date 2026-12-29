@@ -8,8 +8,8 @@
 
 | 改动 | 在统一入口后追加的参数 | 实际执行 |
 | --- | --- | --- |
-| WebView 组件和面板资源 | `-Scope Panel` | 检查正式资源索引 |
-| JS 行为、导入、更新、工程边界 | `-Scope Node` | 从 `test/` 递归发现 `*.test.cjs` |
+| WebView 组件和面板资源 | `-Scope Panel` | 首次用 npm 安装锁定的编译器，检查全部面板脚本及严格子集、正式资源索引 |
+| JS 行为、导入、更新、工程边界 | `-Scope Node` | 从 `test/` 递归发现 `*.test.cjs`。可另配 `D4_PANEL_CHROMIUM` 指向与本地 playwright-core 匹配的 Chromium 可执行文件 |
 | 桌面、缓存及协议 | `-Scope Desktop` | 锁定桌面工程的构建和默认 Rust 测试 |
 | 捕获、识别、调度和绘制 | `-Scope Overlay` | 采集补丁适用性、锁定程序与测试目标的编译、逐项审核的逻辑与原图用例 |
 

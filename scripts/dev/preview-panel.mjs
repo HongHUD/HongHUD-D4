@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { manifest, panelFiles, panelScript } from "./panel-source.cjs";
 
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const src = "src/desktop/web/";
@@ -16,7 +17,7 @@ const catalogs = ["panel-meta", "skilltree_zhCN", "skills_zhCN", "prisms"].map(
 );
 const files = [
   src + "panel.html",
-  src + "panel.js",
+  manifest,
   brand + "app-black.svg",
   brand + "wordmark.svg",
   "src/shared/overlay_states.rs",
@@ -29,7 +30,7 @@ const files = [
 const stamp = (name) => statSync(join(root, name)).mtimeMs;
 function revision() {
   return {
-    page: files.map(stamp).join("-"),
+    page: [...files, ...panelFiles()].map(stamp).join("-"),
     css: [stamp(src + "panel.css"), stamp(src + "citadel.jpg")].join("-"),
   };
 }
@@ -40,12 +41,6 @@ function styles() {
   );
 }
 function documentHtml() {
-  const states = {};
-  for (const [, key, wire, tone, label] of text(
-    "src/shared/overlay_states.rs",
-  ).matchAll(/(\w+)\s*=>\s*"([^"]+)",\s*"([^"]+)",\s*"([^"]+)";/g))
-    states[key] = [wire, tone, label];
-  if (!states.WaitingGame) throw Error("Missing overlay state table");
   const version =
     process.env.HONGHUD_VERSION ||
     "v" +
@@ -53,12 +48,7 @@ function documentHtml() {
   const wordmark = text(brand + "wordmark.svg")
     .replaceAll("#111111", "#f5f6f8")
     .replaceAll("#e60012", "#ff2e40");
-  const panel = text(src + "panel.js")
-    .replace(
-      "/* OVERLAY_STATES */",
-      () => "const overlayStates = " + JSON.stringify(states) + ";",
-    )
-    .replaceAll("http://hudart.localhost/", "/art/");
+  const panel = panelScript().replaceAll("http://hudart.localhost/", "/art/");
   return text(src + "panel.html")
     .replace("http://hudart.localhost", "'self'; connect-src 'self'")
     .replace("__APP_VERSION__", version + " · 本地预览")

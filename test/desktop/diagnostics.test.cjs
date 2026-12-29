@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
+const {mountPanel} = require('./panel-harness.cjs');
 
 const source = file => fs.readFileSync(path.join(__dirname, '../../src/desktop/web', file), 'utf8');
 
@@ -21,12 +21,11 @@ test('diagnostics settings expose the four limits and send independent changes t
     return elements.get(id);
   };
   const context = {
-    overlayStates: {},
     document: { getElementById: element, querySelectorAll: () => [], createElement: () => ({}) },
     window: { ipc: { postMessage: message => messages.push(JSON.parse(message)) },
       matchMedia: () => ({ addEventListener() {} }) },
   };
-  vm.runInNewContext(source('panel.js'), context);
+  mountPanel(context);
   assert.deepEqual(messages.shift(), { ready: true });
   const check = element('diagnostics-enabled');
   const limit = element('diagnostics-max-mb');

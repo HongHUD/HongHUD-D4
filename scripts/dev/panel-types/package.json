@@ -1,0 +1,10 @@
+{
+  "name": "honghud-panel-types",
+  "private": true,
+  "scripts": {
+    "check": "node controls.cjs && tsc --project tsconfig.json && tsc --project tsconfig.strict.json"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

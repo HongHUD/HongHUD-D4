@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
+const {mountPanel, panelScript, launchPanelBrowser} = require('./panel-harness.cjs');
 
 function panel() {
   const source = name => fs.readFileSync(path.join(__dirname, '../../src/desktop/web/panel.' + name), 'utf8');
@@ -16,20 +16,20 @@ function panel() {
   const elements = Object.fromEntries(Array.from(source('html').matchAll(/ id="([^"]+)"/g), m => [m[1], make()]));
   const messages = [];
   const context = {
-    overlayStates: {}, URL,
+    URL,
     Option: function(text, value) { return {text,value}; },
     document: {getElementById:id => elements[id], createElement:make, createElementNS:make, querySelectorAll:() => []},
     window: {matchMedia:() => ({matches:true,addEventListener(){}}),
       ipc:{postMessage:message => messages.push(JSON.parse(message))}}
   };
-  vm.runInNewContext(source('js'), context);
+  mountPanel(context);
   assert.deepEqual(messages.shift(),{ready:true});
   return {context, elements, messages};
 }
 
 test('status separates missing guidance, invalid selection and an explicit F9 choice', () => {
   const {context, elements} = panel();
-  vm.runInNewContext("build = {variants:[{nodes:[],gearAffixes:[]}]}; stateId.Idle = 'idle'", context);
+  context.session.build = {variants:[{nodes:[],gearAffixes:[]}]};
   const paused = {variant:0, state:'idle', visible:false};
   context.runtime({...paused, visibility_requested:true});
   assert.match(elements.engine.textContent, /切换方案/);
@@ -62,7 +62,7 @@ test('ambiguous charm keeps its own affix but adds no icon or inferred set', () 
   const {context:c}=panel();
   const src={type:'Charm',name:'Shared title',mods:[{name:'speed'}]};
   const guide={charmCatalog:{affixes:{charm:[{key:'speed'}]}}};
-  const model=c.talismanModel({source:{charms:[null,src]}},guide);
+  const model=c.talisman.talismanModel({source:{charms:[null,src]}},guide);
   assert.equal(model.slots[1].name,src.name);
   assert.equal(model.slots[1].info,undefined);
   assert.equal(model.slots[1].affixes[0].key,src.mods[0].name);
@@ -74,11 +74,11 @@ test('malformed seal and equipment modifiers do not break the gear page', () => 
   const seal = {key:'seal',icon:1,mods:{}};
   const guide = {charmCatalog:{seal:[{key:'seal',icon:1,slots:4}]}};
   const v = {source:{charms:[seal],gear:{0:{name:'头盔',mods:[{name:42},null]}}}};
-  assert.equal(c.talismanModel(v,guide).capacity,4);
+  assert.equal(c.talisman.talismanModel(v,guide).capacity,4);
   seal.mods = [{name:'Talisman_SealAffix_AdditionalCharmSlot'}];
-  assert.equal(c.talismanModel(v,guide).capacity,5);
+  assert.equal(c.talisman.talismanModel(v,guide).capacity,5);
   const target = c.document.createElement('div');
-  c.itemCard({name:'头盔',slot:'头盔',unresolved:2},false,guide,v,target);
+  c.equipment.itemCard({name:'头盔',slot:'头盔',unresolved:2},false,guide,v,target);
   assert.equal(target.dataset.grade,'common');
 });
 
@@ -92,7 +92,7 @@ test('item cards match client types and only project verified gem effects', () =
     const guide = {gearEffects:{uniqueItem:{U:{name:raw.name,equipType,armor:'暗金详情'}}},
       gearSockets:{gems:[{key:'G',icon:1,name:'宝石',affixesDesc:['武器：武器加成']}]}};
     const target = c.document.createElement('div');
-    c.itemCard(item,false,guide,v,target);
+    c.equipment.itemCard(item,false,guide,v,target);
     const rows = target.firstElementChild.children;
     return [rows.find(x=>x.className==='item-base')?.textContent,
       rows.find(x=>x.className==='socket').children[1].textContent];
@@ -112,13 +112,13 @@ test('guide affixes use all client prism icons in catalog order, including tempe
   for(const {label,snoItem} of catalog.entries){
     for(const name of [label,label+'（回火）']){
       const line=c.document.createElement('label');
-      c.appendPrisms(line,name);
+      c.equipment.appendPrisms(line,name);
       assert.deepEqual(Array.from(line.firstElementChild.children,img=>img.src),
         snoItem.map(id=>'http://hudart.localhost/prism-'+id),name);
     }
   }
   const unknown=c.document.createElement('label');
-  c.appendPrisms(unknown,'未确认词缀');
+  c.equipment.appendPrisms(unknown,'未确认词缀');
   assert.equal(unknown.children.length,0);
 });
 
@@ -131,8 +131,8 @@ test('Barbarian overview keeps both two-handers above dual wield without reorder
     const source={gear:Object.fromEntries(ids.map(id=>[id,gear[id]]))};
     const gearAffixes=ids.map(id=>({slot:labels[gear[id].itemType],name:gear[id].name,labels:[]}));
     c.show({...legacy,class:className,variants:[{name:'装备',nodes:[],source,gearAffixes}]},0,1,true,null);
-    c.browse('gear');
-    ids.forEach((id,i)=>assert.equal(c.sourceItem(gearAffixes[i]),gear[id]));
+    c.reader.browse('gear');
+    ids.forEach((id,i)=>assert.equal(c.equipment.sourceItem(gearAffixes[i]),gear[id]));
     return Array.from(e.slots.children,row=>row.dataset.hand);
   }
   assert.deepEqual(layout('Barbarian',[5,6,12,13]),['0','2','1','3']);
@@ -150,15 +150,15 @@ test('unconfigured modules are independent of other variants and unresolved targ
   ]};
   c.show(b,0,9,true,null);
   for(const page of ['gear','skills','boards','merc','warplan']){
-    c.browse(page);
+    c.reader.browse(page);
     assert.equal(e.empty.hidden,false);
     assert.match(e.empty.textContent,/未配置/);
     assert.equal(e.slots.children.length,0);
   }
   c.selected(1);
-  c.browse('skills');
+  c.reader.browse('skills');
   assert.match(e.empty.textContent,/未读到/);
-  c.browse('gear');
+  c.reader.browse('gear');
   assert.equal(e.slots.children.length,1);
   assert.equal(e.empty.hidden,true);
   c.selected(0);
@@ -208,7 +208,7 @@ test('class hint follows the active skills tab, variant and build, including an 
   const variants = [{name:'第一套',nodes:[]},{name:'空',nodes:[]}];
   context.show({...legacy,variants},0,12,false,null,['长柄武器专精  /  旋风斩·自动',null]);
   assert.equal(hint.hidden,true);
-  context.browse('skills');
+  context.reader.browse('skills');
   assert.equal(hint.textContent,'攻略目标 · 长柄武器专精  /  旋风斩·自动');
   assert.equal(hint.hidden,false);
   context.selected(1);
@@ -216,10 +216,10 @@ test('class hint follows the active skills tab, variant and build, including an 
   assert.equal(hint.textContent,'');
   context.selected(0);
   assert.equal(hint.hidden,false);
-  context.browse('boards');
+  context.reader.browse('boards');
   assert.equal(hint.hidden,true);
   context.show({...legacy, class:'Rogue'},0,13,true,null);
-  context.browse('skills');
+  context.reader.browse('skills');
   assert.equal(hint.hidden,true);
   assert.equal(hint.textContent,'');
 });
@@ -257,7 +257,7 @@ test('partial import exposes raw unknown slot as text, leaves skills available a
   assert.equal(elements['issue-list'].firstElementChild.textContent,issue);
   assert.equal(elements['list-title'].textContent,'技能节点');
   assert.equal(elements.slots.children.length,1);
-  context.browse('gear');
+  context.reader.browse('gear');
   assert.match(elements.empty.textContent,/未读到/);
   assert.equal(elements.restore.hidden,false);
   assert.equal(elements.restore.textContent,'恢复本攻略完整版本');
@@ -303,9 +303,8 @@ test('duplicate display names remain distinguishable by source position and offe
 // Opt in after public_plans_round_trip_through_desktop_selection. Playwright is
 // a local verification tool only, not a desktop app or CI dependency.
 if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in Chromium', async t => {
-  const {chromium} = require('playwright-core');
   const dir = process.env.D4_IMPORT_EXPORT;
-  const browser = await chromium.launch({headless:true});
+  const browser = await launchPanelBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage({locale:'zh-CN'});
   await page.context().setOffline(true);
@@ -322,7 +321,7 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
   page.on('pageerror', e => errors.push(e.message));
   const read = (name, encoding='utf8') => fs.readFileSync(path.resolve(__dirname, '../../src/desktop/web',name), encoding);
   const css = read('panel.css').replace('__CITADEL__', read('citadel.jpg','base64'));
-  const js = read('panel.js').replace('/* OVERLAY_STATES */','const overlayStates={};window.sent=[];window.ipc={postMessage(m){sent.push(m)}};');
+  const js = panelScript('window.sent=[];window.ipc={postMessage(m){sent.push(m)}};');
   await page.setContent(read('panel.html')
     .replace('__BRAND_ICON__',read('../../../brand/variants-3d-open/app-black.svg','base64'))
     .replace('__WORDMARK__',read('../../../brand/variants-3d-open/wordmark.svg','base64'))
@@ -362,14 +361,15 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
         if(active.length!==row.querySelectorAll('.loadout-icon').length)throw Error('skill count '+build.bd+' '+variant);
         for(const mark of row.querySelectorAll('.inventory')){
           mark.onpointermove();
-          if(!offerCard.querySelector('h3')||offerCard.querySelector('input:enabled'))throw Error('editable preview');
+          const offerCard=$('import-dialog').querySelector('.preview-item');
+          if(!offerCard?.querySelector('h3')||offerCard.querySelector('input:enabled'))throw Error('editable preview');
           mark.onpointerleave();
         }
         if(window.sent.length)throw Error('preview changed selection');
-        cancelGuide();
+        importFlow.cancelGuide();
         previewGuide(8,build,variant,false,true,build,variant,true);
         if(document.querySelector('.diff-row'))throw Error('identical versions differ');
-        cancelGuide();
+        importFlow.cancelGuide();
         window.sent.length = 0;
         const main = document.querySelector('main');
         let overflow = 0;
@@ -377,7 +377,7 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
           tab.click();
           if(tab.dataset.page==='gear'){
             const gear=Object.values(build.variants[variant].source.gear||{}).filter(g=>g?.name);
-            const displayed=items('gear').map(sourceItem);
+            const displayed=guideModel.items('gear').map(equipment.sourceItem);
             if(gear.length!==displayed.length||gear.some(g=>!displayed.includes(g)))throw Error('gear slots '+build.bd+' '+variant);
             for(const [i,g] of displayed.entries()){
               const row=$('slots').children[i];
@@ -390,14 +390,14 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
                 if(badge.textContent!==info.name||badge.getBoundingClientRect().top<row.querySelector('.slot-name').getBoundingClientRect().bottom-.5)
                   throw Error('socket label '+build.bd+' '+g.name+' '+info.name+' @ '+innerWidth);
               });
-              renderDetail(i);
+              reader.renderDetail(i);
               const rect=detail.getBoundingClientRect();
               if(rect.top<0||rect.left<0||rect.right>innerWidth||rect.bottom>innerHeight||
                  !detail.querySelector('h3').textContent.includes(g.name)||
                  /NaN|undefined|\{(?:VALUE|c_)|◇/i.test(detail.textContent))
                 throw Error('equipment detail '+build.bd+' '+g.name+' '+JSON.stringify(rect));
             }
-            renderDetail();
+            reader.renderDetail();
           }
           if(tab.dataset.page==='merc'){
             const field=document.querySelector('.merc-field');
@@ -412,8 +412,8 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
             const wanted=Object.keys(plan?.spentMap||{}).filter(k=>plan.spentMap[k]>0).sort();
             if(JSON.stringify(actual)!==JSON.stringify(wanted))throw Error('mercenary route '+build.bd+' '+variant);
           }
-          if(tab.dataset.page==='boards' && items('boards').length && build.variants[variant].paragonTopologyComplete){
-            const boards=items('boards');
+          if(tab.dataset.page==='boards' && guideModel.items('boards').length && build.variants[variant].paragonTopologyComplete){
+            const boards=guideModel.items('boards');
             if(document.querySelectorAll('.gate-link').length!==boards.length-1 ||
               document.querySelectorAll('.cell.chosen').length!==boards.reduce((n,b)=>n+b.selected.length,0))
               throw Error('board route '+build.bd);
@@ -421,10 +421,10 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
             document.querySelector('.cell.chosen').dispatchEvent(new MouseEvent('click'));
             if(!document.querySelector('.cell-info strong')) throw Error('board detail');
           }
-          if (tab.dataset.page==='skills' && items('skills').length) {
+          if (tab.dataset.page==='skills' && guideModel.items('skills').length) {
             const marks = document.querySelectorAll('#atlas .talent.chosen');
-            if (marks.length!==items('skills').length) throw Error('skill count '+build.bd+' '+variant+' '+marks.length);
-            if (document.querySelectorAll('#atlas polyline').length!==trees[build.class].connections.length)
+            if (marks.length!==guideModel.items('skills').length) throw Error('skill count '+build.bd+' '+variant+' '+marks.length);
+            if (document.querySelectorAll('#atlas polyline').length!==catalogs.trees[build.class].connections.length)
               throw Error('missing edges');
             const map=document.querySelector('.atlas-view svg'), view=map.getAttribute('viewBox');
             const buttons=document.querySelectorAll('.map-tools button');
@@ -441,8 +441,8 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
           overflow = Math.max(overflow,main.scrollWidth-main.clientWidth,document.body.scrollWidth-innerWidth);
         }
         let branches=0, targets=0, points=0;
-        for (const [index,item] of items('warplan').entries()) {
-          if (choices.warplan !== index) $('slots').children[index].firstElementChild.click();
+        for (const [index,item] of guideModel.items('warplan').entries()) {
+          if (session.choices.warplan !== index) $('slots').children[index].firstElementChild.click();
           const plan = build.variants[variant].source.warplan?.[item.key];
           const mini=$('slots').children[index].querySelector('.war-chart');
           if(!mini||mini.querySelectorAll('.planned').length!==Object.keys(plan||{}).length)
@@ -538,20 +538,20 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
   assert.equal(await page.isVisible('.card-body'),false);
   // Explicit presentation fixtures for grades absent from the saved public plans.
   await page.evaluate(async()=>{
-    const original=variant().source.gear[0];
+    const original=session.variant().source.gear[0];
     try {
-      for(const grade of Object.keys(gradeNames)){
-        variant().source.gear[0]={...original,mythic:false,type:grade};
-        renderDetail(0);
+      for(const grade of Object.keys(equipment.gradeNames)){
+        session.variant().source.gear[0]={...original,mythic:false,type:grade};
+        reader.renderDetail(0);
         const css=getComputedStyle(detail,'::before');
         if(detail.dataset.grade!==grade||!css.borderImageSource.includes('tooltip-'+grade))throw Error(grade);
         const texture=new Image();
-        texture.src=artUrl('tooltip-'+grade);
+        texture.src=catalogs.artUrl('tooltip-'+grade);
         await texture.decode();
       }
     } finally {
-      variant().source.gear[0]=original;
-      renderDetail();
+      session.variant().source.gear[0]=original;
+      reader.renderDetail();
     }
   });
   assert.equal(await page.isVisible('.emblem'),true);
@@ -637,18 +637,18 @@ test('bookmark and cancel never request activation',()=>{
 
 test('hero preview is separate from a confirmed local guide association', () => {
   const {context, elements, messages} = panel();
-  vm.runInNewContext("build = {class:'Barbarian',source:{issues:[]}}; buildKey = 5; variantIndex = 1", context);
+  Object.assign(context.session, {build:{class:'Barbarian',source:{issues:[]}}, buildKey:5, variantIndex:1});
   const hero = {name:'A', class:'Barbarian', realm:'SeasonalSoloSelfFound', level:34, visit:3};
   const badge = elements['selected-hero'], link = elements['link-hero'];
-  context.renderHero({hero});
+  context.guidance.renderHero({hero});
   assert.equal(badge.textContent,'当前选中 A · 野蛮人 · 赛季独狼 · 等级 34');
   assert.equal(link.hidden,true);
-  context.renderHero({previous_hero:{...hero,level:null,paragon:40,confirmed:true}});
+  context.guidance.renderHero({previous_hero:{...hero,level:null,paragon:40,confirmed:true}});
   assert.match(badge.textContent,/上次确认.*巅峰 40/);
   assert.equal(link.hidden,false);
   link.onclick();
   assert.deepEqual(messages.pop(),{linkHero:3,build_key:5,variant:1});
-  context.renderHero({});
+  context.guidance.renderHero({});
   assert.equal(link.onclick,null);
   assert.equal(badge.hidden,true);
 });

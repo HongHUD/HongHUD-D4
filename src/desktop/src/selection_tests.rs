@@ -179,22 +179,22 @@ fn platform_panels_offline() -> Result<()> {
                     const rendered=new Set();
                     try {
                         await window.language;
-                        if(!gameText)throw Error('English unavailable');
+                        if(!catalogs.gameText)throw Error('English unavailable');
                         for(const [b,hints,plans] of window.samples)for(const [i,v] of b.variants.entries()){
                             where=b.bd+'/'+i;
                             if(!v.totalPoints){
                                 if(Object.keys(v.source?.warplan||{}).length){
                                     show(b,i,1,true,null,hints,plans);
-                                    browse('warplan');
+                                    reader.browse('warplan');
                                     if(!document.querySelector('.slot.has-plan'))throw Error('war plan only');
                                 }
                                 continue;
                             }
                             show(b,i,1,true,null,hints,plans);
-                            browse('gear');
+                            reader.browse('gear');
                             const item=v.gearAffixes?.find(t=>t.labels?.length);
                             if(item&&!rendered.has(b.bd)){
-                                const card=await targetPreview(item,b,v);
+                                const card=await targetCards.targetPreview(item,b,v);
                                 if(!card.grade || !card.rows.some(r=>r.kind==='title') ||
                                     !card.rows.some(r=>r.label) || card.rows.some(r=>r.label&&!item.labels.includes(r.label)))
                                     throw Error('target card');
@@ -202,13 +202,13 @@ fn platform_panels_offline() -> Result<()> {
                             }
                             const rows=document.querySelectorAll('.piece');
                             if(rows.length!==Object.keys(v.source.gear).length)throw Error('slots '+rows.length);
-                            if(!rows.length && talismanModel(v,b) && ($('talisman').hidden ||
+                            if(!rows.length && talisman.talismanModel(v,b) && ($('talisman').hidden ||
                                 $('reader').dataset.mode!=='overview' || $('slots').parentElement.hidden))
                                 throw Error('missing standalone talisman');
                             for(const r of rows)r.querySelector('button').click();
-                            browse('skills');
+                            reader.browse('skills');
                             if(!document.querySelector('.talent.chosen'))throw Error('skill');
-                            browse('boards');
+                            reader.browse('boards');
                             const gates=document.querySelectorAll('.gate-link').length;
                             if(window.multiSeasonSample && v.paragon.length && !v.paragonTopologyComplete){
                                 const partial=v.paragonPartial && $('context-hint').textContent.includes('未配置');
@@ -217,8 +217,8 @@ fn platform_panels_offline() -> Result<()> {
                                     throw Error('unconfirmed board fallback');
                             }else if(gates!==(window.multiSeasonSample?Math.max(0,v.paragon.length-1)+
                                 v.paragon.reduce((n,p)=>n+Math.max(0,(p.connections?.length||0)-1),0):4))throw Error('gates');
-                            browse('merc');
-                            browse('warplan');
+                            reader.browse('merc');
+                            reader.browse('warplan');
                             count++;
                         }
                         if(rendered.size<5)throw Error('Missing target previews '+rendered.size);
@@ -233,9 +233,9 @@ fn platform_panels_offline() -> Result<()> {
                             show({...sample,variants},0,1,true,null);
                             for(const i of [0,1,2,0]){
                                 selected(i);
-                                browse('gear');
+                                reader.browse('gear');
                                 if(document.querySelectorAll('.piece').length!==2-i)throw Error('partial gear');
-                                browse('boards');
+                                reader.browse('boards');
                                 if(document.querySelectorAll('.board-plate').length!==2-i ||
                                     document.querySelectorAll('.gate-link').length!==(i===0?1:0) ||
                                     (i===2 && ($('empty').hidden || !$('empty').textContent.includes('未配置'))))
@@ -243,7 +243,9 @@ fn platform_panels_offline() -> Result<()> {
                             }
                         }
                         if(window.smithFixture){
-                            gameText=null;
+                            $('game-language').value='zhCN';
+                            $('game-language').onchange();
+                            if(catalogs.gameText) throw Error('Language reset failed');
                             show(window.smithFixture,0,1,true,null);
                             await cacheTargetCards(1);
                         }

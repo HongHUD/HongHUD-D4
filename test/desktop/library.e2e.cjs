@@ -1,9 +1,9 @@
 // Opt-in test against preview-panel.mjs with eight classes and two builds each.
-const {chromium}=require('playwright-core');
+const {launchPanelBrowser}=require('./panel-harness.cjs');
 const assert=require('node:assert/strict');
 const url='http://127.0.0.1:'+Number(process.env.PANEL_PORT||4180);
 (async()=>{
- const browser=await chromium.launch();
+ const browser=await launchPanelBrowser();
  try {
  const p=await browser.newPage({viewport:{width:1440,height:900},locale:'zh-CN'});
  p.setDefaultTimeout(3000);

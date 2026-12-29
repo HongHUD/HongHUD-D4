@@ -178,7 +178,7 @@ fn panel_document() -> String {
         .replace("/* PANEL_CSS */", &styles)
         .replace(
             "/* PANEL_JS */",
-            &concat!(include_str!("../web/panel.js"),"\n",include_str!("../web/target_card.js"))
+            &include_str!(concat!(env!("OUT_DIR"), "/panel.js"))
                 .replace("/* OVERLAY_STATES */", &overlay_states::script()),
         )
 }

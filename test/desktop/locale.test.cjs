@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const {test} = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
-const vm = require("node:vm");
+const {mountPanel} = require('./panel-harness.cjs');
 
 const read = name => fs.readFileSync(path.join(__dirname, "../..", name));
 const pack = read("data/import-enUS.json.gz").toString("base64");
@@ -21,13 +21,12 @@ function panel(language) {
     select.value="zhCN";
     select.disabled=true;
     const messages=[];
-    const context=vm.createContext({
-        overlayStates:{},URL,Blob,Response,DecompressionStream,atob,
+    const context=mountPanel({
+        URL,Blob,Response,DecompressionStream,atob,
         document:{getElementById:id=>elements[id],querySelectorAll:()=>[],createElement:make,createTextNode:s=>s},
         window:{matchMedia:()=>({matches:true,addEventListener(){}}),ipc:{postMessage:s=>messages.push(JSON.parse(s))}},
         localStorage:{getItem:()=>language,setItem:(_,v)=>{language=v;}}
     });
-    vm.runInContext(read("src/desktop/web/panel.js").toString(),context);
     return {context,select,messages,language:()=>language,make};
 }
 function text(el) {
@@ -47,7 +46,7 @@ test("English rolls, sockets and powers leave Chinese selection and highlighter 
         gearSockets:{runes:[{key:source.sockets[0].key,name:"安姆",icon:1}]}};
     const v={source:{gear:{0:source}},name:"作者自定义名称"};
     const before=JSON.stringify([guide,v]);
-    const card=()=>{const target=make(); c.itemCard(item,false,guide,v,target);return text(target);};
+    const card=()=>{const target=make(); c.equipment.itemCard(item,false,guide,v,target);return text(target);};
     assert.match(card(),/主宰的威能.*1,450 生命上限/);
     select.value="enUS"; select.onchange();
     const display=card();
@@ -55,12 +54,12 @@ test("English rolls, sockets and powers leave Chinese selection and highlighter 
     assert.match(display,/1,450 Maximum Life/);
     assert.match(display,/Total Armor/);
     assert.match(display,/Amn/);
-    const box=c.affixBox("生命上限",guide,false,"Maximum Life");
+    const box=c.equipment.affixBox("生命上限",guide,false,"Maximum Life");
     assert.ok(box.firstElementChild.checked);
     box.firstElementChild.onchange();
     assert.equal(messages.at(-1).core_affix,"生命上限");
     assert.equal(language(),"enUS");
-    assert.equal(c.itemName(item,{key:"unknown",type:"legendary"}),item.name);
+    assert.equal(c.catalogs.itemName(item,{key:"unknown",type:"legendary"}),item.name);
     select.value="zhCN";select.onchange();
     assert.match(card(),/主宰的威能/);
     assert.equal(JSON.stringify([guide,v]),before);
@@ -70,26 +69,26 @@ test("persisted English resolves skill modifiers by parent and ID, boards, glyph
     const {context:c}=panel("enUS");
     await c.loadLanguagePack(pack);
     const base={id:296998,name:"陨石术",val1:[11,22],val2:[33,44],mods:[{id:2686060809,name:"流星"}]};
-    assert.equal(c.skillText(base).name,"Meteor");
-    assert.match(c.skillDescription(c.skillText(base),2),/22%/);
-    assert.equal(c.skillText(base,2686060809).name,"Shooting Star");
+    assert.equal(c.catalogs.skillText(base).name,"Meteor");
+    assert.match(c.skillView.skillDescription(c.catalogs.skillText(base),2),/22%/);
+    assert.equal(c.catalogs.skillText(base,2686060809).name,"Shooting Star");
     assert.equal(base.mods[0].name,"流星");
-    vm.runInContext('build={class:"Sorcerer"}',c);
-    assert.equal(c.glyphName({name:"战术家"}),"Tactician");
-    assert.equal(c.glyphName({name:"加固"}),"Reinforced");
-    vm.runInContext('build={class:"Druid"}',c);
-    assert.equal(c.glyphName({name:"保护者"}),"Protector");
-    vm.runInContext('build={class:"Sorcerer"}',c);
-    assert.equal(c.glyphName({name:"未确认"}),"未确认");
-    assert.equal(c.boardName("Paragon_Sorc_08"),"Enchantment Master");
-    assert.equal(c.localized("mercenary","Mercenary_ShieldBearer",{}).name,"Raheir");
-    assert.equal(c.localized("war","Warplans_Whispers/562",{}).name,"Grim Retribution");
-    assert.equal(c.localized("talisman","Talisman_Seal_Legendary",{}).name,"Legendary Horadric Seal");
+    c.session.build={class:"Sorcerer"};
+    assert.equal(c.guideModel.glyphName({name:"战术家"}),"Tactician");
+    assert.equal(c.guideModel.glyphName({name:"加固"}),"Reinforced");
+    c.session.build={class:"Druid"};
+    assert.equal(c.guideModel.glyphName({name:"保护者"}),"Protector");
+    c.session.build={class:"Sorcerer"};
+    assert.equal(c.guideModel.glyphName({name:"未确认"}),"未确认");
+    assert.equal(c.guideModel.boardName("Paragon_Sorc_08"),"Enchantment Master");
+    assert.equal(c.catalogs.localized("mercenary","Mercenary_ShieldBearer",{}).name,"Raheir");
+    assert.equal(c.catalogs.localized("war","Warplans_Whispers/562",{}).name,"Grim Retribution");
+    assert.equal(c.catalogs.localized("talisman","Talisman_Seal_Legendary",{}).name,"Legendary Horadric Seal");
 });
 
 test("invalid language resources preserve the original display",async()=>{
     const {context:c,select}=panel("enUS");
     await c.loadLanguagePack("not base64!");
     assert.equal(select.disabled,true);
-    assert.equal(c.skillText({name:"陨石术",id:296998}).name,"陨石术");
+    assert.equal(c.catalogs.skillText({name:"陨石术",id:296998}).name,"陨石术");
 });

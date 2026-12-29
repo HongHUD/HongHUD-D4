@@ -24,7 +24,7 @@ mod tests {
 
     #[test]
     fn panel_compares_only_states_exported_by_the_shared_declaration() {
-        let panel = include_str!("../web/panel.js");
+        let panel = include_str!(concat!(env!("OUT_DIR"), "/panel.js"));
         assert_eq!(panel.matches("/* OVERLAY_STATES */").count(), 1);
         let uses: Vec<_> = panel
             .split("stateId.")
