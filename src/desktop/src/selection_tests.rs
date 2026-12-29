@@ -336,17 +336,7 @@ impl TestHome {
         Self(path)
     }
     fn engine(&self) -> Engine {
-        Engine {
-            root: self.0.clone(),
-            home: self.0.clone(),
-            session: self.0.join("session"),
-            child: None,
-            revision: 0,
-            key: 0,
-            saved_variant: None,
-            cache_error: None,
-            start_error: None,
-        }
+        Engine::new(self.0.clone(), self.0.clone(), self.0.join("session"))
     }
     fn selection(&self) -> Value {
         serde_json::from_slice(&fs::read(self.0.join("session/selection.json")).unwrap()).unwrap()
@@ -360,6 +350,7 @@ impl Drop for TestHome {
             "last-complete.json",
             "character-guides.json",
             "session/selection.json",
+            "session/status.json",
             "core-25BM.json",
         ] {
             let _ = fs::remove_file(self.0.join(name));
@@ -398,6 +389,49 @@ fn selection_refresh_does_not_send_an_accidental_show_command() {
         assert_eq!(snapshot["variant"], variant);
         assert!(snapshot.get("visible").is_none());
     }
+}
+
+#[test]
+fn session_files_keep_the_exact_guide_and_reject_stale_replies() {
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    let guide = sample();
+    engine.publish(&guide, 0, true).unwrap();
+    let selected: session::Selection<build_data::BuildData> =
+        serde_json::from_value(home.selection()).unwrap();
+    assert_eq!(selected.build.bd, guide["bd"]);
+    assert_eq!(selected.build_key, "1");
+    assert_eq!(selected.affix_style, session::AffixStyle::Wash);
+    assert_eq!(selected.visible, Some(true));
+    let mut legacy = home.selection();
+    legacy.as_object_mut().unwrap().remove("affix_style");
+    legacy["visible"] = json!(false);
+    let selected: session::Selection<build_data::BuildData> = serde_json::from_value(legacy).unwrap();
+    assert_eq!(selected.affix_style, session::AffixStyle::Wash);
+    assert_eq!(selected.visible, Some(false));
+
+    let path = engine.session.join("status.json");
+    let mut reply = json!({
+        "bd": guide["bd"], "revision":1, "variant":1, "state":"idle",
+        "visible":false, "visibility_requested":true, "game_class":null,
+        "error":null, "affix_issue":null, "last_match":null, "last_problem":null
+    });
+    atomic(&path, &reply).unwrap();
+    engine.publish(&guide, 0, false).unwrap();
+    assert_eq!(home.selection()["build_key"], "1");
+    assert!(engine.read_status(&guide).is_none());
+    reply["revision"] = json!(2);
+    reply["bd"] = json!(guide["bd"].as_str().unwrap().to_lowercase());
+    atomic(&path, &reply).unwrap();
+    assert!(engine.read_status(&guide).is_none());
+    assert_eq!(engine.saved_variant, None);
+    reply["bd"] = guide["bd"].clone();
+    atomic(&path, &reply).unwrap();
+    assert_eq!(engine.read_status(&guide).unwrap(), reply);
+    assert_eq!(engine.saved_variant, Some(1));
+    fs::write(&path, b"{").unwrap();
+    assert!(engine.read_status(&guide).is_none());
+    assert_eq!(engine.saved_variant, Some(1));
 }
 
 #[test]

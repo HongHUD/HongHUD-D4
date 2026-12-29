@@ -22,6 +22,8 @@ mod build_data;
 mod capture;
 mod character_class;
 mod desktop_session;
+#[path = "../../shared/session.rs"]
+mod session;
 mod feedback;
 mod hellwyrm;
 mod temper;

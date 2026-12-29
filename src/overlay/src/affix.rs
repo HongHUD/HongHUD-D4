@@ -30,13 +30,7 @@ const LOCATE_WHILE_TRACKING: Duration = Duration::from_millis(100);
 const MAX_OPENING_WAIT: Duration = Duration::from_millis(85);
 const MAX_ATTEMPTS: u8 = 2;
 
-#[derive(Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AffixStyle {
-    Edge,
-    #[default]
-    Wash,
-}
+pub use crate::session::AffixStyle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CardStatus {

@@ -8,6 +8,12 @@ mod shelf;
 mod hero_guides;
 mod panel_art;
 mod target_card;
+mod engine;
+use engine::Engine;
+#[cfg(test)]
+use std::process::Command;
+#[path = "../../shared/session.rs"]
+mod session;
 #[path = "../../shared/card_event.rs"]
 mod card_event;
 #[path = "../../shared/panel_assets.rs"]
@@ -36,7 +42,6 @@ use std::{
     fs, io,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command},
     time::{Duration, Instant},
 };
 use tao::{
@@ -148,91 +153,6 @@ fn atomic_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
 }
 fn atomic(path: &Path, data: &Value) -> io::Result<()> {
     atomic_bytes(path, &serde_json::to_vec(data)?)
-}
-struct Engine {
-    root: PathBuf,
-    home: PathBuf,
-    session: PathBuf,
-    child: Option<Child>,
-    revision: u64,
-    key: u64,
-    saved_variant: Option<usize>,
-    cache_error: Option<io::Error>,
-    start_error: Option<io::Error>,
-}
-impl Engine {
-    fn publish(&mut self, b: &Value, i: usize, new: bool) -> Result<()> {
-        if i >= b["variants"].as_array().ok_or("配装缺少变体")?.len() {
-            return Err("变体不存在".into());
-        }
-        let revision = self.revision + 1;
-        let key = if new { revision } else { self.key };
-        // A guide edit or selection is not a visibility command. Once running,
-        // the overlay owns F9/tray changes, including ones not yet reported.
-        let mut s = json!({"revision":revision,"build_key":key.to_string(),"build":b,"variant":i,"affix_style":"wash"});
-        if self.revision == 0 { s["visible"] = json!(true); }
-        atomic(&self.session.join("selection.json"), &s)?;
-        self.revision = revision;
-        self.key = key;
-        Ok(())
-    }
-    fn select(&mut self, b: &Value, i: usize, new: bool) -> Result<()> {
-        self.publish(b, i, new)?;
-        self.remember(b, i);
-        // Keep the imported plans browsable and restartable even if the engine is absent.
-        self.start_error = self.ensure_running().err();
-        Ok(())
-    }
-    fn ensure_running(&mut self) -> io::Result<()> {
-        if self
-            .child
-            .as_mut()
-            .map(|c| c.try_wait())
-            .transpose()?
-            .flatten()
-            .is_some()
-        {
-            self.child = None;
-        }
-        if self.child.is_none() {
-            let stop = self.session.join("stop");
-            if stop.exists() {
-                fs::remove_file(stop)?;
-            }
-            self.child = Some(
-                Command::new(self.root.join("bin/HongHUD-Overlay.exe"))
-                    .arg("--desktop")
-                    .arg(&self.session)
-                    .current_dir(&self.root)
-                    .spawn()?,
-            );
-        }
-        Ok(())
-    }
-    fn remember(&mut self, build: &Value, variant: usize) {
-        // A disk error must not roll the panel back after the overlay has switched.
-        self.saved_variant = Some(variant);
-        self.cache_error = build_cache::remember(&self.home, build, variant).err();
-    }
-    fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = fs::write(self.session.join("stop"), []);
-            let deadline = Instant::now() + Duration::from_millis(800);
-            while Instant::now() < deadline {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-impl Drop for Engine {
-    fn drop(&mut self) {
-        self.stop();
-    }
 }
 const GUIDE_SITES: [&str; 5] = [
     "https://www.d2core.com/d4/builds",
@@ -348,7 +268,7 @@ fn run() -> Result<()> {
     let session = home.join("session");
     fs::create_dir_all(&session)?;
     target_card::clear(&session);
-    let old_status = session.join("status.json");
+    let old_status = session.join(session::STATUS_FILE);
     if old_status.is_file() {
         fs::remove_file(old_status)?;
     }
@@ -382,17 +302,7 @@ fn run() -> Result<()> {
             }
         })
         .build(&window)?;
-    let mut engine = Engine {
-        root,
-        home: home.clone(),
-        session,
-        child: None,
-        revision: 0,
-        key: 0,
-        saved_variant: None,
-        cache_error: None,
-        start_error: None,
-    };
+    let mut engine = Engine::new(root, home.clone(), session);
     let mut updating = false;
     let mut current = Value::Null;
     let mut seq = 0u64;
@@ -760,20 +670,13 @@ fn run() -> Result<()> {
                     diagnostics.record(Level::Warn,"desktop_import_timeout","Build import timed out");
                     message(&panel,"读取超时，请检查网络和配装公开状态后重试。",false);
                 }
-                if let Ok(Some(exit))=engine.child.as_mut().map_or(Ok(None),|c|c.try_wait()){
-                    engine.child=None;
+                if let Ok(Some(exit)) = engine.poll_exit() {
                     heroes=hero_guides::Memory::default();
                     diagnostics.record(Level::Warn,"desktop_overlay_stopped",exit);
                     ui(&panel,&format!("stopped({})",json!(format!("识别引擎已退出（{exit}）"))));
                 }
-                if engine.child.is_none(){return;}
-                if let Some(s)=fs::read(engine.session.join("status.json")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).filter(|s|s["revision"]==engine.revision && s["bd"]==current["bd"]){
-                    if let Some(i)=s["variant"].as_u64().map(|n|n as usize) {
-                        if s["error"].is_null() && current["variants"].get(i).is_some() && engine.saved_variant!=Some(i) {
-                            // Also persist variants chosen by the overlay hotkey or tray.
-                            engine.remember(&current,i);
-                        }
-                    }
+                if !engine.running() { return; }
+                if let Some(s) = engine.read_status(&current) {
                     match heroes.update(&home,&s,&current,pending.is_some() || offered.is_some() || updating){
                         Ok(Some((b,i)))=>match engine.select(&b,i,true){
                             Ok(())=>{last_text.clear();show(&panel,&engine,&b,i,true);current=b;return;},
