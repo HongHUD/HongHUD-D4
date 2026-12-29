@@ -24,7 +24,7 @@ fn rapid_switch_dispatches_both_overlay_windows() {
 #[test]
 #[ignore = "Windows desktop and DirectComposition"]
 fn hud_recovers_after_composition_loss() {
-    let build = BuildData::load(std::path::Path::new("../../data/build_25BM.json")).unwrap();
+    let build = BuildData::load(std::path::Path::new("../../test/fixtures/build_25BM.json")).unwrap();
     let mut hud = Direct2DOverlay::layer(800, 600, vec!["hud".into()]).unwrap();
     let game = Direct2DOverlay::layer(800, 600, vec![]).unwrap();
     let target = WindowTarget { hwnd: game.hwnd, left: -30000, top: -30000, width: 800, height: 600 };

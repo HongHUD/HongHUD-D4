@@ -240,7 +240,7 @@ mod tests {
         }
         build.variants[0].source.as_mut().unwrap().number = 2;
         assert!(build.validate_selection(0).is_err());
-        let legacy = BuildData::load(std::path::Path::new("../../data/build_25BM.json")).unwrap();
+        let legacy = BuildData::load(std::path::Path::new("../../test/fixtures/build_25BM.json")).unwrap();
         assert!(crate::load_skill_matcher(assets, assets, &legacy).is_some());
     }
 

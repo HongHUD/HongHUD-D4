@@ -6,7 +6,7 @@
 
 使用 Windows x64、稳定版 Rust、匹配的链接器与资源编译器、VC 运行库和 WebView2。贡献检查另需 PowerShell 7、Windows PowerShell 5.1、Git、Node.js 22 以上及 npm。MSVC 在有 `rc.exe` 的开发者终端运行，GNU 在 PATH 或下文工具目录准备好 `windres` 及配套工具。
 
-1. 仓库根目录打开 PowerShell 7，执行 `./scripts/dev/Test-HongHUD.ps1`。首次运行需要联网获取锁定依赖，不要求启动游戏。
+1. 在[工程地图](ARCHITECTURE.md)确认改动归属。仓库根目录打开 PowerShell 7，执行 `./scripts/dev/Test-HongHUD.ps1`。首次运行需要联网获取锁定依赖，不要求启动游戏。
 2. 只做前端预览可执行 `node scripts/dev/preview-panel.mjs --sample`，仅在浏览器本地预览示例，不读玩家缓存。修改面板后运行 `./scripts/dev/Test-HongHUD.ps1 -Scope Panel` 和 `-Scope Node` 对应的两轮检查。
 3. 检查整套开发构建可运行 `./scripts/dev/Start-HongHUD.ps1 -BuildOnly -Source $PWD.Path`。这个参数明确选择当前工作区，不会启动程序。运行开发版前留意下面的配置共享说明。
 
@@ -78,6 +78,8 @@ New-Item -ItemType Directory -Force -Path ./.local | Out-Null
 开发构建会检查 OCR 文件与技能树图标是否齐全。刷新运行目录时，已移除的图标及 OCR 文件会移至 `dist/dev/retired-assets-*`，保留原文件供核对。
 
 ## 构建目录的保留和归档
+
+[测试资产与缓存](maintenance.md)列出了可预览、可清理的旧增量编译缓存和必须保留的本机证据。切换工作区和归档构建目录是两项独立操作。
 
 开发版在所选源码树的 dist/dev 下运行，增量缓存位于 dist/dev-target。开发版与正式版共用本机设置。源码树选择保存在入口仓库的 .local/dev-source.txt，清理 dist 不会移除它。
 

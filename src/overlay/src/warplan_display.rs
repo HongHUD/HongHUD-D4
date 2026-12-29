@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn only_difference_of_known_ranks_is_reported() {
-        let mut build = BuildData::load(std::path::Path::new("../../data/build_25BM.json")).unwrap();
+        let mut build = BuildData::load(std::path::Path::new("../../test/fixtures/build_25BM.json")).unwrap();
         build.warplan_catalog.push(
             serde_json::from_value(serde_json::json!({
                 "key":"branch", "name":"分支", "icon":1, "rootIcon":2, "maxPoints":7, "rulesVersion":2,

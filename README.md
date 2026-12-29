@@ -10,7 +10,7 @@
 
 安装包已内置[地狱狂潮蠕虫候选点数据](docs/hellwyrm.md)，无需另行下载。小地图和大地图标记默认开启，可在设置中分别关闭。该功能仅提示候选位置，不判断实际刷新。
 
-更多资料见[文档导航](docs/README.md)。开发者请查看[开发环境与启动](docs/development.md)。
+更多资料见[文档导航](docs/README.md)。开发者可以从[工程地图](docs/ARCHITECTURE.md)按任务找到源码和对应检查，或直接查看[开发环境与启动](docs/development.md)。
 
 ## 使用测试包
 

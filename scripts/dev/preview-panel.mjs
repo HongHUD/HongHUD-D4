@@ -92,7 +92,7 @@ function snapshot() {
       /* Fresh installation or a cache currently being replaced. */
     }
   }
-  return { build: JSON.parse(text("data/build_25BM.json")), variant: 0 };
+  return { build: JSON.parse(text("test/fixtures/build_25BM.json")), variant: 0 };
 }
 let art;
 function image(key) {

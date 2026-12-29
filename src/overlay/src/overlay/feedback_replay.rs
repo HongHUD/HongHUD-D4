@@ -18,7 +18,7 @@ fn offscreen_smith_feedback() {
         serde_json::from_str(include_str!("../../../../test/baselines/equipment-baseline.json")).unwrap();
     let smith = truth.iter().find(|c| c["id"] == "smith").unwrap();
     let targets = [serde_json::from_value(smith["target"].clone()).unwrap()];
-    let mut build = BuildData::load(&data.join("build_25BM.json")).unwrap();
+    let mut build = BuildData::load(Path::new("../../test/fixtures/build_25BM.json")).unwrap();
     build.variants[0].gear_affixes = targets.to_vec();
     build.variants[0].name = "开荒《旋风斩》".into();
     let mut image = image::open("../../test/fixtures/blacksmith-compare.jpg")

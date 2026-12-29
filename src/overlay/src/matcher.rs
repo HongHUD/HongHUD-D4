@@ -1540,7 +1540,7 @@ mod tests {
         let project = Path::new(env!("CARGO_MANIFEST_DIR"));
         let data = project.join("../../data");
         let assets = data.join("assets");
-        let build = BuildData::load(&data.join("build_25BM.json")).unwrap();
+        let build = BuildData::load(&project.join("../../test/fixtures/build_25BM.json")).unwrap();
         let mut matcher = SkillTreeMatcher::for_build(&assets, &assets, &build).unwrap();
         matcher.set_skill_view(Some(view), true);
         let path = project.join(format!("../../test/fixtures/skill-pair-{name}.webp"));

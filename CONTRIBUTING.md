@@ -36,9 +36,9 @@
 
 ## 如何验证
 
-文档改动请检查链接、命令和预览。代码改动请在 Windows x64 上使用 PowerShell 7、Node.js 22 或更新的 LTS、npm、稳定版 Rust 和 Windows 资源编译器。MSVC 用户可在安装了 Windows SDK 的开发者 PowerShell 中运行。GNU 工具配置见[开发环境](docs/development.md)。完整打包步骤见 [README](README.md#构建与复测)。
+先看[工程地图](docs/ARCHITECTURE.md)选取改动入口。文档改动请检查链接、命令和预览。代码改动请在 Windows x64 上使用 PowerShell 7、Node.js 22 或更新的 LTS、npm、稳定版 Rust 和 Windows 资源编译器。MSVC 用户可在安装了 Windows SDK 的开发者 PowerShell 中运行。GNU 工具配置见[开发环境](docs/development.md)。完整打包步骤见 [README](README.md#构建与复测)。
 
-从仓库根目录运行下面的命令。它与 Windows 贡献 CI 共用入口，包含资源校验、Node、桌面测试、采集补丁检查和经审核的悬浮层测试。桌面更新测试还使用系统的 Windows PowerShell。按组件选择和扩展输入见[回归测试入口](test/README.md)。
+从仓库根目录运行下面的命令。它与 Windows 贡献 CI 共用入口，包含面板类型检查、资源校验、Node、桌面测试、采集补丁检查和经审核的悬浮层测试。桌面更新测试还使用系统的 Windows PowerShell。按组件选择和扩展输入见[回归测试入口](test/README.md)。
 
 ```powershell
 ./scripts/dev/Test-HongHUD.ps1

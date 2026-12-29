@@ -8,7 +8,9 @@
 
 游戏前台只通过 WGC 捕获游戏窗口。GPU 按客户区裁剪，坐标不含标题栏。捕获失败立即撤销失效帧并退避重建，正常没有新帧时沿用有效缓存。窗口、面板和独立识别任务的约束见[场景识别规则与回放范围](scene-detection.md)。
 
-共用一次抓屏，由[主循环](../src/overlay/src/main.rs)依次处理输入、失效、页面判断、识别、展示和回报。每轮由 [FrameAccess](../src/overlay/src/runtime/schedule.rs) 统一决定可用页面、读卡权限、工匠资格、技能指针和地图任务。切页与弹窗覆盖按[总表 08 的共存矩阵](scene-page-review.md#页面共存矩阵)复核。
+共用一次抓屏，由[主循环](../src/overlay/src/runtime/live.rs)依次处理输入、失效、页面判断、识别、展示和回报。每轮由 [FrameAccess](../src/overlay/src/runtime/schedule.rs) 统一决定可用页面、读卡权限、工匠资格、技能指针和地图任务。切页与弹窗覆盖按[总表 08 的共存矩阵](scene-page-review.md#页面共存矩阵)复核。
+
+各阶段源码见[工程地图](ARCHITECTURE.md#悬浮层一轮做什么)。[窗口与失效](../src/overlay/src/runtime/live/surface.rs)集中处理 `WindowChange` 和 `Work::invalidate`，`Guide::publish` 在[会话模块](../src/overlay/src/runtime/live/controls.rs)统一回报等待与活动状态。当前接口以这些模块为准，下文历史分析仍对照原基线。
 
 | 需要改什么 | 入口 | 约束 |
 |---|---|---|
@@ -39,7 +41,7 @@
 
 验证只覆盖决策片段，未驱动 Windows 热键、托盘、游戏或桌面进程。桌面端收到快捷键选项后调用 `remember` 保存选择，这条路径没有重发显示开关。桌面端主动重新选择写入 `visible: true`，与本例不同。不能据此推断发生频率。
 
-依据见 [桌面端](../src/desktop/src/main.rs) 的 `selection.json`、`remember` 与 `runtime`，[方案校验和能力](../src/shared/build_data/mod.rs) 的 `validate_selection` 与 `has_guidance`，[热键和托盘](../src/overlay/src/overlay.rs) 的 `poll_events`、`show_tray_menu`，以及 [主循环](../src/overlay/src/main.rs) 第 591–695 行。
+依据见 [桌面端](../src/desktop/src/main.rs) 的 `selection.json`、`remember` 与 `runtime`，[方案校验和能力](../src/shared/build_data/mod.rs) 的 `validate_selection` 与 `has_guidance`，[热键和托盘](../src/overlay/src/overlay.rs) 的 `poll_events`、`show_tray_menu`，以及 [历史主循环](https://github.com/HongHUD/HongHUD-D4/blob/a2afcc5c11a116835f611f0c08df0a405efc8365/src/overlay/src/main.rs#L591-L695)。
 
 ## 一、运行全景 · 改造前基线
 

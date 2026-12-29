@@ -6,7 +6,7 @@ use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, HTTRANSPARENT, WM_NC
 #[test]
 #[ignore = "requires Windows desktop"]
 fn offscreen_hellwyrm_rings() {
-    let build = BuildData::load(std::path::Path::new("../../data/build_25BM.json")).unwrap();
+    let build = BuildData::load(std::path::Path::new("../../test/fixtures/build_25BM.json")).unwrap();
     let mut layer =
         Direct2DOverlay::layer(1280, 720, vec![build.variants[0].name.clone()]).unwrap();
     let target = WindowTarget {
@@ -76,7 +76,7 @@ fn offscreen_hellwyrm_rings() {
 // Feed the actual first-frame registration through the normal idle render path.
 impl Direct2DOverlay {
     pub(crate) fn check_minimap_pixels(map: crate::hellwyrm::Layer) {
-        let build = BuildData::load(std::path::Path::new("../../data/build_25BM.json")).unwrap();
+        let build = BuildData::load(std::path::Path::new("../../test/fixtures/build_25BM.json")).unwrap();
         let mut hud = Self::layer(1920, 1080, vec![build.variants[0].name.clone()]).unwrap();
         let target = WindowTarget {
             hwnd: hud.hwnd,

@@ -673,7 +673,7 @@ fn live_webview_selection_and_overlay_acknowledgement() -> Result<()> {
 #[test]
 fn legacy_cache_starts_offline_without_assuming_a_revision() {
     let home = TestHome::new();
-    let legacy: Value = serde_json::from_str(include_str!("../../../data/build_25BM.json")).unwrap();
+    let legacy: Value = serde_json::from_str(include_str!("../../../test/fixtures/build_25BM.json")).unwrap();
     atomic(
         &home.0.join("last.json"),
         &json!({"build":legacy,"variant":4}),
