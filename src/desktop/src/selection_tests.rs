@@ -997,7 +997,8 @@ fn offline_panel_webview() -> Result<()> {
     let mut result = None;
     events.run_return(|event, _, flow| {
         if let Event::UserEvent(Action::Panel(raw)) = event {
-            if raw.contains("\"ready\"") {
+            let message: Value = serde_json::from_str(&raw).expect("panel IPC must be JSON");
+            if message["ready"] == true {
                 ui(&panel, panel_art::CATALOGS);
                 show(&panel,&home.engine(),&session["build"],4,true);
                 ui(&panel,r#"(async()=>{
@@ -1020,18 +1021,19 @@ fn offline_panel_webview() -> Result<()> {
                     document.querySelector('.gear-detail .map-action').click();
                     await document.querySelector('.war-zoom .plan-node img').decode();
                     document.querySelector('.war-zoom').close();
-                    send(proof);
-                  } catch(e) {send({error:String(e)})}
+                    send({panelProof:proof});
+                  } catch(e) {send({panelProof:{error:String(e)}})}
                 })()"#);
-            } else {
-                result = Some(raw);
+            } else if let Some(proof) = message.get("panelProof") {
+                // Target cards can arrive before the async DOM checks finish.
+                result = Some(proof.clone());
             }
         }
         *flow = if result.is_some() || Instant::now() >= deadline {
             ControlFlow::Exit
         } else { ControlFlow::WaitUntil(deadline) };
     });
-    assert_eq!(result.as_deref(), Some(r#"{"pieces":12,"affixes":60}"#));
+    assert_eq!(result, Some(json!({"pieces":12,"affixes":60})));
     Ok(())
 }
 

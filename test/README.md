@@ -8,6 +8,7 @@
 
 | 范围 | 入口与输入 |
 | --- | --- |
+| Phase 8 整体验收与维护 | [非实机结果和复跑步骤](../docs/phase8-validation.md)覆盖[真实记录比对](../docs/phase8-replay.md#复跑入口)、[客户端与攻略修订](../docs/phase8-season.md#复跑)、[双包及更新](../docs/phase8-release.md#复跑)、双端隔离启动和无游戏待机。与正常助手、游戏和重启测试分开运行。 |
 | 巅峰盘盘名和朝向 | 在[真实原图逐帧回放](../docs/scene-detection.md#真实原图逐帧回放)的巅峰盘条目中设置 `check_paragon` 为真，并将 `D4_REAL_PARAGON_GUIDE` 指向本机经核对的同职业攻略选择文件。可选 `D4_REAL_PARAGON_INK` 指向已有的空输出目录，保存离屏绘制层。仅模拟已确认职业这一前置条件，不提供指针或操作。逐图核对盘名、方向、换盘提示、节点坐标和提示卡避让。切换攻略复跑时使用新的结果路径，不能把重复回放计为新增原图。 |
 | 04 单帧回放 | [real_frames::replay](../docs/scene-detection.md#真实原图逐帧回放) 逐张检查实测客户区、页面和局部输入证据。[slot_probe::compare](../docs/scene-input-review.md#复跑按需路径) 设置同修订 `D4_SLOT_GUIDE` 和 `D4_SLOT_PAINT=1` 可验证单帧读卡和离屏绘制。人工断言用 `expected`、`expect_panel` 和 `expect_icon`，过渡帧单列。均为显式运行的忽略测试 |
 | 04 原始顺序 | 在同轮 WGC 片段上用 `D4_REAL_SEQUENCE` 对照原始元数据与 `step`。对携带事件的连续采集先校验清单，再按[连续回放](../docs/scene-input-review.md#连续记录与提交时刻)运行 `slot_probe::demand`。`D4_SLOT_RESTART` 仅填写已确认断档后的首帧文件名，多个用逗号分隔 |
@@ -47,6 +48,6 @@ cargo test --locked --manifest-path src/overlay/Cargo.toml -- capture::tests:: t
 - 发布时额外运行 `equipment_replay::both_25cq_screens_highlight_matching_affixes`。每张原图独立读一次，不补鼠标位置，不把同一静帧重复当成新帧。多项断言使用同一张原图只计一个来源。
 - 历史输入按主要问题单列。`constructed` 含合成或模拟的画面和控件，`edited` 含缩放、拼接、覆盖或改色，`unverified` 缺少可核实的完整原图或采集信息，`mixed` 含低于支持范围的输入或不同来源混用。原用例保留，不运行也不计通过。补齐证据后按[画面规范](../docs/scene-detection.md#游戏画面证据规范)复核，不能仅凭结果调整分类。
 
-[主线试构建记录](https://github.com/HongHUD/HongHUD-D4/actions/runs/52090966477)中的 11 项失败仍待复核。查看 Actions 摘要和逐项日志时，将这些历史缺口与当次实际执行结果分开。
+[主线试构建记录](https://github.com/HongHUD/HongHUD-D4/actions/runs/52090966477)中的 11 项失败已[按输入来源复核](../docs/phase8-validation.md#历史用例)，均待合规原件。历史缺口与当次实际执行结果分开报告，不能将排除计为修复。
 
 更新基线时保留旧批次，关联可追溯的原始输入、人工标注和校验记录。记录已知的游戏构建号、客户区、采样步骤与误差。脱敏副本仅供说明，不作测试输入。不要用待测输出自动覆盖期望结果。
