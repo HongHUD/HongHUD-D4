@@ -754,10 +754,16 @@ impl ScreenCapturer {
         "WGC"
     }
 
+    // Copy the timestamp of an accepted WGC sample, never a wall clock or a
+    // guess for a frame without SystemRelativeTime.
+    pub(crate) fn source_time_100ns(&self) -> Option<i64> {
+        self.wgc.as_ref()?.source_time
+    }
+
     // WGC timestamps use the QPC clock in 100 ns units.
     pub fn trace_source_time(&self) -> Option<Instant> {
         use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-        let source = self.wgc.as_ref()?.source_time?;
+        let source = self.source_time_100ns()?;
         let (mut ticks, mut freq) = (0, 0);
         unsafe { QueryPerformanceFrequency(&mut freq).ok()? };
         let now = Instant::now();

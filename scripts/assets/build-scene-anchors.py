@@ -270,6 +270,74 @@ def scene_art(client, write):
     print(f"Verified {len(frames)} scene icons, {len(refs)} power definitions")
 
 
+def warplan_status(client, write):
+    """Localized node instructions, in the order used by warplan/hover.rs."""
+    from PIL import ImageDraw, ImageFont
+
+    # The talent description and notice in ToolTip use localized SansSerif.
+    panel = client.meta(client.byname[46, "ToolTip"])
+    description = panel.index(b"skill_text_description\0")
+    if struct.unpack_from("<II", panel, description + 308) != (1300, 18):
+        raise ValueError("Unexpected talent description typeface")
+    values = client.loc("UIToolTips")
+    states = [values["SkillsInstructionsNotLearned"], values["SkillsInstructionsCannotLearn"]]
+    if states != ["尚未学习", "无法习得"]:
+        raise ValueError("Unexpected skill instructions")
+    bundle = client.files(client.files("vfs-root")["zhCN_Text"])
+    font = ImageFont.truetype(io.BytesIO(client.get(bundle["payload/1300"])[32:]), 80)
+    masks = bytearray()
+    for text in states:
+        image = Image.new("L", (320, 80))
+        ImageDraw.Draw(image).text((0, 0), text, fill=255, font=font)
+        masks.extend(image.resize((48, 12), Image.Resampling.BOX).tobytes())
+    path = ROOT / "data/scene-warplan-status.bin"
+    if write:
+        path.write_bytes(masks)
+    if path.read_bytes() != masks:
+        raise ValueError("War plan instruction glyphs differ from client")
+    print("Verified two war plan instructions")
+
+
+def mercenary_names(client, write):
+    """Name and active-state glyphs in the order of mercenary_panel::PORTRAITS."""
+    from PIL import ImageDraw, ImageFont
+
+    panel = client.meta(client.byname[46, "Mercenary"])
+    for control in (b"MercTypeName\0", b"MercStatus\0"):
+        if struct.unpack_from("<II", panel, panel.index(control) + 372) != (1300, 16):
+            raise ValueError(f"Unexpected font in {control!r}")
+    labels = []
+    for owner, expected in (
+        ("ShieldBearer", "拉赫尔"), ("BerserkerCrone", "瓦尔亚纳"),
+        ("CursedChild", "奥德金"), ("BountyHunter", "苏波"),
+    ):
+        actor = "Mercenary_" + owner
+        definition = client.meta(client.byname[141, "MercenaryClass_" + owner])
+        name = client.loc("Actor_" + actor)["Name"]
+        if struct.unpack_from("<I", definition, 24)[0] != client.byname[1, actor] or name != expected:
+            raise ValueError(f"Mercenary actor or label changed for {owner}")
+        labels.append(name)
+    active = client.loc("MercenaryUI")["Status_Mercenary_Active"]
+    if active != "激活：":
+        raise ValueError("Unexpected active status")
+    labels.append(active[:-1])
+    bundle = client.files(client.files("vfs-root")["zhCN_Text"])
+    font = ImageFont.truetype(io.BytesIO(client.get(bundle["payload/1300"])[32:]), 80)
+    masks = bytearray()
+    for char in "".join(labels):
+        glyph = Image.new("L", (80, 80))
+        ImageDraw.Draw(glyph).text((0, 0), char, font=font, fill=255)
+        if not glyph.getbbox():
+            raise ValueError(f"Missing glyph {char}")
+        masks.extend(glyph.resize((12, 12), Image.Resampling.BOX).tobytes())
+    path = ROOT / "data/scene-mercenary-names.bin"
+    if write:
+        path.write_bytes(masks)
+    if path.read_bytes() != masks:
+        raise ValueError("Mercenary names differ from client")
+    print("Verified four mercenary name masks and active status")
+
+
 def rank_glyphs(client, write):
     # Both SkillRank widgets reference the localized SansSerif font. Store
     # normalized masks for these ranks and the tooltip. No font file is distributed.
@@ -536,6 +604,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", type=Path, required=True)
     parser.add_argument("--write", action="store_true")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--mercenary-names-only", action="store_true")
+    scope.add_argument("--warplan-status-only", action="store_true")
     args = parser.parse_args()
     header, *rows = (args.client / ".build.info").read_text().splitlines()
     fields = [column.split("!")[0] for column in header.split("|")]
@@ -546,6 +617,13 @@ def main():
     sys.argv = [sys.argv[0], str(args.client)]
     import client_archive as client
 
+    if not args.mercenary_names_only:
+        warplan_status(client, args.write)
+    if args.warplan_status_only:
+        return
+    mercenary_names(client, args.write)
+    if args.mercenary_names_only:
+        return
     selection_templates(client, args.write)
     disconnect_templates(client, args.write)
     hud_templates(client, args.write)

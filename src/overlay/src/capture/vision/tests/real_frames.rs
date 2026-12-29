@@ -4,7 +4,11 @@ use super::*;
 use crate::capture::{whispers, CaptureStatus, GameWindows, ScreenCapturer};
 use std::{fs, io::Write, path::PathBuf, time::Duration};
 
+mod activities;
+mod class_options;
+mod crafting;
 mod identity;
+mod maps;
 mod sequence;
 mod talisman;
 
@@ -148,7 +152,9 @@ fn enchant_panel() {
     let mut gpu = Hardware::new();
     let src = gpu.upload(&pixels, size);
     let view = crate::matcher::ViewKind::Panel;
-    assert_eq!(classify(&pixels, size, gpu.run(&src, size)), crate::scene::Scene::SkillTree(view));
+    let evidence = gpu.run(&src, size);
+    let scene = classify(&pixels, size, evidence);
+    assert_eq!(scene, crate::scene::Scene::SkillTree(view));
     let frame = crate::icon_rim::RimFrame { pixels: &pixels, width: size.0, height: size.1 };
     let draw = crate::overlay::real_tree::inspect(&frame, &guide, view, None, None);
     println!("{draw}");
@@ -160,6 +166,13 @@ fn enchant_panel() {
     let mut wanted: Vec<_> = expected.into_iter().map(|id| (id, [true; 4])).collect();
     wanted.sort_unstable();
     assert_eq!(found, wanted);
+    if let Some(class_path) = std::env::var_os("D4_REAL_CLASS_GUIDE") {
+        assert!(fs::read(class_path).unwrap() == fs::read(&guide).unwrap(),
+            "tree and slot checks require the same verified selection");
+        let mut guide = class_options::load_guide().unwrap();
+        let page = crate::paragon::Frame { pixels: &pixels, width: size.0, height: size.1 };
+        println!("{}", guide.inspect(&page, scene, evidence, None));
+    }
 }
 
 #[test]
@@ -187,6 +200,10 @@ fn replay() {
     let mut panels = std::env::var_os("D4_REAL_OCR").map(|assets| {
         crate::native_ocr::OcrWorker::start_paragon(std::path::Path::new(&assets)).unwrap()
     });
+    let mut craft_replay = crafting::Replay::open();
+    let mut activities = activities::Replay::load();
+    let mut class_guide = class_options::load_guide();
+    let mut maps = maps::Replay::open();
     let mut hero_reader = std::env::var_os("D4_LOBBY_OCR").map(|assets| {
         crate::native_ocr::OcrWorker::start_paragon(std::path::Path::new(&assets)).unwrap()
     });
@@ -286,6 +303,9 @@ fn replay() {
         };
         if !crate::capture::has_visual_detail(&pixels) {
             assert!(same_client(), "{id}: changed client bytes");
+            if let Some(replay) = &mut maps {
+                replay.clear();
+            }
             let trace = sequence.as_mut().map(|s| s.interrupt(source));
             writeln!(log, "{}", serde_json::json!({
                 "id":id, "size":size, "capture":"InvalidFrame", "sequence":trace
@@ -349,10 +369,14 @@ fn replay() {
             input_cost(&mut gpu, &src, (x, y), &pixels, size, &id);
         }
         let detected = classify(&pixels, size, found);
+        let mut global_bounds = [None; 2];
         let global = (global_candidate.is_some() || std::env::var_os("D4_REAL_GLOBAL").is_some()).then(|| {
             let start = Instant::now();
             let found = crate::affix_card::CardLocator::default().find_global(&pixels, size, -1);
             let elapsed = start.elapsed().as_micros();
+            if let Some(card) = &found {
+                global_bounds = [Some(card.hovered), card.equipped];
+            }
             let rect = |r: crate::matcher::RectI| [r.x, r.y, r.w, r.h];
             serde_json::json!({"candidate":found.is_some(),"us":elapsed,
                 "bounds":found.map(|c| [Some(rect(c.hovered)), c.equipped.map(rect)])})
@@ -470,6 +494,9 @@ fn replay() {
             }).unwrap_or_default());
         }
         let trace = sequence.as_mut().map(|s| s.observe(detected, f, &page, source, step, &mut errors));
+        let map_detail = maps.as_mut().map(|replay| {
+            replay.inspect(&id, &page, f, detected, sequence.as_ref(), global_bounds)
+        });
         let identity = identity::inspect(&id, &page, detected, f, identity, &mut errors);
         if check_workers && check_tree {
             let class = crate::character_class::PanelMatch::worker_once(&page, detected);
@@ -560,11 +587,17 @@ fn replay() {
             crate::overlay::real_paragon::inspect(&page, field, &guide, &id)
         });
         let war = crate::warplan::replay_evidence(&page);
+        let activity = activities.as_mut().map(|a| {
+            a.inspect(&id, &page, detected, found, sequence.as_ref())
+        });
         let crafting = crate::artisan::replay_sheet(&page);
-        let labels = panels
-            .as_mut()
-            .and_then(|p| crate::artisan::replay_labels(&page, p));
+        let (labels, craft_detail) = crafting::inspect(
+            &page, f, detected, panels.as_mut(), craft_replay.as_mut(), sequence.as_ref(),
+        );
         let expertise = crate::expertise::replay_rows(&page);
+        let class_options = class_guide.as_mut().map(|guide| {
+            guide.inspect(&page, detected, found, sequence.as_ref())
+        });
         assert!(
             (bullet_rows.is_empty() && marker_rows.is_empty()) || cards.is_some(),
             "{id}: row checks require D4_REAL_OCR"
@@ -607,10 +640,13 @@ fn replay() {
             "global":global, "identity":identity, "skill_profile":skill_profile,
             "hero":hero,"sequence":trace,"prompt_seeds":seeds, "prompts":found.prompts, "input_tabs":input_tabs, "id":id, "size":size,"board_start":board_start,"board_draw":board_draw,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
             "world_map":found.world_map,"whispers":found.whispers, "hud":found.hud, "scores":found.hud_scores,
+            "activity":activity, "class_options":class_options, "craft_detail":craft_detail,
+            "map_detail":map_detail,
             "equipment":equipment,"war":war,"crafting":crafting,"craft_labels":labels,"expertise":expertise,"controls":controls,"bar":found.bar_pose, "vote":format!("{:?}",found.vote), "scene":observed, "wall_us":wall
         })).unwrap();
     }
     // A replay may end before the next periodic telemetry window.
+    if let Some(replay) = maps { replay.finish(); }
     crate::telemetry::flush();
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }

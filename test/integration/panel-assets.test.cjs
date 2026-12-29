@@ -5,6 +5,40 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
+test('packaged mercenary metadata contains the reviewed definitions and references client artwork', () => {
+  const meta = require('../../data/panel-meta.json');
+  const icons = require('../../data/panel-index.json');
+  const {catalog} = require('../baselines/mercenary-11.json');
+  assert.deepEqual(meta.mercenaryCatalog, catalog);
+  const checkIcon = id => {
+    const entry = icons['merc-' + id];
+    assert(entry && entry[1] > 0, 'Missing mercenary art ' + id);
+    assert(entry[2].startsWith('client/') && entry[2].endsWith('/' + id), entry[2]);
+  };
+  for (const member of catalog.members) {
+    for (const {skill} of member.nodes) {
+      assert.equal(skill.char, member.key);
+      assert.equal(meta.merc[skill.key].id, skill.id);
+      assert(meta.merc[skill.key].desc.trim().length > 0);
+      checkIcon(skill.icon);
+    }
+  }
+  for (const opportunity of catalog.opportunities) checkIcon(opportunity.icon);
+});
+
+if (process.env.D4_CLIENT_LIBRARY && process.env.D4_IMPORT_REPLAY) {
+  test('the offline mercenary directory reproduces the shipped metadata without writing', () => {
+    const file = path.resolve(__dirname,'../../data/panel-meta.json');
+    const before = fs.readFileSync(file);
+    const tool = path.resolve(__dirname,'../../scripts/assets/panel/panel-mercenary.cjs');
+    const run = dir => execFileSync(process.execPath, [tool, '--library',
+      process.env.D4_CLIENT_LIBRARY, '--dirs', dir], {encoding:'utf8', stdio:'pipe'});
+    assert.match(run(path.join(process.env.D4_IMPORT_REPLAY,'dirs.json')), /\bunchanged\s*$/);
+    assert.throws(() => run(file), /Missing or unreviewed mercenary directory/);
+    assert(before.equals(fs.readFileSync(file)));
+  });
+}
+
 test('client refresh preserves custom portraits and validates before installing a deduplicated pack', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'panel assets '));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

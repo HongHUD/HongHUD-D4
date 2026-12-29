@@ -72,9 +72,8 @@ impl Target {
         found.filter(|_| best >= 0.77 && best - second >= 0.12)
     }
     pub(super) fn read(&self, f: &Frame<'_>) -> Option<Reading> {
-        let equipped = rim(f, 572, 53, 52)
-            .then(|| self.at(f, 2096., 571.5, 86.))
-            .flatten();
+        let skill_center = skill_center(f);
+        let equipped = skill_center.and_then(|(x, y)| self.at(f, x as f32, y as f32, 86.));
         let target = self.skills.iter().find(|s| s.target)?;
         let mut count = 0;
         let mut candidate = None;
@@ -110,6 +109,7 @@ impl Target {
         Some(Reading {
             member: self.member,
             active: equipped.map(|s| s.name),
+            skill_center,
             target: target.name,
             candidate: candidate.filter(|_| equipped.is_some() && count >= 2),
             trigger,
@@ -119,6 +119,46 @@ impl Target {
 
 fn red([r, g, b]: [u8; 3]) -> bool {
     r > 60 && r / 2 > g.max(b)
+}
+
+// A hover can tint the four red rails of ReinforcementsTrack_Skill.
+// Measure the square first; the picker below never supplies its evidence.
+fn skill_center(f: &Frame<'_>) -> Option<(i32, i32)> {
+    use crate::icon_rim::{RimFrame, RimShape};
+    let (s, left) = Anchor::Right.mapping(f.width as i32, f.height as i32);
+    let frame = RimFrame {
+        pixels: f.pixels,
+        width: f.width,
+        height: f.height,
+    };
+    let shape = RimShape::Square;
+    let scale = 53. * s / shape.nominal_rim(0., 0., 1.).rx;
+    let (rim, _) = frame.locate_skill(shape, 2096. * s + left, 572. * s, scale)?;
+    let (x, y) = (
+        ((rim.x - left) / s).round() as i32,
+        (rim.y / s).round() as i32,
+    );
+    if x.abs_diff(2096) > 4 || y.abs_diff(572) > 4 {
+        return None;
+    }
+    for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        let confirmed = (-5..=5)
+            .filter(|&t| {
+                (50..=55).any(|d| {
+                    let [r, g, b] = pixel(
+                        f,
+                        (x + dx * d + dy * t) as usize,
+                        (y + dy * d + dx * t) as usize,
+                    );
+                    r.saturating_sub(g.max(b)) > 45
+                })
+            })
+            .count();
+        if confirmed < 6 {
+            return None;
+        }
+    }
+    Some((x, y))
 }
 pub(super) fn page(f: &Frame<'_>) -> bool {
     [(1998, 238), (2072, 238), (1998, 276), (2072, 276)]
@@ -141,21 +181,34 @@ fn rim(f: &Frame<'_>, y: usize, dx: usize, dy: usize) -> bool {
     .into_iter()
     .all(|(x, y)| (x - 1..=x + 1).any(|u| (y - 1..=y + 1).any(|v| red(pixel(f, u, v)))))
 }
+#[cfg_attr(test, derive(serde::Serialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Reading {
     member: &'static str,
     active: Option<&'static str>,
+    skill_center: Option<(i32, i32)>,
     target: &'static str,
     candidate: Option<i32>,
     trigger: Option<&'static str>,
 }
 impl Reading {
+    pub(super) fn report(self) -> serde_json::Value {
+        serde_json::json!({
+            "page": "reinforcement", "member": self.member,
+            "active_skill": self.active, "skill_matched": self.active.map(|s| s == self.target),
+            "candidate_visible": self.candidate.is_some(), "confirmed_trigger": self.trigger,
+        })
+    }
+
     pub(super) fn marks(self) -> [Option<Mark>; 6] {
         let mut marks = [None; 6];
-        if self.active == Some(self.target) {
+        if let Some((x, y)) = self
+            .skill_center
+            .filter(|_| self.active == Some(self.target))
+        {
             marks[0] = Some(Mark::Ring {
-                x: 2096,
-                y: 572,
+                x,
+                y,
                 radius: 69,
                 matched: true,
             });

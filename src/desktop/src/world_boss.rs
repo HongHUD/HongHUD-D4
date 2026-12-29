@@ -1,7 +1,7 @@
 use super::{atomic, ui};
 #[path = "../../shared/boss_notice.rs"]
 mod boss_notice;
-use boss_notice::{BossNotice, PERIOD};
+use boss_notice::{next_spawn, BossNotice, PERIOD};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -10,13 +10,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use wry::WebView;
-
-// Regular world boss rotation, 2026-12-14 19:00 UTC. See docs/player-guide.md.
-const ANCHOR: i64 = 1_797_274_800;
-
-fn next_spawn(now: i64) -> i64 {
-    now + PERIOD - (now - ANCHOR).rem_euclid(PERIOD)
-}
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
 struct Settings {
@@ -175,6 +168,23 @@ impl Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use boss_notice::ANCHOR;
+
+    #[test]
+    fn regular_rotation_and_the_spawn_minute_use_separate_boundaries() {
+        let mut settings = Settings { lead: 5, sound: false, pinned: true, notified: 0 };
+        for spawn in [ANCHOR - PERIOD, ANCHOR, ANCHOR + 98 * PERIOD] {
+            assert_eq!(settings.notice(spawn - 301), (None, false));
+            assert_eq!(settings.notice(spawn - 300), (Some(spawn), true));
+            assert_eq!(settings.notice(spawn - 1), (Some(spawn), false));
+            assert_eq!(next_spawn(spawn - 1), spawn);
+            for elapsed in [0, 1, 59] {
+                assert_eq!(next_spawn(spawn + elapsed), spawn + PERIOD);
+                assert_eq!(settings.notice(spawn + elapsed), (Some(spawn), false));
+            }
+            assert_eq!(settings.notice(spawn + 60), (None, false));
+        }
+    }
     #[test]
     fn rotation_uses_utc_on_both_sides_of_anchor() {
         assert_eq!(next_spawn(ANCHOR - 1), ANCHOR);

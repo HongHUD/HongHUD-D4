@@ -93,6 +93,43 @@ pub(crate) struct Layer {
 }
 
 impl Layer {
+    #[cfg(test)]
+    pub(crate) fn start_replay(&mut self) {
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        self.start(&data, &data).unwrap();
+        // Refuse to run if an unrelated test already initialized the global
+        // index with its own fixture instead of the shipped map data.
+        assert!(self.enabled() && terrain::uses_pack(&data.join("hellwyrm")),
+            "map replay requires a fresh process and the product atlas");
+    }
+
+    // A static replay may wait for the one real search on this capture.
+    // It may not vote again, infer an input event or advance a clock.
+    #[cfg(test)]
+    pub(crate) fn finish_replay(&mut self, frame: &Frame<'_>, now: Instant) {
+        let start = Instant::now();
+        while self.active() && self.lock.is_none()
+            && self.worker.as_ref().is_some_and(|w| !w.ready())
+        {
+            assert!(start.elapsed() < Duration::from_secs(30), "map search stalled");
+            std::thread::yield_now();
+            self.poll(frame, now);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replay_pose(&self, now: Instant) -> serde_json::Value {
+        let pose = |p: Pose| serde_json::json!([p.zone, p.scale, p.tx, p.ty]);
+        serde_json::json!({
+            "view":self.view.map(|v| [v.left, v.top, v.right, v.bottom]),
+            "locked_pose":self.lock.map(|(_, p)| pose(p)),
+            "verified_this_capture":self.lock.is_some() && self.verified == Some(now),
+            "displayed":self.displayed.filter(|_| self.marks.visible()).map(|(_, p)| pose(p)),
+            "zone":self.marks.visible().then_some(&self.marks.zone),
+            "points":self.marks.points, "radius":self.marks.radius, "arrow":self.marks.arrow,
+        })
+    }
+
     pub fn start(&mut self, home: &std::path::Path, data: &std::path::Path) -> std::io::Result<()> {
         if !self.options.minimap && !self.options.world {
             self.pending = Some((home.to_owned(), data.to_owned()));

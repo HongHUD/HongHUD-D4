@@ -147,7 +147,9 @@ impl Mouse<'_> {
                     sum.1 += v;
                 }
             }
-            if count >= 4 {
+            // Three seeds only nominate a fit for independent circle,
+            // diamond and adjacency checks below. They cannot authorize it.
+            if count >= 3 {
                 poses.push((
                     count,
                     (sum.0 as f32 / count as f32).round() as i32,
@@ -162,7 +164,25 @@ impl Mouse<'_> {
         {
             return None;
         }
-        self.project_visible(branch, dx, dy, gain)
+        let hits = self.project_visible(branch, dx, dy, gain)?;
+        if count < 4 {
+            // A different page can have an identical row of discs. In the
+            // absence of a fourth coarse vote, require a fourth measured
+            // circle and two different choices joined to measured circles
+            // by the current branch. Focus position is not an anchor.
+            let visible = |id| hits.iter().any(|&(n, _, _)| n == id);
+            let is_disc = |id| nodes.iter().any(|(n, _)| n.id == id && n.kind == "passive");
+            let circles = hits.iter().filter(|(id, _, _)| is_disc(*id)).count();
+            let linked_choices = hits.iter().filter(|(id, _, _)| {
+                !is_disc(*id) && branch.edges.iter().any(|&[a,b]| {
+                    (a == *id && visible(b) && is_disc(b)) || (b == *id && visible(a) && is_disc(a))
+                })
+            }).count();
+            if circles < 4 || linked_choices < 2 {
+                return None;
+            }
+        }
+        Some(hits)
     }
 
     fn project_visible(&self, branch: &WarplanBranch, dx: i32, dy: i32, gain: i32) -> Option<Vec<(u32, i32, i32)>> {

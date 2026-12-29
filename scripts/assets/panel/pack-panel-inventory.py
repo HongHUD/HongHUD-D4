@@ -180,7 +180,7 @@ for cell, frame in symbols.items():
     put("cell-"+str(cell),frame)
 for legacy in ("tiles","frames","uniqueItem-1297148016"):
     assets.pop(legacy,None)
-mercs = json.loads((root / "test/baselines/mercenary-11.json").read_bytes())["catalog"]
+mercs = metadata["mercenaryCatalog"]
 for member in mercs["members"]:
     for n in member["nodes"]:
         put("merc-"+str(n["skill"]["icon"]), n["skill"]["icon"])

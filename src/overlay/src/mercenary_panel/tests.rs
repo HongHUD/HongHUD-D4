@@ -29,6 +29,22 @@ fn build(id: &str) -> BuildData {
     build_from(&raw, id)
 }
 
+#[test]
+fn missing_art_does_not_shrink_the_author_route() {
+    // Check resolution only. No captured or generated screen is needed.
+    let mut raw: Value = serde_json::from_str(include_str!("../../../../test/baselines/mercenary-11.json")).unwrap();
+    let member = raw["catalog"]["members"].as_array_mut().unwrap().iter_mut()
+        .find(|m| m["key"] == RAHEIR.0).unwrap();
+    let last = member["nodes"].as_array_mut().unwrap().iter_mut()
+        .find(|n| n["id"] == 15).unwrap();
+    last["skill"]["icon"] = Value::from(u32::MAX);
+    let build = build_from(&raw, "25BM");
+    let plan = Plan::new(&build, 4).unwrap();
+    assert_eq!(plan.nodes.len(), 4);
+    assert_eq!(plan.selected, [2, 5, 9]);
+    assert!(Plan::new(&build, 1).unwrap().nodes.iter().all(Option::is_some));
+}
+
 fn build_from(raw: &Value, id: &str) -> BuildData {
     let plan = raw["plans"]
         .as_array()
@@ -426,7 +442,7 @@ fn raheir_ignores_the_free_trait_and_only_counts_the_current_frames_red_rims() {
         let view = other.read(&f).unwrap();
         assert_eq!(
             view.summary(),
-            "拉赫尔 · 攻略技能确认已选 0/4 · 白圈为待选目标"
+            "拉赫尔 · 攻略技能确认已选 0/4 · 白圈表示尚未确认"
         );
         assert_eq!(view.marks().into_iter().flatten().count(), 4);
     }

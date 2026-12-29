@@ -178,13 +178,9 @@ impl Plan {
         // The shared decoder checks version, variant number, unique class
         // keys and group/category consistency, regardless of source order.
         let plan = build.class_plan(index)?;
-        let target = SHARDS.iter().position(|s| {
-            plan.choices
-                .iter()
-                .any(|c| c.key == s.key && c.name == s.name)
-        })?;
-        let fragment = if plan.choices.len() == 2 {
-            let choice = plan.choices.iter().find(|c| c.name.ends_with("残片"))?;
+        let primary = plan.choices.first()?;
+        let target = SHARDS.iter().position(|s| primary.key == s.key)?;
+        let fragment = if let Some(choice) = plan.choices.get(1) {
             let suffix = choice.key.strip_prefix(SHARDS[target].key)?;
             scene_symbols::power(choice.key)?;
             Some(["_A", "_B", "_C"].iter().position(|&k| k == suffix)?)
@@ -220,6 +216,16 @@ pub(crate) struct View {
 }
 
 impl View {
+    #[cfg(test)]
+    pub(crate) fn replay(self) -> serde_json::Value {
+        serde_json::json!({
+            "target": SHARDS[self.plan.target].key,
+            "current": self.selected.map(|i| SHARDS[i].key),
+            "selected": self.selected.map(|i| i == self.plan.target),
+            "fragment_selected": self.fragment,
+        })
+    }
+
     pub(crate) fn matched(self) -> bool {
         self.selected == Some(self.plan.target)
     }

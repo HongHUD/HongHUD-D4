@@ -169,8 +169,15 @@ fn choices<'a>(class: &str, catalog: &'a Value, source: &'a Value) -> Option<Vec
         }
         insert(key, group)?;
     }
-    if groups.contains("fragment") && !groups.contains("shard") {
-        return None;
+    if groups.contains("fragment") {
+        if !groups.contains("shard") {
+            return None;
+        }
+        // The catalog owns the role. Both the class hint and the overlay
+        // need the primary shard first, without rewriting source.expertise.
+        if definition(&catalog["expertise"], class, rows[0].key)?["category"] == "fragment" {
+            rows.swap(0, 1);
+        }
     }
     Some(rows)
 }
@@ -335,6 +342,22 @@ mod tests {
     }
     fn load(value: Value) -> BuildData {
         serde_json::from_value::<BuildData>(value).unwrap().with_class_hints()
+    }
+
+    #[test]
+    fn shard_hint_uses_category_without_reordering_the_import() {
+        let mut source = sample("25xA");
+        let original = load(source.clone());
+        let expected = original.class_hint(0, Some("Warlock")).unwrap();
+        let choices = &mut source["variants"][0]["source"]["expertise"];
+        choices.as_array_mut().unwrap().reverse();
+        let reversed = choices.clone();
+        let parsed = load(source);
+        assert_eq!(parsed.class_hint(0, Some("Warlock")), Some(expected));
+        assert_eq!(parsed.variants[0].source.as_ref().unwrap().fields["expertise"], reversed);
+        let mut missing = sample("25xA");
+        missing["variants"][0]["source"]["expertise"].as_array_mut().unwrap().remove(0);
+        assert!(load(missing).class_plan(0).unwrap().choices.is_empty());
     }
 
     #[test]

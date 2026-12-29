@@ -140,10 +140,12 @@ fn every_page_obeys_visibility_class_and_input_before_dispatch() {
                         _ => CardPolicy::AllowGlobal,
                     };
                     assert_eq!(access.card_policy(), policy, "{input:?} {scene:?}");
+                    assert_eq!(access.show_boss(false), show);
+                    assert_eq!(access.show_boss(true), show && scene == Scene::GameplayHud);
                     assert!(!access.can_craft(mode, true));
                     assert_eq!(
                         access.can_craft(mode, false),
-                        active
+                        active && input != PanelInput::Uncertain
                             && matches!(
                                 scene,
                                 Scene::Equipment

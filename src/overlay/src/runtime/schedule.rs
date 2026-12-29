@@ -171,6 +171,12 @@ impl<'a> FrameAccess<'a> {
         }
     }
 
+    /// The clock uses the same observed frame and session gate as terrain.
+    /// A pending panel must hide a gameplay-only reminder on the first frame.
+    pub(crate) fn show_boss(self, gameplay_only: bool) -> bool {
+        self.show && (!gameplay_only || self.tracker.observed() == Scene::GameplayHud)
+    }
+
     pub(crate) fn card_policy(self) -> CardPolicy {
         let input = self.tracker.input;
         let bag = matches!(self.tracker.observed(), Scene::Equipment | Scene::Talisman);
@@ -190,8 +196,10 @@ impl<'a> FrameAccess<'a> {
     /// A crafting sheet has its own current-frame evidence. Never read
     /// through a game tooltip or over an unrelated page's retained view.
     pub(crate) fn can_craft(self, mode: WorkMode, card_present: bool) -> bool {
-        self.active
-            && !card_present
+        // A skipped scanner has no bounds even if a card covers the sheet.
+        // Wait for a usable input and page before trusting an empty result.
+        !card_present
+            && self.card_policy() != CardPolicy::Skip
             && matches!(
                 self.tracker.observed(),
                 Scene::Equipment

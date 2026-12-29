@@ -65,6 +65,14 @@ use windows::Win32::UI::WindowsAndMessaging::WM_INPUT;
 
 mod skill_captions;
 #[cfg(test)]
+mod replay_surface;
+#[cfg(test)]
+pub(crate) mod activities_replay;
+#[cfg(test)]
+mod class_options_replay;
+#[cfg(test)]
+mod crafting_replay;
+#[cfg(test)]
 pub(crate) mod real_tree;
 #[cfg(test)]
 pub(crate) mod real_paragon;
@@ -1211,7 +1219,7 @@ impl Direct2DOverlay {
             self.ensure_skill_font((self.height / 80).clamp(11, 24));
         } else if (paragon.is_some() || feedback.assignment.is_some() || feedback.talisman.is_some()
             || feedback.mercenary.is_some() || feedback.mechanic.is_some() || feedback.enchant_slots.is_some() || expertise.is_some() || feedback.shards.is_some()) && self.visibility.enabled() {
-            self.ensure_skill_font(15);
+            self.ensure_skill_font(crate::expertise::mechanics::BADGE_FONT);
         } else if self.visibility.enabled() && m.locked {
             self.ensure_skill_font(font_px);
         }
@@ -1379,7 +1387,7 @@ impl Direct2DOverlay {
             {
                 self.with_panel(Anchor::Right, || {
                     let fragment = feedback.shards.and_then(|view|view.fragment_line());
-                    if let Some(plan)=plans {
+                    if let Some(plan) = plans.filter(|_| expertise.is_none_or(|v| v.badge_visible)) {
                         let picked = u8::from(matched) | (u8::from(fragment.is_some_and(|v|v.3)) << 1);
                         self.draw_mechanic(&plan.mechanics, picked);
                     }
@@ -1522,7 +1530,7 @@ impl Direct2DOverlay {
             if self.visibility.enabled() && game_class == Some(CharacterClass::Sorcerer) {
                 if let Some(centered) = feedback.enchant_slots {
                     self.with_panel(if centered { Anchor::Center } else { Anchor::Right }, || {
-                        for mark in feedback.mechanic_marks.marks.into_iter().flatten().filter(|m| m.matched) {
+                        for mark in feedback.mechanic_marks.marks.into_iter().flatten().filter(|m| m.matched()) {
                             let r = mark.rect;
                             let (rx, ry) = (r.w as f32 * 0.5, r.h as f32 * 0.5);
                             self.draw_enchant(r.x as f32 + rx, r.y as f32 + ry, rx, ry, true);
@@ -1539,7 +1547,7 @@ impl Direct2DOverlay {
                             let y = (r.y + r.h + 4) as f32;
                             self.d2d_rt.FillRectangle(&D2D_RECT_F {
                                 left: r.x as f32, top: y, right: (r.x+r.w) as f32, bottom: y + 3.,
-                            }, self.goal_brush(mark.matched));
+                            }, self.goal_brush(mark.matched()));
                         }
                     });
                 }

@@ -290,14 +290,71 @@ fn selected(f: &Frame<'_>) -> Option<usize> {
     hits.next().is_none().then_some(i)
 }
 
+// On WeaponExpertise (679382), ToolTip.barbarian_expertise (4046) can
+// place its title or effect text under the side badge. Look for a line of
+// narrow, high-contrast pale strokes in either badge rectangle. The text
+// can be visible before the full card frame. This is a drawing veto only,
+// independent of the technique slot, the focused row and the rank.
+fn covers_text(f: &Frame<'_>, rect: crate::matcher::RectI) -> bool {
+    let (w, h) = (f.width as i32, f.height as i32);
+    let anchor = crate::ui_layout::Anchor::Right;
+    let (left, top) = anchor.xy(w, h, rect.x, rect.y);
+    let (right, bottom) = anchor.xy(w, h, rect.x + rect.w, rect.y + rect.h);
+    let step = (3. * anchor.mapping(w, h).0).round().max(1.) as i32;
+    if left < step || top < 0 || right + step > w || bottom > h {
+        return true;
+    }
+    let mut lines = 0;
+    for y in top..bottom {
+        let mut next = left;
+        let mut strokes = 0;
+        let row = &f.pixels[y as usize * f.width * 4..];
+        for x in left..right {
+            if x < next {
+                continue;
+            }
+            let p = x as usize * 4;
+            let [b, g, r] = [row[p], row[p + 1], row[p + 2]];
+            let gap = 4 * step as usize;
+            let edge = row[p + 1 - gap].max(row[p + 1 + gap]);
+            if (pale([r, g, b]) || white([r, g, b])) && u16::from(g) * 2 > u16::from(edge) * 3 {
+                next = x + 2 * step;
+                strokes += 1;
+                if strokes >= 4 {
+                    break;
+                }
+            }
+        }
+        if strokes >= 4 {
+            lines += 1;
+            if lines >= step {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct View {
     target: usize,
     selected: Option<usize>,
     level: Option<u8>,
+    pub(crate) badge_visible: bool,
 }
 
 impl View {
+    #[cfg(test)]
+    pub(crate) fn replay(self) -> serde_json::Value {
+        serde_json::json!({
+            "target": ROWS[self.target].key,
+            "current": self.selected.map(|i| ROWS[i].key),
+            "selected": self.selected.map(|i| i == self.target),
+            "level": self.level,
+            "badge_visible": self.badge_visible,
+        })
+    }
+
     pub(crate) fn matched(self) -> bool {
         self.selected == Some(self.target)
     }
@@ -344,7 +401,9 @@ pub(crate) fn read(
         return None;
     }
     let level = (definition["ranks"] == 10).then(|| row.level(f)).flatten();
-    Some(View { target, selected: selected(f), level })
+    let badge = mechanics::badge_layout(f.width as i32, f.height as i32, 0, row.title);
+    let badge_visible = !badge.into_iter().any(|rect| covers_text(f, rect));
+    Some(View { target, selected: selected(f), level, badge_visible })
 }
 
 // A confirmed character always takes precedence. A unique class-specific
@@ -426,12 +485,12 @@ mod tests {
                 assert_eq!(row.level(&f), Some(expected), "{name} {}", row.title);
             }
             let actual = read(&f, &b, 4, class).unwrap();
-            assert_eq!(actual, View { target: 4, selected: Some(4), level: Some(10) });
+            assert_eq!((actual.target, actual.selected, actual.level), (4, Some(4), Some(10)));
             assert!(actual.matched() && actual.summary().contains("技巧槽已选"));
             assert_eq!(actual.line(), (2059, 926, 144));
             // Synthetic author change only. The real 25BM variants all choose polearm.
             let other = read(&f, &b, 0, class).unwrap();
-            assert_eq!(other, View { target: 0, selected: Some(4), level: Some(1) });
+            assert_eq!((other.target, other.selected, other.level), (0, Some(4), Some(1)));
             assert_eq!(other.line(), (1960, 278, 120));
             assert!(!other.matched() && other.summary().contains("技巧槽当前为长柄武器专精"));
             assert!(read(&f, &b, 4, confirmed(Some(CharacterClass::Rogue), observed)).is_none());
@@ -505,7 +564,7 @@ mod tests {
         let rgba = image("axe");
         let f = frame(&rgba);
         let v = read(&f, &b, sel.variant, class).unwrap();
-        assert_eq!(v, View { target: 4, selected: Some(4), level: Some(10) });
+        assert_eq!((v.target, v.selected, v.level), (4, Some(4), Some(10)));
         println!("{} {:?}", v.summary(), v.line());
         let root = PathBuf::from(env::var_os("D4_EXPERTISE_WGC").unwrap());
         for name in ["tree-side", "tree-full", "pad-paragon-34", "assign"] {
