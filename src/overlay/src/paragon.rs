@@ -133,6 +133,13 @@ impl ParagonView {
         }
     }
 
+    // The picker highlights controls while the underlying nodes are dimmed.
+    // The desktop and the in-game status must agree about that result.
+    pub(crate) fn located(&self, width: i32, height: i32) -> bool {
+        !self.controls.is_empty() || self.observed_board().is_some()
+            || self.visible_marks(width, height).next().is_some()
+    }
+
     pub fn visible_marks(
         &self,
         width: i32,

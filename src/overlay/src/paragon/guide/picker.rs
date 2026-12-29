@@ -108,10 +108,49 @@ pub(super) fn controller_portal(frame: &Frame<'_>, mut field: Field, build: &Bui
     field.clip.w = (frame.width as f32 - frame.height as f32 * 0.60) as i32 - field.clip.x;
     if field.clip.w <= 0 || !field.covers(cx, cy, frame) { return None; }
     let mut grid = frame.grid(field)?;
-    let col = ((cx - grid.x) / grid.pitch).round() as i32;
-    let row = ((cy - grid.y) / grid.pitch).round() as i32;
+    let mut col = ((cx - grid.x) / grid.pitch).round() as i32;
+    let mut row = ((cy - grid.y) / grid.pitch).round() as i32;
     let (x, y) = grid.point(col, row);
     if (x - cx).hypot(y - cy) > grid.pitch * 0.4 { return None; }
+    let models = models_for(build);
+    let mut parents = gate_parents(frame, field, &mut grid, col, row, &models);
+    // A guide mismatch is not a reason to change the observed lattice. Only
+    // retry when none of the four sides identifies any board at this pitch.
+    if parents.iter().all(Option::is_none) {
+        grid = frame.picker_double_pitch(field, &grid, col, row)?;
+        col = col.div_euclid(2);
+        row = row.div_euclid(2);
+        parents = gate_parents(frame, field, &mut grid, col, row, &models);
+        let mut sides = parents.iter().enumerate().filter(|(_, board)| board.is_some());
+        let (side, _) = sides.next()?;
+        if sides.next().is_some() { return None; }
+        // The red seam must run just outside the selected edge of that parent.
+        let [dx, dy] = SIDES[side];
+        let aligned = if dx != 0 {
+            frame.seam(field, grid.x, grid.pitch, grid.cols, true) == Some(col + i32::from(dx > 0))
+        } else {
+            frame.seam(field, grid.y, grid.pitch, grid.rows, false) == Some(row + i32::from(dy > 0))
+        };
+        if !aligned { return None; }
+    }
+    let mut candidates = variant.paragon.iter()
+        .flat_map(|child| child.incoming().map(move |link| (child, link)))
+        .filter_map(|(child, link)| {
+            let side = SIDES.iter().position(|direction| *direction == link.direction)?;
+            let parent = parents[side]?;
+            let planned = variant.paragon.iter().find(|b| b.id == link.parent)?;
+            (parent.id == planned.id && parent.rotation == planned.rotation).then(|| Portal {
+                target: child.id.clone(), side, x, y, pitch: grid.pitch,
+                facing: grid.point(col + SIDES[side][0], row + SIDES[side][1]),
+            })
+        });
+    let portal = candidates.next()?;
+    candidates.next().is_none().then_some(portal)
+}
+
+fn gate_parents<'a>(
+    frame: &Frame<'_>, field: Field, grid: &mut Grid, col: i32, row: i32, models: &'a [Rotated<'a>],
+) -> [Option<&'a Rotated<'a>>; 4] {
     // The menu dims the node interiors; their circular rims remain visible.
     for i in 0..grid.cells.len() {
         let (x, y) = grid.point((i % grid.cols) as i32, (i / grid.cols) as i32);
@@ -121,21 +160,10 @@ pub(super) fn controller_portal(frame: &Frame<'_>, mut field: Field, build: &Bui
             }
         }
     }
-    let models = models_for(build);
-    let mut candidates = variant.paragon.iter()
-        .flat_map(|child| child.incoming().map(move |link| (child, link)))
-        .filter_map(|(child, link)| {
-        let side = SIDES.iter().position(|direction| *direction == link.direction)?;
+    std::array::from_fn(|side| {
         let (gx, gy) = gate_cell(side);
-        let parent = variant.paragon.iter().find(|b| b.id == link.parent)?;
-        let found = match_board(&grid, &models, col - gx, row - gy)?;
-        (found.board.id == parent.id && found.board.rotation == parent.rotation).then(|| Portal {
-            target: child.id.clone(), side, x, y, pitch: grid.pitch,
-            facing: grid.point(col + SIDES[side][0], row + SIDES[side][1]),
-        })
-    });
-    let portal = candidates.next()?;
-    candidates.next().is_none().then_some(portal)
+        match_board(grid, models, col - gx, row - gy).map(|m| m.board)
+    })
 }
 
 fn border(

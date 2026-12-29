@@ -3,6 +3,8 @@
 use super::{Cell, Field, Frame, Gate, Grid, RIM_REACH};
 use std::f32::consts::TAU;
 
+const MAX_PITCH_FRACTION: f32 = 0.103;
+
 impl Frame<'_> {
     pub(super) fn cell(&self, x: f32, y: f32, pitch: f32, field: Field) -> Option<Cell> {
         let reach = pitch * 0.20;
@@ -91,6 +93,27 @@ impl Frame<'_> {
         let rect = field.clip;
         let x = rect.x as f32 + (px * pitch / TAU).rem_euclid(pitch);
         let y = rect.y as f32 + (py * pitch / TAU).rem_euclid(pitch);
+        Some(self.sample_grid(field, (x, y), pitch, visible))
+    }
+
+    // Dimmed node rims can produce two intensity peaks per cell. Keep the
+    // observed gate on the lattice and sample the original pixels at full pitch.
+    pub(super) fn picker_double_pitch(&self, field: Field, grid: &Grid, col: i32, row: i32) -> Option<Grid> {
+        let pitch = grid.pitch * 2.;
+        let center = grid.point(col, row);
+        if pitch > self.height as f32 * MAX_PITCH_FRACTION
+            || self.gate(center, pitch, field) != Gate::Active
+            || !self.shows_rim(center.0, center.1, pitch, true, field)
+        {
+            return None;
+        }
+        let origin = grid.point(col.rem_euclid(2), row.rem_euclid(2));
+        Some(self.sample_grid(field, origin, pitch, |_, _, _| true))
+    }
+
+    fn sample_grid(&self, field: Field, (x, y): (f32, f32), pitch: f32,
+                   visible: impl Fn(f32, f32, f32) -> bool) -> Grid {
+        let rect = field.clip;
         let cols = ((rect.x + rect.w) as f32 - x).div_euclid(pitch) as usize + 1;
         let rows = ((rect.y + rect.h) as f32 - y).div_euclid(pitch) as usize + 1;
         let mut cells = Vec::with_capacity(cols * rows);
@@ -100,7 +123,7 @@ impl Frame<'_> {
                 cells.push(if visible(cx, cy, pitch * 0.44) { self.cell(cx, cy, pitch, field) } else { None });
             }
         }
-        Some(Grid { x, y, pitch, cols, rows, cells })
+        Grid { x, y, pitch, cols, rows, cells }
     }
 
     pub(super) fn seam(&self, field: Field, anchor: f32, pitch: f32, count: usize, vertical: bool) -> Option<i32> {
@@ -231,7 +254,7 @@ fn taper(profile: &mut [f32], radius: usize) {
 
 fn search_pitch(size: f32, evaluate: impl Fn(f32) -> f32) -> f32 {
     let minimum = size * 0.018;
-    let maximum = size * 0.103;
+    let maximum = size * MAX_PITCH_FRACTION;
     let mut best = (0.0, minimum);
     let step_origin = size * 0.029;
     let coarse_step = 0.35;

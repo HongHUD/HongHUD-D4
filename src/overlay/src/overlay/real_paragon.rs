@@ -35,7 +35,7 @@ pub(crate) fn inspect(
     let cursor = (-1., -1.);
     let now = Instant::now();
     let initial = guide.update(source, field, &build, variant, true, cursor, false);
-    let view = if initial.instruction.is_some() && !initial.controls.is_empty() {
+    let mut view = if initial.instruction.is_some() && !initial.controls.is_empty() {
         initial
     } else {
         loop {
@@ -51,6 +51,17 @@ pub(crate) fn inspect(
         }
         guide.update(source, field, &build, variant, true, cursor, false)
     };
+    // Resolving a controller gate can launch a second job for the title.
+    // Drain only that job on the original, without advancing a frame sequence.
+    if guide.pending_picker_title() {
+        loop {
+            assert!(now.elapsed() < Duration::from_secs(5), "{id}: picker OCR timed out");
+            guide.poll_background();
+            if !guide.pending_picker_title() { break; }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        view = guide.update(source, field, &build, variant, true, cursor, false);
+    }
     let solve_us = now.elapsed().as_micros();
     let mut layer = Direct2DOverlay::layer(
         width as i32,
@@ -190,10 +201,26 @@ pub(crate) fn inspect(
         )
         .unwrap();
     }
-    serde_json::json!({
+    let mut result = serde_json::json!({
         "labels": labels, "extra": cues.summary, "instruction": view.instruction,
         "marks": centers.len(), "centers": centers, "marked_boards": view.boards,
         "solve_us": solve_us, "render_us": render_us,
         "tooltip": view.hover_bounds().map(|r| [r.x, r.y, r.w, r.h])
-    })
+    });
+    if !view.controls.is_empty() {
+        assert!(view.located(width as i32, height as i32), "{id}: visible controls reported as waiting");
+        result["controls"] = serde_json::json!(view.controls.iter().map(|r| {
+            assert!(r.x >= 0 && r.y >= 0 && r.x + r.w < width as i32 && r.y + r.h < height as i32);
+            let gold = |x: i32, y: i32| {
+                let i = (y as usize * width + x as usize) * 4;
+                pixels[i + 2] > 150 && pixels[i + 1] > 120 && pixels[i] < 100
+            };
+            for y in [r.y, r.y + r.h] {
+                let ink = (r.x..r.x + r.w).filter(|&x| gold(x, y)).count();
+                assert!(ink > r.w as usize / 2, "{id}: missing control outline at {y}");
+            }
+            [r.x, r.y, r.w, r.h]
+        }).collect::<Vec<_>>());
+    }
+    result
 }

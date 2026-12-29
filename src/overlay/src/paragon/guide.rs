@@ -277,6 +277,11 @@ impl ParagonGuide {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn pending_picker_title(&self) -> bool {
+        self.picker_controller.is_some() && self.reader.running
+    }
+
     fn invalidate_glyphs(&mut self) {
         self.confirmed_glyphs.clear();
         if self.reading_glyph.take().is_some() {

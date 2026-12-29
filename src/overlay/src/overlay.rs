@@ -1715,7 +1715,7 @@ impl Direct2DOverlay {
                     .FillRoundedRectangle(&pill_rect, &self.brushes.hud_bg);
                 self.d2d_rt
                     .DrawRoundedRectangle(&pill_rect, &self.brushes.hud_border, 1.2, None);
-                let fg = if (worms.visible() || m.locked || paragon.is_some_and(|p| p.observed_board().is_some() || p.visible_marks(self.width, self.height).next().is_some() || !p.controls.is_empty())
+                let fg = if (worms.visible() || m.locked || paragon.is_some_and(|p| p.located(self.width, self.height))
                     || affixes.into_iter().flatten().any(|view| !view.rows.is_empty()
                         || view.power_matches())) && self.visibility.enabled()
                 {

@@ -32,6 +32,8 @@ struct Input {
     check_tree: bool,
     #[serde(default)]
     check_paragon: bool,
+    // Manually reviewed number of highlighted picker/preview controls, including zero.
+    expect_paragon_controls: Option<usize>,
     // A manually inspected edge view with no reliable anchors may explicitly
     // require *no* lock or marks. Never infer this flag from the algorithm.
     tree_lock: Option<bool>,
@@ -241,11 +243,13 @@ fn replay() {
         step,
         check_tree,
         check_paragon,
+        expect_paragon_controls,
         tree_lock,
         bullet_rows,
         marker_rows,
     } in inputs
     {
+        assert!(check_paragon || expect_paragon_controls.is_none(), "{id}: controls require check_paragon");
         let (p, source) = load_original(std::path::Path::new(&path), [x, y, w, h]);
         assert!(
             ids.insert(id.clone()) && !id.is_empty(),
@@ -584,7 +588,12 @@ fn replay() {
                 std::env::var_os("D4_REAL_PARAGON_GUIDE")
                     .expect("check_paragon requires D4_REAL_PARAGON_GUIDE"),
             );
-            crate::overlay::real_paragon::inspect(&page, field, &guide, &id)
+            let draw = crate::overlay::real_paragon::inspect(&page, field, &guide, &id);
+            if let Some(expected) = expect_paragon_controls {
+                let count = draw["controls"].as_array().map_or(0, Vec::len);
+                assert_eq!(count, expected, "{id}: highlighted paragon controls");
+            }
+            draw
         });
         let war = crate::warplan::replay_evidence(&page);
         let activity = activities.as_mut().map(|a| {
