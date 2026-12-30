@@ -61,6 +61,8 @@ const native = extra === '--native' || (audit && fs.existsSync(path.join(assets,
 // Historical logs predate the shared-device loader. Preserve their exact
 // schema and process order for read-only audits.
 const shared = native && (!audit || typeof json(path.join(dir,'package/probe/session.json')).gpu.ready === 'boolean');
+const gpuDetector = native && fs.existsSync(path.join(assets,'tiny_det_gpu.onnx'));
+if (gpuDetector) summary.models['tiny_det_gpu.onnx'] = sha(path.join(assets,'tiny_det_gpu.onnx'));
 const capacities = [320,768,1280];
 const holdout = native && reviewed(pins.originals.filter(r => !r.targets && !r.exclude), true);
 if (native) {
@@ -70,11 +72,20 @@ if (native) {
   }
 }
 
-function placement(probe, model, expected) {
+function placement(probe, model, expected, expectedRuns) {
   const files = fs.readdirSync(probe).filter(name => name.startsWith(model + '_') && name.endsWith('.json'));
   assert.equal(files.length, 1, model + ' profile count');
   const calls = {};
-  for (const {cat, args} of json(path.join(probe,files[0]))) {
+  const events = json(path.join(probe,files[0]));
+  if (expectedRuns !== undefined) {
+    const runs = events.filter(e=>e.cat==='Session' && e.name==='model_run');
+    assert.equal(runs.length,expectedRuns,model+' execution count');
+    const active = events.filter(e=>e.cat==='Node' && e.args?.provider===expected+'ExecutionProvider'
+      && !/^Memcpy/.test(e.args.op_name));
+    for (const r of runs) assert(active.some(e=>e.ts>=r.ts && e.ts<r.ts+r.dur),
+      model+' invocation with no compute on the requested provider');
+  }
+  for (const {cat, args} of events) {
     if (cat !== 'Node' || !args?.provider || /^Memcpy/.test(args.op_name)) continue;
     calls[args.provider] = (calls[args.provider] ?? 0) + 1;
   }
@@ -126,17 +137,42 @@ const references = new Map();
 const pairedReads = {'cpu-aligned':[], dml:[]};
 const nativeReads = new Map();
 function checkNative(meta, row, cards, probe) {
-  const fixed = ['native','native-both','prepared'].includes(row.provider);
+  const fixed = ['native','native-both','prepared','full-gpu'].includes(row.provider);
   const attempts = cards.flatMap(c=>c.ocr_trace.model.batches);
+  const split = Array.isArray(meta.gpu.calls);
   const expected = [0,0,0];
+  const dispatches = [0,0,0];
   let positions = 0;
   for (const [n,w] of attempts) {
     assert(n>=1 && n<=6 && w>=320);
     if (w > 1280) continue;
-    expected[n===6 && w===320 ? 0 : w<=768 ? 1 : 2]++;
+    const index = n===6 && w===320 ? 0 : w<=768 ? 1 : 2;
+    expected[index]++;
+    dispatches[index] += split && index===2 ? Math.ceil(n/2) : 1;
     positions += n * Math.floor(Math.ceil(w/4)/2);
   }
   const gpu = meta.gpu;
+  if (gpuDetector) {
+    const shapes = cards.flatMap(({ocr_trace: trace}) => {
+      assert.equal(trace.model.detector_runs,trace.full_fallback ? 2 : 1);
+      return trace.full_fallback ? [trace.detector_input,trace.full_input] : [trace.detector_input];
+    });
+    const eligible = shapes.filter(([w,h])=> w>0 && w<=544 && h>0 && h<=1280 && !(w%32 || h%32));
+    const pixels = eligible.reduce((s,[w,h])=>s+w*h,0);
+    const complete = ['full-gpu','prepared'].includes(row.provider);
+    const live = ['automatic','just-started'].includes(row.provider) && row.runtime === 'dml';
+    assert.equal(gpu.checkedPixels, complete && meta.profile ? pixels : 0);
+    if (complete) {
+      assert.equal(gpu.detectorRuns,eligible.length,'missed eligible detection');
+      if (meta.profile) {
+        row.gpuDetector = placement(probe,'gpuDetect','Dml',eligible.length);
+        assert.deepEqual(Object.keys(row.gpuDetector),['DmlExecutionProvider']);
+      }
+    } else if (live) {
+      assert(Number.isInteger(gpu.detectorRuns) && gpu.detectorRuns>=0 && gpu.detectorRuns<=eligible.length);
+      if (gpu.positions>0) assert(gpu.detectorRuns>0,'GPU recognition with no GPU detection');
+    } else assert.equal(gpu.detectorRuns,0);
+  }
   assert.equal(gpu.batches.length, capacities.length);
   const failed = shared ? gpu.failed : gpu.failed.some(Boolean);
   const ready = shared ? gpu.ready : gpu.ready.some(Boolean);
@@ -149,22 +185,32 @@ function checkNative(meta, row, cards, probe) {
   assert.equal(gpu.checkedPositions, fixed && meta.profile ? positions : 0);
   if (row.provider === 'automatic' && row.runtime === 'cpu') {
     assert(failed && !ready, 'Missing runtime was never exercised');
-  } else if (fixed || row.provider === 'automatic') {
+  } else if (fixed || ['automatic','just-started'].includes(row.provider)) {
     assert(!failed, 'GPU session failed');
     if (fixed || gpu.positions) assert(ready);
   }
-  assert.equal(gpu.bytes, gpu.batches.reduce((sum,count,i)=>sum+count*6*(capacities[i]/8)*4,0));
+  const calls = split ? gpu.calls : gpu.batches;
+  assert.equal(calls.length,3);
+  if (fixed) assert.deepEqual(calls,dispatches,'missing GPU dispatch');
+  else if (gpuDetector) {
+    for (const [i,count] of calls.entries()) {
+      assert(Number.isSafeInteger(count) && count >= gpu.batches[i] && count <= dispatches[i]);
+      if (i < 2) assert.equal(count,gpu.batches[i]);
+    }
+  }
+  assert.equal(gpu.bytes,calls.reduce((sum,count,i)=>
+    sum+count*(split && i===2 ? 2 : 6)*(capacities[i]/8)*4,0));
   if (fixed) {
     assert.deepEqual(gpu.batches,expected,'skipped GPU work or shape mismatch');
     assert.equal(gpu.positions,positions);
     if (meta.profile) {
-      row.buckets = capacities.map(cap => {
-        const calls = placement(probe,'gpu'+cap,'Dml');
+      row.buckets = capacities.map((cap,i) => {
+        const calls = placement(probe,'gpu'+cap,'Dml',gpuDetector ? dispatches[i] : undefined);
         assert.deepEqual(Object.keys(calls),['DmlExecutionProvider']);
         return calls;
       });
     }
-  } else if (row.provider === 'automatic' && row.runtime === 'dml') {
+  } else if (['automatic','just-started'].includes(row.provider) && row.runtime === 'dml') {
     assert(gpu.batches.every((n,i)=>Number.isInteger(n) && n>=0 && n<=expected[i]));
     assert(gpu.positions >= 0 && gpu.positions <= positions);
     if (!gpu.positions) console.warn('No completed GPU batch during this short replay:',row.label);
@@ -239,7 +285,9 @@ function replay(runtime, provider, profile, label, expectedFailure = false, grou
   if (native) checkNative(meta, row, cards, probe);
   if (profile) {
     const both = provider === 'dml';
-    row.detector = placement(probe, 'det', both || provider === 'dml-detector' || provider === 'native-both' ? 'Dml' : 'CPU');
+    const detectorRole = provider === 'full-gpu' ? 'cpuDetectorReference' :
+      gpuDetector && provider === 'automatic' ? 'cpuDetectorFallback' : 'detector';
+    row[detectorRole] = placement(probe, 'det', both || provider === 'dml-detector' || provider === 'native-both' ? 'Dml' : 'CPU');
     // In strict fixed-graph profiling, rec is the independent token reference.
     // In the automatic path it reports only work completed by the CPU.
     const role = meta.gpu?.checkedPositions ? 'cpuReference' :
@@ -286,9 +334,11 @@ if (native) {
   replay('cpu','automatic',true,'no-gpu');
   replay('dml','automatic',true,'profile-automatic');
   replay('dml','native',true,'profile-native');
+  if (gpuDetector) replay('dml','full-gpu',true,'profile-full-gpu');
   replay('dml','native-both',true,'profile-native-both');
   replay('cpu','cpu',true,'holdout-reference',false,holdout);
   replay('dml','native',true,'holdout-native',false,holdout);
+  if (gpuDetector) replay('dml','full-gpu',true,'holdout-full-gpu',false,holdout);
   replay('dml','automatic',true,'holdout-automatic',false,holdout);
 }
 function checkOrWrite(file) {
@@ -304,10 +354,14 @@ if (native && mode !== 'verify') {
     ['package','cpu-aligned','dml','native','native-both','automatic', ...(shared ? ['prepared'] : []), 'cpu'],
     ['native-both','cpu', ...(shared ? ['prepared'] : []), 'native','automatic','dml','package','cpu-aligned'],
   ];
+  if (gpuDetector) {
+    orders[0].splice(3,0,'full-gpu','just-started');
+    orders[1].splice(6,0,'just-started','full-gpu');
+  }
   const runs = orders.flatMap(order => [...order, ...order.toReversed()]);
   runs.forEach((name,i)=>replay(name === 'package' ? 'cpu' : 'dml',
     name === 'package' ? 'cpu' : name, false, 'round-'+i));
-  const active = summary.timings.filter(t=>t.provider==='automatic');
+  const active = summary.timings.filter(t=>['automatic','just-started'].includes(t.provider));
   assert(active.every(t=>t.gpu.positions > 0), 'No GPU work in one or more automatic timing runs');
   if (shared) summary.firstInputs = firstInputs();
   checkOrWrite('measurements.json');
@@ -327,7 +381,7 @@ if (native && mode !== 'verify') {
       p50Ms:median(r=>r.residentUs.p50),p95Ms:median(r=>r.residentUs.p95),
       detectorMs:median(r=>r.residentDetectorUs.p50),recognizerMs:median(r=>r.residentRecognizerUs.p50),
       allReadMs:median(r=>r.allCropsUs),fasterThanPackage:diffs.filter(v=>v<0).length,
-      fixedGraphBatches:t.map(r=>r.gpu.batches.reduce((a,b)=>a+b,0))};
+      gpuDetections:t.map(r=>r.gpu.detectorRuns), fixedGraphBatches:t.map(r=>r.gpu.batches.reduce((a,b)=>a+b,0))};
   });
   console.log(JSON.stringify(stats,null,2));
 } else if (mode !== 'verify') {

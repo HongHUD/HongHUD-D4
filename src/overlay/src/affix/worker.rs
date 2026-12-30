@@ -40,7 +40,15 @@ impl Worker {
                 let stale = matches!(&request, ScanRequest::Read(job, _)
                     if job.generation != current[job.card].load(Ordering::Relaxed));
                 if engine.is_none() && !stale {
-                    match OcrWorker::start(&assets) {
+                    #[cfg(feature = "ocr-gpu")]
+                    let loaded = if matches!(request, ScanRequest::Prepare) {
+                        OcrWorker::start_preparing(&assets)
+                    } else {
+                        OcrWorker::start(&assets)
+                    };
+                    #[cfg(not(feature = "ocr-gpu"))]
+                    let loaded = OcrWorker::start(&assets);
+                    match loaded {
                         Ok(worker) => engine = Some(worker),
                         Err(_) => {
                             let _ = worker_unavailable.set(AffixIssue::OcrUnavailable);
@@ -49,6 +57,12 @@ impl Worker {
                     }
                 }
                 let ScanRequest::Read(job, mut target) = request else {
+                    // A talisman may already have initialized the CPU reader.
+                    // Explicit preparation still applies to that same worker.
+                    #[cfg(feature = "ocr-gpu")]
+                    if let Some(worker) = engine.as_mut() {
+                        worker.prepare_gpu();
+                    }
                     prewarm_ms = started.map(|at| at.elapsed().as_secs_f64() * 1000.0);
                     continue;
                 };

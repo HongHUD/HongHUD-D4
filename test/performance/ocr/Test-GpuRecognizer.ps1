@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-Check staged DirectML recognition against CPU tokens on the reviewed equipment originals.
+Check staged DirectML detection masks, text boxes and recognition tokens against CPU.
 .DESCRIPTION
 Runner is the prebuilt overlay test executable with --no-default-features --features
 ocr-directml. The stage is read only. All profiles, results and fixtures stay outside it.
@@ -17,6 +17,7 @@ $stageRoot = (Resolve-Path -LiteralPath $Stage).Path
 $assets = Join-Path $stageRoot 'data/assets/ocr'
 $lab = (New-Item -ItemType Directory -Path "$root/.local/ocr-preflight-$([guid]::NewGuid().ToString('N'))").FullName
 Write-Host "OCR preflight evidence: $lab"
+if (!(Test-Path -LiteralPath "$assets/tiny_det_gpu.onnx" -PathType Leaf)) { throw 'Missing GPU detector.' }
 $capacities = 320,768,1280
 foreach ($n in $capacities) {
     if (!(Test-Path -LiteralPath "$assets/tiny_rec_$n.onnx" -PathType Leaf)) { throw "Missing OCR model $n." }
@@ -65,7 +66,7 @@ $start.Environment['D4_REAL_RESULTS'] = "$lab/results.jsonl"
 $start.Environment['D4_REAL_COMPARE_CPU'] = '1'
 $start.Environment['D4_REAL_OCR'] = $assets
 $start.Environment['D4_REAL_OCR_TRACE'] = '1'
-$start.Environment['D4_OCR_PROVIDER'] = 'native'
+$start.Environment['D4_OCR_PROVIDER'] = 'full-gpu'
 $start.Environment['D4_OCR_PROFILE'] = '1'
 $start.Environment['D4_OCR_PROBE'] = "$lab/probe"
 $process = [Diagnostics.Process]::Start($start)
@@ -81,45 +82,84 @@ try {
 $meta = Get-Content -LiteralPath "$lab/probe/session.json" -Raw | ConvertFrom-Json
 $gpu = $meta.gpu
 $frames = @(Get-Content -LiteralPath "$lab/results.jsonl" | ForEach-Object { $_ | ConvertFrom-Json })
-# A shared queue has one group state. Older probes repeat the state for each graph.
-$ready = @($gpu.ready)
-$failed = @($gpu.failed)
-if ($meta.mode -cne 'native' -or $meta.api -ne 24 -or !$meta.profile -or $gpu.checkedPositions -le 0 -or
-    $meta.fallback -or $ready.Count -notin @(1,3) -or $failed.Count -ne $ready.Count -or
-    $ready.Where({ $_ -isnot [bool] -or !$_ }).Count -or $failed.Where({ $_ -isnot [bool] -or $_ }).Count -or
+if ($meta.mode -cne 'full-gpu' -or $meta.api -ne 24 -or !$meta.profile -or $meta.fallback -or
+    $gpu.ready -isnot [bool] -or !$gpu.ready -or $gpu.failed -isnot [bool] -or $gpu.failed -or $gpu.loading -or
     ($frames.id -join ',') -cne ($cases.id -join ',')) { throw 'Missing strict DirectML evidence.' }
 $expected = @(0,0,0)
+$expectedCalls = @(0,0,0)
 $positions = 0
+$detectorRuns = 0
+$checkedPixels = 0
 for ($j = 0; $j -lt $frames.Count; $j++) {
     $frame = $frames[$j]
     if (($frame.size -join ',') -ne ($cases[$j].client[2..3] -join ',')) { throw 'Wrong client size.' }
-    Write-Host "$($frame.id) returned $($frame.equipment.Count) equipment cards."
+    Write-Host "Equipment cards in $($frame.id) = $($frame.equipment.Count)"
     foreach ($card in $frame.equipment) {
-        foreach ($batch in $card.ocr_trace.model.batches) {
+        $trace = $card.ocr_trace
+        if ($trace.full_fallback -isnot [bool] -or $trace.model.detector_runs -ne (1 + [int]$trace.full_fallback)) {
+            throw "Incomplete detector trace in $($frame.id)."
+        }
+        # A fallback is a separate pass with its own eligibility. Count only
+        # actual input pixels, excluding inactive storage in the fixed plane.
+        foreach ($key in 'detector_input','full_input') {
+            if ($key -eq 'full_input' -and !$trace.full_fallback) { continue }
+            $size = $trace.$key
+            if ($size -isnot [array] -or $size.Count -ne 2 -or
+                $size.Where({ ($_ -isnot [int] -and $_ -isnot [long]) -or $_ -le 0 }).Count) {
+                throw "Invalid $key in $($frame.id)."
+            }
+            $w, $h = $size
+            if ($w -gt 544 -or $h -gt 1280 -or $w % 32 -or $h % 32) { continue }
+            $detectorRuns++
+            $checkedPixels += $w * $h
+        }
+        foreach ($batch in $trace.model.batches) {
             $n, $w = $batch
             if ($n -lt 1 -or $n -gt 6 -or $w -lt 320) { throw 'Invalid batch dimensions.' }
             if ($w -gt 1280) { continue }
             $i = if ($n -eq 6 -and $w -eq 320) { 0 } elseif ($w -le 768) { 1 } else { 2 }
             $expected[$i]++
+            # The widest graph processes at most two rows per physical Run.
+            $expectedCalls[$i] += $(if ($i -eq 2) { [math]::Ceiling($n / 2) } else { 1 })
             $positions += $n * [math]::Floor([math]::Ceiling($w / 4) / 2)
         }
     }
 }
+if (!$detectorRuns -or $gpu.detectorRuns -ne $detectorRuns -or $gpu.checkedPixels -ne $checkedPixels) {
+    throw 'Incomplete CPU/GPU detector comparison.'
+}
 if (!$positions -or $gpu.checkedPositions -ne $positions -or $gpu.positions -ne $positions -or
     ($expected -join ',') -cne ($gpu.batches -join ',')) { throw 'Incomplete CPU/GPU token comparison.' }
+if ($null -eq $gpu.PSObject.Properties['calls']) {
+    # Older runners used one physical call for every logical batch.
+    $expectedCalls = $expected
+} elseif (($expectedCalls -join ',') -cne ($gpu.calls -join ',')) {
+    throw 'Unexpected number of DirectML recognizer calls.'
+}
 $missing = for ($i = 0; $i -lt $capacities.Count; $i++) {
     if (!$expected[$i]) { $capacities[$i] }
 }
 if ($missing) { throw "No reviewed input for OCR widths: $($missing -join ', ')." }
-for ($i = 0; $i -lt $capacities.Count; $i++) {
-    $cap = $capacities[$i]
-    $files = @(Get-ChildItem -LiteralPath "$lab/probe" -File -Filter "gpu${cap}_*.json")
-    if ($files.Count -ne 1) { throw "Missing or ambiguous profile for width $cap." }
+function Assert-DmlProfile([string]$Model, [int]$ExpectedRuns) {
+    $files = @(Get-ChildItem -LiteralPath "$lab/probe" -File -Filter "${Model}_*.json")
+    if ($files.Count -ne 1) { throw "Missing or ambiguous profile for $Model." }
     $events = Get-Content -LiteralPath $files[0].FullName -Raw | ConvertFrom-Json
     $ops = $events.Where({ $_.cat -eq 'Node' -and $_.args.provider -and $_.args.op_name -notmatch '^Memcpy' })
-    if (!$ops.Count -or $ops.Where({ $_.args.provider -cne 'DmlExecutionProvider' }).Count -or
-        $events.Where({ $_.cat -eq 'Session' -and $_.name -eq 'model_run' }).Count -ne $expected[$i]) {
-        throw "DirectML operator placement or run count mismatch for width $cap."
+    $runs = $events.Where({ $_.cat -eq 'Session' -and $_.name -eq 'model_run' })
+    if ($runs.Count -ne $ExpectedRuns -or $ops.Where({ $_.args.provider -cne 'DmlExecutionProvider' }).Count) {
+        throw "DirectML operator placement or run count mismatch for $Model."
     }
+    # A graph may have several fused operators. Require actual DirectML
+    # computation inside every invocation, without counting copies as work.
+    foreach ($run in $runs) {
+        if (!$ops.Where({ $_.ts -ge $run.ts -and $_.ts -lt ($run.ts + $run.dur) }).Count) {
+            throw "No DirectML computation in one $Model run."
+        }
+    }
+    Write-Host "$Model executed $($runs.Count) runs with $($ops.Count) DirectML compute operations."
 }
-Write-Host "Verified $positions CPU/GPU tokens. Batches (320/768/1280): $($expected -join '/')."
+Assert-DmlProfile 'gpuDetect' $detectorRuns
+for ($i = 0; $i -lt $capacities.Count; $i++) {
+    Assert-DmlProfile "gpu$($capacities[$i])" $expectedCalls[$i]
+}
+Write-Host "Verified $checkedPixels detector pixels and $positions CPU/GPU tokens across $($expected -join '/') batches."

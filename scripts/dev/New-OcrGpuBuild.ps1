@@ -114,7 +114,13 @@ $ocr = "$stage/data/assets/ocr"
 if ($LASTEXITCODE) { throw 'Failed to generate the three OCR models.' }
 Assert-FileHash "$ocr/tiny_rec_320.onnx" 'DDF7116BA2829AF0DEDCD04417D0DA79AED76B4044F7551C42FDBF7098274FBF'
 Assert-FileHash "$ocr/tiny_rec_768.onnx" 'BD3C13CED7EE0D970FEE1D47F518B29DC8308DAA8AC4402394A5CCE44825FEAD'
-Assert-FileHash "$ocr/tiny_rec_1280.onnx" '8966CAE443B84843C740FE762DF99BEF6D2FF4A57BCA821D4E73E6B74F0EAF16'
+Assert-FileHash "$ocr/tiny_rec_1280.onnx" 'D7F4853DEFE6BABD7B4ECAF46412FEA94F9C7DEDBF30D241C28D7B1D1FAD02B3'
+$detector = Join-Path $target ("detector-" + [guid]::NewGuid().ToString('N'))
+& $pythonExe "$root/scripts/assets/build-ocr-detector.py" --write --output $detector | Out-Host
+if ($LASTEXITCODE) { throw 'Detector graph generation failed.' }
+Assert-FileHash "$detector/tiny_det_gpu.onnx" 'F9D7EBE6687B6C98831DDCA04CF50C0F233ED45805ABDB8499362DAD0E62C197'
+Move-Item -LiteralPath "$detector/tiny_det_gpu.onnx" -Destination "$ocr/tiny_det_gpu.onnx"
+Remove-Item -LiteralPath $detector
 foreach ($name in 'tiny_det.onnx','tiny_rec.onnx','tiny_dict.txt','LICENSE-APACHE') {
     [IO.File]::Copy("$root/data/assets/ocr/$name", "$ocr/$name")
 }

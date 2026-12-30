@@ -1,5 +1,5 @@
-//! Optional DirectML recognition of equipment text. The CPU detector still
-//! owns row geometry. Never change a source crop, a batch or its OCR stride.
+//! DirectML equipment detection and recognition. The CPU retains the exact
+//! component and box rules and never changes a crop or its row stride.
 use super::{OcrThreads, Result};
 use crate::telemetry::{self, Level};
 use ort::{
@@ -13,7 +13,8 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
-use super::buckets::{bucket, CAPACITIES, LARGE, ROWS, SMALL};
+use super::buckets::{batch_size, bucket, CAPACITIES, LARGE, ROWS, SMALL};
+mod detector;
 mod device;
 use device::Device;
 
@@ -64,45 +65,72 @@ fn local_runtime() -> Result<()> {
 }
 
 struct Bucket {
+    rows: usize,
     capacity: usize,
     session: Session,
     binding: IoBinding,
     phases: super::phases::Phases,
+    #[cfg(test)]
+    completed_calls: usize,
 }
 
 impl Bucket {
     fn load(
-        environment: &Environment,
         assets: &Path,
         capacity: usize,
         profile: Option<&Path>,
         device: &Device,
     ) -> Result<Self> {
-        let options = Session::builder(environment)?
-            .with_intra_threads(1)?
-            .with_thread_manager(OcrThreads)?
-            .with_inter_threads(1)?
-            .with_memory_pattern(false)?
-            .with_parallel_execution(false)?
-            .with_config_entry("session.disable_cpu_ep_fallback", "1")?;
-        let mut options = device.attach(options)?;
-        if let Some(path) = profile {
-            options = options.with_profiling(path.join(format!("gpu{capacity}")))?;
-        }
+        let mut options = device.options(profile.map(|p| p.join(format!("gpu{capacity}"))))?;
         let session = options.commit_from_file(assets.join(format!("tiny_rec_{capacity}.onnx")))?;
         let mut binding = session.create_binding()?;
+        let rows = batch_size(capacity);
         // Only top-1 indices cross the output boundary. Keep a single fixed
         // host allocation per graph, including the final short batch.
         binding.bind_output(
             "tokens",
-            Tensor::<i32>::new(&Allocator::default(), [ROWS, capacity / 8])?,
+            Tensor::<i32>::new(&Allocator::default(), [rows, capacity / 8])?,
         )?;
         Ok(Self {
+            rows,
             capacity,
             session,
             binding,
             phases: Default::default(),
+            #[cfg(test)]
+            completed_calls: 0,
         })
+    }
+
+    // Keep the original six-row logical batch and its stride. Only the
+    // widest graph processes two consecutive rows per dispatch. No copying
+    // or resampling, and no partial text escapes an error or cancellation.
+    fn batch(
+        &mut self,
+        tensor: &[f32],
+        n: usize,
+        width: usize,
+        classes: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<Tokens>> {
+        if n <= self.rows {
+            let storage = &tensor[..self.rows * 144 * self.capacity];
+            return self.read(storage, n, width, classes).map(Some);
+        }
+        let steps = width.div_ceil(4) / 2;
+        let mut values = Vec::with_capacity(n * steps);
+        for first in (0..n).step_by(self.rows) {
+            if cancelled() {
+                return Ok(None);
+            }
+            let count = self.rows.min(n - first);
+            let start = first * 144 * width;
+            // rows divides six, so first <= 6-rows and width <= capacity.
+            let storage = &tensor[start..start + self.rows * 144 * self.capacity];
+            let part = self.read(storage, count, width, classes)?;
+            values.extend_from_slice(&part.values);
+        }
+        Ok(Some(Tokens { values, steps }))
     }
 
     fn read(&mut self, tensor: &[f32], n: usize, width: usize, classes: usize) -> Result<Tokens> {
@@ -120,7 +148,7 @@ impl Bucket {
                 .phases
                 .prepare(n, width, cap)
                 .ok_or("invalid OCR shape")?;
-            if tensor.len() != ROWS * 3 * 48 * cap || input_len > tensor.len() {
+            if tensor.len() != self.rows * 3 * 48 * cap || input_len > tensor.len() {
                 return Err("invalid OCR capacity".into());
             }
             b.bind_input(
@@ -129,7 +157,10 @@ impl Bucket {
             )?;
             b.bind_input(
                 "base",
-                &*TensorRef::from_array_view(([ROWS, 12, 24, 1], self.phases.base.as_slice()))?,
+                &*TensorRef::from_array_view((
+                    [self.rows, 12, 24, 1],
+                    &self.phases.base[..self.rows * 12 * 24],
+                ))?,
             )?;
             let dims = [1, 12, 1, cap / 2];
             b.bind_input(
@@ -160,8 +191,12 @@ impl Bucket {
             )?;
         }
         let result = self.session.run_binding(b)?;
+        #[cfg(test)]
+        {
+            self.completed_calls += 1;
+        }
         let (shape, ids) = result[0].try_extract_tensor::<i32>()?;
-        if shape.as_ref() != [ROWS as i64, (cap / 8) as i64] {
+        if shape.as_ref() != [self.rows as i64, (cap / 8) as i64] {
             return Err("invalid OCR token dimensions".into());
         }
         let mut values = Vec::with_capacity(n * steps);
@@ -180,25 +215,44 @@ impl Bucket {
     }
 }
 
-// A queue and all its sessions move together. Only the loader touches
-// them until the hand-off. After that only the OCR worker may submit work.
-type Models = [Bucket; 3];
+// Construct on one background thread. Concurrent DirectML graph builds
+// can fail during driver initialization. The resulting group moves to one
+// exclusive worker only after every requested session and binding succeeds.
+struct Models {
+    detector: Option<detector::Detector>,
+    text: [Bucket; 3],
+}
 type Pending = Receiver<std::result::Result<Models, String>>;
 
-fn build(env: &Environment, assets: &Path, profile: Option<&Path>) -> Result<Models> {
-    let device = Device::new(env)?;
-    let load = |index| Bucket::load(env, assets, CAPACITIES[index], profile, &device);
-    Ok([load(0)?, load(1)?, load(2)?])
+fn build(
+    env: &Environment,
+    assets: &Path,
+    profile: Option<&Path>,
+    detection: bool,
+) -> Result<Models> {
+    let detector = if detection {
+        let device = Device::new(env, false)?;
+        Some(detector::Detector::load(assets, profile, &device)?)
+    } else {
+        None
+    };
+    let device = Device::new(env, true)?;
+    let load = |i| Bucket::load(assets, CAPACITIES[i], profile, &device);
+    let text = [load(0)?, load(1)?, load(2)?];
+    Ok(Models { detector, text })
 }
 
 #[derive(Default)]
-pub(super) struct Recognizer {
+pub(super) struct Pipeline {
+    source: Option<(Environment, std::path::PathBuf)>,
     pending: Option<Pending>,
     models: Option<Models>,
     #[cfg(test)]
     strict: bool,
     #[cfg(test)]
     runs: [usize; 3],
+    #[cfg(test)]
+    calls: [usize; 3],
     #[cfg(test)]
     positions: usize,
     #[cfg(test)]
@@ -207,34 +261,45 @@ pub(super) struct Recognizer {
     checked_positions: usize,
     #[cfg(test)]
     failed: bool,
+    #[cfg(test)]
+    detections: usize,
+    #[cfg(test)]
+    verified_pixels: usize,
 }
 
-impl Recognizer {
-    pub(super) fn start(environment: Environment, assets: &Path) -> Self {
+impl Pipeline {
+    pub(super) fn deferred(environment: Environment, assets: &Path) -> Self {
+        Self {
+            source: Some((environment, assets.to_path_buf())),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn prepare(&mut self) {
+        let Some((env, assets)) = self.source.take() else {
+            return;
+        };
         let (tx, rx) = mpsc::sync_channel(1);
-        let assets = assets.to_path_buf();
         let loader = std::thread::Builder::new()
             .name("ocr-gpu-load".into())
             .spawn(move || {
                 crate::background::lower_priority();
                 let _load = telemetry::span("ocr_gpu_prepare");
-                let result = build(&environment, &assets, None).map_err(|e| e.to_string());
+                let result = build(&env, &assets, None, true).map_err(|e| e.to_string());
                 let _ = tx.send(result);
             });
         if loader.is_err() {
             telemetry::count("ocr_gpu_thread_failed");
-            return Self::default();
+            return;
         }
-        Self {
-            pending: Some(rx),
-            ..Default::default()
-        }
+        self.pending = Some(rx);
     }
 
     #[cfg(all(test, feature = "ocr-directml"))]
     pub(super) fn wait_for_preparation(&mut self) -> Result<()> {
         // Measure the real loader, not a warm-up inference. Only the test
         // harness may wait and it accounts this interval as startup.
+        self.prepare();
         let rx = self.pending.take().ok_or("no GPU loader")?;
         self.models = Some(rx.recv()??);
         self.strict = true;
@@ -268,8 +333,54 @@ impl Recognizer {
         }
     }
 
+    pub(super) fn detector_capacity(&self, w: usize, h: usize) -> Option<usize> {
+        self.models.as_ref()?.detector.as_ref()?;
+        super::detector_layout::supported(w, h).then_some(super::detector_layout::CAPACITY)
+    }
+
+    pub(super) fn detect(
+        &mut self,
+        storage: &[f32],
+        size: (usize, usize),
+        consume: impl FnOnce(&[f32], usize, bool) -> Result<bool>,
+    ) -> Result<bool> {
+        let Some(detector) = self.models.as_mut().and_then(|m| m.detector.as_mut()) else {
+            return Ok(false);
+        };
+        #[cfg(test)]
+        let verify = self.verify;
+        #[cfg(not(test))]
+        let verify = false;
+        match detector.run(storage, size, |map, pitch| consume(map, pitch, verify)) {
+            Ok(_consumed) => {
+                #[cfg(test)]
+                {
+                    self.detections += 1;
+                    if verify && _consumed {
+                        self.verified_pixels += size.0 * size.1;
+                    }
+                }
+                telemetry::count("ocr_gpu_detect");
+                Ok(true)
+            }
+            Err(error) => {
+                #[cfg(test)]
+                if self.strict {
+                    return Err(error);
+                }
+                self.models = None;
+                #[cfg(test)]
+                {
+                    self.failed = true;
+                }
+                telemetry::event(Level::Warn, "ocr_gpu_fallback", error);
+                Ok(false)
+            }
+        }
+    }
+
     pub(super) fn storage_len(&self, n: usize, width: usize) -> Option<usize> {
-        let model = &self.models.as_ref()?[bucket(n, width)?];
+        let model = &self.models.as_ref()?.text[bucket(n, width)?];
         Some(ROWS * 3 * 48 * model.capacity)
     }
 
@@ -279,6 +390,7 @@ impl Recognizer {
         n: usize,
         width: usize,
         classes: usize,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<Tokens>> {
         let Some(idx) = bucket(n, width) else {
             telemetry::count("ocr_gpu_unhandled_width");
@@ -287,8 +399,14 @@ impl Recognizer {
         let Some(models) = self.models.as_mut() else {
             return Ok(None);
         };
-        match models[idx].read(tensor, n, width, classes) {
-            Ok(tokens) => {
+        let outcome = models.text[idx].batch(tensor, n, width, classes, cancelled);
+        #[cfg(test)]
+        {
+            self.calls[idx] = models.text[idx].completed_calls;
+        }
+        match outcome {
+            Ok(None) => Ok(None),
+            Ok(Some(tokens)) => {
                 #[cfg(test)]
                 {
                     self.runs[idx] += 1;
@@ -320,9 +438,10 @@ impl Recognizer {
         env: &Environment,
         assets: &Path,
         profile: Option<&Path>,
+        detection: bool,
     ) -> Result<Self> {
         Ok(Self {
-            models: Some(build(env, assets, profile)?),
+            models: Some(build(env, assets, profile, detection)?),
             strict: true,
             verify: profile.is_some(),
             ..Default::default()
@@ -358,16 +477,19 @@ impl Recognizer {
     #[cfg(all(test, feature = "ocr-directml"))]
     pub(super) fn finish(&mut self, profile: bool) -> serde_json::Value {
         if profile && self.strict {
-            for model in self.models.iter_mut().flatten() {
+            if let Some(detector) = self.models.as_mut().and_then(|m| m.detector.as_mut()) {
+                detector.finish();
+            }
+            for model in self.models.iter_mut().flat_map(|m| m.text.iter_mut()) {
                 model
                     .session
                     .end_profiling()
                     .expect("finish GPU recognizer profile");
             }
         }
-        serde_json::json!({"batches":self.runs,"positions":self.positions,
-            "checkedPositions":self.checked_positions,
+        serde_json::json!({"batches":self.runs,"calls":self.calls,"positions":self.positions,
+            "checkedPositions":self.checked_positions,"detectorRuns":self.detections,"checkedPixels":self.verified_pixels,
             "failed":self.failed, "ready":self.models.is_some(), "loading":self.pending.is_some(),
-            "bytes":self.runs.iter().zip(CAPACITIES).map(|(n,c)|n*ROWS*(c/8)*4).sum::<usize>()})
+            "bytes":self.calls.iter().zip(CAPACITIES).map(|(n,c)|n*batch_size(c)*(c/8)*4).sum::<usize>()})
     }
 }

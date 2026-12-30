@@ -69,6 +69,9 @@ if ($Native) {
     & $Python "$root/scripts/assets/build-ocr-recognizer.py" --write --output "$lab/models"
     if ($LASTEXITCODE) { throw 'Recognizer graph generation failed.' }
     Copy-Item -Path "$lab/models/tiny_rec_*.onnx" -Destination "$source/data/assets/ocr"
+    & $Python "$root/scripts/assets/build-ocr-detector.py" --write --output "$lab/detector"
+    if ($LASTEXITCODE) { throw 'Detector graph generation failed.' }
+    Copy-Item -LiteralPath "$lab/detector/tiny_det_gpu.onnx" -Destination "$source/data/assets/ocr"
 }
 $oldPath = $env:Path
 $oldCpp = $env:WINDRES_PREPROCESSOR

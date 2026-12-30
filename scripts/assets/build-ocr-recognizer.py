@@ -16,6 +16,7 @@ ASSETS = Path(__file__).resolve().parents[2] / "data/assets/ocr"
 MODEL_SHA256 = "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6"
 DICTIONARY_LF_SHA256 = "c5cbe34ef40c29c4df07ed012bf96569cb69a2d2a01a07027e9f13cb832bd9cd"
 MAX_BATCH = 6
+LARGE_BATCH = 2
 MIN_STRIDE = 320
 CAPACITIES = (MIN_STRIDE, 768, 1280)
 
@@ -36,7 +37,7 @@ def load_source():
     return source
 
 
-def mask_features(graph, capacity):
+def mask_features(graph, capacity, rows):
     """Compute the stride-two convolution in four spatial phases.
 
     Channel 4*c + 2*ry + rx samples original channel c at (2*y+ry, 2*x+rx).
@@ -56,7 +57,7 @@ def mask_features(graph, capacity):
     for divisor in (2, 4, 8):
         parameter(f"mask{divisor}", [1, 1, 1, capacity // divisor])
     parameter("scale", [1, 1, 1, 1])
-    parameter("base", [MAX_BATCH, 12, 24, 1], TensorProto.INT32)
+    parameter("base", [rows, 12, 24, 1], TensorProto.INT32)
     parameter("dx", [1, 12, 1, capacity // 2], TensorProto.INT32)
     parameter("phase", [1, 12, 1, capacity // 2])
 
@@ -82,7 +83,7 @@ def mask_features(graph, capacity):
     # prefix is the original packed [n,3,48,width] tensor. Every Gather
     # index stays below n*3*48*width, even for inactive rows or phases.
     graph.input[0].CopyFrom(helper.make_tensor_value_info(
-        "storage", TensorProto.FLOAT, [MAX_BATCH * 3 * 48 * capacity],
+        "storage", TensorProto.FLOAT, [rows * 3 * 48 * capacity],
     ))
     graph.node.extend([
         helper.make_node("Add", ["base", "dx"], ["offsets"]),
@@ -125,13 +126,16 @@ def convert(source, capacity):
     model = onnx.load_model_from_string(source)
     graph = model.graph
     del graph.value_info[:]  # Regenerate intermediate shapes for this graph.
+    # Split only the largest graph into consecutive row groups. The CPU
+    # maintains each source stride and the original CTC sequence length.
+    rows = LARGE_BATCH if capacity == CAPACITIES[-1] else MAX_BATCH
     if capacity == MIN_STRIDE:
         # Only the exact [6,3,48,320] shape uses this specialization.
         dims = graph.input[0].type.tensor_type.shape.dim
         dims[0].dim_value = MAX_BATCH
         dims[3].dim_value = MIN_STRIDE
     else:
-        mask_features(graph, capacity)
+        mask_features(graph, capacity, rows)
 
     # Only character indices are consumed. ArgMax on logits avoids writing
     # the full probability tensor. Keep first-maximum tie breaking and check
@@ -150,7 +154,7 @@ def convert(source, capacity):
         "Cast", ["selected"], ["tokens"], name="OCRTokenIds", to=TensorProto.INT32,
     ))
     graph.output[0].CopyFrom(helper.make_tensor_value_info(
-        "tokens", TensorProto.INT32, [MAX_BATCH, capacity // 8],
+        "tokens", TensorProto.INT32, [rows, capacity // 8],
     ))
     model = onnx.shape_inference.infer_shapes(model, strict_mode=True)
     onnx.checker.check_model(model, full_check=True)

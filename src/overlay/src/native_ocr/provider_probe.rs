@@ -38,7 +38,9 @@ impl Probe {
                 | "prefer-dml"
                 | "native"
                 | "native-both"
+                | "full-gpu"
                 | "automatic"
+                | "just-started"
                 | "prepared"
         ) {
             return Err("unknown OCR probe provider".into());
@@ -66,21 +68,33 @@ impl Probe {
         &self,
         env: &ort::environment::Environment,
         assets: &std::path::Path,
-    ) -> Result<super::gpu::Recognizer> {
-        if matches!(self.mode.as_str(), "prepared" | "automatic") {
-            Ok(super::gpu::Recognizer::start(env.clone(), assets))
-        } else if matches!(self.mode.as_str(), "native" | "native-both") {
-            super::gpu::Recognizer::measured(
+    ) -> Result<super::gpu::Pipeline> {
+        if self.live() {
+            let mut pipeline = super::gpu::Pipeline::deferred(env.clone(), assets);
+            if self.mode != "automatic" {
+                pipeline.prepare();
+            }
+            Ok(pipeline)
+        } else if matches!(self.mode.as_str(), "native" | "native-both" | "full-gpu") {
+            super::gpu::Pipeline::measured(
                 env,
                 assets,
                 self.profile.then_some(self.directory.as_path()),
+                self.mode == "full-gpu",
             )
         } else {
             Ok(Default::default())
         }
     }
 
-    fn configure(
+    pub(super) fn live(&self) -> bool {
+        matches!(
+            self.mode.as_str(),
+            "prepared" | "automatic" | "just-started"
+        )
+    }
+
+    pub(super) fn configure(
         &self,
         mut options: SessionBuilder,
         model: &str,
@@ -108,25 +122,19 @@ impl Probe {
 
     pub(super) fn sessions(
         &mut self,
-        options: SessionBuilder,
-        create: impl Fn(SessionBuilder, SessionBuilder) -> Result<(Session, Session)>,
+        create: impl Fn(&Self, bool, bool) -> Result<(Session, Session)>,
     ) -> Result<(Session, Session)> {
         let both = matches!(self.mode.as_str(), "dml" | "prefer-dml");
-        let create_pair = |det, rec| {
-            create(
-                self.configure(options.clone(), "det", det)?,
-                self.configure(options.clone(), "rec", rec)?,
-            )
-        };
-        let result = match create_pair(
+        let result = match create(
+            self,
             both || self.mode == "dml-detector" || self.mode == "native-both",
             both || self.mode == "dml-recognizer",
         ) {
             Err(error) if self.mode == "prefer-dml" => {
                 let reason = error.to_string();
-                let sessions = create_pair(false, false)?;
+                let pair = create(self, false, false)?;
                 self.fallback = Some(reason);
-                sessions
+                pair
             }
             result => result?,
         };
@@ -137,7 +145,7 @@ impl Probe {
         Ok(result)
     }
 
-    pub(super) fn await_ready(&mut self, gpu: &mut super::gpu::Recognizer) -> Result<()> {
+    pub(super) fn await_ready(&mut self, gpu: &mut super::gpu::Pipeline) -> Result<()> {
         if self.mode == "prepared" {
             gpu.wait_for_preparation()?;
             self.startup_us = self.started.elapsed().as_micros();

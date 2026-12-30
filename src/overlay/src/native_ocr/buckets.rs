@@ -14,6 +14,14 @@ pub(super) fn bucket(n: usize, width: usize) -> Option<usize> {
 
 pub(super) const CAPACITIES: [usize; 3] = [SMALL, MEDIUM, LARGE];
 
+pub(super) fn batch_size(capacity: usize) -> usize {
+    if capacity == LARGE {
+        2
+    } else {
+        ROWS
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -31,6 +39,17 @@ mod tests {
                 assert_eq!(index == 0, (n, width) == (ROWS, SMALL));
                 let capacity = CAPACITIES[index];
                 assert!(width <= capacity);
+                let rows = batch_size(capacity);
+                assert_eq!(ROWS % rows, 0);
+                let mut packed = 0;
+                for first in (0..n).step_by(rows) {
+                    let count = rows.min(n - first);
+                    let start = first * 144 * width;
+                    assert_eq!(start, packed);
+                    assert!(start + rows * 144 * capacity <= ROWS * 144 * capacity);
+                    packed += count * 144 * width;
+                }
+                assert_eq!(packed, n * 144 * width);
                 let conv = |w: usize| (w + 1) / 2;
                 let steps = conv(conv(width)) / 2;
                 assert_eq!(width.div_ceil(4) / 2, steps);
