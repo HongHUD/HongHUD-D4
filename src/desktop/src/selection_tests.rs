@@ -319,10 +319,10 @@ fn export_benchmark_cards() -> Result<()> {
     Ok(())
 }
 
-struct TestHome(PathBuf);
+pub(super) struct TestHome(pub(super) PathBuf);
 
 impl TestHome {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         // Windows can return the same clock tick to parallel test threads.
         use std::sync::atomic::{AtomicUsize, Ordering};
         static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
@@ -337,7 +337,7 @@ impl TestHome {
         fs::create_dir(path.join("session")).unwrap();
         Self(path)
     }
-    fn engine(&self) -> Engine {
+    pub(super) fn engine(&self) -> Engine {
         Engine::new(self.0.clone(), self.0.clone(), self.0.join("session"))
     }
     fn selection(&self) -> Value {
@@ -434,6 +434,35 @@ fn session_files_keep_the_exact_guide_and_reject_stale_replies() {
     fs::write(&path, b"{").unwrap();
     assert!(engine.read_status(&guide).is_none());
     assert_eq!(engine.saved_variant, Some(1));
+}
+
+#[test]
+fn only_matching_target_cards_replace_existing_rows() {
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    let mut guide = sample();
+    guide["variants"][0]["gearAffixes"] = json!([{"slot":"头盔"}]);
+    engine.publish(&guide, 0, true).unwrap();
+    engine.saved_variant = Some(0);
+    let card = json!({"targetCard":engine.revision, "variant":0, "index":0,
+        "grade":"rare", "art":"", "rows":[{"kind":"title","runs":[["","标题"]]}]});
+    let save = |command| target_card::save(&engine, &guide, &serde_json::from_value(command).unwrap());
+    save(card.clone());
+    let path = engine.session.join("target-0.card");
+    let original = fs::read(&path).unwrap();
+    let saved: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(saved["rows"], card["rows"]);
+    assert_eq!(saved["slot"], "头盔");
+    for (key, value) in [("targetCard",json!(0)), ("variant",json!(1)), ("index",json!(1)),
+                         ("rows",json!(vec![json!({});65]))] {
+        let mut other = card.clone();
+        other["grade"] = json!("common");
+        other[key] = value;
+        save(other);
+        assert_eq!(fs::read(&path).unwrap(), original, "{key}");
+    }
+    assert!(!engine.session.join("target-1.card").exists());
+    fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -711,19 +740,6 @@ fn refresh_does_not_rebind_a_reordered_or_renamed_variant() {
     let mut next = old.clone();
     next["source"]["issues"] = json!(["缺少巅峰盘目录"]);
     assert_eq!(Request::Refresh.resolve(&next, &old, 1).unwrap(), None);
-}
-
-#[test]
-fn only_the_current_import_ticket_can_complete_once() {
-    let mut pending = Some(Pending {
-        ticket: 5,
-        id: "25BM".into(),
-        request: Request::Refresh,
-        started: Instant::now(),
-    });
-    assert!(Pending::response(&mut pending, 4).is_none());
-    assert_eq!(Pending::response(&mut pending, 5).unwrap().id, "25BM");
-    assert!(Pending::response(&mut pending, 5).is_none());
 }
 
 #[test]

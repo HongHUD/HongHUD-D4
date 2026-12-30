@@ -3,7 +3,7 @@ use super::{atomic, ui};
 mod boss_notice;
 use boss_notice::{next_spawn, BossNotice, PERIOD};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -12,13 +12,23 @@ use std::{
 use wry::WebView;
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
-struct Settings {
+pub(super) struct Settings {
     lead: u8,
     sound: bool,
     #[serde(default)]
     pinned: bool,
     #[serde(default)]
     notified: i64,
+}
+
+#[derive(Deserialize)]
+pub(super) enum Command {
+    #[serde(skip)]
+    Ready,
+    #[serde(rename = "preview")]
+    Preview,
+    #[serde(untagged)]
+    Save(Settings),
 }
 
 impl Settings {
@@ -92,26 +102,25 @@ impl Timer {
         }
     }
 
-    pub fn command(&mut self, panel: &WebView, cmd: &Value) {
+    pub fn command(&mut self, panel: &WebView, cmd: Command) {
         let mut error = false;
-        if cmd["ready"] == true {
-            self.ready = true;
-        } else if cmd["boss"] == "preview" {
-            self.preview_until = now() + 10;
-            self.chime();
-        } else {
-            let Ok(mut settings) = serde_json::from_value::<Settings>(cmd["boss"].clone()) else {
-                return;
-            };
-            if !settings.valid() {
-                return;
+        match cmd {
+            Command::Ready => self.ready = true,
+            Command::Preview => {
+                self.preview_until = now() + 10;
+                self.chime();
             }
-            settings.notified = self.settings.notified;
-            if atomic(&self.path, &json!(settings)).is_ok() {
-                self.settings = settings;
-                self.preview_until = 0;
-            } else {
-                error = true;
+            Command::Save(mut settings) => {
+                if !settings.valid() {
+                    return;
+                }
+                settings.notified = self.settings.notified;
+                if atomic(&self.path, &json!(settings)).is_ok() {
+                    self.settings = settings;
+                    self.preview_until = 0;
+                } else {
+                    error = true;
+                }
             }
         }
         ui(
@@ -172,7 +181,12 @@ mod tests {
 
     #[test]
     fn regular_rotation_and_the_spawn_minute_use_separate_boundaries() {
-        let mut settings = Settings { lead: 5, sound: false, pinned: true, notified: 0 };
+        let mut settings = Settings {
+            lead: 5,
+            sound: false,
+            pinned: true,
+            notified: 0,
+        };
         for spawn in [ANCHOR - PERIOD, ANCHOR, ANCHOR + 98 * PERIOD] {
             assert_eq!(settings.notice(spawn - 301), (None, false));
             assert_eq!(settings.notice(spawn - 300), (Some(spawn), true));
