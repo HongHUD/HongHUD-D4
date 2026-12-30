@@ -6,6 +6,23 @@ const test = require('node:test');
 const vm = require('node:vm');
 const {panelFiles, panelSource, panelScript} = require('../../scripts/dev/panel-source.cjs');
 
+test('panel dependencies must precede their consumers, including deferred callbacks', t => {
+  const types = path.resolve(__dirname, '../../scripts/dev/panel-types');
+  const compiler = path.join(types, 'node_modules/typescript');
+  if (!fs.existsSync(compiler)) return t.skip('Run the panel check to install the locked compiler');
+  const ts = require(compiler);
+  const {checkDependencies} = require(path.join(types, 'dependencies.cjs'));
+  const config = ts.getParsedCommandLineOfConfigFile(path.join(types, 'tsconfig.json'), {}, ts.sys);
+  const files = panelFiles().map(file => path.resolve(__dirname, '../..', file));
+  checkDependencies(files, config);
+  // Move the library ahead of the import dialog it calls from event handlers.
+  const library = files.findIndex(file => path.basename(file) === 'shelf.js');
+  const dialog = files.findIndex(file => path.basename(file) === 'import_dialog.js');
+  assert.ok(dialog >= 0 && dialog < library);
+  files.splice(dialog, 0, ...files.splice(library, 1));
+  assert.throws(() => checkDependencies(files, config), /shelf\.js:.*importFlow.*import_dialog\.js/);
+});
+
 test('the ordered panel manifest embeds every component once and excludes importer scripts', () => {
   const base = 'src/desktop/web/';
   const modules = fs.readdirSync(path.join(__dirname,'../..',base,'panel'))

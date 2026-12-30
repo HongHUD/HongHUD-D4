@@ -12,10 +12,10 @@ panel/skills.js
 panel/mercenary.js
 panel/overlay_status.js
 panel/guidance.js
-panel/shelf.js
 panel/guide_diff.js
 panel/guide_text.js
 panel/import_dialog.js
+panel/shelf.js
 panel/settings.js
 panel/world_boss.js
 panel/gear_legend.js

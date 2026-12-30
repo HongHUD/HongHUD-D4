@@ -17,7 +17,6 @@ const mercenaries = (() => {
       const support=member(plan?.reinforcement);
       $('empty').textContent=plan?.primary?'当前佣兵未匹配到技能目录，请刷新攻略。':
         support?'未配置雇佣兵，已配置援军「'+support.name+'」。':guideModel.emptyText('merc');
-      guidance.updateGuidance();
       return;
     }
     const nodes=hired.nodes;
@@ -90,7 +89,6 @@ const mercenaries = (() => {
     }
     mapView.mountAtlas(map,rail);
     marks.get((picks.find(n=>n.skill.active)||root||nodes[0]).key).onclick();
-    guidance.updateGuidance();
   }
 
   return {

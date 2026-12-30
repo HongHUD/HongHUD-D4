@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {panelFiles} = require('../panel-source.cjs');
+const {checkDependencies} = require('./dependencies.cjs');
 const ts = require('typescript');
 const root = path.resolve(__dirname, '../../..');
 
@@ -31,5 +32,6 @@ for (const config of ['tsconfig.json','tsconfig.strict.json']) {
   if (!files.length || (config === 'tsconfig.json' && files.length !== scripts.size)) {
     throw Error(config + ' does not match the embedded scripts');
   }
+  if (config === 'tsconfig.json') checkDependencies([...scripts], parsed);
   console.log(config + ' · ' + files.length + ' scripts · ' + controls.size + ' controls');
 }

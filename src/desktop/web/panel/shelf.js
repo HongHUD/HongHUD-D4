@@ -3,12 +3,6 @@ const shelf = (() => {
   // native snapshot validation and the same overlay handoff as a new import.
   let cards = [], onlyStars = false, managing = false, openingId = null;
 
-  function drawer(open) {
-    $('shelf').dataset.open = String(open);
-    $('scrim').hidden = !open;
-    $('shelf-toggle').setAttribute('aria-expanded',String(open));
-    if (open) $('guide-search').focus();
-  }
   function guideCommand(card, action) {
     const cmd = {guide:card.id, action, build_key:session.buildKey ?? 0};
     if (action==='star') cmd.on = !card.starred;
@@ -19,7 +13,7 @@ const shelf = (() => {
   // the shelf comes back so the click is not silent.
   function opening(card) {
     openingId = card.id;
-    drawer(false);
+    setShelfOpen(false);
     guidance.setGuidance('正在打开「' + (card.title || card.id) + '」…');
     drawShelf();
   }
@@ -224,7 +218,7 @@ const shelf = (() => {
         open.append(catalogs.seal(c.class),info);
         open.onclick = ()=>{
           if (!active) { opening(c); guideCommand(c,'open'); }
-          else { drawer(false); $('reading').scrollTop = 0; }
+          else { setShelfOpen(false); $('reading').scrollTop = 0; }
         };
         const remove = managing && !active;
         const action = node('button',remove?'×':c.starred?'★':'☆','shelf-action');
@@ -257,7 +251,7 @@ const shelf = (() => {
     }
   }
   function setShelf(entries,error) {
-    if (openingId) { if (error) drawer(true); openingId = null; if (session.build) guidance.updateGuidance(); else guidance.setGuidance(''); }
+    if (openingId) { if (error) setShelfOpen(true); openingId = null; if (session.build) guidance.updateGuidance(); else guidance.setGuidance(''); }
     cards = entries;
     const season=$('guide-season'),last=season.value;
     const seasons=[...new Set(cards.map(c=>c.season).filter(Boolean).map(String))].sort((a,b)=>b-a);
@@ -280,9 +274,9 @@ const shelf = (() => {
     $('guide-season').value = $('guide-class').value = $('guide-search').value = '';
     drawShelf();
   };
-  $('shelf-toggle').onclick = ()=>drawer(true);
-  $('shelf-close').onclick = $('scrim').onclick = ()=>drawer(false);
-  $('shelf').onkeydown = e=>{if (e.key==='Escape') {drawer(false);$('shelf-toggle').focus();}};
+  $('shelf-toggle').onclick = ()=>setShelfOpen(true);
+  $('shelf-close').onclick = $('scrim').onclick = ()=>setShelfOpen(false);
+  $('shelf').onkeydown = e=>{if (e.key==='Escape') {setShelfOpen(false);$('shelf-toggle').focus();}};
 
   function rememberVariant(i) {
     const card = cards.find(c=>c.id===session.build.bd);
@@ -294,6 +288,6 @@ const shelf = (() => {
   }
 
   return {
-    drawer, historyList, rememberVariant, removedGuide, setShelf, updateBadge,
+    historyList, rememberVariant, removedGuide, setShelf, updateBadge,
   };
 })();

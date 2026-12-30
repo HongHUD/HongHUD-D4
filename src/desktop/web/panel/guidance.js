@@ -74,10 +74,10 @@ const guidance = (() => {
     setEngine('neutral','正在连接识别引擎…');
     updateGuidance();
   }
-  function runtime(s) {
+  function runtime(s, selectVariant) {
     if (!session.build) return;
     renderHero(s);
-    if (session.build.variants[s.variant] && session.variantIndex !== s.variant) reader.selected(s.variant);
+    if (session.build.variants[s.variant] && session.variantIndex !== s.variant) selectVariant(s.variant);
     $('recover').hidden = true;
     const {visibility, previous, tone, label, hint} = describeOverlay(s, session.build.class, classes);
     $('visibility').textContent = visibility;

@@ -25,9 +25,15 @@ const guideModel = (() => {
     const key=catalogs.gameText?.glyphKeys?.[session.build.class]?.[g.name];
     return catalogs.gameText?.glyphsByClass?.[session.build.class]?.[key] || catalogs.gameText?.glyphs?.[key] || g.name;
   }
+  function skillInfo(n) {
+    const r=n.reward,base=catalogs.skillBook.get(r?.id);
+    if(!base||base.char!==session.build.class)return null;
+    return catalogs.skillText(base,r.mod);
+  }
   function skillName(item) {
     const n=catalogs.gameText&&catalogs.trees[session.build.class]?.nodes?.find(node=>node.id===item.id);
-    if(n&&skillView.skillInfo(n)?.name)return skillView.skillInfo(n).name;
+    const localized=n&&skillInfo(n);
+    if(localized?.name)return localized.name;
     if (item.kind !== 'minor' && item.kind !== 'major') return item.name;
     const base = items('skills').find(n => n.kind === 'skill' && n.name === item.name);
     const kind = item.kind === 'minor' ? '次级分支' : '主要分支';
@@ -51,6 +57,6 @@ const guideModel = (() => {
   }
 
   return {
-    boardLinks, boardName, emptyText, glyphName, items, rowText, skillName,
+    boardLinks, boardName, emptyText, glyphName, items, rowText, skillInfo, skillName,
   };
 })();

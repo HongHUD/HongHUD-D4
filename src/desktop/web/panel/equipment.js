@@ -96,20 +96,6 @@ const equipment = (() => {
     detail.dataset.pinned=String(pinned);
     detail.replaceChildren(body);
   }
-  function wireGearTarget(target,index,inlay) {
-    target.onpointerenter=e=>{
-      if(e.pointerType==='mouse'&&wide.matches&&!(session.choices.gear>=0))reader.renderDetail(index,inlay);
-    };
-    target.onpointerleave=()=>{
-      if(session.category==='gear'&&wide.matches&&!(session.choices.gear>=0))reader.renderDetail();
-    };
-    target.onclick=()=>{
-      session.choices.gear=session.choices.gear===index&&session.choices.inlay===inlay?-1:index;
-      session.choices.inlay=session.choices.gear<0?undefined:inlay;
-      reader.renderDetail();
-    };
-  }
-
   const gradeNames={common:'普通',magic:'魔法',rare:'稀有',legendary:'传奇',unique:'暗金',mythic:'神话暗金',set:'套装'};
   function gradeName(grade) {
     return catalogs.gameText?({common:'Common ',magic:'Magic ',rare:'Rare ',legendary:'Legendary ',
@@ -384,7 +370,7 @@ const equipment = (() => {
       row.dataset.hand=String(hand++);
     }
   }
-  function gearCard(row,button,item,index) {
+  function gearCard(row,button,item,index,wireGearTarget) {
     const column = ['头盔','胸甲','手套','裤子'].includes(item.slot) ? 'armor' :
       ['靴子','护符','戒指一','戒指二'].includes(item.slot) ? 'jewel' : 'weapon';
     row.className = 'piece '+column;
@@ -444,9 +430,7 @@ const equipment = (() => {
     return missing.length ? [...missing,...rows] : rows;
   }
 
-  function coreUpdated(bd, keys) {
-    if (session.build?.bd !== bd) return;
-    session.build.coreAffixes = keys;
+  function syncCoreChoices(keys) {
     for (const label of $('reader').querySelectorAll('.core-affix')) {
       const checkbox = label.querySelector('input');
       if (checkbox) checkbox.checked = keys.includes((label.getAttribute('data-stat')||label.textContent).replace(/（回火）$/, ''));
@@ -454,9 +438,9 @@ const equipment = (() => {
   }
 
   return {
-    affixBox, appendPrisms, coreUpdated, equipmentMark, fixedSlots, gearCard, gearList,
+    affixBox, appendPrisms, equipmentMark, fixedSlots, gearCard, gearList, syncCoreChoices,
     gearRows, gradeName, gradeNames, itemCard, itemEnhancement, itemGrade, numberText,
     placeItem, placeWeapons, planItem, renderRoll, richLine, socketCard, socketEntries,
-    sourceItem, targetBody, weaponLabels, wireGearTarget,
+    sourceItem, targetBody, weaponLabels,
   };
 })();

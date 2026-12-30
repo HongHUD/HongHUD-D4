@@ -46,8 +46,8 @@ const boardView = (() => {
     const glyphs = (board.glyphs || []).map(g=>guideModel.glyphName(g) + (g.rank == null ? '' : ' · 等级 ' + g.rank));
     detail.append(node('p',(board.selected?.length || 0) + ' 个已选节点' + (index === 0 && session.variant().paragonTopologyComplete ? ' · 起始盘' : '')));
     boardMap(board);
-    reader.addFacts('雕文',glyphs.length ? glyphs : ['攻略未标注雕文']);
-    reader.addFacts('接门',links.length ? links : ['暂无已确认的连接']);
+    addFacts('雕文',glyphs.length ? glyphs : ['攻略未标注雕文']);
+    addFacts('接门',links.length ? links : ['暂无已确认的连接']);
     if (session.variant().paragonPartial) detail.append(node('p',partialBoardText()));
     else if (session.variant().paragonTopologyComplete === false) detail.append(node('p','部分盘面连接尚未确认。'));
   }

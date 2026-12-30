@@ -15,7 +15,7 @@ const importFlow = (() => {
   function editor(open,focus=false){
     $('replace').setAttribute('aria-expanded',String(open));
     if(open){
-      shelf.drawer(false);
+      setShelfOpen(false);
       if(!importDialog.open)importDialog.showModal?.();
       if(focus)$('entry').focus();
     }else{

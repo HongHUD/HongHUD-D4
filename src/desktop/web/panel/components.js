@@ -22,6 +22,21 @@ const detail = document.createElement('section');
 detail.className = 'gear-detail';
 detail.id = 'target-detail';
 
+function addFacts(title, entries) {
+  detail.append(node('h4',title));
+  const list = document.createElement('ul');
+  for (const entry of entries) list.append(node('li',entry));
+  detail.append(list);
+}
+
+// The library and importer share the same drawer and focus controls.
+function setShelfOpen(open) {
+  $('shelf').dataset.open = String(open);
+  $('scrim').hidden = !open;
+  $('shelf-toggle').setAttribute('aria-expanded',String(open));
+  if (open) $('guide-search').focus();
+}
+
 function readable(text) {
   return String(text||'').replace(/\{icon:bullet[^}]*\}/g,'• ').replace(/\{\/?(?:c(?:_\w+)?|u|b|i)\}/g,'').trim();
 }

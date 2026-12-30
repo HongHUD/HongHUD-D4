@@ -1,12 +1,31 @@
-const reader = (() => {
+/** @param {() => string} gearHint @param {() => void} refreshTargetCards */
+function createReader(gearHint, refreshTargetCards) {
   const tabs = /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('[role=tab]')]);
   let classHints = [];
 
-  function addFacts(title, entries) {
-    detail.append(node('h4',title));
-    const list = document.createElement('ul');
-    for (const entry of entries) list.append(node('li',entry));
-    detail.append(list);
+  // Keep the selected index, pinning and keyboard focus in the reader.
+  // Item renderers only associate their actual buttons with a slot.
+  function wireGearTarget(target,index,inlay) {
+    target.onpointerenter=e=>{
+      if(e.pointerType==='mouse'&&wide.matches&&!(session.choices.gear>=0))renderDetail(index,inlay);
+    };
+    target.onpointerleave=()=>{
+      if(session.category==='gear'&&wide.matches&&!(session.choices.gear>=0))renderDetail();
+    };
+    target.onclick=()=>{
+      session.choices.gear=session.choices.gear===index&&session.choices.inlay===inlay?-1:index;
+      session.choices.inlay=session.choices.gear<0?undefined:inlay;
+      renderDetail();
+    };
+  }
+  function wireTalismanTarget(mark,index) {
+    wireGearTarget(mark,index);
+    mark.onfocus=()=>{if(mark.matches(':focus-visible')&&session.choices.gear<0)renderDetail(index);};
+    mark.onblur=()=>{if(session.category==='gear'&&session.choices.gear<0)renderDetail();};
+  }
+  function chooseSkill(index) {
+    if (index !== undefined) session.choices.skills=index;
+    guidance.updateGuidance();
   }
 
   function renderDetail(hoverIndex,inlay=Number.isInteger(hoverIndex)?undefined:session.choices.inlay) {
@@ -101,7 +120,7 @@ const reader = (() => {
     const hint = page === 'skills' && classHints[session.variantIndex];
     $('class-hint').hidden = !hint;
     $('class-hint').textContent = hint ? '攻略目标 · ' + hint : '';
-    $('context-hint').textContent = {gear:settingsPanel.gearHint(),skills:'金框 · 技能　青色或绿色轮廓 · 分支',boards:'金色 · 节点　紫色 · 雕文　青色 · 接门',warplan:'与游戏右侧页签顺序一致 · 图中为最终目标点数'}[page];
+    $('context-hint').textContent = {gear:gearHint(),skills:'金框 · 技能　青色或绿色轮廓 · 分支',boards:'金色 · 节点　紫色 · 雕文　青色 · 接门',warplan:'与游戏右侧页签顺序一致 · 图中为最终目标点数'}[page];
     $('empty').hidden = entries.length > 0;
     $('empty').textContent = entries.length ? '' : guideModel.emptyText(page);
     if (!entries.length) $('context-hint').textContent='';
@@ -111,13 +130,17 @@ const reader = (() => {
     $('atlas').hidden=true;
     $('atlas').replaceChildren();
     if ($('slots').parentElement) $('slots').parentElement.hidden=!entries.length && !(page==='gear' && talisman.talismanModel(session.variant(),session.build));
-    if(page==='merc')return mercenaries.mercenaryAtlas();
+    if(page==='merc'){
+      mercenaries.mercenaryAtlas();
+      guidance.updateGuidance();
+      return;
+    }
     if(page==='boards'&&boardView.boardAtlas(entries)){
       $('list-title').textContent='巅峰盘';
       $('context-hint').textContent='攻略路线 · '+entries.reduce((n,b)=>n+b.selected.length,0)+' 个节点　选择盘名放大';
       return;
     }
-    if (page==='skills' && skillView.skillTree(entries)) {
+    if (page==='skills' && skillView.skillTree(entries, chooseSkill)) {
       $('list-title').textContent='技能树';
       $('context-hint').textContent='攻略目标 · '+entries.length+' 个节点　滚轮缩放，拖动平移'+(session.variant().unmatched?'　'+session.variant().unmatched+' 未匹配':'');
       return;
@@ -128,7 +151,7 @@ const reader = (() => {
       button.className = 'slot';
       if (page==='warplan' && warplan.warPlan(item)) button.className += ' has-plan';
       if (page==='gear') {
-        equipment.gearCard(row,button,item,index);
+        equipment.gearCard(row,button,item,index,wireGearTarget);
       }
       else if(page==='warplan'){
         const heading=node('span','','war-heading');
@@ -157,14 +180,19 @@ const reader = (() => {
     $('detail-host').replaceChildren();
     if(page==='gear')equipment.placeWeapons(rows,entries);
     $('slots').replaceChildren(...rows);
-    talisman.talismanPanel();
+    talisman.talismanPanel(entries.length,wireTalismanTarget);
     $('slots').scrollTop = 0;
     renderDetail();
+  }
+  function coreUpdated(bd, keys) {
+    if (session.build?.bd !== bd) return;
+    session.build.coreAffixes = keys;
+    equipment.syncCoreChoices(keys);
   }
   function selected(i) {
     if (!session.build.variants[i]) return;
     session.variantIndex = i;
-    targetCards.refreshTargetCards();
+    refreshTargetCards();
     shelf.rememberVariant(i);
     session.choices = {gear:-1,skills:0,boards:0,warplan:session.category==='warplan' ? session.choices.warplan ?? 0 : Math.max(0,warplan.warBranches.findIndex(b=>warplan.warPlan(b)))};
     $('variants').value = String(i);
@@ -181,7 +209,7 @@ const reader = (() => {
   function show(b,i,key,cached,backup,hints=[],plans={}) {
     classHints = hints;
     $('reading').scrollTop = 0;
-    shelf.drawer(false);
+    setShelfOpen(false);
     const moveFocus = $('importer').contains(document.activeElement) || $('offer').contains(document.activeElement);
     $('offer').hidden = true;
     session.build = b;
@@ -259,6 +287,6 @@ const reader = (() => {
   $('recover').onclick = () => send({variant:session.variantIndex,build_key:session.buildKey});
 
   return {
-    addFacts, browse, renderDetail, selected, show,
+    browse, coreUpdated, renderDetail, selected, show,
   };
-})();
+}

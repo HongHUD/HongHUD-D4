@@ -13,7 +13,7 @@ const catalogs = (() => {
   // Localization is a read-only view. Do not translate persisted targets, the
   // original author text, OCR strings, or labels sent back to the native host.
   let englishPack = null, gameText = null;
-  async function loadLanguagePack(encoded,english) {
+  async function loadLanguagePack(encoded,english,refresh) {
     const select=$('game-language');
     if(!select)return;
     try {
@@ -32,13 +32,13 @@ const catalogs = (() => {
       if(typeof english==='boolean')send({gameLanguage:select.value});
       else try { localStorage.setItem('honghud-game-language',select.value); } catch {}
       gameText=select.value==='enUS'?englishPack:null;
-      if(session.build){reader.browse(session.category);targetCards.refreshTargetCards();}
+      if(session.build)refresh();
     };
     if(typeof english==='boolean')select.value=english?'enUS':'zhCN';
     else try { if(localStorage.getItem('honghud-game-language')==='enUS')select.value='enUS'; } catch {}
     if(select.value==='enUS'){
       gameText=englishPack;
-      if(session.build){reader.browse(session.category);targetCards.refreshTargetCards();}
+      if(session.build)refresh();
     }
   }
   function localized(kind,key,row) {

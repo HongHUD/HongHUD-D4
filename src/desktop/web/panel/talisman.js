@@ -36,7 +36,7 @@ const talisman = (() => {
     const capacity=Math.min(6,(slots[0]?.info?.slots||6)+extra);
     return {slots,sets,capacity,reduction:slots[0]?.info?.key==='Talisman_Seal_MythicUnique_03'?1:0};
   }
-  function talismanPanel(){
+  function talismanPanel(offset,wireTarget){
     const host=$('talisman');
     if(!host)return;
     host.replaceChildren();
@@ -45,7 +45,6 @@ const talisman = (() => {
     if(!model)return;
     const wheel=node('div','','relic-wheel');
     host.append(node('h3','护身符'),wheel);
-    const offset=guideModel.items('gear').length;
     model.slots.forEach((part,i)=>{
       const mark=node(part?'button':'span','',i?'relic-socket':'relic-seal');
       if(i){
@@ -59,9 +58,7 @@ const talisman = (() => {
         mark.dataset.slot=String(i);
         if(part.info)mark.append(catalogs.art('talisman-'+part.info.icon,'relic-icon',part.name));
         else mark.textContent='?';
-        equipment.wireGearTarget(mark,offset+i);
-        mark.onfocus=()=>{if(mark.matches(':focus-visible')&&session.choices.gear<0)reader.renderDetail(offset+i);};
-        mark.onblur=()=>{if(session.category==='gear'&&session.choices.gear<0)reader.renderDetail();};
+        wireTarget(mark,offset+i);
       }
       wheel.append(mark);
     });

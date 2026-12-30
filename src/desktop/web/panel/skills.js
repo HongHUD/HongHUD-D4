@@ -1,9 +1,5 @@
 const skillView = (() => {
-  function skillInfo(n) {
-    const r=n.reward,base=catalogs.skillBook.get(r?.id);
-    if(!base||base.char!==session.build.class)return null;
-    return catalogs.skillText(base,r.mod);
-  }
+  const {skillInfo} = guideModel;
   function skillIcon(info,selected) {
     if(info.icon!==3271654496)return info.icon;
     return ['Werewolf','Werebear','Human'].includes(info.engName)
@@ -15,7 +11,7 @@ const skillView = (() => {
     return readable(text).replace(/\{(val\d+)\}/g,(_,key)=>(def?.vals||def)?.[key]?.[rank-1]??'—');
   }
   let treeResize;
-  function skillTree(entries) {
+  function skillTree(entries, onPick) {
     const tree=catalogs.trees[session.build.class];
     if(!tree?.nodes?.length || !entries.length)return false;
     const {nodes,connections}=tree;
@@ -73,8 +69,7 @@ const skillView = (() => {
         rail.append(b);
       }
       rail.scrollTop=0;
-      if(item)session.choices.skills=selected.get(n.id);
-      guidance.updateGuidance();
+      onPick(item ? selected.get(n.id) : undefined);
     }
     const front=mapView.vector('g');
     nodes.forEach((n,i)=>{
@@ -151,7 +146,7 @@ const skillView = (() => {
   }
 
   return {
-    emblem, skillDescription, skillInfo, skillTree,
+    emblem, skillDescription, skillTree,
     disconnect() { treeResize?.disconnect(); },
   };
 })();
