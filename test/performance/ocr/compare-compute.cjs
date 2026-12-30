@@ -127,6 +127,18 @@ module.exports = function compare({dir, mode, sources, source, exe, json, sha, p
     assert.equal(meta.fallback, null);
     assert(Number.isSafeInteger(meta.startup_us) && meta.startup_us > 0);
     const g = meta.gpu;
+    // Historical measurements predate the separate detector payload counter.
+    // A fresh run must always provide it, including when the CPU did all work.
+    if (!audit || Object.hasOwn(g, 'probabilityBytes')) {
+      assert(Number.isSafeInteger(g.probabilityBytes) && g.probabilityBytes >= 0, label);
+      if (runtime === 'dml') {
+        assert.equal(g.probabilityBytes, g.detectorRuns * 544 * 1280 * 4, label);
+      } else if (g.detectorRuns === 0 || g.detectorRuns === expected.detectorRuns) {
+        assert.equal(g.probabilityBytes, g.detectorRuns ? expected.pixels * 4 : 0, label);
+      } else {
+        assert(g.probabilityBytes > 0 && g.probabilityBytes <= expected.pixels * 4, label);
+      }
+    }
     const row = {label, provider, runtime, digest: digest(actual), originals: frames.length,
       cards: cards.length, lines: sum(cards.map(c => c.rows.length)), expected, gpu: g};
     if (missing) {

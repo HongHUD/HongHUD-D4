@@ -145,6 +145,11 @@ for ($j = 0; $j -lt $frames.Count; $j++) {
 if (!$detectorRuns -or $gpu.detectorRuns -ne $detectorRuns -or $gpu.checkedPixels -ne $checkedPixels) {
     throw 'Incomplete CPU/GPU detector comparison.'
 }
+$probabilityBytes = if ($Compute) { 4L * $checkedPixels } else { 4L * 544 * 1280 * $detectorRuns }
+if ($gpu.probabilityBytes -ne $probabilityBytes) {
+    throw 'Incorrect GPU probability readback size.'
+}
+Write-Host "Verified $probabilityBytes detector probability bytes, excluding recognition output."
 if (!$positions -or $gpu.checkedPositions -ne $positions -or $gpu.positions -ne $positions -or
     ($expected -join ',') -cne ($gpu.batches -join ',')) { throw 'Incomplete CPU/GPU token comparison.' }
 if ($null -eq $gpu.PSObject.Properties['calls']) {

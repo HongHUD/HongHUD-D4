@@ -1,9 +1,9 @@
-//! Find 8-connected runs in the valid portion of a GPU probability plane.
+//! Find 8-connected runs in a tightly packed detector probability plane.
 //! Each word carries 32 horizontal decisions, without a byte-wide copy.
-use super::super::{text_box, RectI, Result};
+use super::{text_box, RectI, Result};
 
 #[derive(Default)]
-pub(in crate::native_ocr) struct Regions {
+pub(super) struct Regions {
     mask: Vec<u32>,
     todo: Vec<Span>,
 }
@@ -107,7 +107,7 @@ fn take(row: &mut [u32], word: usize, bit: usize) -> (usize, usize) {
 }
 
 impl Regions {
-    pub(in crate::native_ocr) fn locate(
+    pub(super) fn locate(
         &mut self,
         map: &[f32],
         (w, h): (usize, usize),

@@ -109,9 +109,13 @@ impl OcrWorker {
             return Ok(true);
         }
         let groups = &groups[..submitted];
-        let Some(values) = self.gpu.collect(total, self.alphabet.len())? else {
+        if !self
+            .gpu
+            .collect(groups, self.alphabet.len(), &mut self.gpu_tokens)?
+        {
             return Ok(false);
-        };
+        }
+        debug_assert_eq!(self.gpu_tokens.len(), total);
         drop(span);
         if let (Some(t), Some(start)) = (&mut self.timing, start) {
             for g in groups {
@@ -134,6 +138,9 @@ impl OcrWorker {
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if cancelled() {
+            for _ in groups {
+                telemetry::count("ocr_gpu_batch_cancelled");
+            }
             return Ok(true);
         }
         let _decode = telemetry::span("ocr_rec_decode");
@@ -143,7 +150,7 @@ impl OcrWorker {
         let mut offset = 0;
         for &g in groups {
             let next = at + g.positions();
-            let codes = &values[at..next];
+            let codes = &self.gpu_tokens[at..next];
             #[cfg(all(test, feature = "ocr-directml"))]
             if verify {
                 let end = offset + g.elements();

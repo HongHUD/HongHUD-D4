@@ -20,6 +20,7 @@ mod phases;
 mod gpu;
 #[cfg(feature = "ocr-compute")]
 mod compute;
+mod regions;
 mod rows;
 use rows::Batch;
 
@@ -130,8 +131,9 @@ pub(crate) struct OcrWorker {
     alphabet: Vec<String>,
     tensor: Vec<f32>,
     sample_x: Vec<(usize, usize, f32)>,
+    regions: regions::Regions,
     #[cfg(feature = "ocr-compute")]
-    regions: compute::Regions,
+    gpu_tokens: Vec<i32>,
     mask: Vec<u8>,
     components: Vec<(usize, usize)>,
     boxes: Vec<RectI>,
@@ -336,8 +338,9 @@ impl OcrWorker {
                 .collect(),
             tensor: Vec::new(),
             sample_x: Vec::new(),
-            #[cfg(feature = "ocr-compute")]
             regions: Default::default(),
+            #[cfg(feature = "ocr-compute")]
+            gpu_tokens: Vec::new(),
             mask: Vec::new(),
             components: Vec::new(),
             boxes: Vec::new(),
@@ -382,13 +385,16 @@ impl OcrWorker {
     ) -> Result<Option<OcrResponse>> {
         self.timing = trace.then(ModelTiming::default);
         #[cfg(feature = "ocr-gpu")]
-        if equipment { self.gpu.begin_card(); }
+        if equipment {
+            if cancelled() { return Ok(None); }
+            self.gpu.begin_card();
+        }
         let result = self.infer_crop(crop, screen_height, pixels, equipment, trace, cancelled);
         // No preceding HUD or inventory Prepare: let the first scalar read
         // finish before GPU compilation competes with its CPU inference.
         #[cfg(feature = "ocr-gpu")]
         if equipment && matches!(result, Ok(Some(_))) && !cancelled() {
-            self.prepare_gpu();
+            self.gpu.completed_card();
         }
         #[cfg(all(test, feature = "ocr-directml"))]
         if let Some(probe) = &mut self.probe { probe.after_read(); }
@@ -589,16 +595,27 @@ impl OcrWorker {
             if shape.as_ref() != [1, 1, dh as i64, dw as i64] {
                 return Err("unexpected detector shape".into());
             }
-            text_regions(
-                map,
-                dw,
-                dh,
-                ow,
-                oh,
-                &mut self.mask,
-                &mut self.components,
-                &mut self.boxes,
-            );
+            // CPU equipment inference returns a compact plane. The bitset
+            // wins with AVX2 only. Other readers and pitched DML outputs
+            // retain the byte path. Never reinterpret a malformed plane.
+            let packed = equipment && dw % 32 == 0 && std::is_x86_feature_detected!("avx2");
+            if packed {
+                self.regions.locate(map, (dw, dh), (ow, oh), &mut self.boxes)?;
+            } else {
+                text_regions(map, dw, dh, ow, oh, &mut self.mask, &mut self.components, &mut self.boxes);
+            }
+            #[cfg(test)]
+            if equipment && std::env::var_os("D4_REAL_CHECK_CPU_REGIONS").is_some() {
+                if !packed {
+                    return Err("CPU bitset comparison requires an eligible AVX2 plane".into());
+                }
+                let mut expected = Vec::new();
+                text_regions(map, dw, dh, ow, oh, &mut self.mask, &mut self.components, &mut expected);
+                if self.boxes != expected {
+                    return Err("CPU region order or coordinates differ".into());
+                }
+                eprintln!("cpu_regions_checked {} {}", dw * dh, expected.len());
+            }
         } else if cancelled() {
             return Ok(false);
         }
@@ -901,7 +918,13 @@ impl OcrWorker {
             }
             // No text from this generation may reach the consumer. Avoid CTC
             // decoding, string allocation and normalization of obsolete rows.
-            if cancelled() { break; }
+            if cancelled() {
+                #[cfg(all(feature = "ocr-gpu", not(feature = "ocr-compute")))]
+                if matches!(results, Recognition::Tokens(_)) {
+                    telemetry::count("ocr_gpu_batch_cancelled");
+                }
+                break;
+            }
             let _decode = crate::telemetry::span(if equipment { "ocr_rec_decode" } else { "paragon_ocr_rec_decode" });
             let decode = start.map(|_| std::time::Instant::now());
             match results {
@@ -1445,7 +1468,7 @@ fn text_box(map:&[f32],pitch:usize,(w,h):(usize,usize),(ow,oh):(usize,usize),[l,
     let score: f32 = (t..=b)
         .map(|y| map[y * pitch + l..=y * pitch + r].iter().sum::<f32>())
         .sum();
-    if score < 0.6 * ((b - t + 1) * (r - l + 1)) as f32 {
+    if !score.is_finite() || score < 0.6 * ((b - t + 1) * (r - l + 1)) as f32 {
         return;
     }
     let (bw, bh) = ((r - l) as f32, (b - t) as f32);

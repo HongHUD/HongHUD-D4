@@ -9,6 +9,7 @@ use super::{
     parameters::{Samples, MAX_AXES, MAX_PIXELS},
     recognizer,
 };
+use crate::telemetry;
 
 const TABLE: [[f32; 4]; 256] = {
     let mut table = [[0.; 4]; 256];
@@ -54,6 +55,13 @@ pub struct Device {
 pub struct Network {
     weights: ID3D11ShaderResourceView,
     kernels: Vec<ID3D11ComputeShader>,
+}
+
+enum Readback {
+    Probabilities,
+    Tokens,
+    #[cfg(all(test, feature = "ocr-directml"))]
+    Verification,
 }
 
 #[derive(Clone, Debug)]
@@ -278,6 +286,7 @@ impl Device {
             return Err("invalid OCR crop bytes".into());
         }
         // SAFETY: upload only the initialized prefix of this BGRA card.
+        let _upload = telemetry::span("ocr_gpu_upload");
         unsafe {
             let mut dst = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
@@ -285,6 +294,7 @@ impl Device {
             std::ptr::copy_nonoverlapping(pixels.as_ptr(), dst.pData.cast::<u8>(), pixels.len());
             self.context.Unmap(&self.input, 0);
         }
+        telemetry::bytes("ocr_gpu_upload_bytes", pixels.len());
         Ok(())
     }
 
@@ -315,6 +325,15 @@ impl Device {
             return Err("invalid OCR dispatch".into());
         }
         let ctx = &self.context;
+        // One host-side interval per network, never per layer. Strict input
+        // verification inserts extra synchronous copies and is not timed here.
+        let _submit = reference.is_none().then(|| {
+            telemetry::span(if detection {
+                "ocr_gpu_detector_submit"
+            } else {
+                "ocr_gpu_recognizer_submit"
+            })
+        });
         // SAFETY: each upload uses a checked byte range, constants are fully
         // initialized, and the output views are unbound before copying back.
         unsafe {
@@ -388,31 +407,49 @@ impl Device {
         count: usize,
         consume: impl FnOnce(&[u32]) -> Result<R>,
     ) -> Result<R> {
-        self.receive(&self.features, 0, count, consume)
+        self.receive(Readback::Probabilities, 0, count, consume)
     }
 
-    pub(in crate::native_ocr) fn tokens(&self, count: usize, classes: usize) -> Result<Vec<i32>> {
-        if count > recognizer::OUTPUT * super::super::rows::TOGETHER {
-            return Err("too many GPU recognition outputs".into());
-        }
-        self.receive(&self.output, 0, count, |ids| {
+    pub(in crate::native_ocr) fn tokens(
+        &self,
+        count: usize,
+        classes: usize,
+        values: &mut Vec<i32>,
+    ) -> Result<()> {
+        values.clear();
+        self.receive(Readback::Tokens, 0, count, |ids| {
             if ids.iter().any(|&value| value as usize >= classes) {
                 return Err("invalid GPU character index".into());
             }
-            Ok(ids.iter().map(|&v| v as i32).collect())
+            values.extend(ids.iter().map(|&v| v as i32));
+            Ok(())
         })
     }
 
     fn receive<R>(
         &self,
-        source: &ID3D11Buffer,
+        kind: Readback,
         start: usize,
         count: usize,
         consume: impl FnOnce(&[u32]) -> Result<R>,
     ) -> Result<R> {
+        let (source, capacity, metrics) = match kind {
+            Readback::Probabilities => (
+                &self.features,
+                SCRATCH * 4,
+                Some(("ocr_gpu_probability_map", "ocr_gpu_probability_bytes")),
+            ),
+            Readback::Tokens => (
+                &self.output,
+                recognizer::OUTPUT * super::super::rows::TOGETHER,
+                Some(("ocr_gpu_token_map", "ocr_gpu_token_bytes")),
+            ),
+            #[cfg(all(test, feature = "ocr-directml"))]
+            Readback::Verification => (&self.features, SCRATCH * 4, None),
+        };
         if count == 0
             || count > detector::OUTPUT
-            || start.checked_add(count).is_none_or(|end| end > SCRATCH * 4)
+            || start.checked_add(count).is_none_or(|end| end > capacity)
         {
             return Err("invalid OCR readback range".into());
         }
@@ -426,7 +463,12 @@ impl Device {
         unsafe {
             ctx.CopySubresourceRegion(&self.staging, 0, 0, 0, 0, source, 0, Some(&region));
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            {
+                // Map includes any outstanding GPU wait. Keep CPU validation,
+                // region extraction and strict reference copies out of it.
+                let _wait = metrics.map(|(name, _)| telemetry::span(name));
+                ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            }
             struct MapGuard<'a>(&'a ID3D11DeviceContext, &'a ID3D11Buffer);
             impl Drop for MapGuard<'_> {
                 fn drop(&mut self) {
@@ -434,6 +476,9 @@ impl Device {
                 }
             }
             let _guard = MapGuard(ctx, &self.staging);
+            if let Some((_, name)) = metrics {
+                telemetry::bytes(name, count * size_of::<u32>());
+            }
             consume(std::slice::from_raw_parts(
                 mapped.pData.cast::<u32>(),
                 count,
@@ -454,7 +499,7 @@ impl Device {
         }
         for row in 0..n {
             let offset = samples.args[5] as usize * 4 + row * plane * 4;
-            self.receive(&self.features, offset, if detection {plane} else {plane * 4}, |gpu| {
+            self.receive(Readback::Verification, offset, if detection {plane} else {plane * 4}, |gpu| {
                 for p in 0..plane {
                     for c in 0..3 {
                         let a = if detection {TABLE[((gpu[p] >> (c*8)) & 255) as usize][c].to_bits()} else {gpu[p*4+c]};
