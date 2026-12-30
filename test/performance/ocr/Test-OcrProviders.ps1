@@ -8,6 +8,8 @@ CpuRuntime contains the packaged Windows x64 1.32.0 DLLs. DirectMLRuntime contai
 the three DLLs from onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl
 (SHA-256 f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614).
 No external download, driver change or installed DLL replacement.
+-Compute also builds the D3D11 candidate with the packaged CPU runtime. Add
+-Sources for the complete reviewed set in addition to the smaller guide groups.
 -Native adds the three fixed-capacity recognition graphs. It requires Python with
 ONNX and NumPy. With -Measure each approved primary input is also tried first.
 Use -Measure to add interleaved, unprofiled rounds after validating provider placement.
@@ -20,6 +22,8 @@ param(
     [Parameter(Mandatory)][string]$DirectMLRuntime,
     [switch]$Measure,
     [switch]$Native,
+    [switch]$Compute,
+    [string]$Sources,
     [string]$Python = 'python'
 )
 $ErrorActionPreference = 'Stop'
@@ -27,6 +31,9 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchite
     throw 'Use Windows x64 PowerShell 7.'
 }
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot/../../..").Path
+if ($Sources -and !$Compute) { throw '-Sources requires -Compute.' }
+if ($Sources) { $Sources = (Resolve-Path -LiteralPath $Sources).Path }
+if ($Compute) { $Native = $true }
 $Originals = (Resolve-Path -LiteralPath $Originals).Path
 $Selection = (Resolve-Path -LiteralPath $Selection).Path
 $lab = (New-Item -ItemType Directory -Path "$root/.local/ocr-probe-$([guid]::NewGuid().ToString('N'))").FullName
@@ -73,12 +80,34 @@ if ($Native) {
     if ($LASTEXITCODE) { throw 'Detector graph generation failed.' }
     Copy-Item -LiteralPath "$lab/detector/tiny_det_gpu.onnx" -Destination "$source/data/assets/ocr"
 }
+if ($Compute) {
+    foreach ($role in 'detector','recognizer') {
+        & $Python "$root/scripts/assets/build-ocr-compute-$role.py" --write --output "$lab/$role-compute"
+        if ($LASTEXITCODE) { throw "Compute conversion failed: $role" }
+        Copy-Item -Path "$lab/$role-compute/*.bin" -Destination "$source/data/assets/ocr"
+    }
+    $computeBin = (New-Item -ItemType Directory -Path "$lab/compute").FullName
+    Copy-Item -Path "$lab/cpu/*.dll" -Destination $computeBin
+    $fallback = (New-Item -ItemType Directory -Path "$lab/fallback-models").FullName
+    foreach ($name in 'tiny_det.onnx','tiny_rec.onnx','tiny_dict.txt') {
+        Copy-Item -LiteralPath "$source/data/assets/ocr/$name" -Destination $fallback
+    }
+}
 $oldPath = $env:Path
 $oldCpp = $env:WINDRES_PREPROCESSOR
 try {
     & "$root/scripts/dev/Set-DevToolPath.ps1"
     $messages = cargo test --locked --offline --release --manifest-path $manifest --target-dir "$lab/target" --no-default-features --features ocr-directml --bin HongHUD-Overlay --no-run --message-format=json-render-diagnostics
     if ($LASTEXITCODE) { throw 'Failed to build the isolated OCR replay.' }
+    if ($Compute) {
+        $cs = cargo test --locked --offline --release --manifest-path $manifest --target-dir "$lab/target" --features ocr-compute,ocr-directml --bin HongHUD-Overlay --no-run --message-format=json-render-diagnostics
+        if ($LASTEXITCODE) { throw 'Failed to build the compute OCR replay.' }
+        $program = @($cs | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable
+        })
+        if ($program.Count -ne 1) { throw 'Expected one compute runner.' }
+        Copy-Item -LiteralPath $program[0].executable -Destination "$computeBin/replay.exe"
+    }
 } finally {
     $env:Path = $oldPath
     $env:WINDRES_PREPROCESSOR = $oldCpp
@@ -92,6 +121,9 @@ foreach ($name in 'cpu','dml') {
 }
 $mode = if ($Measure) { 'measure' } else { 'verify' }
 $flags = @()
-if ($Native) { $flags += '--native' }
+if ($Compute) {
+    $flags += '--compute'
+    if ($Sources) { $flags += $Sources }
+} elseif ($Native) { $flags += '--native' }
 node "$PSScriptRoot/compare.cjs" $lab $Originals $Selection $mode @flags
 if ($LASTEXITCODE) { throw 'OCR provider verification failed. Inspect the retained evidence.' }

@@ -74,6 +74,8 @@ struct Line {
 
 enum ScanRequest {
     Prepare,
+    #[cfg(feature = "ocr-gpu")]
+    ReleaseGpu,
     Read(ScanJob, ScanTarget),
 }
 
@@ -141,6 +143,8 @@ pub struct AffixScanner {
     core: Vec<String>,
     request: SyncSender<ScanRequest>,
     prepare_sent: bool,
+    #[cfg(feature = "ocr-gpu")]
+    gpu_requested: Arc<std::sync::atomic::AtomicBool>,
     response: Receiver<ScanReply>,
     wake: Receiver<()>,
     unavailable: Arc<OnceLock<AffixIssue>>,
@@ -207,7 +211,11 @@ impl AffixScanner {
         let (signal, wake) = mpsc::sync_channel(1);
         let unavailable = Arc::new(OnceLock::new());
         let generations = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+        #[cfg(feature = "ocr-gpu")]
+        let gpu_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
         worker::Worker {
+            #[cfg(feature = "ocr-gpu")]
+            gpu_requested: Arc::clone(&gpu_requested),
             jobs,
             results,
             signal,
@@ -220,6 +228,8 @@ impl AffixScanner {
             replay_cache: Default::default(),
             request,
             prepare_sent: false,
+            #[cfg(feature = "ocr-gpu")]
+            gpu_requested,
             core: Vec::new(),
             response,
             wake,
@@ -487,10 +497,25 @@ impl AffixScanner {
         self.update_global_at(frame, size, targets, -1, fresh, hover, CardEvidence::Unavailable)
     }
 
+    // A mode change, input handoff or momentary focus loss only clears
+    // card identity. A disabled guide or process exit can also retire the
+    // GPU models. Never block the foreground thread waiting for the worker.
+    #[cfg(feature = "ocr-gpu")]
+    pub(crate) fn release_gpu(&mut self) {
+        if self.gpu_requested.swap(false, Ordering::AcqRel) {
+            self.prepare_sent = false;
+            // Full means the worker will observe the flag on an existing
+            // request. A queued wake must not undo a newer preparation.
+            let _ = self.request.try_send(ScanRequest::ReleaseGpu);
+        }
+    }
+
     // Enqueue model initialization only. No pixels, hover or scan ticket
     // accompany a Prepare request, and it never authorizes a card.
     pub(crate) fn prepare_reader(&mut self) -> bool {
         if !self.prepare_sent && self.unavailable.get().is_none() {
+            #[cfg(feature = "ocr-gpu")]
+            self.gpu_requested.store(true, Ordering::Release);
             match self.request.try_send(ScanRequest::Prepare) {
                 Ok(()) => self.prepare_sent = true,
                 Err(mpsc::TrySendError::Full(_)) => {}
@@ -785,6 +810,12 @@ impl AffixScanner {
             ScanTarget::Equipment(Some(_)) => self.bag_hover.cell,
             _ => None,
         };
+        // Global reads may be the first GPU user, without an earlier HUD
+        // preparation. A CPU-only talisman must never reopen this gate.
+        #[cfg(feature = "ocr-gpu")]
+        if wheel.is_none() {
+            self.gpu_requested.store(true, Ordering::Release);
+        }
         match self.request.try_send(ScanRequest::Read(ScanJob {
             card: card_index,
             generation,
@@ -835,7 +866,7 @@ impl AffixScanner {
                 }
             }
             Err(mpsc::TrySendError::Full(ScanRequest::Read(job, _))) => self.crop_buffer = job.pixels,
-            Err(mpsc::TrySendError::Full(ScanRequest::Prepare)) => unreachable!(),
+            Err(mpsc::TrySendError::Full(_)) => unreachable!(),
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
                 changed |= self.clear();

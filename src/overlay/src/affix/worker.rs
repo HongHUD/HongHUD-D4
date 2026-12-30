@@ -13,6 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub(super) struct Worker {
+    #[cfg(feature = "ocr-gpu")]
+    pub(super) gpu_requested: Arc<std::sync::atomic::AtomicBool>,
     pub(super) jobs: Receiver<ScanRequest>,
     pub(super) results: Sender<ScanReply>,
     pub(super) signal: SyncSender<()>,
@@ -22,14 +24,33 @@ pub(super) struct Worker {
 
 impl Worker {
     pub(super) fn spawn(self, data_dir: &Path, trace: bool) {
-        let Self { jobs, results, signal, unavailable: worker_unavailable, generations: current } = self;
+        let Self {
+            jobs, results, signal, unavailable: worker_unavailable, generations: current,
+            #[cfg(feature = "ocr-gpu")]
+            gpu_requested,
+        } = self;
         let assets = data_dir.join("assets/ocr");
         thread::spawn(move || {
             crate::background::lower_priority();
-            let mut engine = None;
+            let mut engine: Option<OcrWorker> = None;
             let mut prewarm_ms = None;
             for request in jobs {
+                // Only this thread touches the engine, always between jobs.
+                // A full queue can swallow the wake, never the release flag.
+                #[cfg(feature = "ocr-gpu")]
+                let requested = gpu_requested.load(Ordering::Acquire);
+                #[cfg(feature = "ocr-gpu")]
+                if !requested {
+                    if let Some(worker) = engine.as_mut() {
+                        worker.release_gpu();
+                    }
+                    prewarm_ms = None;
+                }
                 let started = match &request {
+                    #[cfg(feature = "ocr-gpu")]
+                    ScanRequest::ReleaseGpu => continue,
+                    #[cfg(feature = "ocr-gpu")]
+                    ScanRequest::Prepare if !requested => continue,
                     ScanRequest::Prepare => trace.then(Instant::now),
                     ScanRequest::Read(job, _) => job.timing.as_ref().map(|_| Instant::now()),
                 };
@@ -39,9 +60,15 @@ impl Worker {
                 // independent of any particular card generation.
                 let stale = matches!(&request, ScanRequest::Read(job, _)
                     if job.generation != current[job.card].load(Ordering::Relaxed));
+                #[cfg(feature = "ocr-gpu")]
+                let stale = stale || (!requested && matches!(&request,
+                    ScanRequest::Read(_, ScanTarget::Equipment(_) | ScanTarget::Global)));
                 if engine.is_none() && !stale {
                     #[cfg(feature = "ocr-gpu")]
-                    let loaded = if matches!(request, ScanRequest::Prepare) {
+                    let loaded = if matches!(request, ScanRequest::Prepare)
+                        || (cfg!(feature = "ocr-compute") && matches!(request,
+                            ScanRequest::Read(_, ScanTarget::Equipment(_) | ScanTarget::Global)))
+                    {
                         OcrWorker::start_preparing(&assets)
                     } else {
                         OcrWorker::start(&assets)

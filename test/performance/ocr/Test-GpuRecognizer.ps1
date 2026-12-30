@@ -1,15 +1,16 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-Check staged DirectML detection masks, text boxes and recognition tokens against CPU.
+Check detection masks, text boxes and recognition tokens against the CPU reference.
 .DESCRIPTION
-Runner is the prebuilt overlay test executable with --no-default-features --features
-ocr-directml. The stage is read only. All profiles, results and fixtures stay outside it.
+Runner uses --features ocr-compute,ocr-directml for the D3D11 preflight and
+--no-default-features --features ocr-directml for DirectML. The stage is read only. All profiles, results and fixtures stay outside it.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Runner,
-    [Parameter(Mandatory)][string]$Stage
+    [Parameter(Mandatory)][string]$Stage,
+    [switch]$Compute
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot/../../..").Path
@@ -17,16 +18,30 @@ $stageRoot = (Resolve-Path -LiteralPath $Stage).Path
 $assets = Join-Path $stageRoot 'data/assets/ocr'
 $lab = (New-Item -ItemType Directory -Path "$root/.local/ocr-preflight-$([guid]::NewGuid().ToString('N'))").FullName
 Write-Host "OCR preflight evidence: $lab"
-if (!(Test-Path -LiteralPath "$assets/tiny_det_gpu.onnx" -PathType Leaf)) { throw 'Missing GPU detector.' }
 $capacities = 320,768,1280
-foreach ($n in $capacities) {
-    if (!(Test-Path -LiteralPath "$assets/tiny_rec_$n.onnx" -PathType Leaf)) { throw "Missing OCR model $n." }
-}
 Copy-Item -LiteralPath $Runner -Destination "$lab/replay.exe"
-$dlls = @{
-    'onnxruntime.dll' = '302C69F9779D63EF4AB90316E59444C4ACBACA7FE3455020D79D10BCFCB00715'
-    'onnxruntime_providers_shared.dll' = 'F6BBAE3AF4C0673B0D1E6CA8DB900DC85AD959A395B69D361038EC7995CC2652'
-    'DirectML.dll' = 'B73972115320E906A49602F2027A3266622881B0D325BA685E0F165A9482A8D7'
+if ($Compute) {
+    $api = 31
+    $dlls = @{
+        'onnxruntime.dll' = '348C3D29D6995EEE37E3451825EADDB7EA7400BE3AFDA6CA2286B12BC775F042'
+        'onnxruntime_providers_shared.dll' = '6CAF57AC07C9CF72FB4E73C5BB0FE156F02DD60BBBD7385530C9A5654F10F950'
+    }
+    foreach ($role in 'det','rec') {
+        if (!(Test-Path -LiteralPath "$assets/tiny_$($role)_gpu.bin" -PathType Leaf)) {
+            throw "Missing compute weights for $role."
+        }
+    }
+} else {
+    $api = 24
+    if (!(Test-Path -LiteralPath "$assets/tiny_det_gpu.onnx" -PathType Leaf)) { throw 'Missing GPU detector.' }
+    foreach ($n in $capacities) {
+        if (!(Test-Path -LiteralPath "$assets/tiny_rec_$n.onnx" -PathType Leaf)) { throw "Missing OCR model $n." }
+    }
+    $dlls = @{
+        'onnxruntime.dll' = '302C69F9779D63EF4AB90316E59444C4ACBACA7FE3455020D79D10BCFCB00715'
+        'onnxruntime_providers_shared.dll' = 'F6BBAE3AF4C0673B0D1E6CA8DB900DC85AD959A395B69D361038EC7995CC2652'
+        'DirectML.dll' = 'B73972115320E906A49602F2027A3266622881B0D325BA685E0F165A9482A8D7'
+    }
 }
 foreach ($name in $dlls.Keys) {
     Copy-Item -LiteralPath "$stageRoot/bin/$name" -Destination $lab
@@ -82,14 +97,15 @@ try {
 $meta = Get-Content -LiteralPath "$lab/probe/session.json" -Raw | ConvertFrom-Json
 $gpu = $meta.gpu
 $frames = @(Get-Content -LiteralPath "$lab/results.jsonl" | ForEach-Object { $_ | ConvertFrom-Json })
-if ($meta.mode -cne 'full-gpu' -or $meta.api -ne 24 -or !$meta.profile -or $meta.fallback -or
+if ($meta.mode -cne 'full-gpu' -or $meta.api -ne $api -or !$meta.profile -or $meta.fallback -or
     $gpu.ready -isnot [bool] -or !$gpu.ready -or $gpu.failed -isnot [bool] -or $gpu.failed -or $gpu.loading -or
-    ($frames.id -join ',') -cne ($cases.id -join ',')) { throw 'Missing strict DirectML evidence.' }
+    ($frames.id -join ',') -cne ($cases.id -join ',')) { throw 'Missing strict GPU evidence.' }
 $expected = @(0,0,0)
 $expectedCalls = @(0,0,0)
 $positions = 0
 $detectorRuns = 0
 $checkedPixels = 0
+$checkedValues = 0
 for ($j = 0; $j -lt $frames.Count; $j++) {
     $frame = $frames[$j]
     if (($frame.size -join ',') -ne ($cases[$j].client[2..3] -join ',')) { throw 'Wrong client size.' }
@@ -120,7 +136,8 @@ for ($j = 0; $j -lt $frames.Count; $j++) {
             $i = if ($n -eq 6 -and $w -eq 320) { 0 } elseif ($w -le 768) { 1 } else { 2 }
             $expected[$i]++
             # The widest graph processes at most two rows per physical Run.
-            $expectedCalls[$i] += $(if ($i -eq 2) { [math]::Ceiling($n / 2) } else { 1 })
+            $checkedValues += 144 * $n * $w
+            $expectedCalls[$i] += $(if (!$Compute -and $i -eq 2) { [math]::Ceiling($n / 2) } else { 1 })
             $positions += $n * [math]::Floor([math]::Ceiling($w / 4) / 2)
         }
     }
@@ -134,12 +151,25 @@ if ($null -eq $gpu.PSObject.Properties['calls']) {
     # Older runners used one physical call for every logical batch.
     $expectedCalls = $expected
 } elseif (($expectedCalls -join ',') -cne ($gpu.calls -join ',')) {
-    throw 'Unexpected number of DirectML recognizer calls.'
+    throw 'Unexpected number of GPU recognizer calls.'
 }
 $missing = for ($i = 0; $i -lt $capacities.Count; $i++) {
     if (!$expected[$i]) { $capacities[$i] }
 }
 if ($missing) { throw "No reviewed input for OCR widths: $($missing -join ', ')." }
+if ($Compute) {
+    $checkedValues += 3 * $checkedPixels
+    $calls = ($expectedCalls | Measure-Object -Sum).Sum
+    # Each hardware invocation starts with one sampling dispatch. Check
+    # the compiled detector and recognizer schedules, not an ORT trace.
+    $dispatches = 73 * $detectorRuns + 42 * $calls
+    if ($gpu.backend -cne 'd3d11' -or $gpu.checkedValues -ne $checkedValues -or
+        $gpu.dispatches -ne $dispatches -or $gpu.bytes -ne 4 * $positions) {
+        throw 'Incomplete D3D11 sample, dispatch or readback evidence.'
+    }
+    Write-Host "Verified $checkedValues input values, $checkedPixels detector probabilities and $positions tokens across $dispatches D3D11 dispatches."
+    return
+}
 function Assert-DmlProfile([string]$Model, [int]$ExpectedRuns) {
     $files = @(Get-ChildItem -LiteralPath "$lab/probe" -File -Filter "${Model}_*.json")
     if ($files.Count -ne 1) { throw "Missing or ambiguous profile for $Model." }

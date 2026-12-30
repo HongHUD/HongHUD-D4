@@ -1,23 +1,35 @@
-//! DirectML equipment detection and recognition. The CPU retains the exact
+//! Optional hardware equipment detection and recognition. The CPU retains the exact
 //! component and box rules and never changes a crop or its row stride.
-use super::{OcrThreads, Result};
-use crate::telemetry::{self, Level};
-use ort::{
-    environment::Environment,
-    memory::Allocator,
-    session::{IoBinding, Session},
-    value::{Tensor, TensorRef},
+use super::{buckets::bucket, Result};
+#[cfg(not(feature = "ocr-compute"))]
+use super::{
+    buckets::{batch_size, CAPACITIES, LARGE, ROWS, SMALL},
+    OcrThreads,
 };
+#[cfg(feature = "ocr-compute")]
+use super::{compute::Models, Batch, RectI, RowPass};
+use crate::telemetry::{self, Level};
+use ort::environment::Environment;
+#[cfg(not(feature = "ocr-compute"))]
+use ort::{memory::Allocator, session::IoBinding, value::Tensor};
+#[cfg(any(not(feature = "ocr-compute"), all(test, feature = "ocr-directml")))]
+use ort::{session::Session, value::TensorRef};
 use std::{
     path::Path,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        mpsc::{self, Receiver, TryRecvError},
+        Arc, Mutex,
+    },
 };
 
-use super::buckets::{batch_size, bucket, CAPACITIES, LARGE, ROWS, SMALL};
+#[cfg(not(feature = "ocr-compute"))]
 mod detector;
+#[cfg(not(feature = "ocr-compute"))]
 mod device;
+#[cfg(not(feature = "ocr-compute"))]
 use device::Device;
 
+#[cfg(not(feature = "ocr-compute"))]
 pub(super) struct Tokens {
     pub values: Vec<i32>,
     pub steps: usize,
@@ -26,6 +38,7 @@ pub(super) struct Tokens {
 // DirectML is delay-loaded. Use the verified files beside the optional
 // executable and keep the references for the same lifetime as the ORT API.
 // Missing libraries disable acceleration; never search the working directory.
+#[cfg(not(feature = "ocr-compute"))]
 fn local_runtime() -> Result<()> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, sync::OnceLock};
     use windows::{core::HSTRING, Win32::System::LibraryLoader::*};
@@ -64,6 +77,7 @@ fn local_runtime() -> Result<()> {
     }
 }
 
+#[cfg(not(feature = "ocr-compute"))]
 struct Bucket {
     rows: usize,
     capacity: usize,
@@ -74,6 +88,7 @@ struct Bucket {
     completed_calls: usize,
 }
 
+#[cfg(not(feature = "ocr-compute"))]
 impl Bucket {
     fn load(
         assets: &Path,
@@ -218,12 +233,28 @@ impl Bucket {
 // Construct on one background thread. Concurrent DirectML graph builds
 // can fail during driver initialization. The resulting group moves to one
 // exclusive worker only after every requested session and binding succeeds.
+#[cfg(not(feature = "ocr-compute"))]
 struct Models {
     detector: Option<detector::Detector>,
     text: [Bucket; 3],
 }
-type Pending = Receiver<std::result::Result<Models, String>>;
+// The receiver owns the only strong reference to its permission to build.
+// Releasing an in-flight load prevents publication even if its driver call
+// cannot be interrupted. A subsequent request gets a fresh channel.
+struct Pending {
+    rx: Receiver<std::result::Result<Models, String>>,
+    _permit: Arc<()>,
+}
 
+#[cfg(feature = "ocr-compute")]
+fn build(_: &Environment, assets: &Path, _: Option<&Path>, detection: bool) -> Result<Models> {
+    if !detection {
+        return Err("compute requires both equipment networks".into());
+    }
+    Models::load(assets)
+}
+
+#[cfg(not(feature = "ocr-compute"))]
 fn build(
     env: &Environment,
     assets: &Path,
@@ -246,6 +277,7 @@ fn build(
 pub(super) struct Pipeline {
     source: Option<(Environment, std::path::PathBuf)>,
     pending: Option<Pending>,
+    load_lock: Arc<Mutex<()>>,
     models: Option<Models>,
     #[cfg(test)]
     strict: bool,
@@ -265,6 +297,8 @@ pub(super) struct Pipeline {
     detections: usize,
     #[cfg(test)]
     verified_pixels: usize,
+    #[cfg(all(test, feature = "ocr-compute"))]
+    token_readbacks: usize,
 }
 
 impl Pipeline {
@@ -276,23 +310,46 @@ impl Pipeline {
     }
 
     pub(super) fn prepare(&mut self) {
-        let Some((env, assets)) = self.source.take() else {
+        if self.pending.is_some() || self.models.is_some() {
+            return;
+        }
+        let Some((env, assets)) = self.source.clone() else {
             return;
         };
         let (tx, rx) = mpsc::sync_channel(1);
+        let permit = Arc::new(());
+        let requested = Arc::downgrade(&permit);
+        let lock = self.load_lock.clone();
         let loader = std::thread::Builder::new()
             .name("ocr-gpu-load".into())
             .spawn(move || {
                 crate::background::lower_priority();
+                // Don't build two generations concurrently if highlighter
+                // settings change while the driver is still compiling.
+                let Ok(_serial) = lock.lock() else { return };
+                if requested.strong_count() == 0 {
+                    return;
+                }
                 let _load = telemetry::span("ocr_gpu_prepare");
                 let result = build(&env, &assets, None, true).map_err(|e| e.to_string());
                 let _ = tx.send(result);
             });
         if loader.is_err() {
+            self.source = None;
             telemetry::count("ocr_gpu_thread_failed");
             return;
         }
-        self.pending = Some(rx);
+        self.pending = Some(Pending {
+            rx,
+            _permit: permit,
+        });
+    }
+
+    pub(super) fn release(&mut self) {
+        if self.pending.take().is_some() || self.models.is_some() {
+            self.models = None;
+            telemetry::count("ocr_gpu_release");
+        }
     }
 
     #[cfg(all(test, feature = "ocr-directml"))]
@@ -301,7 +358,7 @@ impl Pipeline {
         // harness may wait and it accounts this interval as startup.
         self.prepare();
         let rx = self.pending.take().ok_or("no GPU loader")?;
-        self.models = Some(rx.recv()??);
+        self.models = Some(rx.rx.recv()??);
         self.strict = true;
         Ok(())
     }
@@ -312,7 +369,7 @@ impl Pipeline {
         let Some(rx) = self.pending.as_ref() else {
             return;
         };
-        let result = match rx.try_recv() {
+        let result = match rx.rx.try_recv() {
             Ok(value) => value,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err("GPU loader exited".to_owned()),
@@ -328,22 +385,74 @@ impl Pipeline {
                 {
                     self.failed = true;
                 }
+                self.source = None;
                 telemetry::event(Level::Warn, "ocr_gpu_load_failed", error);
             }
         }
     }
 
+    #[cfg(not(feature = "ocr-compute"))]
     pub(super) fn detector_capacity(&self, w: usize, h: usize) -> Option<usize> {
         self.models.as_ref()?.detector.as_ref()?;
         super::detector_layout::supported(w, h).then_some(super::detector_layout::CAPACITY)
     }
 
+    #[cfg(feature = "ocr-compute")]
+    pub(super) fn upload(&mut self, pixels: &[u8], size: (usize, usize)) -> Result<()> {
+        if let Some(models) = &mut self.models {
+            if let Err(err) = models.upload(pixels, size) {
+                self.disable(err)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "ocr-compute")]
+    pub(super) fn can_detect(&self, size: (usize, usize)) -> bool {
+        self.models.as_ref().is_some_and(|m| m.supports(size))
+    }
+
+    #[cfg(feature = "ocr-compute")]
+    pub(super) fn can_read(&self, n: usize, width: usize) -> bool {
+        bucket(n, width).is_some() && self.models.as_ref().is_some_and(|m| m.has_frame())
+    }
+
+    #[cfg(feature = "ocr-compute")]
+    pub(super) fn verifying(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.verify
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
+    fn disable(&mut self, error: Box<dyn std::error::Error>) -> Result<()> {
+        #[cfg(test)]
+        if self.strict {
+            return Err(error);
+        }
+        self.models = None;
+        self.source = None;
+        #[cfg(test)]
+        {
+            self.failed = true;
+        }
+        telemetry::event(Level::Warn, "ocr_gpu_fallback", error);
+        Ok(())
+    }
+
     pub(super) fn detect(
         &mut self,
-        storage: &[f32],
+        #[cfg(not(feature = "ocr-compute"))] storage: &[f32],
+        #[cfg(feature = "ocr-compute")] region: RectI,
+        #[cfg(feature = "ocr-compute")] reference: Option<&[f32]>,
         size: (usize, usize),
         consume: impl FnOnce(&[f32], usize, bool) -> Result<bool>,
     ) -> Result<bool> {
+        #[cfg(not(feature = "ocr-compute"))]
         let Some(detector) = self.models.as_mut().and_then(|m| m.detector.as_mut()) else {
             return Ok(false);
         };
@@ -351,7 +460,16 @@ impl Pipeline {
         let verify = self.verify;
         #[cfg(not(test))]
         let verify = false;
-        match detector.run(storage, size, |map, pitch| consume(map, pitch, verify)) {
+        let read = |map: &[f32], pitch| consume(map, pitch, verify);
+        #[cfg(not(feature = "ocr-compute"))]
+        let outcome = detector.run(storage, size, read);
+        #[cfg(feature = "ocr-compute")]
+        let outcome = self
+            .models
+            .as_mut()
+            .ok_or("no GPU detector")?
+            .detect(region, size, reference, read);
+        match outcome {
             Ok(_consumed) => {
                 #[cfg(test)]
                 {
@@ -364,26 +482,19 @@ impl Pipeline {
                 Ok(true)
             }
             Err(error) => {
-                #[cfg(test)]
-                if self.strict {
-                    return Err(error);
-                }
-                self.models = None;
-                #[cfg(test)]
-                {
-                    self.failed = true;
-                }
-                telemetry::event(Level::Warn, "ocr_gpu_fallback", error);
+                self.disable(error)?;
                 Ok(false)
             }
         }
     }
 
+    #[cfg(not(feature = "ocr-compute"))]
     pub(super) fn storage_len(&self, n: usize, width: usize) -> Option<usize> {
         let model = &self.models.as_ref()?.text[bucket(n, width)?];
         Some(ROWS * 3 * 48 * model.capacity)
     }
 
+    #[cfg(not(feature = "ocr-compute"))]
     pub(super) fn read(
         &mut self,
         tensor: &[f32],
@@ -416,18 +527,49 @@ impl Pipeline {
                 Ok(Some(tokens))
             }
             Err(error) => {
-                #[cfg(test)]
-                if self.strict {
-                    return Err(error);
-                }
-                // Stop dispatching on a failed device. The caller still
-                // owns the original tensor and retries it on the CPU.
-                self.models = None;
+                self.disable(error)?;
+                Ok(None)
+            }
+        }
+    }
+
+    #[cfg(feature = "ocr-compute")]
+    pub(super) fn submit(
+        &mut self,
+        group: Batch<'_>,
+        pass: RowPass,
+        offset: usize,
+        reference: Option<&[f32]>,
+    ) -> Result<bool> {
+        let models = self.models.as_mut().ok_or("no GPU recognizer")?;
+        if let Err(error) = models.submit(group, pass, offset, reference) {
+            self.disable(error)?;
+            return Ok(false);
+        }
+        #[cfg(test)]
+        {
+            let idx = bucket(group.rows.len(), group.stride).ok_or("invalid GPU batch")?;
+            self.calls[idx] += 1;
+            self.runs[idx] += 1;
+            self.positions += group.positions();
+        }
+        telemetry::count("ocr_gpu_batch");
+        Ok(true)
+    }
+
+    #[cfg(feature = "ocr-compute")]
+    pub(super) fn collect(&mut self, count: usize, classes: usize) -> Result<Option<Vec<i32>>> {
+        let models = self.models.as_ref().ok_or("no GPU recognizer")?;
+        match models.device.tokens(count, classes) {
+            Ok(ids) => {
                 #[cfg(test)]
                 {
-                    self.failed = true;
+                    self.token_readbacks += 1;
                 }
-                telemetry::event(Level::Warn, "ocr_gpu_fallback", error);
+                Ok(Some(ids))
+            }
+            Err(err) => {
+                self.disable(err)?;
                 Ok(None)
             }
         }
@@ -455,27 +597,29 @@ impl Pipeline {
         shape: [usize; 4],
         tensor: &[f32],
         classes: usize,
-        tokens: &Tokens,
+        steps: usize,
+        values: &[i32],
     ) -> Result<()> {
         if self.verify {
             let input = TensorRef::from_array_view((shape, tensor))?;
             let result = cpu.run(ort::inputs![input])?;
             let (dims, scores) = result[0].try_extract_tensor::<f32>()?;
-            if dims.as_ref() != [shape[0] as i64, tokens.steps as i64, classes as i64]
+            if dims.as_ref() != [shape[0] as i64, steps as i64, classes as i64]
                 || !scores
                     .chunks_exact(classes)
                     .map(|row| super::winner(row) as i32)
-                    .eq(tokens.values.iter().copied())
+                    .eq(values.iter().copied())
             {
                 return Err("CPU and GPU OCR tokens differ".into());
             }
-            self.checked_positions += tokens.values.len();
+            self.checked_positions += values.len();
         }
         Ok(())
     }
 
     #[cfg(all(test, feature = "ocr-directml"))]
     pub(super) fn finish(&mut self, profile: bool) -> serde_json::Value {
+        #[cfg(not(feature = "ocr-compute"))]
         if profile && self.strict {
             if let Some(detector) = self.models.as_mut().and_then(|m| m.detector.as_mut()) {
                 detector.finish();
@@ -487,9 +631,46 @@ impl Pipeline {
                     .expect("finish GPU recognizer profile");
             }
         }
+        #[cfg(feature = "ocr-compute")]
+        {
+            let _ = profile;
+            let device = self.models.as_ref().map(|m| &m.device);
+            return serde_json::json!({"backend":"d3d11","batches":self.runs,"calls":self.calls,"positions":self.positions,
+                "checkedPositions":self.checked_positions,"detectorRuns":self.detections,"checkedPixels":self.verified_pixels,
+                "failed": self.failed,"ready":self.models.is_some(), "loading":self.pending.is_some(),
+                "bytes":self.positions*4,"tokenReadbacks":self.token_readbacks,"dispatches":device.map_or(0, |d| d.dispatches),
+                "checkedValues":device.map_or(0,|d| d.verified_values)});
+        }
+        #[cfg(not(feature = "ocr-compute"))]
         serde_json::json!({"batches":self.runs,"calls":self.calls,"positions":self.positions,
             "checkedPositions":self.checked_positions,"detectorRuns":self.detections,"checkedPixels":self.verified_pixels,
             "failed":self.failed, "ready":self.models.is_some(), "loading":self.pending.is_some(),
             "bytes":self.calls.iter().zip(CAPACITIES).map(|(n,c)|n*batch_size(c)*(c/8)*4).sum::<usize>()})
     }
+}
+
+#[cfg(all(test, feature = "ocr-directml"))]
+#[test]
+#[ignore = "requires a verified GPU stage and signed matching runtime beside the test binary"]
+fn retire_loading_and_ready_models_then_reopen() -> Result<()> {
+    use std::path::PathBuf;
+    let assets = PathBuf::from(std::env::var_os("D4_REAL_OCR").ok_or("missing staged weights")?);
+    let runtime = std::env::current_exe()?.with_file_name("onnxruntime.dll");
+    let env = ort::init_from(runtime)?.build()?;
+    let mut pipeline = Pipeline::deferred(env, &assets);
+    pipeline.prepare();
+    assert!(pipeline.pending.is_some());
+    pipeline.release();
+    pipeline.begin_card();
+    assert!(pipeline.pending.is_none() && pipeline.models.is_none());
+    for _ in 0..2 {
+        pipeline.wait_for_preparation()?;
+        assert!(pipeline.models.is_some());
+        pipeline.prepare();
+        assert!(pipeline.pending.is_none());
+        pipeline.release();
+        pipeline.release();
+        assert!(pipeline.pending.is_none() && pipeline.models.is_none());
+    }
+    Ok(())
 }

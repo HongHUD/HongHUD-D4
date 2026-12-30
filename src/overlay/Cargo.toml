@@ -21,6 +21,8 @@ panic = "abort"
 default = ["ort/api-31"]
 ocr-gpu = ["ort/directml"]
 ocr-directml = ["ocr-gpu"]
+# Hardware compute kernels use the packaged CPU runtime for fallback.
+ocr-compute = ["ocr-gpu", "windows/Win32_Security_Cryptography"]
 
 [build-dependencies]
 windows = { version = "0.58", features = ["Win32_Graphics_Direct3D_Fxc"] }

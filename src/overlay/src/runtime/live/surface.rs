@@ -183,6 +183,12 @@ impl Live {
                 },
             );
         }
+        // Visibility here is the explicit guide/target gate, independent
+        // of transient capture, page, pointer, class and foreground changes.
+        #[cfg(feature = "ocr-gpu")]
+        if game_exited || !controls.visible || !controls.has_affix_targets {
+            self.work.jobs.cards.release_gpu();
+        }
         if let Some(target) = capture_target {
             return Some(Active {
                 target,

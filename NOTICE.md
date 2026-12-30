@@ -57,3 +57,35 @@ The names `HongHUD`, `HongHUD-D4`, `洪哥暗黑4助手`, and all logos/icons in
 - **Microsoft WebView2 / Visual C++ Redistributable**: Copyright Microsoft Corporation.
 - **Hellwyrm candidate locations and terrain features** use third-party S16 map data. The source credits [Helltides](https://helltides.com/). Third-party rights remain with their respective holders.
 - **Game assets and public build data** come from the Diablo IV client (including artwork and font subsets), Blizzard's website and public d2core planner pages. See data/panel-index.json for panel asset provenance. All rights remain with their respective owners.
+
+---
+
+## 可选装备 OCR 计算着色器 / Optional equipment OCR compute shaders
+
+装备文字检测的误差函数、激活函数多项式和部分计算次序改写自 [Microsoft ONNX Runtime MLAS](https://github.com/microsoft/onnxruntime/tree/fab30a46491a40f5e4c968b80e8a59acbbb91b53/onnxruntime/core/mlas/lib)（`erf.cpp`、`gelu.cpp`、`logistic.cpp` 及 FMA3 内核）。以下许可适用于这些部分。
+
+The text detector adapts polynomial coefficients and evaluation order from Microsoft ONNX Runtime MLAS. The following license applies to those portions.
+
+~~~text
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~

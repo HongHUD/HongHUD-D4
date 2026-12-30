@@ -143,6 +143,57 @@ fn input_handoff_forgets_card_ownership_and_drains_cancelled_work() {
     assert_eq!(scanner.card_status(), [CardStatus::Absent; 2]);
 }
 
+#[cfg(feature = "ocr-gpu")]
+#[test]
+fn gpu_release_rearms_preparation_without_invalidating_card_tickets() {
+    let mut scanner = AffixScanner::new(Path::new(""), false);
+    let (tx, rx) = mpsc::sync_channel(2);
+    scanner.request = tx;
+    scanner.release_gpu();
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    assert!(scanner.prepare_reader());
+    assert!(matches!(rx.try_recv(), Ok(ScanRequest::Prepare)));
+    scanner.clear();
+    scanner.revoke_input();
+    assert!(scanner.prepare_reader());
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    let tickets = scanner.card_generations();
+    scanner.release_gpu();
+    scanner.release_gpu();
+    assert_eq!(scanner.card_generations(), tickets);
+    assert!(!scanner.gpu_requested.load(Ordering::Acquire));
+    assert!(scanner.prepare_reader());
+    assert!(scanner.gpu_requested.load(Ordering::Acquire));
+    assert!(matches!(rx.try_recv(), Ok(ScanRequest::ReleaseGpu)));
+    assert!(matches!(rx.try_recv(), Ok(ScanRequest::Prepare)));
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    assert_eq!(scanner.scans_started(), 0);
+}
+
+#[cfg(feature = "ocr-gpu")]
+#[test]
+fn full_queue_preserves_gpu_release_and_replies_without_loading_a_model() {
+    let mut scanner = AffixScanner::new(Path::new(""), false);
+    let (tx, jobs) = mpsc::sync_channel(2);
+    scanner.request = tx;
+    assert!(scanner.prepare_reader());
+    scanner.request.try_send(ScanRequest::Read(empty_job(1080), ScanTarget::Global)).unwrap();
+    scanner.release_gpu();
+    assert!(!scanner.prepare_sent);
+    let (results, replies) = mpsc::channel();
+    let (signal, _wake) = mpsc::sync_channel(1);
+    worker::Worker {
+        jobs, results, signal,
+        unavailable: Arc::clone(&scanner.unavailable),
+        generations: Arc::clone(&scanner.generations),
+        gpu_requested: Arc::clone(&scanner.gpu_requested),
+    }.spawn(Path::new(""), false);
+    let reply = replies.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!((reply.card, reply.generation), (0, 0));
+    assert!(matches!(reply.outcome, Ok(None)) && reply.fresh.is_none());
+    assert!(scanner.unavailable.get().is_none());
+}
+
 #[test]
 fn expired_reads_reply_without_loading_the_ocr_model() {
     // Only generation and side are needed. No pixels, guide or ORT

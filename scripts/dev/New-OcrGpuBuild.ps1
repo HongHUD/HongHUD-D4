@@ -1,14 +1,15 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-Build an opt-in Windows x64 DirectML candidate without running or packaging it.
+Build an opt-in Windows x64 compute or DirectML candidate without launching the app.
 .DESCRIPTION
-Use an existing CPU development stage and the pinned Microsoft DirectML wheel.
+Use -Compute with a verified CPU development stage, or specify the pinned DirectML wheel.
 The wheel is read as an archive. Nothing is installed into Python or Windows.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$DirectMLWheel,
+    [Parameter(Mandatory,ParameterSetName='DirectML')][string]$DirectMLWheel,
+    [Parameter(Mandatory,ParameterSetName='Compute')][switch]$Compute,
     [string]$Python = 'python'
 )
 $ErrorActionPreference = 'Stop'
@@ -19,7 +20,14 @@ $root = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
 $layout = & "$root/scripts/build/Get-SourceLayout.ps1" -Root $root
 $dev = "$root/dist/dev/run"
 $target = "$root/dist/ocr-gpu-target"
-$wheel = (Resolve-Path -LiteralPath $DirectMLWheel).Path
+if ($Compute) {
+    $releaseFeatures = '--features','ocr-compute'
+    $testFeatures = '--features','ocr-compute,ocr-directml'
+} else {
+    $wheel = (Resolve-Path -LiteralPath $DirectMLWheel).Path
+    $releaseFeatures = '--no-default-features','--features','ocr-gpu'
+    $testFeatures = '--no-default-features','--features','ocr-directml'
+}
 $pythonExe = (Get-Command $Python -CommandType Application).Source
 
 function Assert-FileHash([string]$File, [string]$Expected) {
@@ -33,7 +41,7 @@ function Assert-SignedDll([string]$File) {
         throw "Expected a valid Microsoft signature on $File"
     }
 }
-# Check the CPU reference, but never mix its ABI or notices into the GPU build.
+# D3D11 uses the signed CPU runtime for fallback. DirectML requires its own ABI and notices.
 $cpu = @{
     'onnxruntime.dll' = '348C3D29D6995EEE37E3451825EADDB7EA7400BE3AFDA6CA2286B12BC775F042'
     'onnxruntime_providers_shared.dll' = '6CAF57AC07C9CF72FB4E73C5BB0FE156F02DD60BBBD7385530C9A5654F10F950'
@@ -42,7 +50,7 @@ foreach ($name in $cpu.Keys) {
     Assert-FileHash "$dev/bin/$name" $cpu[$name]
     Assert-SignedDll "$dev/bin/$name"
 }
-Assert-FileHash $wheel 'F2ECB68B7B7B259D2EF3112AE760149F9B5A1E7C0FBB73D539DA6250A648A614'
+if (!$Compute) { Assert-FileHash $wheel 'F2ECB68B7B7B259D2EF3112AE760149F9B5A1E7C0FBB73D539DA6250A648A614' }
 $dml = @{
     'onnxruntime.dll' = '302C69F9779D63EF4AB90316E59444C4ACBACA7FE3455020D79D10BCFCB00715'
     'onnxruntime_providers_shared.dll' = 'F6BBAE3AF4C0673B0D1E6CA8DB900DC85AD959A395B69D361038EC7995CC2652'
@@ -67,13 +75,13 @@ try {
     $build = 'build','--offline','--locked','--release','--target-dir',$target
     cargo @build --manifest-path "$($layout.Desktop)/Cargo.toml"
     if ($LASTEXITCODE) { throw 'Desktop build failed.' }
-    cargo @build --manifest-path "$($layout.Overlay)/Cargo.toml" --no-default-features --features ocr-gpu
-    if ($LASTEXITCODE) { throw 'DirectML overlay build failed.' }
+    cargo @build --manifest-path "$($layout.Overlay)/Cargo.toml" @releaseFeatures
+    if ($LASTEXITCODE) { throw 'GPU overlay build failed.' }
     # Keep the numerical check outside the app and off the first live card.
     # Use the same compiler, sources and CPU API as the candidate, plus hooks.
     $messages = cargo test --offline --locked --release --target-dir $target `
         --manifest-path "$($layout.Overlay)/Cargo.toml" --bin HongHUD-Overlay `
-        --no-default-features --features ocr-directml --no-run --message-format=json-render-diagnostics
+        @testFeatures --no-run --message-format=json-render-diagnostics
     if ($LASTEXITCODE) { throw 'Could not build the GPU verification program.' }
     $tests = @($messages | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
         $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable
@@ -96,31 +104,56 @@ $stage = (New-Item -ItemType Directory -Path "$root/dist/ocr-gpu-$([guid]::NewGu
 foreach ($folder in 'bin','licenses','brand','data/assets','data/hellwyrm') {
     [void][IO.Directory]::CreateDirectory("$stage/$folder")
 }
-$archive = [IO.Compression.ZipFile]::OpenRead($wheel)
-try {
-    foreach ($name in $dml.Keys) {
-        $file = "$stage/bin/$name"
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry("onnxruntime/capi/$name"), $file)
-        Assert-FileHash $file $dml[$name]
-        Assert-SignedDll $file
-    }
-    foreach ($name in 'LICENSE','ThirdPartyNotices.txt') {
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry("onnxruntime/$name"), "$stage/licenses/onnxruntime-$name")
-    }
-} finally { $archive.Dispose() }
-
 $ocr = "$stage/data/assets/ocr"
-& $pythonExe "$root/scripts/assets/build-ocr-recognizer.py" --output $ocr --write | Out-Host
-if ($LASTEXITCODE) { throw 'Failed to generate the three OCR models.' }
-Assert-FileHash "$ocr/tiny_rec_320.onnx" 'DDF7116BA2829AF0DEDCD04417D0DA79AED76B4044F7551C42FDBF7098274FBF'
-Assert-FileHash "$ocr/tiny_rec_768.onnx" 'BD3C13CED7EE0D970FEE1D47F518B29DC8308DAA8AC4402394A5CCE44825FEAD'
-Assert-FileHash "$ocr/tiny_rec_1280.onnx" 'D7F4853DEFE6BABD7B4ECAF46412FEA94F9C7DEDBF30D241C28D7B1D1FAD02B3'
-$detector = Join-Path $target ("detector-" + [guid]::NewGuid().ToString('N'))
-& $pythonExe "$root/scripts/assets/build-ocr-detector.py" --write --output $detector | Out-Host
-if ($LASTEXITCODE) { throw 'Detector graph generation failed.' }
-Assert-FileHash "$detector/tiny_det_gpu.onnx" 'F9D7EBE6687B6C98831DDCA04CF50C0F233ED45805ABDB8499362DAD0E62C197'
-Move-Item -LiteralPath "$detector/tiny_det_gpu.onnx" -Destination "$ocr/tiny_det_gpu.onnx"
-Remove-Item -LiteralPath $detector
+if ($Compute) {
+    foreach ($name in $cpu.Keys) {
+        [IO.File]::Copy("$dev/bin/$name", "$stage/bin/$name")
+        Assert-FileHash "$stage/bin/$name" $cpu[$name]
+        Assert-SignedDll "$stage/bin/$name"
+    }
+    foreach ($name in 'onnxruntime-LICENSE','onnxruntime-ThirdPartyNotices.txt') {
+        [IO.File]::Copy("$dev/licenses/$name", "$stage/licenses/$name")
+    }
+    $models = @{
+        'detector' = @('tiny_det_gpu.bin','2BDBF4DC45551D307F854E0878D2DFC39344CABF98913E57BEB5763C945FA593')
+        'recognizer' = @('tiny_rec_gpu.bin','D185295D6AC36F183BDD2948BB5769FC785CF6FEE256A90F6877D9A917334AD3')
+    }
+    [void][IO.Directory]::CreateDirectory($ocr)
+    foreach ($role in $models.Keys) {
+        $dir = Join-Path $target ("$role-" + [guid]::NewGuid().ToString('N'))
+        & $pythonExe "$root/scripts/assets/build-ocr-compute-$role.py" --write --output $dir | Out-Host
+        if ($LASTEXITCODE) { throw "Failed to prepare the GPU $role." }
+        $name, $hash = $models[$role]
+        Assert-FileHash "$dir/$name" $hash
+        Move-Item -LiteralPath "$dir/$name" -Destination "$ocr/$name"
+        Remove-Item -LiteralPath $dir
+    }
+} else {
+    $archive = [IO.Compression.ZipFile]::OpenRead($wheel)
+    try {
+        foreach ($name in $dml.Keys) {
+            $file = "$stage/bin/$name"
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry("onnxruntime/capi/$name"), $file)
+            Assert-FileHash $file $dml[$name]
+            Assert-SignedDll $file
+        }
+        foreach ($name in 'LICENSE','ThirdPartyNotices.txt') {
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry("onnxruntime/$name"), "$stage/licenses/onnxruntime-$name")
+        }
+    } finally { $archive.Dispose() }
+
+    & $pythonExe "$root/scripts/assets/build-ocr-recognizer.py" --output $ocr --write | Out-Host
+    if ($LASTEXITCODE) { throw 'Failed to generate the three OCR models.' }
+    Assert-FileHash "$ocr/tiny_rec_320.onnx" 'DDF7116BA2829AF0DEDCD04417D0DA79AED76B4044F7551C42FDBF7098274FBF'
+    Assert-FileHash "$ocr/tiny_rec_768.onnx" 'BD3C13CED7EE0D970FEE1D47F518B29DC8308DAA8AC4402394A5CCE44825FEAD'
+    Assert-FileHash "$ocr/tiny_rec_1280.onnx" 'D7F4853DEFE6BABD7B4ECAF46412FEA94F9C7DEDBF30D241C28D7B1D1FAD02B3'
+    $detector = Join-Path $target ("detector-" + [guid]::NewGuid().ToString('N'))
+    & $pythonExe "$root/scripts/assets/build-ocr-detector.py" --write --output $detector | Out-Host
+    if ($LASTEXITCODE) { throw 'Detector graph generation failed.' }
+    Assert-FileHash "$detector/tiny_det_gpu.onnx" 'F9D7EBE6687B6C98831DDCA04CF50C0F233ED45805ABDB8499362DAD0E62C197'
+    Move-Item -LiteralPath "$detector/tiny_det_gpu.onnx" -Destination "$ocr/tiny_det_gpu.onnx"
+    Remove-Item -LiteralPath $detector
+}
 foreach ($name in 'tiny_det.onnx','tiny_rec.onnx','tiny_dict.txt','LICENSE-APACHE') {
     [IO.File]::Copy("$root/data/assets/ocr/$name", "$ocr/$name")
 }
@@ -149,7 +182,7 @@ foreach ($hub in 'basic','core','defensive','brawling','weapon_mastery','ultimat
 }
 [IO.File]::Copy("$target/release/HongHUD-Overlay.exe", "$stage/bin/HongHUD-Overlay.exe")
 [IO.File]::Copy("$target/release/HongHUD-D4.exe", "$stage/HongHUD-D4.exe")
-& "$root/test/performance/ocr/Test-GpuRecognizer.ps1" -Runner $runner -Stage $stage
+& "$root/test/performance/ocr/Test-GpuRecognizer.ps1" -Runner $runner -Stage $stage -Compute:$Compute
 # Scope the profile override to the manually launched process tree.
 @(
     '@echo off'

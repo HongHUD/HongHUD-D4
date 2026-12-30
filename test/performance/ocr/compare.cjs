@@ -6,8 +6,9 @@ const {spawnSync} = require('node:child_process');
 const {createHash} = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const [dir, originals, selection, mode, extra] = process.argv.slice(2);
-assert(!extra || extra === '--native');
+const [dir, originals, selection, mode, extra, sources] = process.argv.slice(2);
+const compute = extra === '--compute';
+assert(!extra || extra === '--native' || compute);
 assert(['verify','measure','audit'].includes(mode));
 const audit = mode === 'audit';
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -57,10 +58,10 @@ const summary = {
 };
 
 // Preserve read-only audits of recordings from before the fixed-capacity graphs.
-const native = extra === '--native' || (audit && fs.existsSync(path.join(assets,'tiny_rec_320.onnx')));
+const native = compute || extra === '--native' || (audit && fs.existsSync(path.join(assets,'tiny_rec_320.onnx')));
 // Historical logs predate the shared-device loader. Preserve their exact
 // schema and process order for read-only audits.
-const shared = native && (!audit || typeof json(path.join(dir,'package/probe/session.json')).gpu.ready === 'boolean');
+const shared = native && (compute || !audit || typeof json(path.join(dir,'package/probe/session.json')).gpu.ready === 'boolean');
 const gpuDetector = native && fs.existsSync(path.join(assets,'tiny_det_gpu.onnx'));
 if (gpuDetector) summary.models['tiny_det_gpu.onnx'] = sha(path.join(assets,'tiny_det_gpu.onnx'));
 const capacities = [320,768,1280];
@@ -111,7 +112,7 @@ function stats(arr) {
   return {count:arr.length,p50:percentile(arr,.5),p95:percentile(arr,.95)};
 }
 
-function execute(runtime, provider, profile, dest, expectedFailure, {manifest, standalone}) {
+function execute(runtime, provider, profile, dest, expectedFailure, {manifest, standalone}, watch = false, weights = assets) {
   const file = path.join(dest, 'process.log');
   if (audit) return fs.readFileSync(file, 'utf8');
   fs.mkdirSync(dest);
@@ -121,9 +122,9 @@ function execute(runtime, provider, profile, dest, expectedFailure, {manifest, s
     '--ignored','--exact','capture::vision::tests::real_frames::replay','--test-threads=1','--nocapture',
   ], {
     env:{...env, D4_REAL_FRAMES:manifest,D4_REAL_RESULTS:results,D4_REAL_COMPARE_CPU:'1',
-      D4_REAL_OCR:assets,...(standalone ? {} : {D4_REAL_AFFIX_GUIDE:selection}),D4_REAL_OCR_TRACE:'1',
+      D4_REAL_OCR:weights,...(watch ? {D4_OCR_WATCH:'1'} : {}),...(standalone ? {} : {D4_REAL_AFFIX_GUIDE:selection}),D4_REAL_OCR_TRACE:'1',
       D4_OCR_PROVIDER:provider,D4_OCR_PROBE:probe,...(profile ? {D4_OCR_PROFILE:'1'} : {})},
-    cwd:path.join(source,'src/overlay'), encoding:'utf8', windowsHide:true, timeout:300000, maxBuffer:16*1024*1024,
+    cwd:path.join(source,'src/overlay'), encoding:'utf8', windowsHide:true, timeout:compute ? 900000 : 300000, maxBuffer:16*1024*1024,
   });
   if (result.error) throw result.error;
   const log = result.stdout + '\n' + result.stderr;
@@ -131,6 +132,46 @@ function execute(runtime, provider, profile, dest, expectedFailure, {manifest, s
   if (expectedFailure) assert.notEqual(result.status, 0);
   else assert.equal(result.status, 0, 'Failed replay: ' + dest);
   return log;
+}
+
+function checkOriginals(frames, {cases, approved, standalone}) {
+  assert.deepEqual(frames.map(r=>r.id), cases.map(r=>r.id));
+  for (const frame of frames) {
+    const ref = approved.get(frame.id);
+    assert.deepEqual(frame.size, ref.client.slice(2));
+    if (!standalone) assert.equal(frame.equipment.length, ref.cards, frame.id);
+    for (const card of frame.equipment) {
+      if (!standalone) assert.deepEqual(card.applied?.views.map(v=>v.target_index),ref.targets,frame.id);
+      assert(Number.isSafeInteger(card.read_us) && card.read_us > 0);
+    }
+    const contains = ([a,b,w,h], x, y) => x>=a && x<a+w && y>=b && y<b+h;
+    const rowAt = (x, y) => {
+      const hits = frame.equipment.flatMap(card => card.rows
+        .filter(row => contains(row.rect, x, y)).map(row => ({row, card})));
+      assert.equal(hits.length, 1, frame.id);
+      return hits[0];
+    };
+    for (const [x, y, wanted] of ref.readings ?? []) {
+      const {row} = rowAt(x, y);
+      const text = row.ordinary ? row.text.replace(/^。/,'') : row.text;
+      assert.equal(text.replace(/\s/g,'').replace(/^[×X]/,'x'),wanted,frame.id);
+    }
+    for (const [x, y, wanted] of ref.bullet_rows ?? []) {
+      assert.equal(rowAt(x, y).row.ordinary, wanted, frame.id);
+    }
+    for (const [x, y, wanted] of ref.stat_rows ?? []) {
+      for (const view of rowAt(x, y).card.applied.views) {
+        const hits = view.stats.flatMap(([, , rect], i) => contains(rect, x, y) ? [view.stat_targets[i]] : []);
+        assert.deepEqual(hits, [wanted], frame.id);
+      }
+    }
+  }
+}
+
+if (compute) {
+  require('./compare-compute.cjs')({dir, mode, sources, source, exe, json, sha, put, assets,
+    primary, holdout, summary, inputs, execute, checkOriginals, normalize, stats, placement});
+  return;
 }
 
 const references = new Map();
@@ -221,7 +262,6 @@ function checkNative(meta, row, cards, probe) {
   row.gpu = gpu;
 }
 function replay(runtime, provider, profile, label, expectedFailure = false, group = primary) {
-  const {cases, approved, standalone} = group;
   const dest = path.join(dir, label);
   const results = path.join(dest, 'results.jsonl');
   const probe = path.join(dest, 'probe');
@@ -241,37 +281,7 @@ function replay(runtime, provider, profile, label, expectedFailure = false, grou
   if (provider === 'prefer-dml') assert.match(meta.fallback, /DirectML is not supported in this build/);
   else assert.equal(meta.fallback, null);
   const frames = fs.readFileSync(results,'utf8').trim().split(/\r?\n/).map(JSON.parse);
-  assert.deepEqual(frames.map(r=>r.id), cases.map(r=>r.id));
-  for (const frame of frames) {
-    const ref = approved.get(frame.id);
-    assert.deepEqual(frame.size, ref.client.slice(2));
-    if (!standalone) assert.equal(frame.equipment.length, ref.cards, frame.id);
-    for (const card of frame.equipment) {
-      if (!standalone) assert.deepEqual(card.applied?.views.map(v=>v.target_index),ref.targets,frame.id);
-      assert(Number.isSafeInteger(card.read_us) && card.read_us > 0);
-    }
-    const contains = ([a,b,w,h], x, y) => x>=a && x<a+w && y>=b && y<b+h;
-    const rowAt = (x, y) => {
-      const hits = frame.equipment.flatMap(card => card.rows
-        .filter(row => contains(row.rect, x, y)).map(row => ({row, card})));
-      assert.equal(hits.length, 1, frame.id);
-      return hits[0];
-    };
-    for (const [x, y, wanted] of ref.readings ?? []) {
-      const {row} = rowAt(x, y);
-      const text = row.ordinary ? row.text.replace(/^。/,'') : row.text;
-      assert.equal(text.replace(/\s/g,'').replace(/^[×X]/,'x'),wanted,frame.id);
-    }
-    for (const [x, y, wanted] of ref.bullet_rows ?? []) {
-      assert.equal(rowAt(x, y).row.ordinary, wanted, frame.id);
-    }
-    for (const [x, y, wanted] of ref.stat_rows ?? []) {
-      for (const view of rowAt(x, y).card.applied.views) {
-        const hits = view.stats.flatMap(([, , rect], i) => contains(rect, x, y) ? [view.stat_targets[i]] : []);
-        assert.deepEqual(hits, [wanted], frame.id);
-      }
-    }
-  }
+  checkOriginals(frames, group);
   const stable = normalize(frames);
   if (!references.has(group)) {
     assert.equal(runtime,'cpu');

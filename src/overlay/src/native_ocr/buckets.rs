@@ -12,8 +12,10 @@ pub(super) fn bucket(n: usize, width: usize) -> Option<usize> {
     }
 }
 
+#[cfg(any(test, not(feature = "ocr-compute")))]
 pub(super) const CAPACITIES: [usize; 3] = [SMALL, MEDIUM, LARGE];
 
+#[cfg(any(test, not(feature = "ocr-compute")))]
 pub(super) fn batch_size(capacity: usize) -> usize {
     if capacity == LARGE {
         2

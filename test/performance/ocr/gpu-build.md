@@ -1,12 +1,25 @@
-# 构建独立的 DirectML 试用版
+# 构建独立的装备 OCR 试用版
 
-[构建脚本](../../../scripts/dev/New-OcrGpuBuild.ps1)只在本机生成一个新的试用目录。它不启动程序、不安装依赖、不修改正式 CPU 版或已有开发目录，也不生成发布包。试用版由 DirectML 执行装备文字区域检测、文字识别和字符选择。CPU 负责采样、连通区域分析、行框精化、CTC 解码和攻略匹配。护符和巅峰盘仍用 CPU。
+[构建脚本](../../../scripts/dev/New-OcrGpuBuild.ps1)只在本机生成一个新的试用目录。它不启动程序、不安装依赖、不修改正式 CPU 版或已有开发目录，也不生成发布包。可选择原生 D3D11 计算或保留的 DirectML 方案。两套试用目录都只加速装备卡，护符和巅峰盘使用 CPU。
 
 ## 构建前准备
 
 - Windows x64、PowerShell 7、[开发环境](../../../docs/development.md)及已缓存的双端 Cargo 锁定依赖。已有的 `dist/dev/run` 提供 CPU 参照、WebView2 加载器、VC 运行库和两份地图索引。缺少此目录时，可先按开发流程执行 `./scripts/dev/Start-HongHUD.ps1 -Source $PWD.Path -BuildOnly`。
 - Python 环境已安装 `onnx` 和 `numpy`，验证版本为 Python 3.12 和 onnx 1.24.0。只在构建时需要 Python。
-- 准备微软发布的 [onnxruntime-directml 1.24.4](https://pypi.org/project/onnxruntime-directml/1.24.4/#files) 的 `onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl`。将文件路径赋给 `$wheel`，将上述 Python 可执行文件路径赋给 `$python`。脚本直接从归档中提取所需文件，无需安装该 wheel。
+- 仅构建 DirectML 方案时需要微软发布的 [onnxruntime-directml 1.24.4](https://pypi.org/project/onnxruntime-directml/1.24.4/#files) 的 `onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl`。将文件路径赋给 `$wheel`，将上述 Python 可执行文件路径赋给 `$python`。脚本直接从归档中提取所需文件，无需安装该 wheel。
+
+## D3D11 计算版
+
+在仓库根目录把上述 Python 可执行文件路径赋给 $python，运行以下命令。
+
+~~~powershell
+$stage = ./scripts/dev/New-OcrGpuBuild.ps1 -Compute -Python $python
+$stage
+~~~
+
+此方案保留包内 CPU 1.32.0 和 API 31。构建时编译计算着色器，并从原始 ONNX 模型重排[检测](../../../scripts/assets/build-ocr-compute-detector.py)和[识别](../../../scripts/assets/build-ocr-compute-recognizer.py)所用的 FP32 权重。硬件验证时检查原始采样值、检测概率、矩形、字符索引和实际调度次数。预检不通过时不生成启动入口。显卡、驱动或 CPU 计算路径的差异可能造成预检失败。详见[完整复核与限制](compute.md)。
+
+## DirectML 对照版
 
 从仓库根目录运行以下命令。
 
@@ -25,6 +38,6 @@ $stage
 
 成功后会输出 `dist/ocr-gpu-<唯一标识>` 的路径。先退出已运行的助手，再双击该目录中的 **Start-HongHUD.bat**。这个入口把本次程序及其子进程的应用数据放到同级的 `ocr-gpu-<唯一标识>.profile` 目录。请在试用版内单独导入攻略。直接运行 EXE 会使用常规配置目录，请避免这样做。
 
-试用版保留原始 OCR 模型。在有装备目标且获准高亮的游戏主界面可以提前加载模型。直接进入背包或加载尚未完成时可能先由 CPU 处理。GPU 不可用时可回到同一套 1.24.4 运行库的 CPU 路径。启用诊断后，`ocr_gpu_detect` 表示文字区域检测已在 GPU 上执行，`ocr_gpu_batch` 表示成功返回的 GPU 识别批次，`ocr_gpu_load_failed` 和 `ocr_gpu_fallback` 分别记录加载和推理失败。实际执行位置、识别结果及耗时仍需按[独立回放](README.md)核对。
+试用版保留原始 OCR 模型。在有装备目标且获准高亮的游戏主界面可以提前加载模型。直接进入背包或加载尚未完成时可能先由 CPU 处理。GPU 不可用时，D3D11 计算版使用原 CPU 1.32.0，DirectML 版使用随附 1.24.4 的 CPU 路径。关闭高亮、撤销装备目标或游戏退出后，工作器可释放已加载的 GPU 模型，再次启用时重新准备。启用诊断后，`ocr_gpu_detect` 表示文字区域检测已在 GPU 上执行，`ocr_gpu_batch` 表示成功返回的 GPU 识别批次，`ocr_gpu_load_failed` 和 `ocr_gpu_fallback` 分别记录加载和推理失败。实际执行位置、识别结果及耗时仍需按[独立回放](README.md)核对。
 
 退出试用程序即可重新使用原有入口。清理试用目录前请另行保留需要的试用数据，尤其是 `.profile` 中的攻略和设置。

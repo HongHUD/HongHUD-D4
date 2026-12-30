@@ -9,7 +9,10 @@ use serde_json::{json, Value};
 use std::{collections::HashSet, env, fs, path::PathBuf, time::Instant};
 use windows::{core::Interface, Win32::Graphics::Dxgi::*};
 
+mod monitor;
+
 pub(super) struct Probe {
+    monitor: Option<monitor::Monitor>,
     mode: String,
     directory: PathBuf,
     profile: bool,
@@ -54,6 +57,9 @@ impl Probe {
         }
         let samples = if profile { vec![memory()?] } else { Vec::new() };
         Ok(Some(Self {
+            monitor: env::var_os("D4_OCR_WATCH")
+                .map(|_| monitor::Monitor::start())
+                .transpose()?,
             mode,
             directory,
             profile,
@@ -176,6 +182,12 @@ impl Drop for OcrWorker {
                 .expect("flush recognizer trace");
         }
         let batches = self.gpu.finish(probe.profile);
+        if let Some(monitor) = probe.monitor {
+            self.release_gpu();
+            let report = monitor.finish().expect("collect OCR residency samples");
+            fs::write(probe.directory.join("residency.json"), report.to_string())
+                .expect("save residency samples");
+        }
         let data = json!({
             "gpu":batches,"mode":probe.mode, "profile":probe.profile, "fallback":probe.fallback,
             "startup_us":probe.startup_us, "dxgi":probe.samples, "api":ort::MINOR_VERSION,

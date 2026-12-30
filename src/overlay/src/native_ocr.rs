@@ -12,16 +12,20 @@ const EQUIPMENT_DETECTOR_HEIGHT: usize = 1280;
 mod provider_probe;
 #[cfg(any(test, feature = "ocr-gpu"))]
 mod buckets;
-#[cfg(any(test, feature = "ocr-gpu"))]
+#[cfg(any(test, all(feature = "ocr-gpu", not(feature = "ocr-compute"))))]
 mod detector_layout;
-#[cfg(any(test, feature = "ocr-gpu"))]
+#[cfg(any(test, all(feature = "ocr-gpu", not(feature = "ocr-compute"))))]
 mod phases;
 #[cfg(feature = "ocr-gpu")]
 mod gpu;
+#[cfg(feature = "ocr-compute")]
+mod compute;
+mod rows;
+use rows::Batch;
 
 enum Recognition<'a> {
     Scores(ort::session::SessionOutputs<'a>),
-    #[cfg(feature = "ocr-gpu")]
+    #[cfg(all(feature = "ocr-gpu", not(feature = "ocr-compute")))]
     Tokens(gpu::Tokens),
 }
 
@@ -97,10 +101,14 @@ struct ModelTiming {
 }
 
 impl ModelTiming {
-    // Only count work actually sent to ORT. A dispatch can be cancelled
+    // Only count dispatched model calls. A dispatch can be cancelled
     // before detection, or resolve from verified text without any inference.
     fn record_batch(&mut self, pass: RowPass, rows: usize, stride: usize, us: u64) {
         self.batches.push((rows, stride));
+        self.complete_groups(pass, 1, us);
+    }
+
+    fn complete_groups(&mut self, pass: RowPass, groups: usize, us: u64) {
         self.recognition_us += us;
         // Subsets of recognition_us, not additional elapsed time.
         let (count, time) = match pass {
@@ -109,7 +117,7 @@ impl ModelTiming {
             RowPass::LossSign => (&mut self.loss_sign_batches, &mut self.loss_sign_us),
             RowPass::Multiplier => (&mut self.multiplier_batches, &mut self.multiplier_us),
         };
-        *count += 1;
+        *count += groups;
         *time += us;
     }
 }
@@ -122,6 +130,8 @@ pub(crate) struct OcrWorker {
     alphabet: Vec<String>,
     tensor: Vec<f32>,
     sample_x: Vec<(usize, usize, f32)>,
+    #[cfg(feature = "ocr-compute")]
+    regions: compute::Regions,
     mask: Vec<u8>,
     components: Vec<(usize, usize)>,
     boxes: Vec<RectI>,
@@ -225,6 +235,11 @@ impl OcrWorker {
         self.gpu.prepare();
     }
 
+    #[cfg(feature = "ocr-gpu")]
+    pub(super) fn release_gpu(&mut self) {
+        self.gpu.release();
+    }
+
     pub(crate) fn start_paragon(assets: &Path) -> Result<Self> {
         Self::start_for(assets, false, false)
     }
@@ -321,6 +336,8 @@ impl OcrWorker {
                 .collect(),
             tensor: Vec::new(),
             sample_x: Vec::new(),
+            #[cfg(feature = "ocr-compute")]
+            regions: Default::default(),
             mask: Vec::new(),
             components: Vec::new(),
             boxes: Vec::new(),
@@ -353,7 +370,7 @@ impl OcrWorker {
     }
 
     // The generation test stays true once a request is superseded.
-    // Never cancel an ORT call in progress or tear down a warm session.
+    // Never interrupt a model call in progress or tear down a warm session.
     pub(crate) fn read_cancellable(
         &mut self,
         crop: RectI,
@@ -402,6 +419,11 @@ impl OcrWorker {
         if w == 0 || h == 0 || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(pixels.len())
         {
             return Err("invalid OCR crop".into());
+        }
+        #[cfg(feature = "ocr-compute")]
+        if equipment {
+            if cancelled() {return Ok(None);}
+            self.gpu.upload(pixels,(w,h))?;
         }
         let whole = RectI { x: 0, y: 0, w: crop.w, h: crop.h };
         let region = if equipment { equipment_detector_crop(pixels, w, whole, screen_height) } else { whole };
@@ -457,29 +479,22 @@ impl OcrWorker {
         let equipment = pass != Detection::Other;
         let det = crate::telemetry::span(if equipment { "ocr_det" } else { "paragon_ocr_det" });
         let len = 3 * dw * dh;
-        #[cfg(feature = "ocr-gpu")]
+        #[cfg(all(feature = "ocr-gpu", not(feature = "ocr-compute")))]
         let capacity = equipment.then(|| self.gpu.detector_capacity(dw, dh)).flatten();
+        #[cfg(feature = "ocr-compute")]
+        let capacity = (equipment && self.gpu.can_detect((dw,dh))).then_some(len);
         #[cfg(not(feature = "ocr-gpu"))]
         let capacity: Option<usize> = None;
-        let reserve = capacity.unwrap_or(len);
-        self.tensor.resize(self.tensor.len().max(reserve), 0.);
-        // The model sees exactly the original contiguous [1, 3, dh, dw]
-        // values. Its gathers cannot address the unused part of the pool.
-        sample(
-            pixels,
-            pitch,
-            region,
-            dw,
-            dh,
-            dw,
-            &mut self.tensor[..len],
-            &mut self.sample_x,
-            &DETECTOR_NORMALIZATION,
-        );
-        if cancelled() {
-            return Ok(false);
-        }
-        let tensor = &self.tensor[..len];
+        #[cfg(feature = "ocr-compute")]
+        let host = capacity.is_none() || self.gpu.verifying();
+        #[cfg(not(feature = "ocr-compute"))]
+        let host = true;
+        let sample_host = |tensor:&mut Vec<f32>, xs:&mut Vec<_>| {
+            tensor.resize(tensor.len().max(capacity.unwrap_or(len)),0.);
+            sample(pixels, pitch, region, dw, dh, dw, &mut tensor[..len], xs, &DETECTOR_NORMALIZATION);
+        };
+        if host {sample_host(&mut self.tensor,&mut self.sample_x);}
+        if cancelled() {return Ok(false);}
         if pass == Detection::FullFallback {
             telemetry::count("ocr_detector_full_fallback");
         }
@@ -489,10 +504,10 @@ impl OcrWorker {
             "paragon_ocr_det_model"
         }));
         let start = self.timing.as_ref().map(|_| std::time::Instant::now());
-        let mut complete = || {
+        let mut complete = |finished: Option<std::time::Instant>| {
             drop(infer.take());
             if let (Some(t), Some(start)) = (&mut self.timing, start) {
-                let us = start.elapsed().as_micros() as u64;
+                let us = finished.unwrap_or_else(std::time::Instant::now).duration_since(start).as_micros() as u64;
                 t.detection_us += us;
                 if pass == Detection::FullFallback {
                     t.fallback_detection_us += us;
@@ -502,13 +517,29 @@ impl OcrWorker {
         };
         let (ow, oh) = (region.w as usize, region.h as usize);
         #[cfg(feature = "ocr-gpu")]
-        let accelerated = if let Some(capacity) = capacity {
-            self.gpu
-                .detect(&self.tensor[..capacity], (dw, dh), |map, stride, _verify| {
-                    complete();
+        let accelerated = if let Some(_capacity) = capacity {
+            self.gpu.detect(
+                #[cfg(not(feature = "ocr-compute"))]
+                &self.tensor[.._capacity],
+                #[cfg(feature = "ocr-compute")]
+                region,
+                #[cfg(feature = "ocr-compute")]
+                host.then(|| &self.tensor[..len]),
+                (dw, dh), |map, stride, _verify| {
+                    // A malformed result must not register as a successful
+                    // detection and then count its CPU retry a second time.
+                    if stride < dw || map.len() != stride * dh {
+                        return Err("invalid detector map dimensions".into());
+                    }
                     if cancelled() {
+                        complete(None);
                         return Ok(false);
                     }
+                    let received = start.map(|_|std::time::Instant::now());
+                    #[cfg(feature = "ocr-compute")]
+                    self.regions.locate(map,(dw,dh),(ow,oh),&mut self.boxes)?;
+                    complete(received);
+                    #[cfg(not(feature = "ocr-compute"))]
                     text_regions_pitched(
                         map,
                         stride,
@@ -524,7 +555,7 @@ impl OcrWorker {
                     if _verify {
                         verify_detector(
                             &mut self.detector,
-                            tensor,
+                            &self.tensor[..len],
                             (dw, dh),
                             (ow, oh),
                             map,
@@ -543,9 +574,13 @@ impl OcrWorker {
             if cancelled() {
                 return Ok(false);
             }
-            let input = TensorRef::from_array_view(([1, 3, dh, dw], tensor))?;
+            if !host {
+                sample_host(&mut self.tensor,&mut self.sample_x);
+                if cancelled() {return Ok(false);}
+            }
+            let input = TensorRef::from_array_view(([1, 3, dh, dw], &self.tensor[..len]))?;
             let result = self.detector.run(ort::inputs![input]);
-            complete();
+            complete(None);
             let output = result?;
             if cancelled() {
                 return Ok(false);
@@ -759,7 +794,7 @@ impl OcrWorker {
             // Includes the first batch after detection, any lower rows
             // and a possible red-sign retry. infer_crop drops partial lines.
             if cancelled() { break; }
-            let width = |r: &RectI| ((48 * r.w + r.h - 1) / r.h).clamp(1, 3200) as usize;
+            let width = row_width;
             // Retain the model's padding context for short lines. Grouping
             // similar widths bounds the extra padding for longer lines.
             let stride = width(original.last().unwrap()).max(320);
@@ -778,27 +813,44 @@ impl OcrWorker {
             } else {
                 original
             };
+            let batch = Batch { rows:group, stride };
+            #[cfg(feature = "ocr-compute")]
+            if equipment && self.gpu.can_read(group.len(),stride) {
+                let mut groups = [batch;rows::TOGETHER];
+                let mut count = 1;
+                #[cfg(test)]
+                let stop_after_one = self.batch_completed.is_some();
+                #[cfg(not(test))]
+                let stop_after_one = false;
+                if level.is_none() && pass == RowPass::Text && !stop_after_one {
+                    for next in batches.clone().take(rows::TOGETHER-1) {
+                        let stride = row_width(next.last().unwrap()).max(320);
+                        if !self.gpu.can_read(next.len(),stride) {break;}
+                        groups[count] = Batch {rows:next,stride};
+                        count+=1;
+                    }
+                }
+                // Commit the iterator only after successful readback. On an
+                // error, resample each original group with the CPU reader.
+                if self.compute_rows(pixels,w,&groups[..count],pass,lines,cancelled)? {
+                    if cancelled(){ break; }
+                    for _ in 1..count { batches.next(); }
+                    continue;
+                }
+                if cancelled(){ break; }
+            }
             let start = self.timing.as_ref().map(|_| std::time::Instant::now());
-            let len = group.len() * 3 * 48 * stride;
-            #[cfg(feature = "ocr-gpu")]
+            let len = batch.elements();
+            #[cfg(all(feature = "ocr-gpu", not(feature = "ocr-compute")))]
             let reserve = if equipment {
                 self.gpu.storage_len(group.len(), stride).unwrap_or(len)
             } else { len };
-            #[cfg(not(feature = "ocr-gpu"))]
+            #[cfg(any(not(feature = "ocr-gpu"),feature = "ocr-compute"))]
             let reserve = len;
-            self.tensor.resize(self.tensor.len().max(reserve), 0.);
-            // Keep the original packed layout and stride. Neither the
-            // scalar path nor a Gather index can see the unused capacity.
-            let tensor = &mut self.tensor[..len];
-            for (rect, dst) in group.iter().zip(tensor.chunks_exact_mut(3 * 48 * stride)) {
-                let width = width(rect);
-                sample(pixels, w, *rect, width, 48, stride, dst, &mut self.sample_x, &RECOGNIZER_NORMALIZATION);
-                if pass == RowPass::LossSign {
-                    enhance_red_text(dst, width, stride);
-                }
-            }
-            if cancelled() { break; }
-            let tensor = &self.tensor[..len];
+            self.tensor.resize(self.tensor.len().max(reserve),0.);
+            let tensor=&mut self.tensor[..len];
+            batch.sample(pixels,w,pass,tensor,&mut self.sample_x);
+            if cancelled(){break;}
             let shape = [group.len(), 3, 48, stride];
             if equipment {
                 for _ in group { telemetry::count("ocr_rec_line"); }
@@ -811,15 +863,15 @@ impl OcrWorker {
             let results = {
                 let _infer = crate::telemetry::span(if equipment { "ocr_rec_model" } else { "paragon_ocr_rec_model" });
                 let infer = start.map(|_| std::time::Instant::now());
-                #[cfg(feature = "ocr-gpu")]
+                #[cfg(all(feature = "ocr-gpu",not(feature = "ocr-compute")))]
                 let tokens = if equipment {
                     self.gpu.read(&self.tensor[..reserve], group.len(), stride, self.alphabet.len(), cancelled)?
                 } else { None };
-                #[cfg(feature = "ocr-gpu")]
+                #[cfg(all(feature = "ocr-gpu",not(feature = "ocr-compute")))]
                 let result = match tokens {
                     Some(tokens) => {
                         #[cfg(all(test, feature = "ocr-directml"))]
-                        self.gpu.check_tokens(&mut self.recognizer, shape, tensor, self.alphabet.len(), &tokens)?;
+                        self.gpu.check_tokens(&mut self.recognizer, shape, &self.tensor[..len], self.alphabet.len(), tokens.steps, &tokens.values)?;
                         Ok(Recognition::Tokens(tokens))
                     }
                     None if cancelled() => {
@@ -831,17 +883,17 @@ impl OcrWorker {
                         }
                         break;
                     }
-                    None => cpu_recognition(&mut self.recognizer, shape, tensor),
+                    None => cpu_recognition(&mut self.recognizer, shape, &self.tensor[..len]),
                 };
-                #[cfg(not(feature = "ocr-gpu"))]
-                let result = cpu_recognition(&mut self.recognizer, shape, tensor);
+                #[cfg(any(not(feature = "ocr-gpu"),feature = "ocr-compute"))]
+                let result = cpu_recognition(&mut self.recognizer, shape, &self.tensor[..len]);
                 if let (Some(t), Some(start), Some(infer)) = (&mut self.timing, start, infer) {
                     t.sampling_us += (infer - start).as_micros() as u64;
                     t.record_batch(pass, group.len(), stride, infer.elapsed().as_micros() as u64);
                 }
                 result?
             };
-            // Stop a protocol test at a completed ORT call, independently
+            // Stop a protocol test at a completed model call, independently
             // of how many cancellation checks preceded it.
             #[cfg(test)]
             if let Some(flag) = self.batch_completed.take() {
@@ -865,7 +917,7 @@ impl OcrWorker {
                         decode_line(rect, &self.alphabet, symbols, lines);
                     }
                 }
-                #[cfg(feature = "ocr-gpu")]
+                #[cfg(all(feature = "ocr-gpu",not(feature = "ocr-compute")))]
                 Recognition::Tokens(tokens) => {
                     for (rect, seq) in group.iter().zip(tokens.values.chunks_exact(tokens.steps)) {
                         decode_line(rect, &self.alphabet, seq.iter().map(|&id| id as usize), lines);
@@ -1193,6 +1245,15 @@ const fn normalization(detector: bool) -> [[f32; 256]; 3] {
     table
 }
 
+fn row_width(rect: &RectI) -> usize {
+    ((48 * rect.w + rect.h - 1) / rect.h).clamp(1, 3200) as usize
+}
+
+fn sample_axis(size: i32, n: usize, i: usize) -> (usize,usize,f32) {
+    let p = ((i as f32 + 0.5) * size as f32 / n as f32 - 0.5).clamp(0., (size - 1) as f32);
+    (p as usize, (p as usize + 1).min(size as usize - 1), p.fract())
+}
+
 // The game renders horizontal text. Keep its native BGR channel order and use
 // pixel-centred bilinear sampling for both detector and recognizer tensors.
 fn sample(
@@ -1207,14 +1268,7 @@ fn sample(
     normalization: &[[f32; 256]; 3],
 ) {
     use std::arch::x86_64::*;
-    let axis = |size: i32, n: usize, i: usize| {
-        let p = ((i as f32 + 0.5) * size as f32 / n as f32 - 0.5).clamp(0., (size - 1) as f32);
-        (
-            p as usize,
-            (p as usize + 1).min(size as usize - 1),
-            p.fract(),
-        )
-    };
+    let axis = sample_axis;
     xs.clear();
     xs.extend((0..width).map(|x| {
         let (l, r, fx) = axis(rect.w, width, x);
@@ -1313,6 +1367,10 @@ fn verify_detector(
         {
             return Err("CPU and GPU text masks differ".into());
         }
+        #[cfg(feature = "ocr-compute")]
+        if a[..w].iter().zip(b).any(|(&v, &t)| v.to_bits() != t.to_bits()) {
+            return Err("GPU detector probabilities differ from the CPU reference".into());
+        }
     }
     let mut expected = Vec::new();
     text_regions(map, w, h, ow, oh, &mut Vec::new(), &mut Vec::new(), &mut expected);
@@ -1376,34 +1434,38 @@ fn text_regions_pitched(
             }
         }
         cursor = seed + 1;
-        if r - l < 3 || b - t < 3 {
-            continue;
-        }
-        let score: f32 = (t..=b)
-            .map(|y| map[y * pitch + l..=y * pitch + r].iter().sum::<f32>())
-            .sum();
-        if score < 0.6 * ((b - t + 1) * (r - l + 1)) as f32 {
-            continue;
-        }
-        let (bw, bh) = ((r - l) as f32, (b - t) as f32);
-        let pad = 0.75 * bw * bh / (bw + bh);
-        let coord = |v: f32, dim: usize, orig: usize| {
-            (v * orig as f32 / dim as f32)
-                .clamp(0., (orig - 1) as f32)
-                .round() as i32
-        };
-        let x = coord(l as f32 - pad, w, ow);
-        let y = coord(t as f32 - pad, h, oh);
-        let right = coord(r as f32 + pad, w, ow);
-        let bottom = coord(b as f32 + pad, h, oh);
-        if right > x && bottom > y {
-            boxes.push(RectI {
-                x,
-                y,
-                w: right - x + 1,
-                h: bottom - y + 1,
-            });
-        }
+        text_box(map,pitch,(w,h),(ow,oh),[l,r,t,b],boxes);
+    }
+}
+
+fn text_box(map:&[f32],pitch:usize,(w,h):(usize,usize),(ow,oh):(usize,usize),[l,r,t,b]:[usize;4],boxes:&mut Vec<RectI>) {
+    if r - l < 3 || b - t < 3 {
+        return;
+    }
+    let score: f32 = (t..=b)
+        .map(|y| map[y * pitch + l..=y * pitch + r].iter().sum::<f32>())
+        .sum();
+    if score < 0.6 * ((b - t + 1) * (r - l + 1)) as f32 {
+        return;
+    }
+    let (bw, bh) = ((r - l) as f32, (b - t) as f32);
+    let pad = 0.75 * bw * bh / (bw + bh);
+    let coord = |v: f32, dim: usize, orig: usize| {
+        (v * orig as f32 / dim as f32)
+            .clamp(0., (orig - 1) as f32)
+            .round() as i32
+    };
+    let x = coord(l as f32 - pad, w, ow);
+    let y = coord(t as f32 - pad, h, oh);
+    let right = coord(r as f32 + pad, w, ow);
+    let bottom = coord(b as f32 + pad, h, oh);
+    if right > x && bottom > y {
+        boxes.push(RectI {
+            x,
+            y,
+            w: right - x + 1,
+            h: bottom - y + 1,
+        });
     }
 }
 
