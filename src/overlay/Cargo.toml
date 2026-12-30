@@ -16,15 +16,18 @@ strip = true
 panic = "abort"
 
 [features]
-# Only the opt-in OCR replay test harness can select a different provider.
-ocr-directml = ["ort/directml"]
+# The normal package stays on API 31. The optional, separately staged
+# DirectML runtime uses --no-default-features --features ocr-gpu (API 24).
+default = ["ort/api-31"]
+ocr-gpu = ["ort/directml"]
+ocr-directml = ["ocr-gpu"]
 
 [build-dependencies]
 windows = { version = "0.58", features = ["Win32_Graphics_Direct3D_Fxc"] }
 serde_json = "1"
 
 [dependencies]
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-31"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-24"] }
 unicode-normalization = "0.1"
 image = { version = "0.25", default-features = false, features = ["webp", "jpeg", "png"] }
 serde = { version = "1", features = ["derive"] }

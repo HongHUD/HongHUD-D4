@@ -7,7 +7,8 @@ Originals is the reviewed Phase 8 manifest. Selection is the Phase 4 affix selec
 CpuRuntime contains the packaged Windows x64 1.32.0 DLLs. DirectMLRuntime contains
 the three DLLs from onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl
 (SHA-256 f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614).
-No Python interpreter, external download, driver change or installed DLL replacement.
+No external download, driver change or installed DLL replacement.
+-Native adds three generated recognition graphs and requires Python with ONNX.
 Use -Measure to add interleaved, unprofiled rounds after validating provider placement.
 #>
 [CmdletBinding()]
@@ -16,7 +17,9 @@ param(
     [Parameter(Mandatory)][string]$Selection,
     [Parameter(Mandatory)][string]$CpuRuntime,
     [Parameter(Mandatory)][string]$DirectMLRuntime,
-    [switch]$Measure
+    [switch]$Measure,
+    [switch]$Native,
+    [string]$Python = 'python'
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
@@ -61,14 +64,16 @@ foreach ($name in ($files + $assets)) {
     Copy-Item -LiteralPath (Join-Path $root $name) -Destination $dest
 }
 $manifest = Join-Path $source 'src/overlay/Cargo.toml'
-$text = [IO.File]::ReadAllText($manifest)
-if ([regex]::Matches($text, '"api-31"').Count -ne 1) { throw 'Review the pinned ORT API.' }
-[IO.File]::WriteAllText($manifest, $text.Replace('"api-31"', '"api-24"'))
+if ($Native) {
+    & $Python "$root/scripts/assets/build-ocr-recognizer.py" --write --output "$lab/models"
+    if ($LASTEXITCODE) { throw 'Recognizer graph generation failed.' }
+    Copy-Item -Path "$lab/models/tiny_rec_*.onnx" -Destination "$source/data/assets/ocr"
+}
 $oldPath = $env:Path
 $oldCpp = $env:WINDRES_PREPROCESSOR
 try {
     & "$root/scripts/dev/Set-DevToolPath.ps1"
-    $messages = cargo test --locked --offline --release --manifest-path $manifest --target-dir "$lab/target" --features ocr-directml --bin HongHUD-Overlay --no-run --message-format=json-render-diagnostics
+    $messages = cargo test --locked --offline --release --manifest-path $manifest --target-dir "$lab/target" --no-default-features --features ocr-directml --bin HongHUD-Overlay --no-run --message-format=json-render-diagnostics
     if ($LASTEXITCODE) { throw 'Failed to build the isolated OCR replay.' }
 } finally {
     $env:Path = $oldPath
@@ -82,5 +87,7 @@ foreach ($name in 'cpu','dml') {
     Copy-Item -LiteralPath $runners[0].executable -Destination "$lab/$name/replay.exe"
 }
 $mode = if ($Measure) { 'measure' } else { 'verify' }
-node "$PSScriptRoot/compare.cjs" $lab $Originals $Selection $mode
+$flags = @()
+if ($Native) { $flags += '--native' }
+node "$PSScriptRoot/compare.cjs" $lab $Originals $Selection $mode @flags
 if ($LASTEXITCODE) { throw 'OCR provider verification failed. Inspect the retained evidence.' }

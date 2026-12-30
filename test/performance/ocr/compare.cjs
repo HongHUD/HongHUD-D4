@@ -6,7 +6,8 @@ const {spawnSync} = require('node:child_process');
 const {createHash} = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const [dir, originals, selection, mode] = process.argv.slice(2);
+const [dir, originals, selection, mode, extra] = process.argv.slice(2);
+assert(!extra || extra === '--native');
 assert(['verify','measure','audit'].includes(mode));
 const audit = mode === 'audit';
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -20,33 +21,51 @@ assert.equal(inputs.length, suite.frames);
 assert.equal(createHash('sha256').update(JSON.stringify(inputs.map(({path, ...rest}) => rest))).digest('hex'),
   suite.manifest, 'Unknown original order, client metadata or labels');
 assert.equal(sha(selection), pins.selectionSha256, 'Expected the original guide revision');
-const selected = pins.originals.filter(r => r.targets && !r.exclude);
-const approved = new Map(selected.map(r => [r.id, r]));
-assert.equal(approved.size, selected.length, 'Duplicate baseline id');
-assert.equal(new Set(selected.map(r => r.sha256)).size, selected.length, 'Duplicate original');
-const cases = inputs.filter(r => approved.has(r.id)).map(({id, path:file, client}) => {
-  const ref = approved.get(id);
-  assert(ref.batch && ['identical','client','live'].includes(ref.source), 'Review source for ' + id);
-  assert(client[3] >= 1080 && path.isAbsolute(file));
-  assert.deepEqual(client, ref.client, id);
-  assert.equal(sha(file), ref.sha256, id);
-  return {id, path:file, client};
-});
-assert.equal(new Set(cases.map(r => r.id)).size, approved.size);
-assert.equal(cases.length, approved.size);
-assert(cases.length > 1);
-const manifest = path.join(dir,'guide.json');
-if (audit) assert.deepEqual(json(manifest), cases);
-else put(manifest, cases);
+function reviewed(selected, standalone) {
+  const approved = new Map(selected.map(r => [r.id, r]));
+  assert.equal(approved.size, selected.length, 'Duplicate baseline id');
+  assert.equal(new Set(selected.map(r => r.sha256)).size, selected.length, 'Duplicate original');
+  const cases = inputs.filter(r => approved.has(r.id)).map(({id, path:file, client}) => {
+    const ref = approved.get(id);
+    assert(ref.batch && ['identical','client','live'].includes(ref.source), 'Review source for ' + id);
+    assert(client[3] >= 1080 && path.isAbsolute(file));
+    assert.deepEqual(client, ref.client, id);
+    assert.equal(sha(file), ref.sha256, id);
+    const item = {id, path:file, client};
+    if (standalone) {
+      for (const key of ['bullet_rows','marker_rows']) if (ref[key]) item[key] = ref[key];
+    }
+    return item;
+  });
+  assert.equal(new Set(cases.map(r => r.id)).size, approved.size);
+  assert.equal(cases.length, approved.size);
+  assert(cases.length > 1);
+  const manifest = path.join(dir,standalone ? 'holdout.json' : 'guide.json');
+  if (audit) assert.deepEqual(json(manifest), cases);
+  else put(manifest, cases);
+  return {manifest, cases, approved, standalone};
+}
+const primary = reviewed(pins.originals.filter(r => r.targets && !r.exclude), false);
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^D4_/i.test(key)));
 const exe = runtime => path.join(dir, runtime, 'replay.exe');
 assert.equal(sha(exe('dml')), sha(exe('cpu')), 'Paired processes need identical code');
 const assets = path.join(source, 'data/assets/ocr');
 const summary = {
-  originals:cases.length, executable:sha(exe('cpu')), selection:sha(selection),
+  originals:primary.cases.length, executable:sha(exe('cpu')), selection:sha(selection),
   models:Object.fromEntries(['tiny_det.onnx','tiny_rec.onnx','tiny_dict.txt'].map(f=>[f,sha(path.join(assets,f))])),
   diagnostics:[], timings:[],
 };
+
+// Preserve read-only audits of recordings from before the fixed-capacity graphs.
+const native = extra === '--native' || (audit && fs.existsSync(path.join(assets,'tiny_rec_320.onnx')));
+const capacities = [320,768,1280];
+const holdout = native && reviewed(pins.originals.filter(r => !r.targets && !r.exclude), true);
+if (native) {
+  for (const cap of capacities) {
+    const file = 'tiny_rec_' + cap + '.onnx';
+    summary.models[file] = sha(path.join(assets,file));
+  }
+}
 
 function placement(probe, model, expected) {
   const files = fs.readdirSync(probe).filter(name => name.startsWith(model + '_') && name.endsWith('.json'));
@@ -78,7 +97,7 @@ function stats(arr) {
   return {count:arr.length,p50:percentile(arr,.5),p95:percentile(arr,.95)};
 }
 
-function execute(runtime, provider, profile, dest, expectedFailure) {
+function execute(runtime, provider, profile, dest, expectedFailure, {manifest, standalone}) {
   const file = path.join(dest, 'process.log');
   if (audit) return fs.readFileSync(file, 'utf8');
   fs.mkdirSync(dest);
@@ -88,7 +107,7 @@ function execute(runtime, provider, profile, dest, expectedFailure) {
     '--ignored','--exact','capture::vision::tests::real_frames::replay','--test-threads=1','--nocapture',
   ], {
     env:{...env, D4_REAL_FRAMES:manifest,D4_REAL_RESULTS:results,D4_REAL_COMPARE_CPU:'1',
-      D4_REAL_OCR:assets,D4_REAL_AFFIX_GUIDE:selection,D4_REAL_OCR_TRACE:'1',
+      D4_REAL_OCR:assets,...(standalone ? {} : {D4_REAL_AFFIX_GUIDE:selection}),D4_REAL_OCR_TRACE:'1',
       D4_OCR_PROVIDER:provider,D4_OCR_PROBE:probe,...(profile ? {D4_OCR_PROFILE:'1'} : {})},
     cwd:path.join(source,'src/overlay'), encoding:'utf8', windowsHide:true, timeout:300000, maxBuffer:16*1024*1024,
   });
@@ -100,13 +119,58 @@ function execute(runtime, provider, profile, dest, expectedFailure) {
   return log;
 }
 
-let reference;
+const references = new Map();
 const pairedReads = {'cpu-aligned':[], dml:[]};
-function replay(runtime, provider, profile, label, expectedFailure = false) {
+const nativeReads = new Map();
+function checkNative(meta, row, cards, probe) {
+  const fixed = ['native','native-both'].includes(row.provider);
+  const attempts = cards.flatMap(c=>c.ocr_trace.model.batches);
+  const expected = [0,0,0];
+  let positions = 0;
+  for (const [n,w] of attempts) {
+    assert(n>=1 && n<=6 && w>=320);
+    if (w > 1280) continue;
+    expected[n===6 && w===320 ? 0 : w<=768 ? 1 : 2]++;
+    positions += n * Math.floor(Math.ceil(w/4)/2);
+  }
+  const gpu = meta.gpu;
+  assert.equal(gpu.batches.length, capacities.length);
+  assert.equal(gpu.failed.length, capacities.length);
+  assert.equal(gpu.ready.length, capacities.length);
+  assert.equal(gpu.checkedPositions, fixed && meta.profile ? positions : 0);
+  if (row.provider === 'automatic' && row.runtime === 'cpu') {
+    assert(gpu.failed.some(Boolean), 'Missing runtime was never exercised');
+    assert(!gpu.ready.some(Boolean));
+  } else if (fixed || row.provider === 'automatic') {
+    assert(!gpu.failed.some(Boolean), 'One or more GPU sessions failed to load');
+  }
+  assert.equal(gpu.bytes, gpu.batches.reduce((sum,count,i)=>sum+count*6*(capacities[i]/8)*4,0));
+  if (fixed) {
+    assert.deepEqual(gpu.batches,expected,'skipped GPU work or shape mismatch');
+    assert.equal(gpu.positions,positions);
+    if (meta.profile) {
+      row.buckets = capacities.map(cap => {
+        const calls = placement(probe,'gpu'+cap,'Dml');
+        assert.deepEqual(Object.keys(calls),['DmlExecutionProvider']);
+        return calls;
+      });
+    }
+  } else if (row.provider === 'automatic' && row.runtime === 'dml') {
+    assert(gpu.batches.every((n,i)=>Number.isInteger(n) && n>=0 && n<=expected[i]));
+    assert(gpu.positions >= 0 && gpu.positions <= positions);
+    if (!gpu.positions) console.warn('No completed GPU batch during this short replay:',row.label);
+  } else {
+    assert.deepEqual(gpu.batches,[0,0,0]);
+    assert.equal(gpu.positions,0);
+  }
+  row.gpu = gpu;
+}
+function replay(runtime, provider, profile, label, expectedFailure = false, group = primary) {
+  const {cases, approved, standalone} = group;
   const dest = path.join(dir, label);
   const results = path.join(dest, 'results.jsonl');
   const probe = path.join(dest, 'probe');
-  const log = execute(runtime, provider, profile, dest, expectedFailure);
+  const log = execute(runtime, provider, profile, dest, expectedFailure, group);
   if (expectedFailure) {
     assert.match(log, /0 passed; 1 failed/);
     assert.match(log, /DirectML is not supported in this build/);
@@ -126,9 +190,9 @@ function replay(runtime, provider, profile, label, expectedFailure = false) {
   for (const frame of frames) {
     const ref = approved.get(frame.id);
     assert.deepEqual(frame.size, ref.client.slice(2));
-    assert.equal(frame.equipment.length, ref.cards, frame.id);
+    if (!standalone) assert.equal(frame.equipment.length, ref.cards, frame.id);
     for (const card of frame.equipment) {
-      assert.deepEqual(card.applied?.views.map(v=>v.target_index),ref.targets,frame.id);
+      if (!standalone) assert.deepEqual(card.applied?.views.map(v=>v.target_index),ref.targets,frame.id);
       assert(Number.isSafeInteger(card.read_us) && card.read_us > 0);
     }
     const contains = ([a,b,w,h], x, y) => x>=a && x<a+w && y>=b && y<b+h;
@@ -154,15 +218,24 @@ function replay(runtime, provider, profile, label, expectedFailure = false) {
     }
   }
   const stable = normalize(frames);
-  if (!reference) reference = stable;
+  if (!references.has(group)) {
+    assert.equal(runtime,'cpu');
+    references.set(group,stable);
+  }
+  const reference = references.get(group);
   for (const [i,r] of stable.entries()) assert.deepEqual(r,reference[i],label + ' changed ' + r.id);
   const cards = frames.flatMap(r=>r.equipment);
   const row = {label,runtime,provider,cards:cards.length,rows:cards.reduce((n,c)=>n+c.rows.length,0),
     digest:createHash('sha256').update(JSON.stringify(stable)).digest('hex')};
+  if (native) checkNative(meta, row, cards, probe);
   if (profile) {
     const both = provider === 'dml';
-    row.detector = placement(probe, 'det', both || provider === 'dml-detector' ? 'Dml' : 'CPU');
-    row.recognizer = placement(probe, 'rec', both || provider === 'dml-recognizer' ? 'Dml' : 'CPU');
+    row.detector = placement(probe, 'det', both || provider === 'dml-detector' || provider === 'native-both' ? 'Dml' : 'CPU');
+    // In strict fixed-graph profiling, rec is the independent token reference.
+    // In the automatic path it reports only work completed by the CPU.
+    const role = meta.gpu?.checkedPositions ? 'cpuReference' :
+      provider === 'automatic' && meta.gpu?.ready ? 'cpuFallback' : 'recognizer';
+    row[role] = placement(probe, 'rec', both || provider === 'dml-recognizer' ? 'Dml' : 'CPU');
     assert.equal(meta.dxgi.length, cards.length + 2);
     row.memory = meta.dxgi[0].map(({index,vendor,device})=>{
       const group = meta.dxgi.map(sample => sample.find(v=>v.index===index && v.vendor===vendor && v.device===device));
@@ -182,7 +255,12 @@ function replay(runtime, provider, profile, label, expectedFailure = false) {
     row.residentDetectorUs = stats(cards.slice(1).map(c=>c.ocr_trace.model.detection_us));
     row.residentRecognizerUs = stats(cards.slice(1).map(c=>c.ocr_trace.model.recognition_us));
     summary.timings.push(row);
-    if (runtime === 'dml') pairedReads[provider].push(cards.slice(1).map(c=>c.read_us));
+    const reads = cards.slice(1).map(c=>c.read_us);
+    if (native) {
+      const key = runtime === 'cpu' ? 'package' : provider;
+      if (!nativeReads.has(key)) nativeReads.set(key, []);
+      nativeReads.get(key).push(reads);
+    } else if (runtime === 'dml') pairedReads[provider].push(reads);
   }
   if (!audit) console.log(JSON.stringify(row));
 }
@@ -195,13 +273,53 @@ replay('cpu','prefer-dml',true,'fallback');
 for (const provider of ['cpu','cpu-aligned','dml','dml-detector','dml-recognizer']) {
   replay('dml',provider,true,'profile-'+provider);
 }
+if (native) {
+  replay('cpu','automatic',true,'no-gpu');
+  replay('dml','automatic',true,'profile-automatic');
+  replay('dml','native',true,'profile-native');
+  replay('dml','native-both',true,'profile-native-both');
+  replay('cpu','cpu',true,'holdout-reference',false,holdout);
+  replay('dml','native',true,'holdout-native',false,holdout);
+  replay('dml','automatic',true,'holdout-automatic',false,holdout);
+}
 function checkOrWrite(file) {
   const output = path.join(dir, file);
   if (audit) assert.deepEqual(json(output), summary, 'Archive mismatch: ' + file);
   else put(output, summary);
 }
 checkOrWrite('diagnostics.json');
-if (mode !== 'verify') {
+if (native && mode !== 'verify') {
+  // Four independent launches per arm. Reverse both orders so that every
+  // provider has the same mean position in the sequence. No warm-up images.
+  const orders = [
+    ['package','cpu-aligned','dml','native','native-both','automatic','cpu'],
+    ['native-both','cpu','native','automatic','dml','package','cpu-aligned'],
+  ];
+  const runs = orders.flatMap(order => [...order, ...order.toReversed()]);
+  runs.forEach((name,i)=>replay(name === 'package' ? 'cpu' : 'dml',
+    name === 'package' ? 'cpu' : name, false, 'round-'+i));
+  const active = summary.timings.filter(t=>t.provider==='automatic');
+  assert(active.every(t=>t.gpu.positions > 0), 'No GPU work in one or more automatic timing runs');
+  checkOrWrite('measurements.json');
+  const medianMs = a => {
+    assert.equal(a.length,4);
+    const sorted = a.toSorted((a,b)=>a-b);
+    return (sorted[1]+sorted[2])/2000;
+  };
+  const byCard = name => nativeReads.get(name)[0].map((_,i)=>medianMs(nativeReads.get(name).map(r=>r[i])));
+  const base = byCard('package');
+  const stats = [...nativeReads.keys()].map(name=>{
+    const t = summary.timings.filter(r=>(r.runtime === 'cpu' ? 'package' : r.provider) === name);
+    const median = fn => medianMs(t.map(fn));
+    const diffs = byCard(name).map((n,i)=>n-base[i]);
+    return {name, startupMs:median(r=>r.startupUs), firstMs:median(r=>r.firstCropUs),
+      p50Ms:median(r=>r.residentUs.p50),p95Ms:median(r=>r.residentUs.p95),
+      detectorMs:median(r=>r.residentDetectorUs.p50),recognizerMs:median(r=>r.residentRecognizerUs.p50),
+      allReadMs:median(r=>r.allCropsUs),fasterThanPackage:diffs.filter(v=>v<0).length,
+      fixedGraphBatches:t.map(r=>r.gpu.batches.reduce((a,b)=>a+b,0))};
+  });
+  console.log(JSON.stringify(stats,null,2));
+} else if (mode !== 'verify') {
   // Compare the same runtime and memory-pattern policy in mirrored rounds.
   // Package runs use a different DLL and are reported separately.
   const order = ['cpu-aligned','dml','dml','cpu-aligned','dml','cpu-aligned','cpu-aligned','dml'];
@@ -232,5 +350,5 @@ if (mode !== 'verify') {
   const residentCards = {
     count:deltas.length, slowerOnDml:deltas.filter(d=>d>0).length, fasterOnDml:deltas.filter(d=>d<0).length,
   };
-  console.log(JSON.stringify({originals:cases.length,rowsPerProcess:summary.timings[0].rows,runs,residentCards}, null, 2));
+  console.log(JSON.stringify({originals:primary.cases.length,rowsPerProcess:summary.timings[0].rows,runs,residentCards}, null, 2));
 }

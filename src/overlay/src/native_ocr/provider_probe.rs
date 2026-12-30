@@ -30,7 +30,15 @@ impl Probe {
         let mode = env::var("D4_OCR_PROVIDER")?;
         if !matches!(
             mode.as_str(),
-            "cpu" | "cpu-aligned" | "dml" | "dml-detector" | "dml-recognizer" | "prefer-dml"
+            "cpu"
+                | "cpu-aligned"
+                | "dml"
+                | "dml-detector"
+                | "dml-recognizer"
+                | "prefer-dml"
+                | "native"
+                | "native-both"
+                | "automatic"
         ) {
             return Err("unknown OCR probe provider".into());
         }
@@ -48,6 +56,24 @@ impl Probe {
             startup_us: 0,
             fallback: None,
         }))
+    }
+
+    pub(super) fn accelerator(
+        &self,
+        env: &ort::environment::Environment,
+        assets: &std::path::Path,
+    ) -> Result<super::gpu::Recognizer> {
+        if self.mode == "automatic" {
+            Ok(super::gpu::Recognizer::start(env.clone(), assets))
+        } else if matches!(self.mode.as_str(), "native" | "native-both") {
+            super::gpu::Recognizer::measured(
+                env,
+                assets,
+                self.profile.then_some(self.directory.as_path()),
+            )
+        } else {
+            Ok(Default::default())
+        }
     }
 
     fn configure(
@@ -89,7 +115,7 @@ impl Probe {
             )
         };
         let result = match create_pair(
-            both || self.mode == "dml-detector",
+            both || self.mode == "dml-detector" || self.mode == "native-both",
             both || self.mode == "dml-recognizer",
         ) {
             Err(error) if self.mode == "prefer-dml" => {
@@ -129,8 +155,9 @@ impl Drop for OcrWorker {
                 .end_profiling()
                 .expect("flush recognizer trace");
         }
+        let batches = self.gpu.finish(probe.profile);
         let data = json!({
-            "mode":probe.mode, "profile":probe.profile, "fallback":probe.fallback,
+            "gpu":batches,"mode":probe.mode, "profile":probe.profile, "fallback":probe.fallback,
             "startup_us":probe.startup_us, "dxgi":probe.samples, "api":ort::MINOR_VERSION,
         });
         fs::write(probe.directory.join("session.json"), data.to_string())

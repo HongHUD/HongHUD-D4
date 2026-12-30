@@ -10,6 +10,56 @@ const EQUIPMENT_DETECTOR_HEIGHT: usize = 1280;
 
 #[cfg(all(test, feature = "ocr-directml"))]
 mod provider_probe;
+#[cfg(any(test, feature = "ocr-gpu"))]
+mod buckets;
+#[cfg(feature = "ocr-gpu")]
+mod gpu;
+
+enum Recognition<'a> {
+    Scores(ort::session::SessionOutputs<'a>),
+    #[cfg(feature = "ocr-gpu")]
+    Tokens(gpu::Tokens),
+}
+
+fn cpu_recognition<'a>(
+    session: &'a mut Session, shape: [usize; 4], tensor: &[f32],
+) -> ort::Result<Recognition<'a>> {
+    let input = TensorRef::from_array_view((shape, tensor))?;
+    session.run(ort::inputs![input]).map(Recognition::Scores)
+}
+
+fn winner(row: &[f32]) -> usize {
+    // A clear blank majority cannot be beaten by another symbol.
+    if row[0] > 0.55 {
+        0
+    } else if std::is_x86_feature_detected!("avx2") {
+        unsafe { argmax_avx2(row) }
+    } else {
+        argmax_sse2(row)
+    }
+}
+
+fn decode_line(
+    rect: &RectI,
+    alphabet: &[String],
+    symbols: impl Iterator<Item = usize>,
+    lines: &mut Vec<OcrLine>,
+) {
+    let mut text = String::new();
+    let mut prev = 0;
+    for best in symbols {
+        if best != 0 && best != prev {
+            text.push_str(&alphabet[best]);
+        }
+        prev = best;
+    }
+    if !text.trim().is_empty() {
+        lines.push(OcrLine {
+            text: text.nfkc().collect(),
+            x: rect.x, y: rect.y, w: rect.w, h: rect.h,
+        });
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Detection {
@@ -63,6 +113,8 @@ impl ModelTiming {
 pub(crate) struct OcrWorker {
     detector: Session,
     recognizer: Session,
+    #[cfg(feature = "ocr-gpu")]
+    gpu: gpu::Recognizer,
     alphabet: Vec<String>,
     tensor: Vec<f32>,
     sample_x: Vec<(usize, usize, f32)>,
@@ -136,6 +188,19 @@ impl OcrWorker {
                 env
             }
         };
+        #[cfg(feature = "ocr-gpu")]
+        let gpu = if equipment {
+            #[cfg(all(test, feature = "ocr-directml"))]
+            if let Some(probe) = probe.as_ref() {
+                probe.accelerator(&environment, assets)?
+            } else {
+                gpu::Recognizer::default()
+            }
+            #[cfg(not(all(test, feature = "ocr-directml")))]
+            gpu::Recognizer::start(environment.clone(), assets)
+        } else {
+            gpu::Recognizer::default()
+        };
         let threads = inference_threads(std::thread::available_parallelism().map_or(1, usize::from), equipment);
         // Keep the equipment pool awake across short gaps between operators.
         let spin_us = if threads > 4 { "150" } else { "100" };
@@ -167,6 +232,8 @@ impl OcrWorker {
         Ok(Self {
             detector,
             recognizer,
+            #[cfg(feature = "ocr-gpu")]
+            gpu,
             #[cfg(all(test, feature = "ocr-directml"))]
             probe,
             alphabet: std::iter::once(String::new())
@@ -218,6 +285,8 @@ impl OcrWorker {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<OcrResponse>> {
         self.timing = trace.then(ModelTiming::default);
+        #[cfg(feature = "ocr-gpu")]
+        if equipment { self.gpu.begin_card(); }
         let result = self.infer_crop(crop, screen_height, pixels, equipment, trace, cancelled);
         #[cfg(all(test, feature = "ocr-directml"))]
         if let Some(probe) = &mut self.probe { probe.after_read(); }
@@ -494,7 +563,6 @@ impl OcrWorker {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
         boxes.sort_by(|a, b| (a.w * b.h).cmp(&(b.w * a.h)));
-        let argmax = if std::is_x86_feature_detected!("avx2") { argmax_avx2 } else { argmax_sse2 };
         // A geometric hint can postpone right-aligned metadata, never
         // discard it. Confirm the actual level text and the card header
         // before skipping it. Ambiguity reads just the deferred rows.
@@ -550,7 +618,6 @@ impl OcrWorker {
             }
             if cancelled() { break; }
             let shape = [group.len(), 3, 48, stride];
-            let input = TensorRef::from_array_view((shape, &*tensor))?;
             if equipment {
                 for _ in group { telemetry::count("ocr_rec_line"); }
             }
@@ -562,7 +629,22 @@ impl OcrWorker {
             let results = {
                 let _infer = crate::telemetry::span(if equipment { "ocr_rec_model" } else { "paragon_ocr_rec_model" });
                 let infer = start.map(|_| std::time::Instant::now());
-                let result = self.recognizer.run(ort::inputs![input]);
+                #[cfg(feature = "ocr-gpu")]
+                let tokens = if equipment {
+                    self.gpu.read(tensor, group.len(), stride, self.alphabet.len())?
+                } else { None };
+                #[cfg(feature = "ocr-gpu")]
+                let result = match tokens {
+                    Some(tokens) => {
+                        #[cfg(all(test, feature = "ocr-directml"))]
+                        self.gpu.check_tokens(&mut self.recognizer, shape, tensor, self.alphabet.len(), &tokens)?;
+                        Ok(Recognition::Tokens(tokens))
+                    }
+                    None if cancelled() => break,
+                    None => cpu_recognition(&mut self.recognizer, shape, tensor),
+                };
+                #[cfg(not(feature = "ocr-gpu"))]
+                let result = cpu_recognition(&mut self.recognizer, shape, tensor);
                 if let (Some(t), Some(start), Some(infer)) = (&mut self.timing, start, infer) {
                     t.sampling_us += (infer - start).as_micros() as u64;
                     t.record_batch(pass, group.len(), stride, infer.elapsed().as_micros() as u64);
@@ -580,37 +662,28 @@ impl OcrWorker {
             if cancelled() { break; }
             let _decode = crate::telemetry::span(if equipment { "ocr_rec_decode" } else { "paragon_ocr_rec_decode" });
             let decode = start.map(|_| std::time::Instant::now());
-            let (shape, scores) = results[0].try_extract_tensor::<f32>()?;
-            if shape.len() != 3
-                || shape[0] != group.len() as i64
-                || shape[2] != self.alphabet.len() as i64
-            {
-                return Err("recognition model/dictionary mismatch".into());
-            }
-            for (rect, seq) in group
-                .iter()
-                .zip(scores.chunks_exact(shape[1] as usize * self.alphabet.len()))
-            {
-                let mut text = String::new();
-                let mut prev = 0;
-                for row in seq.chunks_exact(self.alphabet.len()) {
-                    // tiny_rec.onnx outputs Softmax along the alphabet axis. A
-                    // clear blank majority cannot be beaten by any other symbol.
-                    // Keep a margin from ties and run the full decoder otherwise.
-                    let best = if row[0] > 0.55 { 0 } else { unsafe { argmax(row) } };
-                    if best != 0 && best != prev {
-                        text.push_str(&self.alphabet[best]);
+            match results {
+                Recognition::Scores(outputs) => {
+                    let (shape, scores) = outputs[0].try_extract_tensor::<f32>()?;
+                    if shape.len() != 3 || shape[0] != group.len() as i64
+                        || shape[1] <= 0 || shape[2] != self.alphabet.len() as i64 {
+                        return Err("recognition model/dictionary mismatch".into());
                     }
-                    prev = best;
+                    let classes = self.alphabet.len();
+                    #[cfg(feature = "ocr-gpu")]
+                    if equipment {
+                        self.gpu.prepare(tensor, group.len(), stride, classes, scores);
+                    }
+                    for (rect, seq) in group.iter().zip(scores.chunks_exact(shape[1] as usize * classes)) {
+                        let symbols = seq.chunks_exact(classes).map(winner);
+                        decode_line(rect, &self.alphabet, symbols, lines);
+                    }
                 }
-                if !text.trim().is_empty() {
-                    lines.push(OcrLine {
-                        text: text.nfkc().collect(),
-                        x: rect.x,
-                        y: rect.y,
-                        w: rect.w,
-                        h: rect.h,
-                    });
+                #[cfg(feature = "ocr-gpu")]
+                Recognition::Tokens(tokens) => {
+                    for (rect, seq) in group.iter().zip(tokens.values.chunks_exact(tokens.steps)) {
+                        decode_line(rect, &self.alphabet, seq.iter().map(|&id| id as usize), lines);
+                    }
                 }
             }
             if let (Some(t), Some(decode)) = (&mut self.timing, decode) {
