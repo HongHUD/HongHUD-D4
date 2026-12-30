@@ -111,3 +111,71 @@ fn compare() {
     }
     log.flush().unwrap();
 }
+
+#[test]
+#[ignore = "requires D3D11 and a verified original manifest with measured client areas"]
+fn card_clock() {
+    // One original at a time. Timed dispatches do not feed any tracker.
+    // Read all four stamps only after the same-frame evidence is complete.
+    let cases: Vec<Case> =
+        serde_json::from_slice(&fs::read(env::var_os("D4_REAL_FRAMES").unwrap()).unwrap()).unwrap();
+    assert!(!cases.is_empty());
+    let mut seen = std::collections::HashSet::new();
+    let file = fs::File::create_new(env::var_os("D4_PIPELINE_RESULTS").unwrap()).unwrap();
+    let mut log = std::io::BufWriter::new(file);
+    let mut gpu = Hardware::new();
+    let mut world = whispers::Detector::new(&gpu.dev).unwrap();
+    let clock = Clocks::new(&gpu);
+    let mut locator = CardLocator::default();
+    for Case { id, path, client } in cases {
+        assert!(!id.is_empty() && seen.insert(id.clone()));
+        let (pixels, original) = load_original(&path, client);
+        for direct in [true, false] {
+            let mut frame = Surface::new(&gpu, &pixels, original, client, direct);
+            gpu.detector.request_cards = false;
+            let (reference, _) = measure(&mut gpu, &mut world, &mut frame, None, false);
+            assert!(frame.matches(&pixels, &frame.out));
+            let global = locator.find_global(&frame.out, frame.size, -1).is_some();
+            gpu.detector.request_cards = true;
+            let (mut check, _) = measure(&mut gpu, &mut world, &mut frame, None, false);
+            let probe = std::mem::take(&mut check.global_card);
+            assert_eq!(check, reference);
+            assert_ne!(probe, CardEvidence::Unavailable);
+            assert!(!global || probe == CardEvidence::Possible);
+            gpu.detector.card_probe.as_mut().unwrap().clock = Some(clock.stamps.clone());
+            let mut prior = None;
+            for i in 0..22 {
+                unsafe {
+                    gpu.ctx.Begin(&clock.period);
+                }
+                assert!(gpu
+                    .detector
+                    .dispatch(&gpu.dev, &gpu.ctx, &frame.src, frame.origin, frame.size)
+                    .unwrap());
+                unsafe {
+                    gpu.ctx.End(&clock.period);
+                }
+                let found = gpu.detector.read(&gpu.ctx).unwrap();
+                assert_eq!(found.global_card, probe);
+                assert_eq!(found, *prior.get_or_insert(found));
+                let f: D3D11_QUERY_DATA_TIMESTAMP_DISJOINT = unsafe { gpu.result(&clock.period) };
+                let t: [u64; 4] = clock.stamps.each_ref().map(|q| unsafe { gpu.result(q) });
+                assert!(!f.Disjoint.as_bool() && f.Frequency > 0 && t.is_sorted());
+                if i >= 2 {
+                    let ns = |a: usize, b: usize| (t[b] - t[a]) as f64 * 1e9 / f.Frequency as f64;
+                    writeln!(log, "{}", serde_json::json!({"id":id,"direct":direct,"i":i-2,"probe":probe,"global":global,"stage_ns":[ns(0,1),ns(1,2),ns(2,3),ns(0,3)]})).unwrap();
+                }
+            }
+        }
+        // Independent images are not a real capture sequence. Reclaim
+        // deferred allocations between test cases, outside all timestamps.
+        use windows::Win32::Graphics::Dxgi::IDXGIDevice3;
+        if let Ok(device) = gpu.dev.cast::<IDXGIDevice3>() {
+            unsafe {
+                gpu.ctx.ClearState();
+                device.Trim();
+            }
+        }
+    }
+    log.flush().unwrap();
+}

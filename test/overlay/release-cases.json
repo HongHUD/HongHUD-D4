@@ -135,6 +135,7 @@
     "capture::whispers::tests::empty_result_and_recorded_progress_bounds",
     "card_mode::defaults_to_composition_and_accepts_compatibility_overrides",
     "capture::vision::tests::skill_profile::aligned_columns_preserve_every_template_word",
+    "character_class::disconnect::gpu_template_offsets_fit_all_d3d11_texture_extents",
     "character_class::disconnect::modal_sizes_cover_rounded_spans_without_duplicates",
     "character_class::panel::tests::cached_tree_requires_its_own_fresh_request",
     "character_class::state::tests::a_board_veto_cannot_help_confirm_a_class_after_leaving_the_board",

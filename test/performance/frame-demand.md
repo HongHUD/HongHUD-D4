@@ -60,3 +60,61 @@ node $check --compare $manifest $sources "$out/probes.jsonl" "$out/trial.jsonl" 
 | 断线 | 7 | −1.889 | −1.913 | 0.020 |
 
 最后一列取两种纹理路径的控制组差值中位数绝对值中的较大者，向上取到 0.001 毫秒，不能作为单次波动上限。卡框无法排除时，额外的 GPU 工作确实增加延迟。选角和断线的结果只对应当前帧已经确认、没有其他完整像素需求时的热路径。其他页面依然有完整原帧消费者。游戏内首次进入、稳定帧率、功耗及可见高亮延迟仍待实测。
+
+## 压缩预筛工作区与分段计时
+
+[独立入口](check-card-probe.cjs)逐份核对新旧版本的 D3D11 预筛判决、CPU 全局候选框和其余非计时结果。候选版本还会从 GPU 读回两位掩码和跨度表，逐点比对现有 CPU 彩色搜索。回读检查只编译到测试目标，不计入 GPU 分段耗时。输入使用与上文相同的 `$manifest` 和 `$sources`，来自 Phase 8 的完整登记组。排除方向回放中标记的 12 张过渡和透明度未核实的 #107，保留 1,783 份已登记原件。每轮创建新的本地目录，不复制或修改原图。
+
+在 Windows x64 PowerShell 7 中，先在隔离副本中给旧提交加上[相同的测试时间戳](card-probe-baseline.patch)。当前分支原生包含测试入口。下面的默认特性测试不会加载 OCR 模型，无需 DirectML 运行库。两边使用相同的锁定 Release 设置。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path .).Path
+$lab = (New-Item -ItemType Directory -Path ".local/card-check-$([guid]::NewGuid().ToString('N'))").FullName
+$old = (New-Item -ItemType Directory -Path "$lab/old").FullName
+git archive --format=tar --output="$lab/old.tar" 223a0a1
+if ($LASTEXITCODE) { throw 'Missing reference commit' }
+tar -xf "$lab/old.tar" -C $old
+if ($LASTEXITCODE) { throw 'Cannot export reference' }
+# Apply only to the new source copy, without changing the current working tree.
+$prefix = [IO.Path]::GetRelativePath($root, $old).Replace('\','/')
+$diff = [IO.File]::ReadAllText("$root/test/performance/card-probe-baseline.patch")
+[IO.File]::WriteAllText("$lab/timing.patch", $diff.ReplaceLineEndings("`n"))
+git apply --directory=$prefix "$lab/timing.patch"
+if ($LASTEXITCODE) { throw 'Reference source changed' }
+& ./scripts/dev/Set-DevToolPath.ps1
+function Build-CardProbeTest([string]$Tree, [string]$Target) {
+    $messages = cargo test --locked --offline --release --manifest-path "$Tree/src/overlay/Cargo.toml" `
+        --bin HongHUD-Overlay --no-run --target-dir "$lab/$Target" --message-format=json-render-diagnostics
+    if ($LASTEXITCODE) { throw 'Test compilation failed' }
+    $tests = @($messages | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+        $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable
+    })
+    if ($tests.Count -ne 1) { throw 'Expected one test runner' }
+    $tests[0].executable
+}
+$before = Build-CardProbeTest $old 'target-before'
+$after = Build-CardProbeTest $root 'target-after'
+$check = 'test/performance/check-card-probe.cjs'
+node $check $manifest $sources "$lab/out" --run $before $after --measure
+if ($LASTEXITCODE) { throw 'Card verification failed' }
+node $check $manifest $sources "$lab/out" --audit --measure
+if ($LASTEXITCODE) { throw 'Archived outputs differ' }
+```
+
+若只做一致性复核，两处同时省略 `--measure`。`--audit` 只读原件、清单、日志和输出，不载入程序。计时使用 D3D11 设备时间戳。在主清单中从首份起每 37 份取一份，再加 Phase 4 装备稳定组，合并去重后 76 张。每份分别测直接绑定原图和先在设备复制的路径。按旧、新、新、旧交错运行独立进程，各图各路径预热 2 次、记录 20 次，不推进场景跟踪器。先对单图单路径取每轮中位数，再对两轮取中位数，按 152 对汇总中位和最近秩 P95。时间戳从预筛采样前到配对结束，含中间的资源解绑、重绑，不含上传、主检测、CPU 全局搜索、OCR、绘制和实际显示。统计仅代表装备预筛。
+
+## 装备预筛对照结果
+
+2026-12-30，Windows x64 GNU，RTX 5060 Ti，驱动 621.47。同一套锁定离线 Release 设置，关闭 LTO，16 个代码生成单元。以提交 223a0a1 为基线，在两端加上同位置的时间戳。76 份已核原件各用直接绑定和设备内复制，按上述独立入口复跑。单位为微秒。
+
+| D3D11 阶段 | 原 P50 | 新 P50 | 原 P95 | 新 P95 |
+|---|---:|---:|---:|---:|
+| 纹理采样与打包 | 16.032 | 17.224 | 16.256 | 17.568 |
+| 竖边与跨度 | 84.280 | 6.848 | 86.128 | 7.040 |
+| 两侧配对 | 16.188 | 11.868 | 68.144 | 16.288 |
+| 预筛合计 | 115.796 | 35.856 | 166.112 | 40.192 |
+
+预筛 P50 提速 3.23 倍。152 对的合计中位数均更快，逐对节省中位数 80.228 µs。采样稍慢，竖边与跨度阶段提速 12.31 倍。显式 GPU 临时缓冲从每列 393 个 32 位字降至 33 个，保留原容量的 8.40%。每个采样只存梯度命中和暗度两位，候选两侧的梯度值在同一原图重新读取。两项比例都只针对指定阶段和缓冲。整张装备卡和进程显存见[独立报告](ocr/compute.md)。
+
+在 1,783 份原件上，CPU 全局搜索给出的 150 个候选全部保留，另有 509 个 GPU 候选由 CPU 排除，1,124 个由 GPU 直接排除。新旧候选、位置和其余非计时输出逐份相同。单独回读 486,977,280 处暗度、485,607,936 个有效内列梯度命中、1,264,604 列跨度计数和 330,331 个跨度，与原 CPU 计算一致。这里统计候选与实现间差异，未把候选数当作人工标注的真阳性数。

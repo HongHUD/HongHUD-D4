@@ -177,6 +177,66 @@ fn enchant_panel() {
     }
 }
 
+// Keep one original texture and one exact-size staging texture. WGC already
+// reuses its frame pool; per-file uploads used to grow the driver's deferred
+// allocation cache in proportion to the number of pictures in a replay.
+struct ReplayTextures {
+    original: (usize, usize),
+    client: (usize, usize),
+    src: ID3D11Texture2D,
+    staging: ID3D11Texture2D,
+}
+
+impl ReplayTextures {
+    fn upload(
+        cache: &mut Option<Self>,
+        gpu: &mut Hardware,
+        pixels: &[u8],
+        original: (usize, usize),
+        client: (usize, usize),
+    ) -> (ID3D11Texture2D, ID3D11Texture2D) {
+        if let Some(t) = cache.as_ref() {
+            if (t.original, t.client) == (original, client) {
+                let pitch = original.0.checked_mul(4).unwrap();
+                assert_eq!(Some(pixels.len()), pitch.checked_mul(original.1));
+                // SAFETY: the complete original has the matching BGRA stride.
+                // The previous iteration's same-frame readback has completed.
+                unsafe {
+                    gpu.ctx.UpdateSubresource(
+                        &t.src, 0, None, pixels.as_ptr().cast(), pitch.try_into().unwrap(), 0,
+                    );
+                }
+                return (t.src.clone(), t.staging.clone());
+            }
+            if t.client.1 != client.1 {
+                // This template scale will be replaced by the next dispatch.
+                gpu.detector.layout = None;
+            }
+            drop(cache.take());
+            // Only at a replay surface rebuild, never on a steady frame or on
+            // the game's capture thread. Release deferred driver allocations
+            // before uploading the next independent original.
+            if let Ok(device) = gpu.dev.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>() {
+                unsafe {
+                    gpu.ctx.ClearState();
+                    device.Trim();
+                }
+            }
+        }
+        let src = gpu.upload(pixels, original);
+        let staging = whispers::texture(
+            &gpu.dev,
+            client.0 as _,
+            client.1 as _,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            D3D11_BIND_FLAG(0),
+            None,
+        ).unwrap();
+        *cache = Some(Self { original, client, src: src.clone(), staging: staging.clone() });
+        (src, staging)
+    }
+}
+
 #[test]
 #[ignore = "requires a verified D4_REAL_FRAMES manifest and D3D11 hardware"]
 fn replay() {
@@ -193,6 +253,7 @@ fn replay() {
     let mut log = fs::File::create_new(std::env::var_os("D4_REAL_RESULTS").unwrap()).unwrap();
     let mut gpu = Hardware::new();
     gpu.enable_skill_profile();
+    let mut surfaces = None;
     // The regular result schema stays unchanged for the pinned replay checker.
     let mut card_probe = std::env::var_os("D4_REAL_CARD_PROBE")
         .map(|path| fs::File::create_new(path).unwrap());
@@ -268,17 +329,8 @@ fn replay() {
             x <= source.0 - w && y <= source.1 - h,
             "{id}: invalid client"
         );
-        let src = gpu.upload(&p, source);
         let size = (w, h);
-        let staging = whispers::texture(
-            &gpu.dev,
-            w as _,
-            h as _,
-            DXGI_FORMAT_B8G8R8A8_UNORM,
-            D3D11_BIND_FLAG(0),
-            None,
-        )
-        .unwrap();
+        let (src, staging) = ReplayTextures::upload(&mut surfaces, &mut gpu, &p, source, size);
         gpu.skill_previous_lock(sequence.as_ref().is_some_and(|s| s.class_locked()));
         let t = Instant::now();
         let vision = gpu
@@ -397,6 +449,11 @@ fn replay() {
             let elapsed = start.elapsed().as_micros();
             if let Some(sidecar) = card_probe.as_mut() {
                 assert_ne!(evidence, CardEvidence::Unavailable, "{id}: missing GPU card result");
+                if std::env::var_os("D4_REAL_CARD_VERIFY").is_some() {
+                    gpu.detector.card_probe.as_ref().unwrap().verify_samples(
+                        &gpu.dev, &gpu.ctx, &pixels, size, &id,
+                    );
+                }
                 assert!(found.is_none() || evidence == CardEvidence::Possible, "{id}: GPU rejected card");
                 writeln!(sidecar, "{}", serde_json::json!({"id":id, "probe":evidence,
                     "global":found.is_some(), "observed":format!("{detected:?}"), "cpu_us":elapsed,

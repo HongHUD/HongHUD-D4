@@ -1151,3 +1151,54 @@ mod tests {
         assert!(!is_left_comparison(left, right, 1152));
     }
 }
+
+#[cfg(test)]
+impl CardLocator {
+    pub(crate) fn verify_card_probe(
+        &mut self,
+        words: &[u32],
+        frame: &[u8],
+        size: (usize, usize),
+        id: &str,
+    ) -> (usize, usize) {
+        self.find::<true>(frame, size, -1);
+        let cols = self.xs.len();
+        let rows = self.ys.len();
+        assert_eq!(rows, 384);
+        let mut checks = 0;
+        let mut spans = 0;
+        for x in 0..cols {
+            for y in 0..rows {
+                let v = words[(y / 16) * cols + x];
+                assert_eq!(
+                    self.gray[y * cols + x] < 103,
+                    (v >> (16 + y % 16)) & 1 == 1,
+                    "{id}: dark {x} {y}"
+                );
+                if x != 0 && x + 1 < cols {
+                    assert_eq!(
+                        self.edges[x * rows + y] >= 15,
+                        (v >> (y % 16)) & 1 == 1,
+                        "{id}: hit {x} {y}"
+                    );
+                }
+            }
+            if x == 0 || x + 1 == cols {
+                continue;
+            }
+            let accepted = &self.borders[x];
+            let base = 24 * cols + x;
+            assert_eq!(words[base] as usize, accepted.len(), "{id}: count {x}");
+            checks += 1;
+            for (j, b) in accepted.iter().enumerate() {
+                assert_eq!(
+                    words[base + (j + 1) * cols] as usize,
+                    b.top | (b.bottom << 16),
+                    "{id}: span {x} {j}"
+                );
+                spans += 1;
+            }
+        }
+        (checks, spans)
+    }
+}

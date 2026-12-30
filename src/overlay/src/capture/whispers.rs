@@ -39,6 +39,8 @@ pub(super) struct Detector {
     border: ID3D11ShaderResourceView,
     skull: ID3D11ShaderResourceView,
     strip: Option<(usize, ID3D11Texture2D, ID3D11ShaderResourceView)>,
+    layout: ID3D11Buffer,
+    extent: Option<[u32; 4]>,
     output: ID3D11Texture2D,
     view: ID3D11UnorderedAccessView,
     staging: ID3D11Texture2D,
@@ -95,6 +97,18 @@ pub(super) fn srv(dev: &ID3D11Device, tex: &ID3D11Texture2D) -> Result<ID3D11Sha
 impl Detector {
     pub(super) fn new(dev: &ID3D11Device) -> Result<Self> {
         let (mut shader, mut sampler, mut view) = (None, None, None);
+        let mut layout = None;
+        unsafe {
+            dev.CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: 16,
+                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut layout),
+            )?;
+        }
         let output = texture(
             dev,
             1,
@@ -145,6 +159,8 @@ impl Detector {
             border: template(600, 60, frame)?,
             skull: template(100, 100, icon)?,
             strip: None,
+            layout: layout.unwrap(),
+            extent: None,
             output,
             view: view.unwrap(),
             staging,
@@ -164,37 +180,55 @@ impl Detector {
         }
         // A centered strip one client height wide preserves the UI scale on ultrawide windows.
         let rows = h / 7;
-        if self.strip.as_ref().map(|v| v.0) != Some(h) {
-            let tex = texture(
-                dev,
-                h as u32,
-                rows as u32,
-                DXGI_FORMAT_B8G8R8A8_UNORM,
-                D3D11_BIND_SHADER_RESOURCE,
-                None,
-            )?;
-            self.strip = Some((h, tex.clone(), srv(dev, &tex)?));
-        }
-        let (_, tex, input) = self.strip.as_ref().unwrap();
-        let left = x + w / 2 - h / 2;
-        let region = D3D11_BOX {
-            left: left as u32,
-            right: (left + h) as u32,
-            top: (y + h - rows) as u32,
-            bottom: (y + h) as u32,
-            front: 0,
-            back: 1,
-        };
-        unsafe {
-            ctx.CopySubresourceRegion(tex, 0, 0, 0, 0, src, 0, Some(&region));
+        let left = (x + w / 2 - h / 2) as u32;
+        let top = (y + h - rows) as u32;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { src.GetDesc(&mut desc) };
+        let direct = (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE.0 as u32 != 0)
+            .then(|| srv(dev, src).ok())
+            .flatten();
+        let (input, offset) = if let Some(input) = direct {
+            self.strip = None;
+            (input, [left, top])
+        } else {
+            if self.strip.as_ref().map(|v| v.0) != Some(h) {
+                let tex = texture(
+                    dev,
+                    h as u32,
+                    rows as u32,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    D3D11_BIND_SHADER_RESOURCE,
+                    None,
+                )?;
+                self.strip = Some((h, tex.clone(), srv(dev, &tex)?));
+            }
+            let (_, tex, input) = self.strip.as_ref().unwrap();
+            let region = D3D11_BOX {
+                left,
+                right: left + h as u32,
+                top,
+                bottom: top + rows as u32,
+                front: 0,
+                back: 1,
+            };
+            unsafe { ctx.CopySubresourceRegion(tex, 0, 0, 0, 0, src, 0, Some(&region)) };
             crate::telemetry::bytes("capture_whispers_gpu_copy", h * rows * 4);
+            (input.clone(), [0, 0])
+        };
+        let extent = [offset[0], offset[1], h as u32, rows as u32];
+        unsafe {
+            if self.extent != Some(extent) {
+                ctx.UpdateSubresource(&self.layout, 0, None, extent.as_ptr().cast(), 0, 0);
+                self.extent = Some(extent);
+            }
+            ctx.CSSetConstantBuffers(1, Some(&[Some(self.layout.clone())]));
             ctx.ClearUnorderedAccessViewUint(&self.view, &[0; 4]);
             ctx.CSSetShader(&self.shader, None);
             ctx.CSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             ctx.CSSetShaderResources(
                 0,
                 Some(&[
-                    Some(input.clone()),
+                    Some(input),
                     Some(self.border.clone()),
                     Some(self.skull.clone()),
                 ]),
@@ -211,6 +245,7 @@ impl Detector {
             };
             ctx.Dispatch(49, 25, variants);
             ctx.CSSetShaderResources(0, Some(&[None, None, None]));
+            ctx.CSSetConstantBuffers(1, Some(&[None]));
             ctx.CSSetUnorderedAccessViews(0, 1, Some([None].as_ptr()), None);
             ctx.CopyResource(&self.staging, &self.output);
         }
