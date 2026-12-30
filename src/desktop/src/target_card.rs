@@ -53,12 +53,17 @@ pub(super) fn save(engine: &Engine, build: &Value, cmd: &Message) {
     {
         return;
     }
-    let bytes = serde_json::json!({
+    // Trust the desktop's current launch only after validating the asynchronous
+    // WebView reply. Revision numbers can repeat in a later desktop process.
+    let mut card = serde_json::json!({
         "revision":engine.revision, "variant":variant, "index":index,
         "grade":cmd.grade, "art":cmd.art, "rows":cmd.rows,
         "slot":build["variants"][variant]["gearAffixes"][index]["slot"]
-    })
-    .to_string();
+    });
+    if let Some(instance) = engine.selection_instance() {
+        card["session_id"] = serde_json::json!(instance);
+    }
+    let bytes = card.to_string();
     if let Err(error) = atomic_bytes(
         &engine.session.join(format!("target-{index}.card")),
         bytes.as_bytes(),
@@ -67,4 +72,41 @@ pub(super) fn save(engine: &Engine, build: &Value, cmd: &Message) {
     } else {
         notify(&engine.session);
     }
+}
+
+#[test]
+fn a_locked_previous_card_cannot_acquire_the_new_launch_identity() {
+    use crate::{engine::Change, selection_tests::TestHome};
+    use serde_json::json;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let home = TestHome::new();
+    let guide = |id: &str| json!({"bd":id,"variants":[{"gearAffixes":[{"slot":"头盔"}]}]});
+    let card: Message = serde_json::from_value(json!({
+        "targetCard":1,"variant":0,"index":0,"grade":"rare","art":"",
+        "rows":[{"kind":"title","runs":[["","标题"]]}]
+    })).unwrap();
+    let mut prior = home.engine();
+    prior.publish(&guide("Ab"), Change::Guide(0)).unwrap();
+    prior.saved_variant = Some(0);
+    save(&prior, &guide("Ab"), &card);
+    let file = prior.session.join("target-0.card");
+    let owner = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap()["session_id"].clone();
+    let original = owner();
+    assert_eq!(original, json!(prior.selection_instance().unwrap()));
+    // FILE_SHARE_READ allows the overlay to read the old bytes but blocks
+    // both startup cleanup and an atomic replacement from the new desktop.
+    let lock = fs::File::options().read(true).share_mode(1).open(&file).unwrap();
+    let mut next = home.engine();
+    clear(&next.session);
+    next.publish(&guide("aB"), Change::Guide(0)).unwrap();
+    next.saved_variant = Some(0);
+    save(&next, &guide("aB"), &card);
+    assert_eq!(owner(), original);
+    let current = json!(next.selection_instance().unwrap());
+    assert_ne!(original, current);
+    drop(lock);
+    save(&next, &guide("aB"), &card);
+    assert_eq!(owner(), current);
+    clear(&next.session);
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::Change;
 
 #[test]
 fn platform_links_match_external_browser_allowlist() {
@@ -163,7 +164,7 @@ fn platform_panels_offline() -> Result<()> {
         let chest = v["gearAffixes"].as_array().unwrap().iter().find(|t|t["slot"]=="胸甲").unwrap().clone();
         v["gearAffixes"] = json!([chest]);
         fixture["variants"] = json!([v]);
-        engine.publish(&fixture,0,true)?;
+        engine.publish(&fixture, Change::Guide(0))?;
         engine.saved_variant = Some(0);
     }
     let mut result = None;
@@ -366,7 +367,7 @@ impl Drop for TestHome {
     }
 }
 
-fn sample() -> Value {
+pub(super) fn sample() -> Value {
     json!({
         "bd":"25BM","class":"Barbarian","title":"同名测试",
         "source":{"version":1,"revision":"1","season":16,"channel":"ptr","catalogs":{},"issues":[]},
@@ -382,11 +383,12 @@ fn selection_refresh_does_not_send_an_accidental_show_command() {
     let home = TestHome::new();
     let mut engine = home.engine();
     let mut build = sample();
-    engine.publish(&build, 0, true).unwrap();
+    engine.publish(&build, Change::Guide(0)).unwrap();
     assert_eq!(home.selection()["visible"], true);
     build["coreAffixes"] = json!(["力量"]);
     for (variant, new) in [(0, false), (1, false), (0, true)] {
-        engine.publish(&build, variant, new).unwrap();
+        let change = if new { Change::Guide(variant) } else { Change::Variant(variant) };
+        engine.publish(&build, change).unwrap();
         let snapshot = home.selection();
         assert_eq!(snapshot["variant"], variant);
         assert!(snapshot.get("visible").is_none());
@@ -398,28 +400,34 @@ fn session_files_keep_the_exact_guide_and_reject_stale_replies() {
     let home = TestHome::new();
     let mut engine = home.engine();
     let guide = sample();
-    engine.publish(&guide, 0, true).unwrap();
+    engine.publish(&guide, Change::Guide(0)).unwrap();
     let selected: session::Selection<build_data::BuildData> =
         serde_json::from_value(home.selection()).unwrap();
     assert_eq!(selected.build.bd, guide["bd"]);
     assert_eq!(selected.build_key, "1");
+    assert!(selected.session_id.is_some());
+    assert_eq!(selected.variant_revision, Some(1));
     assert_eq!(selected.affix_style, session::AffixStyle::Wash);
     assert_eq!(selected.visible, Some(true));
     let mut legacy = home.selection();
     legacy.as_object_mut().unwrap().remove("affix_style");
+    legacy.as_object_mut().unwrap().remove("session_id");
+    legacy.as_object_mut().unwrap().remove("variant_revision");
     legacy["visible"] = json!(false);
-    let selected: session::Selection<build_data::BuildData> = serde_json::from_value(legacy).unwrap();
-    assert_eq!(selected.affix_style, session::AffixStyle::Wash);
-    assert_eq!(selected.visible, Some(false));
+    let old: session::Selection<build_data::BuildData> = serde_json::from_value(legacy).unwrap();
+    assert_eq!(old.affix_style, session::AffixStyle::Wash);
+    assert_eq!(old.visible, Some(false));
+    assert!(old.session_id.is_none() && old.variant_revision.is_none());
 
     let path = engine.session.join("status.json");
     let mut reply = json!({
+        "session_id": selected.session_id,
         "bd": guide["bd"], "revision":1, "variant":1, "state":"idle",
         "visible":false, "visibility_requested":true, "game_class":null,
         "error":null, "affix_issue":null, "last_match":null, "last_problem":null
     });
     atomic(&path, &reply).unwrap();
-    engine.publish(&guide, 0, false).unwrap();
+    engine.publish(&guide, Change::Variant(0)).unwrap();
     assert_eq!(home.selection()["build_key"], "1");
     assert!(engine.read_status(&guide).is_none());
     reply["revision"] = json!(2);
@@ -437,12 +445,101 @@ fn session_files_keep_the_exact_guide_and_reject_stale_replies() {
 }
 
 #[test]
+fn reused_directory_cannot_replay_a_previous_launch_or_undo_a_tray_choice() {
+    let home = TestHome::new();
+    let guide = sample();
+    let mut prior = home.engine();
+    prior.publish(&guide, Change::Guide(1)).unwrap();
+    let previous = home.selection();
+    let mut engine = home.engine();
+    engine.publish(&guide, Change::Guide(0)).unwrap();
+    engine.remember(&guide, 0);
+    let first = home.selection();
+    assert_ne!(previous["session_id"], first["session_id"]);
+    assert_eq!(previous["revision"], first["revision"]);
+    let path = engine.session.join(session::STATUS_FILE);
+    let mut reply = json!({
+        "revision":1, "bd":guide["bd"], "variant":1, "state":"waiting_game",
+        "visible":true, "visibility_requested":true
+    });
+    for id in [None, Some(previous["session_id"].clone()), Some(json!("invalid"))] {
+        if let Some(id) = id { reply["session_id"] = id; }
+        atomic(&path, &reply).unwrap();
+        assert!(engine.read_status(&guide).is_none());
+        assert_eq!(engine.saved_variant, Some(0));
+        assert_eq!(build_cache::startup(&home.0).unwrap().1, 0);
+    }
+    reply["session_id"] = first["session_id"].clone();
+    reply["variant"] = 2.into();
+    atomic(&path, &reply).unwrap();
+    assert!(engine.read_status(&guide).is_none());
+    reply["variant"] = 1.into();
+    atomic(&path, &reply).unwrap();
+    // The panel has not polled this tray change. A preference edit should
+    // pick up the latest restart fallback without issuing another switch.
+    let i = engine.publish(&guide, Change::Preferences).unwrap();
+    assert_eq!(i, 1);
+    engine.remember(&guide, i);
+    let edit = home.selection();
+    assert_eq!(edit["session_id"], first["session_id"]);
+    assert_eq!(edit["revision"], 2);
+    assert_eq!(edit["variant_revision"], 1);
+    assert_eq!(edit["variant"], 1);
+    assert!(edit.get("visible").is_none());
+    assert_eq!(build_cache::startup(&home.0).unwrap().1, 1);
+    assert_eq!(engine.publish(&guide, Change::Variant(0)).unwrap(), 0);
+    engine.remember(&guide, 0);
+    assert_eq!(engine.publish(&guide, Change::Preferences).unwrap(), 0);
+    let skipped = home.selection();
+    assert_eq!(skipped["revision"], 4);
+    assert_eq!(skipped["variant_revision"], 3);
+    assert_eq!(skipped["build_key"], first["build_key"]);
+    assert!(engine.publish(&guide, Change::Variant(2)).is_err());
+    assert_eq!(skipped, home.selection());
+    engine.publish(&guide, Change::Guide(1)).unwrap();
+    assert_eq!(home.selection()["variant_revision"], 5);
+    assert_ne!(home.selection()["build_key"], first["build_key"]);
+}
+
+#[test]
+#[ignore = "requires D4_RECORDED_WAITING_SESSION with a pre-session-ID waiting_game status and selection"]
+fn recorded_waiting_reply_cannot_replace_a_new_session() -> Result<()> {
+    let dir = PathBuf::from(std::env::var_os("D4_RECORDED_WAITING_SESSION").ok_or("missing session")?);
+    let old: Value = serde_json::from_slice(&fs::read(dir.join(session::SELECTION_FILE))?)?;
+    let bytes = fs::read(dir.join(session::STATUS_FILE))?;
+    let reply: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(reply["state"], "waiting_game");
+    assert!(reply.get("session_id").is_none());
+    assert_eq!(reply["revision"], 1);
+    assert_eq!(reply["revision"], old["revision"]);
+    assert_eq!(reply["variant"], old["variant"]);
+    let guide = &old["build"];
+    assert_eq!(reply["bd"], guide["bd"]);
+    let prior = reply["variant"].as_u64().unwrap() as usize;
+    let next = (prior + 1) % guide["variants"].as_array().unwrap().len();
+    assert_ne!(next, prior);
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    engine.publish(guide, Change::Guide(next))?;
+    engine.remember(guide, next);
+    assert_eq!(engine.revision, 1);
+    fs::write(engine.session.join(session::STATUS_FILE), bytes)?;
+    for _ in 0..2 {
+        assert!(engine.read_status(guide).is_none());
+        assert_eq!(engine.saved_variant, Some(next));
+        assert_eq!(build_cache::startup(&home.0).unwrap().1, next);
+        engine.publish(guide, Change::Preferences)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn only_matching_target_cards_replace_existing_rows() {
     let home = TestHome::new();
     let mut engine = home.engine();
     let mut guide = sample();
     guide["variants"][0]["gearAffixes"] = json!([{"slot":"头盔"}]);
-    engine.publish(&guide, 0, true).unwrap();
+    engine.publish(&guide, Change::Guide(0)).unwrap();
     engine.saved_variant = Some(0);
     let card = json!({"targetCard":engine.revision, "variant":0, "index":0,
         "grade":"rare", "art":"", "rows":[{"kind":"title","runs":[["","标题"]]}]});
@@ -672,7 +769,7 @@ fn live_webview_selection_and_overlay_acknowledgement() -> Result<()> {
         }
         assert!(build_cache::complete(&build));
         assert_eq!(variant["source"]["number"], i + 1);
-        engine.select(&build, i, true)?;
+        engine.select(&build, Change::Guide(i))?;
         assert_eq!(build_cache::startup(&home.0), Some((build.clone(), i)));
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
@@ -749,7 +846,7 @@ fn partial_or_failed_import_preserves_the_full_snapshot_and_local_preferences() 
     let mut full = sample();
     let ipc = json!({"build":full}).to_string();
     let imported = build_cache::imported(&home.0, "25BM", &ipc).unwrap();
-    engine.select(&imported, 1, true).unwrap();
+    engine.select(&imported, Change::Guide(1)).unwrap();
     // No overlay executable in the isolated directory. The selected plan remains usable.
     assert!(engine.start_error.is_some());
     assert!(engine.cache_error.is_none());
@@ -758,19 +855,19 @@ fn partial_or_failed_import_preserves_the_full_snapshot_and_local_preferences() 
         assert!(build_cache::imported(&home.0, "25BM", raw).is_err());
     }
     assert!(build_cache::imported(&home.0, "25Cq", &ipc).is_err());
-    assert!(engine.select(&imported, 2, true).is_err());
+    assert!(engine.select(&imported, Change::Guide(2)).is_err());
     assert_eq!(home.selection(), original);
     assert_eq!(build_cache::startup(&home.0), Some((full.clone(), 1)));
 
     let mut partial = full.clone();
     partial["source"]["issues"] = json!(["未识别装备部位"]);
     partial["variants"][0]["source"]["gear"] = json!({"future":{"name":"同名","id":42}});
-    engine.select(&partial, 0, true).unwrap();
+    engine.select(&partial, Change::Guide(0)).unwrap();
     assert_ne!(home.selection()["build_key"], original["build_key"]);
     assert_eq!(home.selection()["build"], partial);
     assert_eq!(build_cache::startup(&home.0), Some((partial.clone(), 0)));
     let key = engine.key;
-    engine.select(&partial, 1, false).unwrap();
+    engine.select(&partial, Change::Variant(1)).unwrap();
     assert_eq!(engine.key, key);
     assert_eq!(home.selection()["revision"], 3);
     assert_eq!(build_cache::startup(&home.0), Some((partial, 1)));
@@ -948,7 +1045,8 @@ fn public_plans_round_trip_through_desktop_selection() {
                 .resolve(&build, &Value::Null, 0)
                 .unwrap()
                 .unwrap();
-            engine.publish(&build, i, n == 1).unwrap();
+            let change = if n == 1 { Change::Guide(i) } else { Change::Variant(i) };
+            engine.publish(&build, change).unwrap();
             engine.remember(&build, i);
             assert!(engine.cache_error.is_none());
             let session = home.selection();

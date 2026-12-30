@@ -34,6 +34,7 @@ macro_rules! overlay_states {
             ParagonLocked => "paragon_locked", "active", "巅峰盘 · 已定位";
             WaitingParagonClass => "waiting_paragon_class", "idle", "请切到技能页确认职业，再返回巅峰盘";
             CaptureError => "capture_error", "error", "画面捕获失败，请检查游戏显示模式";
+            VisionUnavailable => "vision_unavailable", "neutral", "画面检测暂不可用，正在尝试恢复";
             RenderError => "render_error", "error", "高亮提交失败，已隐藏旧标记，正在重试";
             ClassMismatch => "class_mismatch", "error", "游戏职业与配装不符，请切换角色或配装";
         }

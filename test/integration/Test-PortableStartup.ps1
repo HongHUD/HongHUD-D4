@@ -4,7 +4,8 @@
 param(
     [Parameter(Mandatory)][string]$Stage,
     [Parameter(Mandatory)][string]$Selection,
-    [switch]$Offline
+    [switch]$Offline,
+    [switch]$RequireManagedSession
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Windows is required.' }
@@ -55,11 +56,18 @@ try {
         if ($cards.Count -eq $expectedCards.Count) { break }
     } while ($true)
     $sent = Get-Content -Raw -LiteralPath "$session/selection.json" | ConvertFrom-Json -AsHashtable
+    if ($RequireManagedSession -and ($sent.session_id -cnotmatch '^[0-9a-f]{32}$' -or
+        $sent.session_id -cne $status.session_id -or $sent.variant_revision -ne $sent.revision)) {
+        throw 'Missing startup identity or explicit variant handoff.'
+    }
     if ($sent.build.bd -cne $expected.build.bd -or $sent.build.source.platform -cne $expected.build.source.platform -or
         $sent.build.source.revision -cne $expected.build.source.revision -or $sent.revision -ne $status.revision -or
         $sent.variant -ne $expected.variant) { throw 'Wrong revision or source in desktop handoff.' }
     for ($i=0; $i -lt $expectedCards.Count; $i++) {
         $card = Get-Content -Raw -LiteralPath "$session/target-$i.card" | ConvertFrom-Json
+        if ($RequireManagedSession -and $card.session_id -cne $sent.session_id) {
+            throw "Wrong target card session at $i."
+        }
         if ($card.revision -ne $sent.revision -or $card.index -ne $i -or $card.variant -ne $sent.variant -or
             $card.slot -cne $expectedCards[$i].slot -or 'title' -notin $card.rows.kind) { throw "Target card mismatch at $i." }
     }

@@ -230,6 +230,8 @@ impl Guide {
             .find(|pair| pair[0] == "--build")
             .ok_or("请从桌面端选择攻略，或通过 --build 指定配装文件")?;
         Ok(Selection {
+            session_id: None,
+            variant_revision: None,
             build: BuildData::load(Path::new(&path[1]))?,
             build_key: "standalone".into(),
             revision: 0,
@@ -260,7 +262,10 @@ impl Live {
             .as_deref()
             .and_then(Path::parent)
             .map(Path::to_owned);
-        let mut desktop = desktop_dir.clone().map(DesktopSession::new);
+        let mut desktop = desktop_dir
+            .clone()
+            .map(|dir| DesktopSession::for_launch(dir, args))
+            .transpose()?;
 
         let Selection {
             build,
@@ -269,6 +274,7 @@ impl Live {
             variant: initial_variant,
             visible,
             affix_style: style,
+            ..
         } = Guide::initial(args, desktop.as_mut())?;
         let build = Arc::new(
             build
@@ -290,6 +296,7 @@ impl Live {
             .or_else(|| std::env::var_os("D4_RIM_DUMP").map(PathBuf::from))
             .and_then(|dir| RimDumper::new(&dir).ok());
         let mut overlay = Direct2DOverlay::new(sw as i32, sh as i32, variant_names)?;
+        overlay.bind_target_cards(desktop.as_ref().and_then(DesktopSession::active_instance));
         if let Some(dir) = map_dir.as_deref() {
             overlay
                 .hellwyrm

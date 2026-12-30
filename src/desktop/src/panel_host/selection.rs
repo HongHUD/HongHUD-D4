@@ -1,9 +1,46 @@
 //! Only successful selection writes may replace the guide shown in the panel.
 use super::PanelHost;
-use crate::{atomic, build_cache, hero_guides, message, shelf, show, ui, Level, Result};
+use crate::{
+    atomic, build_cache, engine::Change, hero_guides, message, shelf, show, ui, Level, Result,
+};
 use serde_json::{json, Value};
 
 impl PanelHost {
+    fn sync_selection(&mut self, replacement: Option<&Value>, change: Change) -> Result<()> {
+        // A user command may observe an exit before the regular poll. Consume
+        // the final variant against the old guide, never its replacement.
+        self.poll_exit()?;
+        let before = self.engine.saved_variant;
+        let preferences = matches!(change, Change::Preferences);
+        self.engine
+            .select(replacement.unwrap_or(&self.current), change)?;
+        // A tray reply consumed by the edit must also reach the panel before
+        // it builds target cards, even if F10 prevents any further replies.
+        if preferences {
+            if let Some(variant) = self.engine.saved_variant.filter(|v| Some(*v) != before) {
+                ui(&self.panel, &format!("selected({variant})"));
+            }
+        }
+        Ok(())
+    }
+
+    fn poll_exit(&mut self) -> std::io::Result<()> {
+        let Some(exit) = self.engine.poll_exit(&self.current)? else {
+            return Ok(());
+        };
+        self.heroes = hero_guides::Memory::default();
+        self.last_text.clear();
+        self.diagnostics
+            .record(Level::Warn, "desktop_overlay_stopped", exit.status);
+        let selected = exit
+            .selected
+            .map(|v| format!("selected({v});"))
+            .unwrap_or_default();
+        let reason = json!(format!("识别引擎已退出（{}）", exit.status));
+        ui(&self.panel, &format!("{selected}stopped({reason})"));
+        Ok(())
+    }
+
     pub(super) fn activate_saved(&mut self, build: Value, variant: usize) {
         if let Err(error) = self.activate(build, variant, true) {
             self.error(error);
@@ -11,7 +48,7 @@ impl PanelHost {
     }
 
     pub(super) fn activate(&mut self, build: Value, variant: usize, cached: bool) -> Result<()> {
-        self.engine.select(&build, variant, true)?;
+        self.sync_selection(Some(&build), Change::Guide(variant))?;
         self.last_text.clear();
         if !cached {
             ui(&self.panel, &format!("updateBadge({},false)", build["bd"]));
@@ -44,9 +81,8 @@ impl PanelHost {
         }
         let mut updated = self.current.clone();
         updated["coreAffixes"] = json!(keys);
-        let variant = self.engine.saved_variant.unwrap_or(0);
         let path = shelf::core_path(&self.engine.home, id);
-        match self.engine.select(&updated, variant, false) {
+        match self.sync_selection(Some(&updated), Change::Preferences) {
             Ok(()) => {
                 self.current = updated;
                 if let Err(e) = path.and_then(|p| atomic(&p, &self.current["coreAffixes"])) {
@@ -70,8 +106,11 @@ impl PanelHost {
         );
     }
 
-    pub(super) fn link_hero(&self, variant: usize, visit: u64) {
-        if self.engine.saved_variant != Some(variant) {
+    pub(super) fn link_hero(&mut self, variant: usize, visit: u64) {
+        if self.poll_exit().is_err()
+            || !self.engine.running()
+            || self.engine.saved_variant != Some(variant)
+        {
             return;
         }
         let ok = self
@@ -92,7 +131,7 @@ impl PanelHost {
     }
 
     pub(super) fn choose_variant(&mut self, variant: usize) {
-        match self.engine.select(&self.current, variant, false) {
+        match self.sync_selection(None, Change::Variant(variant)) {
             Ok(()) => {
                 self.last_text.clear();
                 ui(
@@ -112,16 +151,7 @@ impl PanelHost {
     }
 
     pub(super) fn poll_selection(&mut self) {
-        if let Ok(Some(exit)) = self.engine.poll_exit() {
-            self.heroes = hero_guides::Memory::default();
-            self.diagnostics
-                .record(Level::Warn, "desktop_overlay_stopped", exit);
-            ui(
-                &self.panel,
-                &format!("stopped({})", json!(format!("识别引擎已退出（{exit}）"))),
-            );
-        }
-        if !self.engine.running() {
+        if self.poll_exit().is_err() || !self.engine.running() {
             return;
         }
         let Some(status) = self.engine.read_status(&self.current) else {

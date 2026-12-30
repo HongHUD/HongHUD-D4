@@ -256,6 +256,8 @@ fn run() -> Result<()> {
         .map_err(|_| "请关闭其他 HongHUD 窗口后重试")?;
     let session = home.join("session");
     fs::create_dir_all(&session)?;
+    let session_lock = session::lock_directory(&session)
+        .map_err(|_| "无法独占识别会话，请关闭使用该目录的其他程序并检查写入权限")?;
     target_card::clear(&session);
     let old_status = session.join(session::STATUS_FILE);
     if old_status.is_file() {
@@ -295,7 +297,7 @@ fn run() -> Result<()> {
     let mut host = panel_host::PanelHost::new(panel, context, remote_window, proxy, engine, diagnostics);
     let mut next_status = Instant::now();
     events.run(move |event, _, flow| {
-        let _keep = (&window, &lock);
+        let _keep = (&window, &lock, &session_lock);
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(250));
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. }

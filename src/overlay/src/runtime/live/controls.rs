@@ -197,6 +197,7 @@ impl Guide {
         if let Some(desktop) = &mut self.desktop {
             let (hero, previous_hero) = details();
             desktop.publish(DesktopStatus {
+                session_id: None,
                 revision: self.revision,
                 bd: self.build.bd.clone(),
                 variant: layer.overlay.variant_idx,

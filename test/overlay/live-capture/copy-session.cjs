@@ -11,7 +11,11 @@ assert.equal(path.basename(selection), 'selection.json');
 const dest = path.join(work, 'session');
 assert.equal(fs.readdirSync(dest).length, 0, 'Use a new, empty capture session');
 const raw = fs.readFileSync(selection);
-const { revision, variant, build } = JSON.parse(raw);
+const { revision, variant, build, session_id } = JSON.parse(raw);
+if (session_id != null) {
+  assert(typeof session_id === 'string' && /^[0-9a-f]{32}$/.test(session_id) && !/^0+$/.test(session_id),
+    'Invalid launch identity');
+}
 assert(Number.isSafeInteger(revision) && Number.isSafeInteger(variant) && variant >= 0);
 const current = build.variants[variant];
 assert(current, 'Missing active variant');
@@ -23,6 +27,7 @@ if (!mode) {
     const name = 'target-' + i + '.card';
     const bytes = fs.readFileSync(path.join(path.dirname(selection), name));
     const card = JSON.parse(bytes);
+    if (session_id != null) assert.equal(card.session_id, session_id, 'Wrong launch for ' + name);
     assert(card.revision === revision && card.variant === variant && card.index === i &&
       card.slot === gear[i].slot, 'Stale or mismatched ' + name);
     assert(bytes.length <= 128 * 1024 && Array.isArray(card.rows) && card.rows.length <= 64 &&

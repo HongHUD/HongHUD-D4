@@ -1,6 +1,7 @@
 use super::native_item::{Atlas, Item, Layout};
 use super::*;
 use crate::matcher::RectI;
+use crate::session::InstanceId;
 use std::{
     cell::OnceCell,
     collections::VecDeque,
@@ -58,6 +59,7 @@ impl Drop for Signal {
 }
 type ResultCard = Option<(SystemTime, Item)>;
 struct Request {
+    owner: Option<InstanceId>,
     key: Key,
     path: PathBuf,
     previous: Option<SystemTime>,
@@ -71,12 +73,13 @@ impl Request {
             return None;
         }
         let bytes = fs::read(&self.path).ok()?;
-        Some((stamp, atlas.read(&bytes, self.key)?))
+        Some((stamp, atlas.read_for_session(&bytes, self.key, self.owner)?))
     }
 }
 
 #[derive(Default)]
 pub(super) struct Cache {
+    owner: Option<InstanceId>,
     directory: Option<PathBuf>,
     key: Option<Key>,
     checked: Option<Instant>,
@@ -92,9 +95,17 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    fn bind(&mut self, owner: Option<InstanceId>) {
+        if self.owner != owner {
+            // The LRU, worker, and reply channel belong to this launch as well.
+            *self = Self { owner, ..Self::default() };
+        }
+    }
+
     fn set_directory(&mut self, dir: &Path) {
         if self.directory.as_deref() != Some(dir) {
             *self = Self {
+                owner: self.owner,
                 directory: Some(dir.to_owned()),
                 ..Self::default()
             };
@@ -184,6 +195,7 @@ impl Cache {
         }
         let (reply, rx) = mpsc::channel();
         let request = Request {
+            owner: self.owner,
             key,
             path,
             previous: self.stamp,
@@ -247,6 +259,10 @@ pub(super) fn target_bounds(
 }
 
 impl Direct2DOverlay {
+    pub(crate) fn bind_target_cards(&mut self, owner: Option<InstanceId>) {
+        self.target_card.bind(owner);
+    }
+
     // Static replay: measure the matching export with the product layout, without
     // creating an overlay window or drawing onto the input image.
     #[cfg(test)]
@@ -767,6 +783,58 @@ mod tests {
         "rows":[{"kind":"title","icon":"","core":false,"crit":false,"seal":false,"label":"","roll":"","runs":[["","重击威能"]]}]
     })).unwrap()
     }
+    #[test]
+    fn managed_cards_reject_other_launches_and_drop_pending_results() {
+        let previous = InstanceId(1);
+        let active = InstanceId(2);
+        let key = (8, 2, 1);
+        let legacy = spec(1);
+        let managed = |owner: InstanceId| {
+            let mut value: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+            value["session_id"] = serde_json::json!(owner);
+            serde_json::to_vec(&value).unwrap()
+        };
+        let mut atlas = Atlas::default();
+        assert!(atlas.read(&legacy, key).is_some());
+        assert!(atlas.read(&managed(previous), key).is_some());
+        let dir = std::env::temp_dir().join(format!("honghud-card-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("target-1.card");
+        let mut cache = Cache::default();
+        cache.bind(Some(active));
+        cache.set_directory(&dir);
+        cache.select(key);
+        let old = managed(previous);
+        let current = managed(active);
+        for (input, accepted) in [(&legacy, false), (&old, false), (&current, true)] {
+            fs::write(&file, input).unwrap();
+            cache.request(key, file.clone());
+            let result = cache.pending.take().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+            if accepted {
+                let (stamp, item) = result.unwrap();
+                cache.card = Some(Entry::new(key, stamp, item));
+            } else {
+                assert!(result.is_none());
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        cache.pending = Some(rx);
+        cache.bind(Some(active));
+        assert!(cache.card.is_some() && cache.pending.is_some());
+        cache.republish(8, 9, 2);
+        assert!(tx.send(None).is_err());
+        assert!(cache.select((9, 2, 0)));
+        assert_eq!(cache.recent.len(), 1);
+        let (tx, rx) = mpsc::channel();
+        cache.pending = Some(rx);
+        cache.bind(Some(InstanceId(3)));
+        assert!(tx.send(None).is_err());
+        assert!(cache.card.is_none() && cache.key.is_none() && cache.recent.is_empty());
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn same_selection_keeps_painted_slots_and_rejects_late_files() {
         let mut atlas = Atlas::default();

@@ -1,4 +1,7 @@
 use crate::session;
+mod commands;
+#[path = "../../shared/session_job.rs"]
+mod session_job;
 #[path = "../../shared/boss_notice.rs"]
 mod boss_notice;
 use boss_notice::{BossNotice, PERIOD};
@@ -61,6 +64,9 @@ impl Selection {
     pub(crate) fn prepare_update(
         &mut self, current: &BuildData, key: &str, applied_revision: u64, active_variant: usize,
     ) -> Result<bool, &'static str> {
+        if self.revision < applied_revision {
+            return Err("配装修订已过期");
+        }
         self.build.validate_selection(self.variant)?;
         let changed = self.build_key != key || self.build.class_name != current.class_name
             || self.build.bd != current.bd
@@ -69,10 +75,14 @@ impl Selection {
         if !changed {
             // A snapshot cannot add a variant to an unchanged guide identity.
             if self.variant >= current.variants.len() { return Err("方案序号越界"); }
-            if self.revision == applied_revision {
-                // Re-reading a file after a transient error must not replay
-                // startup commands over newer hotkey or tray choices.
+            // On a pure preference edit the snapshot's variant is a restart
+            // fallback. An explicit switch may be in a skipped revision.
+            // Old exports without a watermark treat every revision as explicit.
+            if self.variant_revision.unwrap_or(self.revision) <= applied_revision {
                 self.variant = active_variant;
+            }
+            if self.revision == applied_revision {
+                // Re-reading the startup snapshot must not undo a later F9.
                 self.visible = None;
             }
         }
@@ -107,15 +117,16 @@ impl Snapshot {
         let last_match = if recognized { Some(current.state) } else { previous.and_then(|s| s.last_match) };
         let last_problem = if current.state == OverlayState::WaitingGame {
             previous.and_then(|s| s.last_problem.clone())
-        } else if !current.visible && current.state != OverlayState::CaptureError {
+        } else if !current.visible && !matches!(current.state,
+            OverlayState::CaptureError | OverlayState::VisionUnavailable) {
             // F9 hides guidance, but the foreground window still reports
             // capture and resolution changes. Retire their reason on recovery.
             previous.filter(|s| !matches!(s.current.state,
-                OverlayState::ResolutionTooLow | OverlayState::CaptureError))
+                OverlayState::ResolutionTooLow | OverlayState::CaptureError | OverlayState::VisionUnavailable))
                 .and_then(|s| s.last_problem.clone())
         } else {
             current.error.as_deref().or(current.affix_issue).or(match current.state {
-                OverlayState::CaptureError => Some(current.state.label()),
+                OverlayState::CaptureError | OverlayState::VisionUnavailable => Some(current.state.label()),
                 OverlayState::RenderError => Some("高亮提交失败，已隐藏旧标记"),
                 OverlayState::ClassMismatch => Some("游戏职业与配装不符，请切换角色或配装"),
                 OverlayState::WaitingParagonClass => Some(current.state.label()),
@@ -374,7 +385,7 @@ mod tests {
     }
 
     fn status(state: OverlayState) -> DesktopStatus {
-        DesktopStatus { revision: 1, bd: "25BM".into(), variant: 1, visible: true, visibility_requested: true,
+        DesktopStatus { session_id: None, revision: 1, bd: "25BM".into(), variant: 1, visible: true, visibility_requested: true,
             state, hero: None, previous_hero: None, game_class: None, reset_character: false, error: None, affix_issue: None }
     }
 
@@ -450,7 +461,7 @@ mod tests {
         let mut next = plan;
         next["revision"] = 2.into();
         fs::write(&path, next.to_string()).unwrap();
-        session.selection_modified = None;
+        session.commands.invalidate();
         session.next_poll = Instant::now();
         let mut command = session.poll().unwrap();
         fs::remove_file(&path).unwrap();
@@ -488,6 +499,174 @@ mod tests {
     }
 
     #[test]
+    fn preference_revisions_preserve_local_variants_and_deliver_skipped_commands() {
+        let snapshot = serde_json::json!({
+            "revision": 1, "variant_revision": 1, "build_key":"a", "variant":0,
+            "build":{"bd":"Test","title":"test","variants":[
+                {"name":"a","totalPoints":0,"nodes":[]},
+                {"name":"b","totalPoints":0,"nodes":[]}
+            ]}
+        });
+        let current: BuildData = serde_json::from_value(snapshot["build"].clone()).unwrap();
+        let command = |revision, selected_at, index| {
+            let mut selection: Selection = serde_json::from_value(snapshot.clone()).unwrap();
+            selection.revision = revision;
+            selection.variant_revision = selected_at;
+            selection.variant = index;
+            selection
+        };
+        // A preference edit has a stale fallback, but no new selection command.
+        let mut edit = command(2, Some(1), 0);
+        assert!(!edit.prepare_update(&current, "a", 1, 1).unwrap());
+        assert_eq!((edit.variant, edit.visible), (1, None));
+        // A direct request to select the same fallback must still override the tray.
+        let mut direct = command(3, Some(3), 0);
+        assert!(!direct.prepare_update(&current, "a", 2, 1).unwrap());
+        assert_eq!(direct.variant, 0);
+        // An intervening edit must preserve a switch the overlay has not read yet.
+        let mut skipped = command(4, Some(3), 0);
+        assert!(!skipped.prepare_update(&current, "a", 2, 1).unwrap());
+        assert_eq!(skipped.variant, 0);
+        // Once consumed, that same intent cannot supersede another tray choice.
+        let mut consumed = command(4, Some(3), 0);
+        assert!(!consumed.prepare_update(&current, "a", 3, 1).unwrap());
+        assert_eq!(consumed.variant, 1);
+        let mut switched = command(5, Some(4), 0);
+        assert!(switched.prepare_update(&current, "b", 4, 1).unwrap());
+        assert_eq!(switched.variant, 0);
+        // Historical snapshots had no separate intent watermark.
+        let mut legacy = command(5, None, 0);
+        assert!(!legacy.prepare_update(&current, "a", 4, 1).unwrap());
+        assert_eq!(legacy.variant, 0);
+        assert!(legacy.prepare_update(&current, "a", 6, 1).is_err());
+    }
+
+    #[test]
+    fn managed_commands_and_stop_belong_to_one_launch() {
+        let id = session::InstanceId(1);
+        let prior = session::InstanceId(2);
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let dir = std::env::temp_dir().join(format!("honghud-launch-{}-{}", std::process::id(), nonce.as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let owner = session::lock_directory(&dir).unwrap();
+        assert!(DesktopSession::for_launch(dir.clone(), &[]).is_err());
+        let replay_dir = dir.join("replay");
+        fs::create_dir(&replay_dir).unwrap();
+        let mut session = DesktopSession::new(dir.clone());
+        session.instance = Some(id);
+        let path = dir.join(session::SELECTION_FILE);
+        let status_path = dir.join(session::STATUS_FILE);
+        let stop = dir.join(session::STOP_FILE);
+        let command = serde_json::json!({
+            "session_id": id, "revision":3, "variant_revision":2, "build_key":"a", "variant":0,
+            "build":{"bd":"Test","title":"test","variants":[{"name":"a","totalPoints":0,"nodes":[]}]}
+        });
+        let read = |session: &mut DesktopSession, value: &serde_json::Value| {
+            fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+            // File timestamp granularity is independent of the protocol under test.
+            session.commands.invalidate();
+            session.read_selection()
+        };
+        let mut legacy = command.clone();
+        legacy.as_object_mut().unwrap().remove("session_id");
+        legacy.as_object_mut().unwrap().remove("variant_revision");
+        let mut unbound = DesktopSession::for_launch(replay_dir.clone(), &[]).unwrap();
+        assert!(DesktopSession::for_launch(replay_dir.clone(), &[]).is_err());
+        let replay_file = replay_dir.join(session::SELECTION_FILE);
+        fs::write(&replay_file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(unbound.read_selection().unwrap().is_some());
+        assert!(read(&mut session, &legacy).is_err());
+        let mut foreign = command.clone();
+        foreign["session_id"] = serde_json::json!(prior);
+        assert!(read(&mut session, &foreign).is_err());
+        let first = read(&mut session, &command).unwrap().unwrap();
+        assert_eq!(first.variant, 0);
+        for (key, value) in [
+            ("revision", serde_json::json!(2)),
+            ("build_key", serde_json::json!("other")),
+            ("variant_revision", serde_json::json!(4)),
+            ("variant_revision", serde_json::json!(null)),
+            ("session_id", serde_json::json!(prior)),
+        ] {
+            let mut invalid = command.clone();
+            invalid[key] = value;
+            assert!(read(&mut session, &invalid).is_err(), "{key}");
+        }
+        let mut next = command.clone();
+        next["revision"] = 4.into();
+        next["variant_revision"] = 1.into();
+        assert!(read(&mut session, &next).is_err());
+        assert!(read(&mut session, &command).unwrap().is_some());
+        next["variant_revision"] = 2.into();
+        assert_eq!(read(&mut session, &next).unwrap().unwrap().revision, 4);
+
+        let reply = || DesktopStatus {
+            revision: 4, bd: first.build.bd.clone(), variant: 0, ..status(OverlayState::WaitingGame)
+        };
+        session.publish(reply());
+        let response = || serde_json::from_slice::<serde_json::Value>(&fs::read(&status_path).unwrap()).unwrap();
+        assert_eq!(response()["session_id"], serde_json::json!(id));
+        // An isolated replay of a recorded managed selection cannot impersonate its live writer.
+        fs::copy(&path, &replay_file).unwrap();
+        assert!(unbound.read_selection().unwrap().is_some());
+        unbound.publish(reply());
+        let replay_status = replay_dir.join(session::STATUS_FILE);
+        let isolated: serde_json::Value = serde_json::from_slice(&fs::read(&replay_status).unwrap()).unwrap();
+        assert!(isolated.get("session_id").is_none());
+        assert_eq!(response()["session_id"], serde_json::json!(id));
+        let replay_stop = replay_dir.join(session::STOP_FILE);
+        fs::write(&replay_stop, []).unwrap();
+        fs::write(&stop, []).unwrap();
+        assert!(unbound.stop_requested() && !session.stop_requested());
+        fs::write(&stop, String::from(prior)).unwrap();
+        assert!(!session.stop_requested());
+        fs::write(&stop, String::from(id)).unwrap();
+        assert!(session.stop_requested());
+        drop(unbound);
+        drop(owner);
+        for file in [path, status_path, stop, replay_file, replay_status, replay_stop] { fs::remove_file(file).unwrap(); }
+        // Dropping a failed startup should release the directory immediately.
+        let mut failed = DesktopSession::for_launch(dir.clone(), &[]).unwrap();
+        assert!(failed.read_selection().is_err());
+        drop(failed);
+        drop(session::lock_directory(&dir).unwrap());
+        fs::remove_dir(replay_dir).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn atomic_replacement_is_seen_even_when_size_and_timestamp_match() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let dir = std::env::temp_dir().join(format!("honghud-replace-{}-{}", std::process::id(), nonce.as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let mut session = DesktopSession::new(dir.clone());
+        session.instance = Some(session::InstanceId(1));
+        let path = dir.join(session::SELECTION_FILE);
+        let pending = path.with_extension("pending");
+        let mut value = serde_json::json!({
+            "session_id": session.instance, "revision": 1, "variant_revision": 1,
+            "build_key":"a", "variant":0,
+            "build":{"bd":"Test","title":"test","variants":[{"name":"a","totalPoints":0,"nodes":[]}]}
+        });
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let old = fs::metadata(&path).unwrap();
+        assert_eq!(session.read_selection().unwrap().unwrap().revision, 1);
+        assert!(session.read_selection().unwrap().is_none());
+        value["revision"] = 2.into();
+        fs::write(&pending, serde_json::to_vec(&value).unwrap()).unwrap();
+        fs::File::options().write(true).open(&pending).unwrap()
+            .set_modified(old.modified().unwrap()).unwrap();
+        fs::rename(&pending, &path).unwrap();
+        let new = fs::metadata(&path).unwrap();
+        assert_eq!(old.len(), new.len());
+        assert_eq!(old.modified().unwrap(), new.modified().unwrap());
+        assert_eq!(session.read_selection().unwrap().unwrap().revision, 2);
+        assert!(session.read_selection().unwrap().is_none());
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn resolution_pause_discards_old_match_and_clears_on_recovery() {
         let matched = Snapshot::next(status(OverlayState::Locked), None);
         let paused = Snapshot::next(status(OverlayState::ResolutionTooLow), Some(&matched));
@@ -500,13 +679,13 @@ mod tests {
 
     #[test]
     fn capture_pause_history_follows_recovery_with_highlights_on_or_off() {
-        use OverlayState::{CaptureError, Idle, Locked, ResolutionTooLow, WaitingGame};
+        use OverlayState::{CaptureError, Idle, Locked, ResolutionTooLow, VisionUnavailable, WaitingGame};
         let configured = |state, switch: crate::runtime::Visibility| DesktopStatus {
             visible: switch.enabled(), visibility_requested: switch.requested(), ..status(state)
         };
         let matched = Snapshot::next(status(Locked), None);
-        for state in [ResolutionTooLow, CaptureError] {
-            let history = (state == CaptureError).then_some(Locked);
+        for state in [ResolutionTooLow, CaptureError, VisionUnavailable] {
+            let history = (state != ResolutionTooLow).then_some(Locked);
             for (start, toggle) in [(true, false), (false, false), (true, true), (false, true)] {
                 let mut switch = crate::runtime::Visibility::new(start);
                 let paused = Snapshot::next(configured(state, switch), Some(&matched));
@@ -619,12 +798,18 @@ pub struct DesktopSession {
     pub stopping: bool,
     pub read_failed: bool,
     dir: PathBuf,
-    selection_modified: Option<std::time::SystemTime>,
+    instance: Option<session::InstanceId>,
+    _standalone_lock: Option<fs::File>,
+    commands: commands::Reader,
     next_poll: Instant,
     last_status: Option<Snapshot>,
 }
 
 impl DesktopSession {
+    pub(crate) fn active_instance(&self) -> Option<session::InstanceId> {
+        self.instance
+    }
+
     // Separate from selection.json: reminders must not reset tracking or visibility.
     pub fn boss_notice(&self, now: i64) -> Option<BossBadge> {
         let raw = fs::read(self.dir.join("boss.json")).ok()?;
@@ -675,12 +860,36 @@ impl DesktopSession {
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
+            instance: None,
+            _standalone_lock: None,
+            commands: commands::Reader::default(),
             stopping: false,
             read_failed: false,
-            selection_modified: None,
             next_poll: Instant::now(),
             last_status: None,
         }
+    }
+
+    pub(crate) fn for_launch(dir: PathBuf, args: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut session = Self::new(dir);
+        if let Some(pos) = args.iter().position(|arg| arg == session::INSTANCE_ARG) {
+            let value = args.get(pos + 1).ok_or("缺少桌面会话编号")?;
+            let id = session::InstanceId::try_from(value.clone())?;
+            session_job::join(id)?;
+            session.instance = Some(id);
+        } else {
+            // Do not let a replay overwrite the status of a running desktop,
+            // even before the desktop has published its first selection.
+            session._standalone_lock = Some(session::lock_directory(&session.dir)?);
+        }
+        Ok(session)
+    }
+
+    fn stop_requested(&self) -> bool {
+        let path = self.dir.join(session::STOP_FILE);
+        path.is_file() && self.instance.is_none_or(|id| {
+            fs::read(path).is_ok_and(|bytes| bytes == String::from(id).as_bytes())
+        })
     }
 
     pub fn poll(&mut self) -> Option<Selection> {
@@ -689,7 +898,7 @@ impl DesktopSession {
             return None;
         }
         self.next_poll = now + Duration::from_millis(120);
-        self.stopping = self.dir.join(session::STOP_FILE).exists();
+        self.stopping = self.stop_requested();
         if self.stopping {
             return None;
         }
@@ -703,24 +912,18 @@ impl DesktopSession {
                     telemetry::event(Level::Error, "overlay_selection_read_failed", error);
                 }
                 self.read_failed = true;
-                self.selection_modified = None;
+                self.commands.invalidate();
                 None
             }
         }
     }
 
     fn read_selection(&mut self) -> io::Result<Option<Selection>> {
-        let path = self.dir.join(session::SELECTION_FILE);
-        let modified = fs::metadata(&path)?.modified()?;
-        if self.selection_modified == Some(modified) {
-            return Ok(None);
-        }
-        let selection = serde_json::from_slice(&fs::read(path)?)?;
-        self.selection_modified = Some(modified);
-        Ok(Some(selection))
+        self.commands.read(&self.dir, self.instance)
     }
 
-    pub fn publish(&mut self, status: DesktopStatus) {
+    pub fn publish(&mut self, mut status: DesktopStatus) {
+        status.session_id = self.instance;
         if self.last_status.as_ref().is_some_and(|old| old.current == status) {
             return;
         }
