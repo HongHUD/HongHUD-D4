@@ -8,8 +8,9 @@ import argparse
 from hashlib import sha256
 from pathlib import Path
 
+import numpy as np
 import onnx
-from onnx import TensorProto, helper
+from onnx import TensorProto, helper, numpy_helper
 
 ASSETS = Path(__file__).resolve().parents[2] / "data/assets/ocr"
 MODEL_SHA256 = "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6"
@@ -36,13 +37,14 @@ def load_source():
 
 
 def mask_features(graph, capacity):
-    """Keep the original input and exact stride through Conv.0 and GELU.
+    """Compute the stride-two convolution in four spatial phases.
 
-    Let w2=ceil(stride/2), w4=ceil(stride/4), w8=floor(w4/2). The caller
-    supplies prefix masks of those lengths and in-bounds Gather indices
-    min(i, w2-1) and min(i, batch-1). No layer mixes batch elements.
-    Only the original n rows and first w8 time steps are decoded. A larger
-    stride stays on the original model rather than being truncated.
+    Channel 4*c + 2*ry + rx samples original channel c at (2*y+ry, 2*x+rx).
+    Splitting each original offset d into 2*q+r gives q in {-1,0}, r in
+    {0,1}. A 2x2 convolution with upper and left padding of one then uses
+    exactly the original coefficients at their original coordinates.
+    Subsequent masks restore the valid feature widths w2=ceil(w/2),
+    w4=ceil(w/4), w8=floor(w4/2). No layer mixes batch elements.
     """
     def parameter(name, shape, dtype=TensorProto.FLOAT):
         graph.input.append(helper.make_tensor_value_info(name, dtype, shape))
@@ -54,20 +56,48 @@ def mask_features(graph, capacity):
     for divisor in (2, 4, 8):
         parameter(f"mask{divisor}", [1, 1, 1, capacity // divisor])
     parameter("scale", [1, 1, 1, 1])
-    parameter("widx", [capacity // 2], TensorProto.INT32)
-    parameter("nidx", [MAX_BATCH], TensorProto.INT32)
+    parameter("base", [MAX_BATCH, 12, 24, 1], TensorProto.INT32)
+    parameter("dx", [1, 12, 1, capacity // 2], TensorProto.INT32)
+    parameter("phase", [1, 12, 1, capacity // 2])
 
     nodes = list(graph.node)
     del graph.node[:]
+    conv = nodes[0]
+    if conv.name != "Conv.0" or conv.input[0] != "x":
+        raise ValueError("Unexpected first OCR convolution")
+    coeff = next(v for v in graph.initializer if v.name == conv.input[1])
+    original = numpy_helper.to_array(coeff)
+    if original.shape != (24, 3, 3, 3):
+        raise ValueError("Unexpected OCR filter dimensions")
+    kernel = np.zeros((24, 12, 2, 2), np.float32)
+    for channel in range(3):
+        for y in range(3):
+            for x in range(3):
+                qy, ry = divmod(y - 1, 2)
+                qx, rx = divmod(x - 1, 2)
+                phase = 4 * channel + 2 * ry + rx
+                kernel[:, phase, 1 + qy, 1 + qx] = original[:, channel, y, x]
+    coeff.CopyFrom(numpy_helper.from_array(kernel, "first_kernel"))
+    # Storage is an initialized one-dimensional allocation. Its valid
+    # prefix is the original packed [n,3,48,width] tensor. Every Gather
+    # index stays below n*3*48*width, even for inactive rows or phases.
+    graph.input[0].CopyFrom(helper.make_tensor_value_info(
+        "storage", TensorProto.FLOAT, [MAX_BATCH * 3 * 48 * capacity],
+    ))
+    graph.node.extend([
+        helper.make_node("Add", ["base", "dx"], ["offsets"]),
+        helper.make_node("Gather", ["storage", "offsets"], ["sampled"], axis=0),
+        helper.make_node("Mul", ["sampled", "phase"], ["phase_values"]),
+        helper.make_node(
+            "Conv", ["phase_values", "first_kernel"], list(conv.output),
+            name="polyphase", strides=[1, 1], pads=[1, 1, 0, 0], kernel_shape=[2, 2], group=1,
+        ),
+    ])
     pooled = False
-    for i, node in enumerate(nodes):
+    for i, node in enumerate(nodes[1:], 1):
         attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
         if node.name == "Conv.1":
-            # Expand only intermediate features. The first two convolutions
-            # use stride 2 and symmetric padding. Mask before the second one.
-            wide = operation("Gather", [node.input[0], "widx"], "gather_w", axis=3)
-            full = operation("Gather", [wide, "nidx"], "gather_n", axis=0)
-            node.input[0] = operation("Mul", [full, "mask2"], "zero_extra_features")
+            node.input[0] = operation("Mul", [node.input[0], "mask2"], "zero_extra_features")
         elif node.op_type == "Conv" and node.name != "Conv.0" and attrs["kernel_shape"][1] > 1:
             # Biases and residuals may make invalid columns nonzero again.
             # Restore the exact right boundary before each spatial kernel.
@@ -103,9 +133,16 @@ def convert(source, capacity):
     else:
         mask_features(graph, capacity)
 
-    # Keep the original Softmax. Opset 11 ArgMax selects the first maximum
-    # on a tie, matching the CPU decoder. CTC collapse stays in Rust.
-    scores = graph.output[0].name
+    # Only character indices are consumed. ArgMax on logits avoids writing
+    # the full probability tensor. Keep first-maximum tie breaking and check
+    # all valid positions against CPU Softmax in the strict hardware replay.
+    last = graph.node[-1]
+    attrs = {a.name: helper.get_attribute_value(a) for a in last.attribute}
+    if (last.op_type != "Softmax" or attrs.get("axis") != 2
+            or list(last.output) != [graph.output[0].name] or len(last.input) != 1):
+        raise ValueError("Expected one final Softmax over the alphabet")
+    scores = last.input[0]
+    del graph.node[-1]
     graph.node.append(helper.make_node(
         "ArgMax", [scores], ["selected"], name="OCRArgMax", axis=2, keepdims=0,
     ))

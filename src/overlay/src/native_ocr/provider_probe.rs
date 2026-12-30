@@ -39,6 +39,7 @@ impl Probe {
                 | "native"
                 | "native-both"
                 | "automatic"
+                | "prepared"
         ) {
             return Err("unknown OCR probe provider".into());
         }
@@ -46,6 +47,9 @@ impl Probe {
         // An exclusive output per process prevents two workers from sharing a trace.
         fs::create_dir(&directory)?;
         let profile = env::var_os("D4_OCR_PROFILE").is_some();
+        if mode == "prepared" && profile {
+            return Err("prepared is timing only; use native for operator and token checks".into());
+        }
         let samples = if profile { vec![memory()?] } else { Vec::new() };
         Ok(Some(Self {
             mode,
@@ -63,7 +67,7 @@ impl Probe {
         env: &ort::environment::Environment,
         assets: &std::path::Path,
     ) -> Result<super::gpu::Recognizer> {
-        if self.mode == "automatic" {
+        if matches!(self.mode.as_str(), "prepared" | "automatic") {
             Ok(super::gpu::Recognizer::start(env.clone(), assets))
         } else if matches!(self.mode.as_str(), "native" | "native-both") {
             super::gpu::Recognizer::measured(
@@ -131,6 +135,14 @@ impl Probe {
             self.samples.push(memory()?);
         }
         Ok(result)
+    }
+
+    pub(super) fn await_ready(&mut self, gpu: &mut super::gpu::Recognizer) -> Result<()> {
+        if self.mode == "prepared" {
+            gpu.wait_for_preparation()?;
+            self.startup_us = self.started.elapsed().as_micros();
+        }
+        Ok(())
     }
 
     pub(super) fn after_read(&mut self) {

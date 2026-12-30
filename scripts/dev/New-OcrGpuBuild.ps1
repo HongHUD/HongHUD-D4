@@ -69,6 +69,17 @@ try {
     if ($LASTEXITCODE) { throw 'Desktop build failed.' }
     cargo @build --manifest-path "$($layout.Overlay)/Cargo.toml" --no-default-features --features ocr-gpu
     if ($LASTEXITCODE) { throw 'DirectML overlay build failed.' }
+    # Keep the numerical check outside the app and off the first live card.
+    # Use the same compiler, sources and CPU API as the candidate, plus hooks.
+    $messages = cargo test --offline --locked --release --target-dir $target `
+        --manifest-path "$($layout.Overlay)/Cargo.toml" --bin HongHUD-Overlay `
+        --no-default-features --features ocr-directml --no-run --message-format=json-render-diagnostics
+    if ($LASTEXITCODE) { throw 'Could not build the GPU verification program.' }
+    $tests = @($messages | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
+        $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable
+    })
+    if ($tests.Count -ne 1) { throw 'Expected one test artifact.' }
+    $runner = $tests[0].executable
 } finally {
     Pop-Location
     foreach ($name in $previous.Keys) {
@@ -101,9 +112,9 @@ try {
 $ocr = "$stage/data/assets/ocr"
 & $pythonExe "$root/scripts/assets/build-ocr-recognizer.py" --output $ocr --write | Out-Host
 if ($LASTEXITCODE) { throw 'Failed to generate the three OCR models.' }
-Assert-FileHash "$ocr/tiny_rec_320.onnx" '2BB0317AB6A1B3F7253E5993C829399744A79638E100C53F19E3D18E7B0AEE2C'
-Assert-FileHash "$ocr/tiny_rec_768.onnx" '004B684FE12831448E568FA2799AD8EC54A5083F7506106EBECF9404EB7A412D'
-Assert-FileHash "$ocr/tiny_rec_1280.onnx" 'C8A972293884CCB0B422CB1B28EF37AFC0D447D4D209FA3A3EE0F903CDC66762'
+Assert-FileHash "$ocr/tiny_rec_320.onnx" 'DDF7116BA2829AF0DEDCD04417D0DA79AED76B4044F7551C42FDBF7098274FBF'
+Assert-FileHash "$ocr/tiny_rec_768.onnx" 'BD3C13CED7EE0D970FEE1D47F518B29DC8308DAA8AC4402394A5CCE44825FEAD'
+Assert-FileHash "$ocr/tiny_rec_1280.onnx" '8966CAE443B84843C740FE762DF99BEF6D2FF4A57BCA821D4E73E6B74F0EAF16'
 foreach ($name in 'tiny_det.onnx','tiny_rec.onnx','tiny_dict.txt','LICENSE-APACHE') {
     [IO.File]::Copy("$root/data/assets/ocr/$name", "$ocr/$name")
 }
@@ -132,6 +143,7 @@ foreach ($hub in 'basic','core','defensive','brawling','weapon_mastery','ultimat
 }
 [IO.File]::Copy("$target/release/HongHUD-Overlay.exe", "$stage/bin/HongHUD-Overlay.exe")
 [IO.File]::Copy("$target/release/HongHUD-D4.exe", "$stage/HongHUD-D4.exe")
+& "$root/test/performance/ocr/Test-GpuRecognizer.ps1" -Runner $runner -Stage $stage
 # Scope the profile override to the manually launched process tree.
 @(
     '@echo off'

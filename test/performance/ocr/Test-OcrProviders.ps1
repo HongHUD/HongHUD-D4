@@ -8,7 +8,8 @@ CpuRuntime contains the packaged Windows x64 1.32.0 DLLs. DirectMLRuntime contai
 the three DLLs from onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl
 (SHA-256 f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614).
 No external download, driver change or installed DLL replacement.
--Native adds three generated recognition graphs and requires Python with ONNX.
+-Native adds the three fixed-capacity recognition graphs. It requires Python with
+ONNX and NumPy. With -Measure each approved primary input is also tried first.
 Use -Measure to add interleaved, unprofiled rounds after validating provider placement.
 #>
 [CmdletBinding()]

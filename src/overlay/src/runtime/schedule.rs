@@ -224,7 +224,8 @@ pub(crate) enum CardTask<'a> {
     Skip,
     Equipment(&'a [GearAffixes], EquipmentFocus),
     // Same worker and OCR checks as inventory. No bag pointer, cell cache,
-    // scene inference or pre-warming just because gameplay is visible.
+    // or scene inference. Only the optional GPU build may prime its models
+    // on a fresh actionable HUD, after routing to actual gear targets.
     Global(&'a [GearAffixes]),
     Talisman(&'a Arc<talisman::Plan>, usize),
 }

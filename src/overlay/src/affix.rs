@@ -487,6 +487,21 @@ impl AffixScanner {
         self.update_global_at(frame, size, targets, -1, fresh, hover, CardEvidence::Unavailable)
     }
 
+    // Enqueue model initialization only. No pixels, hover or scan ticket
+    // accompany a Prepare request, and it never authorizes a card.
+    pub(crate) fn prepare_reader(&mut self) -> bool {
+        if !self.prepare_sent && self.unavailable.get().is_none() {
+            match self.request.try_send(ScanRequest::Prepare) {
+                Ok(()) => self.prepare_sent = true,
+                Err(mpsc::TrySendError::Full(_)) => {}
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
+                }
+            }
+        }
+        self.unavailable.get().is_none()
+    }
+
     // Forecast only. A deadline crossed during capture still uses the CPU.
     pub(crate) fn global_search_due(&self, now: Instant) -> bool {
         now >= self.next_locate || self.cards.iter().any(|t| t.opening.is_some() || t.cached.is_some())
@@ -633,15 +648,8 @@ impl AffixScanner {
         // The scene router only enters this path on confirmed equipment
         // pages. A warm session has no card identity: keep it across clear.
         let equipment_tab = equipment.is_some();
-        if new_frame && equipment_tab && !self.prepare_sent {
-            match self.request.try_send(ScanRequest::Prepare) {
-                Ok(()) => self.prepare_sent = true,
-                Err(mpsc::TrySendError::Full(_)) => {}
-                Err(mpsc::TrySendError::Disconnected(_)) => {
-                    let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
-                    return self.clear();
-                }
-            }
+        if new_frame && equipment_tab && !self.prepare_reader() {
+            return self.clear();
         }
         let now = Instant::now();
         let mut changed = false;

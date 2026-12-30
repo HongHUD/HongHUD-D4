@@ -58,6 +58,9 @@ const summary = {
 
 // Preserve read-only audits of recordings from before the fixed-capacity graphs.
 const native = extra === '--native' || (audit && fs.existsSync(path.join(assets,'tiny_rec_320.onnx')));
+// Historical logs predate the shared-device loader. Preserve their exact
+// schema and process order for read-only audits.
+const shared = native && (!audit || typeof json(path.join(dir,'package/probe/session.json')).gpu.ready === 'boolean');
 const capacities = [320,768,1280];
 const holdout = native && reviewed(pins.originals.filter(r => !r.targets && !r.exclude), true);
 if (native) {
@@ -123,7 +126,7 @@ const references = new Map();
 const pairedReads = {'cpu-aligned':[], dml:[]};
 const nativeReads = new Map();
 function checkNative(meta, row, cards, probe) {
-  const fixed = ['native','native-both'].includes(row.provider);
+  const fixed = ['native','native-both','prepared'].includes(row.provider);
   const attempts = cards.flatMap(c=>c.ocr_trace.model.batches);
   const expected = [0,0,0];
   let positions = 0;
@@ -135,14 +138,20 @@ function checkNative(meta, row, cards, probe) {
   }
   const gpu = meta.gpu;
   assert.equal(gpu.batches.length, capacities.length);
-  assert.equal(gpu.failed.length, capacities.length);
-  assert.equal(gpu.ready.length, capacities.length);
+  const failed = shared ? gpu.failed : gpu.failed.some(Boolean);
+  const ready = shared ? gpu.ready : gpu.ready.some(Boolean);
+  assert.equal(typeof ready, 'boolean');
+  assert.equal(typeof failed, 'boolean');
+  if (shared) {
+    assert.equal(typeof gpu.loading,'boolean');
+    assert(Number(ready) + Number(failed) + Number(gpu.loading) <= 1);
+  }
   assert.equal(gpu.checkedPositions, fixed && meta.profile ? positions : 0);
   if (row.provider === 'automatic' && row.runtime === 'cpu') {
-    assert(gpu.failed.some(Boolean), 'Missing runtime was never exercised');
-    assert(!gpu.ready.some(Boolean));
+    assert(failed && !ready, 'Missing runtime was never exercised');
   } else if (fixed || row.provider === 'automatic') {
-    assert(!gpu.failed.some(Boolean), 'One or more GPU sessions failed to load');
+    assert(!failed, 'GPU session failed');
+    if (fixed || gpu.positions) assert(ready);
   }
   assert.equal(gpu.bytes, gpu.batches.reduce((sum,count,i)=>sum+count*6*(capacities[i]/8)*4,0));
   if (fixed) {
@@ -292,14 +301,15 @@ if (native && mode !== 'verify') {
   // Four independent launches per arm. Reverse both orders so that every
   // provider has the same mean position in the sequence. No warm-up images.
   const orders = [
-    ['package','cpu-aligned','dml','native','native-both','automatic','cpu'],
-    ['native-both','cpu','native','automatic','dml','package','cpu-aligned'],
+    ['package','cpu-aligned','dml','native','native-both','automatic', ...(shared ? ['prepared'] : []), 'cpu'],
+    ['native-both','cpu', ...(shared ? ['prepared'] : []), 'native','automatic','dml','package','cpu-aligned'],
   ];
   const runs = orders.flatMap(order => [...order, ...order.toReversed()]);
   runs.forEach((name,i)=>replay(name === 'package' ? 'cpu' : 'dml',
     name === 'package' ? 'cpu' : name, false, 'round-'+i));
   const active = summary.timings.filter(t=>t.provider==='automatic');
   assert(active.every(t=>t.gpu.positions > 0), 'No GPU work in one or more automatic timing runs');
+  if (shared) summary.firstInputs = firstInputs();
   checkOrWrite('measurements.json');
   const medianMs = a => {
     assert.equal(a.length,4);
@@ -313,6 +323,7 @@ if (native && mode !== 'verify') {
     const median = fn => medianMs(t.map(fn));
     const diffs = byCard(name).map((n,i)=>n-base[i]);
     return {name, startupMs:median(r=>r.startupUs), firstMs:median(r=>r.firstCropUs),
+      readyAndFirstMs:median(r=>r.startupUs+r.firstCropUs),
       p50Ms:median(r=>r.residentUs.p50),p95Ms:median(r=>r.residentUs.p95),
       detectorMs:median(r=>r.residentDetectorUs.p50),recognizerMs:median(r=>r.residentRecognizerUs.p50),
       allReadMs:median(r=>r.allCropsUs),fasterThanPackage:diffs.filter(v=>v<0).length,
@@ -351,4 +362,48 @@ if (native && mode !== 'verify') {
     count:deltas.length, slowerOnDml:deltas.filter(d=>d>0).length, fasterOnDml:deltas.filter(d=>d<0).length,
   };
   console.log(JSON.stringify({originals:primary.cases.length,rowsPerProcess:summary.timings[0].rows,runs,residentCards}, null, 2));
+}
+
+// Vary the first original, without making an artificial capture sequence.
+// Each process sees one complete original, including both cards if present.
+function firstInputs() {
+  const output = [];
+  const base = references.get(primary);
+  for (const [i, item] of primary.cases.entries()) {
+    const manifest = path.join(dir,'first-'+i+'.json');
+    if (audit) assert.deepEqual(json(manifest), [item]);
+    else put(manifest,[item]);
+    const row = {id:item.id};
+    for (const runtime of (i % 2 ? ['dml','cpu'] : ['cpu','dml'])) {
+      const provider = runtime === 'cpu' ? 'cpu' : 'prepared';
+      const dest = path.join(dir,'first-'+i+'-'+runtime);
+      const log = execute(runtime,provider,false,dest,false,{manifest,standalone:false});
+      assert.match(log,/1 passed; 0 failed/);
+      const probe = path.join(dest,'probe');
+      const meta = json(path.join(probe,'session.json'));
+      assert.equal(meta.mode,provider);
+      assert.equal(meta.api,24);
+      assert(!meta.profile && meta.dxgi.length === 0 && meta.fallback === null);
+      assert.deepEqual(fs.readdirSync(probe), ['session.json']);
+      const observed = json(path.join(dest,'results.jsonl'));
+      assert.deepEqual(normalize(observed),base[i],item.id+' first-read output');
+      checkNative(meta,{provider,runtime},observed.equipment,probe);
+      const first = observed.equipment[0];
+      assert(first.read_us > 0 && meta.startup_us > 0);
+      row[runtime] = {startupUs:meta.startup_us,firstUs:first.read_us,
+        detectorUs:first.ocr_trace.model.detection_us,
+        recognizerUs:first.ocr_trace.model.recognition_us};
+    }
+    output.push(row);
+  }
+  const median = samples => {
+    const s = samples.toSorted((a,b)=>a-b);
+    return (s[Math.floor((s.length-1)/2)] + s[Math.floor(s.length/2)])/2000;
+  };
+  console.log(JSON.stringify({firstInputs:output.length,
+    cpuMs:median(output.map(r=>r.cpu.firstUs)),
+    preparedMs:median(output.map(r=>r.dml.firstUs)),
+    deltaMs:median(output.map(r=>r.dml.firstUs-r.cpu.firstUs)),
+    faster:output.filter(r=>r.dml.firstUs < r.cpu.firstUs).length}));
+  return output;
 }

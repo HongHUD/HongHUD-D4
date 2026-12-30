@@ -12,6 +12,8 @@ const EQUIPMENT_DETECTOR_HEIGHT: usize = 1280;
 mod provider_probe;
 #[cfg(any(test, feature = "ocr-gpu"))]
 mod buckets;
+#[cfg(any(test, feature = "ocr-gpu"))]
+mod phases;
 #[cfg(feature = "ocr-gpu")]
 mod gpu;
 
@@ -229,6 +231,12 @@ impl OcrWorker {
         };
         #[cfg(not(all(test, feature = "ocr-directml")))]
         let (detector, recognizer) = sessions(options.clone(), options)?;
+        #[cfg(all(test, feature = "ocr-directml"))]
+        let gpu = {
+            let mut gpu = gpu;
+            if let Some(p) = &mut probe { p.await_ready(&mut gpu)?; }
+            gpu
+        };
         Ok(Self {
             detector,
             recognizer,
@@ -607,7 +615,15 @@ impl OcrWorker {
             };
             let start = self.timing.as_ref().map(|_| std::time::Instant::now());
             let len = group.len() * 3 * 48 * stride;
-            self.tensor.resize(self.tensor.len().max(len), 0.);
+            #[cfg(feature = "ocr-gpu")]
+            let reserve = if equipment {
+                self.gpu.storage_len(group.len(), stride).unwrap_or(len)
+            } else { len };
+            #[cfg(not(feature = "ocr-gpu"))]
+            let reserve = len;
+            self.tensor.resize(self.tensor.len().max(reserve), 0.);
+            // Keep the original packed layout and stride. Neither the
+            // scalar path nor a Gather index can see the unused capacity.
             let tensor = &mut self.tensor[..len];
             for (rect, dst) in group.iter().zip(tensor.chunks_exact_mut(3 * 48 * stride)) {
                 let width = width(rect);
@@ -617,6 +633,7 @@ impl OcrWorker {
                 }
             }
             if cancelled() { break; }
+            let tensor = &self.tensor[..len];
             let shape = [group.len(), 3, 48, stride];
             if equipment {
                 for _ in group { telemetry::count("ocr_rec_line"); }
@@ -631,7 +648,7 @@ impl OcrWorker {
                 let infer = start.map(|_| std::time::Instant::now());
                 #[cfg(feature = "ocr-gpu")]
                 let tokens = if equipment {
-                    self.gpu.read(tensor, group.len(), stride, self.alphabet.len())?
+                    self.gpu.read(&self.tensor[..reserve], group.len(), stride, self.alphabet.len())?
                 } else { None };
                 #[cfg(feature = "ocr-gpu")]
                 let result = match tokens {
@@ -670,10 +687,6 @@ impl OcrWorker {
                         return Err("recognition model/dictionary mismatch".into());
                     }
                     let classes = self.alphabet.len();
-                    #[cfg(feature = "ocr-gpu")]
-                    if equipment {
-                        self.gpu.prepare(tensor, group.len(), stride, classes, scores);
-                    }
                     for (rect, seq) in group.iter().zip(scores.chunks_exact(shape[1] as usize * classes)) {
                         let symbols = seq.chunks_exact(classes).map(winner);
                         decode_line(rect, &self.alphabet, symbols, lines);

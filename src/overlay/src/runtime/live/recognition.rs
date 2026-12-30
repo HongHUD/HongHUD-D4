@@ -225,6 +225,12 @@ impl Frame<'_> {
         );
         let global = matches!(card_task, runtime::schedule::CardTask::Global(_));
         let task_name = card_task.name();
+        #[cfg(feature = "ocr-gpu")]
+        if new_frame && global && self.access.page() == Scene::GameplayHud {
+            // Only an authorized, foreground HUD with actual gear targets
+            // can start the optional reader before the inventory opens.
+            work.jobs.cards.prepare_reader();
+        }
         if new_frame {
             layer.reports.observe(
                 self.scenes,

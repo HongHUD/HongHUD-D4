@@ -4,17 +4,18 @@ use super::{OcrThreads, Result};
 use crate::telemetry::{self, Level};
 use ort::{
     environment::Environment,
-    ep::{directml::PerformancePreference, DirectML},
     memory::Allocator,
     session::{IoBinding, Session},
     value::{Tensor, TensorRef},
 };
 use std::{
     path::Path,
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::mpsc::{self, Receiver, TryRecvError},
 };
 
 use super::buckets::{bucket, CAPACITIES, LARGE, ROWS, SMALL};
+mod device;
+use device::Device;
 
 pub(super) struct Tokens {
     pub values: Vec<i32>,
@@ -66,6 +67,7 @@ struct Bucket {
     capacity: usize,
     session: Session,
     binding: IoBinding,
+    phases: super::phases::Phases,
 }
 
 impl Bucket {
@@ -74,20 +76,16 @@ impl Bucket {
         assets: &Path,
         capacity: usize,
         profile: Option<&Path>,
+        device: &Device,
     ) -> Result<Self> {
-        local_runtime()?;
-        let ep = DirectML::default()
-            .with_performance_preference(PerformancePreference::HighPerformance)
-            .build()
-            .error_on_failure();
-        let mut options = Session::builder(environment)?
+        let options = Session::builder(environment)?
             .with_intra_threads(1)?
             .with_thread_manager(OcrThreads)?
             .with_inter_threads(1)?
             .with_memory_pattern(false)?
             .with_parallel_execution(false)?
-            .with_config_entry("session.disable_cpu_ep_fallback", "1")?
-            .with_execution_providers([ep])?;
+            .with_config_entry("session.disable_cpu_ep_fallback", "1")?;
+        let mut options = device.attach(options)?;
         if let Some(path) = profile {
             options = options.with_profiling(path.join(format!("gpu{capacity}")))?;
         }
@@ -103,6 +101,7 @@ impl Bucket {
             capacity,
             session,
             binding,
+            phases: Default::default(),
         })
     }
 
@@ -111,21 +110,37 @@ impl Bucket {
         let w4 = width.div_ceil(4);
         let steps = w4 / 2;
         let mut masks = [0f32; LARGE / 2 + LARGE / 4 + LARGE / 8];
-        let mut columns = [0i32; LARGE / 2];
-        let rows: [i32; ROWS] = std::array::from_fn(|i| i.min(n - 1) as i32);
         let scale = [(cap / 4) as f32 / w4 as f32];
         let b = &mut self.binding;
-        let x = TensorRef::from_array_view(([n, 3, 48, width], tensor))?;
-        b.bind_input("x", &x)?;
-        if cap != SMALL {
-            // The first convolution sees the exact original tensor. Only
-            // intermediate features are gathered into a fixed workspace.
-            // Suppress extra columns before every spatial convolution and
-            // correct the denominator of all global averages.
-            let valid = width.div_ceil(2);
-            for (i, v) in columns[..cap / 2].iter_mut().enumerate() {
-                *v = i.min(valid - 1) as i32;
+        if cap == SMALL {
+            let x = TensorRef::from_array_view(([n, 3, 48, width], tensor))?;
+            b.bind_input("x", &x)?;
+        } else {
+            let input_len = self
+                .phases
+                .prepare(n, width, cap)
+                .ok_or("invalid OCR shape")?;
+            if tensor.len() != ROWS * 3 * 48 * cap || input_len > tensor.len() {
+                return Err("invalid OCR capacity".into());
             }
+            b.bind_input(
+                "storage",
+                &*TensorRef::from_array_view(([tensor.len()], tensor))?,
+            )?;
+            b.bind_input(
+                "base",
+                &*TensorRef::from_array_view(([ROWS, 12, 24, 1], self.phases.base.as_slice()))?,
+            )?;
+            let dims = [1, 12, 1, cap / 2];
+            b.bind_input(
+                "dx",
+                &*TensorRef::from_array_view((dims, self.phases.dx.as_slice()))?,
+            )?;
+            b.bind_input(
+                "phase",
+                &*TensorRef::from_array_view((dims, self.phases.phase.as_slice()))?,
+            )?;
+            let valid = width.div_ceil(2);
             let mut offset = 0;
             for (name, len, take) in [
                 ("mask2", cap / 2, valid),
@@ -143,11 +158,6 @@ impl Bucket {
                 "scale",
                 &*TensorRef::from_array_view(([1, 1, 1, 1], &scale[..]))?,
             )?;
-            b.bind_input(
-                "widx",
-                &*TensorRef::from_array_view(([cap / 2], &columns[..cap / 2]))?,
-            )?;
-            b.bind_input("nidx", &*TensorRef::from_array_view(([ROWS], &rows[..]))?)?;
         }
         let result = self.session.run_binding(b)?;
         let (shape, ids) = result[0].try_extract_tensor::<i32>()?;
@@ -170,36 +180,21 @@ impl Bucket {
     }
 }
 
-// The first *actual* batch for each model is answered by the CPU. Use its
-// exact tensor and winning symbols to prepare and check the GPU off the
-// critical path. A loader can return a session, never an OCR result.
-struct FirstBatch {
-    rows: usize,
-    width: usize,
-    classes: usize,
-    input: Vec<f32>,
-    expected: Vec<i32>,
-}
+// A queue and all its sessions move together. Only the loader touches
+// them until the hand-off. After that only the OCR worker may submit work.
+type Models = [Bucket; 3];
+type Pending = Receiver<std::result::Result<Models, String>>;
 
-impl FirstBatch {
-    fn prepare(self, mut model: Bucket) -> Result<Bucket> {
-        let actual = model.read(&self.input, self.rows, self.width, self.classes)?;
-        if actual.values != self.expected {
-            return Err("OCR token mismatch during GPU initialization".into());
-        }
-        Ok(model)
-    }
-}
-
-struct Loader {
-    first: [Option<SyncSender<FirstBatch>>; 3],
-    receiver: Receiver<(usize, std::result::Result<Bucket, String>)>,
+fn build(env: &Environment, assets: &Path, profile: Option<&Path>) -> Result<Models> {
+    let device = Device::new(env)?;
+    let load = |index| Bucket::load(env, assets, CAPACITIES[index], profile, &device);
+    Ok([load(0)?, load(1)?, load(2)?])
 }
 
 #[derive(Default)]
 pub(super) struct Recognizer {
-    loader: Option<Loader>,
-    models: [Option<Bucket>; 3],
+    pending: Option<Pending>,
+    models: Option<Models>,
     #[cfg(test)]
     strict: bool,
     #[cfg(test)]
@@ -211,94 +206,71 @@ pub(super) struct Recognizer {
     #[cfg(test)]
     checked_positions: usize,
     #[cfg(test)]
-    failed: [bool; 3],
+    failed: bool,
 }
 
 impl Recognizer {
     pub(super) fn start(environment: Environment, assets: &Path) -> Self {
-        // Build only after the equipment worker is requested. Compilation
-        // overlaps the scalar path. Each session has one exclusive owner,
-        // receives at most one real batch and is never run concurrently.
-        let (ready, receiver) = mpsc::channel();
-        let first = std::array::from_fn(|index| {
-            let assets = assets.to_path_buf();
-            let env = environment.clone();
-            let ready = ready.clone();
-            let (tx, rx) = mpsc::sync_channel::<FirstBatch>(1);
-            let launched = std::thread::Builder::new()
-                .name("ocr-gpu-load".into())
-                .spawn(move || {
-                    crate::background::lower_priority();
-                    let result = Bucket::load(&env, &assets, CAPACITIES[index], None)
-                        .and_then(|model| rx.recv()?.prepare(model))
-                        .map_err(|e| e.to_string());
-                    let _ = ready.send((index, result));
-                });
-            if launched.is_err() {
-                telemetry::count("ocr_gpu_thread_failed");
-                return None;
-            }
-            Some(tx)
-        });
+        let (tx, rx) = mpsc::sync_channel(1);
+        let assets = assets.to_path_buf();
+        let loader = std::thread::Builder::new()
+            .name("ocr-gpu-load".into())
+            .spawn(move || {
+                crate::background::lower_priority();
+                let _load = telemetry::span("ocr_gpu_prepare");
+                let result = build(&environment, &assets, None).map_err(|e| e.to_string());
+                let _ = tx.send(result);
+            });
+        if loader.is_err() {
+            telemetry::count("ocr_gpu_thread_failed");
+            return Self::default();
+        }
         Self {
-            loader: Some(Loader { first, receiver }),
+            pending: Some(rx),
             ..Default::default()
         }
     }
 
+    #[cfg(all(test, feature = "ocr-directml"))]
+    pub(super) fn wait_for_preparation(&mut self) -> Result<()> {
+        // Measure the real loader, not a warm-up inference. Only the test
+        // harness may wait and it accounts this interval as startup.
+        let rx = self.pending.take().ok_or("no GPU loader")?;
+        self.models = Some(rx.recv()??);
+        self.strict = true;
+        Ok(())
+    }
+
+    // Poll once per card. Never wait for compilation, or change the
+    // execution path between rows because another thread became ready.
     pub(super) fn begin_card(&mut self) {
-        let Some(loader) = &mut self.loader else {
+        let Some(rx) = self.pending.as_ref() else {
             return;
         };
-        for (idx, loaded) in loader.receiver.try_iter() {
-            loader.first[idx] = None;
-            match loaded {
-                Ok(model) => {
-                    self.models[idx] = Some(model);
-                    telemetry::count("ocr_gpu_ready");
+        let result = match rx.try_recv() {
+            Ok(value) => value,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("GPU loader exited".to_owned()),
+        };
+        self.pending = None;
+        match result {
+            Ok(models) => {
+                self.models = Some(models);
+                telemetry::count("ocr_gpu_ready");
+            }
+            Err(error) => {
+                #[cfg(test)]
+                {
+                    self.failed = true;
                 }
-                Err(error) => {
-                    #[cfg(test)]
-                    {
-                        self.failed[idx] = true;
-                    }
-                    telemetry::event(Level::Warn, "ocr_gpu_load_failed", error);
-                }
+                telemetry::event(Level::Warn, "ocr_gpu_load_failed", error);
             }
         }
     }
 
-    pub(super) fn prepare(
-        &mut self,
-        tensor: &[f32],
-        n: usize,
-        width: usize,
-        classes: usize,
-        scores: &[f32],
-    ) {
-        let Some(loader) = self.loader.as_mut() else {
-            return;
-        };
-        let Some(index) = bucket(n, width) else {
-            return;
-        };
-        let Some(sender) = loader.first[index].take() else {
-            return;
-        };
-        let expected = scores
-            .chunks_exact(classes)
-            .map(|row| super::winner(row) as i32)
-            .collect();
-        let first = FirstBatch {
-            rows: n,
-            width,
-            classes,
-            input: tensor.to_vec(),
-            expected,
-        };
-        if sender.try_send(first).is_err() {
-            telemetry::count("ocr_gpu_loader_stopped");
-        }
+    pub(super) fn storage_len(&self, n: usize, width: usize) -> Option<usize> {
+        let model = &self.models.as_ref()?[bucket(n, width)?];
+        Some(ROWS * 3 * 48 * model.capacity)
     }
 
     pub(super) fn read(
@@ -312,10 +284,10 @@ impl Recognizer {
             telemetry::count("ocr_gpu_unhandled_width");
             return Ok(None);
         };
-        let Some(model) = self.models[idx].as_mut() else {
+        let Some(models) = self.models.as_mut() else {
             return Ok(None);
         };
-        match model.read(tensor, n, width, classes) {
+        match models[idx].read(tensor, n, width, classes) {
             Ok(tokens) => {
                 #[cfg(test)]
                 {
@@ -332,7 +304,11 @@ impl Recognizer {
                 }
                 // Stop dispatching on a failed device. The caller still
                 // owns the original tensor and retries it on the CPU.
-                *self = Self::default();
+                self.models = None;
+                #[cfg(test)]
+                {
+                    self.failed = true;
+                }
                 telemetry::event(Level::Warn, "ocr_gpu_fallback", error);
                 Ok(None)
             }
@@ -345,15 +321,12 @@ impl Recognizer {
         assets: &Path,
         profile: Option<&Path>,
     ) -> Result<Self> {
-        let mut result = Self {
+        Ok(Self {
+            models: Some(build(env, assets, profile)?),
             strict: true,
             verify: profile.is_some(),
             ..Default::default()
-        };
-        for (slot, cap) in result.models.iter_mut().zip(CAPACITIES) {
-            *slot = Some(Bucket::load(env, assets, cap, profile)?);
-        }
-        Ok(result)
+        })
     }
 
     #[cfg(all(test, feature = "ocr-directml"))]
@@ -394,7 +367,7 @@ impl Recognizer {
         }
         serde_json::json!({"batches":self.runs,"positions":self.positions,
             "checkedPositions":self.checked_positions,
-            "failed":self.failed, "ready":self.models.each_ref().map(Option::is_some),
+            "failed":self.failed, "ready":self.models.is_some(), "loading":self.pending.is_some(),
             "bytes":self.runs.iter().zip(CAPACITIES).map(|(n,c)|n*ROWS*(c/8)*4).sum::<usize>()})
     }
 }
