@@ -15,16 +15,16 @@ $stage = ./scripts/dev/New-OcrGpuBuild.ps1 -DirectMLWheel $wheel -Python $python
 $stage
 ```
 
-脚本离线锁定编译两个 Release 程序。悬浮层使用 `--no-default-features --features ocr-gpu` 和 ORT API 24。普通构建使用 API 31 和 CPU 版 ONNX Runtime 1.32.0。两套运行库不能混装。脚本核对 CPU 参照、wheel、三份 GPU 运行库和三个[转换模型](../../../scripts/assets/build-ocr-recognizer.py)的 SHA-256，并验证 DLL 签名。
+脚本离线锁定编译两个 Release 程序。悬浮层使用 `--no-default-features --features ocr-gpu` 和 ORT API 24。普通构建使用 API 31 和 CPU 版 ONNX Runtime 1.32.0。两套运行库不能混装。脚本核对 CPU 参照、wheel、三份 GPU 运行库和一个[检测模型](../../../scripts/assets/build-ocr-detector.py)与三个[识别模型](../../../scripts/assets/build-ocr-recognizer.py)的 SHA-256，并验证 DLL 签名。
 
 试用目录内的 ONNX Runtime 许可和第三方声明来自该 wheel。DirectML 1.15.4 另见[微软许可条款](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License)。此目录仅供本地试用，不用于分发。
 
-写入试用启动脚本前还会编译专用测试程序，使用[已审核的本地原件](../../overlay/release-originals.json)进行一次[三档 GPU 预检](Test-GpuRecognizer.ps1)。原件、测试程序和日志不放入试用目录。三档必须都实际运行，逐位置 CPU 与 GPU 对照一致才生成入口。预检不启动游戏。
+写入试用启动脚本前还会编译专用测试程序，使用[已审核的本地原件](../../overlay/release-originals.json)进行一次[GPU 检测与识别预检](Test-GpuRecognizer.ps1)。原件、测试程序和日志不放入试用目录。文字区域检测和三个识别模型必须都在 GPU 上执行，逐点掩码、行框和字符索引均通过 CPU 对照才生成入口。预检不启动游戏。
 
 ## 手动试用和撤回
 
 成功后会输出 `dist/ocr-gpu-<唯一标识>` 的路径。先退出已运行的助手，再双击该目录中的 **Start-HongHUD.bat**。这个入口把本次程序及其子进程的应用数据放到同级的 `ocr-gpu-<唯一标识>.profile` 目录。请在试用版内单独导入攻略。直接运行 EXE 会使用常规配置目录，请避免这样做。
 
-试用版保留原始 OCR 模型。在有装备目标且获准高亮的游戏主界面可以提前加载模型。直接进入背包或加载尚未完成时可能先由 CPU 处理。GPU 不可用时可回到同一套 1.24.4 运行库的 CPU 路径。启用诊断后，`ocr_gpu_batch` 表示成功返回的 GPU 识别批次，`ocr_gpu_load_failed` 和 `ocr_gpu_fallback` 分别记录加载和推理失败。实际执行位置、识别结果及耗时仍需按[独立回放](README.md)核对。
+试用版保留原始 OCR 模型。在有装备目标且获准高亮的游戏主界面可以提前加载模型。直接进入背包或加载尚未完成时可能先由 CPU 处理。GPU 不可用时可回到同一套 1.24.4 运行库的 CPU 路径。启用诊断后，`ocr_gpu_detect` 表示文字区域检测已在 GPU 上执行，`ocr_gpu_batch` 表示成功返回的 GPU 识别批次，`ocr_gpu_load_failed` 和 `ocr_gpu_fallback` 分别记录加载和推理失败。实际执行位置、识别结果及耗时仍需按[独立回放](README.md)核对。
 
 退出试用程序即可重新使用原有入口。清理试用目录前请另行保留需要的试用数据，尤其是 `.profile` 中的攻略和设置。
