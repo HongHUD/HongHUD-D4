@@ -8,7 +8,33 @@
 
 游戏前台只通过 WGC 捕获游戏窗口。GPU 按客户区裁剪，坐标不含标题栏。捕获失败立即撤销失效帧并退避重建，正常没有新帧时沿用有效缓存。窗口、面板和独立识别任务的约束见[场景识别规则与回放范围](scene-detection.md)。
 
-共用一次抓屏，由[主循环](../src/overlay/src/main.rs)依次处理输入、失效、页面判断、识别、展示和回报。每轮由 [FrameAccess](../src/overlay/src/runtime/schedule.rs) 统一决定可用页面、读卡权限、工匠资格、技能指针和地图任务。切页与弹窗覆盖按[总表 08 的共存矩阵](scene-page-review.md#页面共存矩阵)复核。
+共用一次抓屏，由[主循环](../src/overlay/src/runtime/live.rs)依次处理输入、失效、页面判断、识别、展示和回报。每轮由 [FrameAccess](../src/overlay/src/runtime/schedule.rs) 统一决定可用页面、读卡权限、工匠资格、技能指针和地图任务。切页与弹窗覆盖按[总表 08 的共存矩阵](scene-page-review.md#页面共存矩阵)复核。
+
+各阶段源码见[工程地图](ARCHITECTURE.md#悬浮层一轮做什么)。[窗口与失效](../src/overlay/src/runtime/live/surface.rs)集中处理 `WindowChange` 和 `Work::invalidate`，`Guide::publish` 在[会话模块](../src/overlay/src/runtime/live/controls.rs)统一回报等待与活动状态。当前接口以这些模块为准，下文历史分析仍对照原基线。
+
+### 同帧计算与回读
+
+[采样](../src/overlay/src/runtime/live/sampling.rs)按上一轮页面、当前选择和任务空闲状态预测工作量。一次 WGC 交付只使用这次的纹理。[回读计划](../src/overlay/src/capture/plan.rs)与诊断历史一起记录窗口代次、帧号、选择修订、画面尺寸、输入方式、请求和实际 BGRA 字节数。诊断快捷键只保存完整客户区。若缓存只有局部结果且本次轮询没有新帧，沿用原轮询节奏等待最多 500 毫秒。窗口、选择上下文或快捷键改变时取消等待。
+
+- 首次进入、跨场景返回、要求截图或复核槽位时读取完整客户区。上一轮处于选角或断线时，先查当前 GPU 结果。确认断线只读取结构化结果，确认选角只复制原始角色详情区域，OCR 保留客户区高度和原始矩形。无法确认、区域无效或局部传输失败时回到完整回读。局部路径清空完整像素视图，不能借用旧图。
+- [装备预筛](../src/overlay/src/capture/vision/card_probe.rs)只在预计需要全局查找时运行。完成标记与排除结果同时成立才省去原全局搜索。原有轨迹继续验证文字、累计未检出次数并撤标。背包、护符、焦点、读词条和槽位确认沿用各自的判断。预筛不会直接触发 OCR。
+- [面板计算](../src/overlay/src/capture/vision/panels.rs)按需返回技能中心匹配、巅峰盘投影或战争计划锚点。只向新帧消费者提供结果。模板、布局或尺寸不符，或附加读回尚未就绪时，保留同帧 CPU 路径。入口权限由原页面状态机决定。详见[面板对照](../test/performance/panel-probes.md)。
+- 完整回读和局部回读共用请求与实际字节计数。局部成功量另计入 `capture_details_bytes`，不重复相加。结构化主结果为 616 字节，面板、地图与按需槽框另计。分段时间与原图对照见[验证方法](../test/performance/frame-demand.md)。默认 OCR 使用 CPU。[独立试用版](../test/performance/ocr/gpu-build.md)用 DirectML 和 D3D12 分别处理装备文字区域检测与三档字符识别。检测器与识别器采用独立分配策略，三档识别器共享队列。授权的游戏主界面可提前准备，无准备请求时首卡先用 CPU。参见[试用版预检、计算边界和性能对照](../test/performance/ocr/README.md)。
+
+### D3D12 的边界
+
+装备 OCR 在后台按卡片处理模型输入。这里有清晰的 GPU 输入、输出及失败边界，可以独立使用 D3D12。场景探测和 UI 呈现仍优先保证同帧撤销、设备恢复和低开销。当前不统一更换捕获、绘制和桌面端。
+
+| 环节 | 迁移成本与验证重点 |
+| --- | --- |
+| WGC 捕获 | [帧池](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.direct3d11captureframepool.createfreethreaded)仍接收 WinRT Direct3D 设备。移植计算着色器时需要核对跨 API 纹理、同一适配器、帧池占用与同步边界。 |
+| 客户区回读 | [D3D12 回读](https://learn.microsoft.com/en-us/windows/win32/direct3d12/readback-data-using-heaps)仍需回读缓冲区及完成信号。仅替换 Map 不能消除 CPU 消费者对完整原帧的依赖。 |
+| 绘制 | 保留 Direct2D、DirectComposition 和现有失败退避。[D3D11On12](https://learn.microsoft.com/en-us/windows/win32/direct3d12/direct3d-11-on-12)可用于互操作，需计入资源交接、刷新、CPU 开销和显存。 |
+| 桌面 | WebView2、攻略数据、进程管理和设置无须依赖 D3D12。 |
+
+若要评估进一步迁移，先独立比较原流程、仅减少像素回读、同范围回读再改 D3D12 三条路径，并做同版重复对照。固定真实输入、用户设置和硬件，检查误检与漏检、原帧边界、提交前失焦撤销、显存与帧时间尾部。另在真实游戏负载下验证可见高亮时间，避免把一次模型调用的收益当作游戏帧率变化。
+
+### 功能入口
 
 | 需要改什么 | 入口 | 约束 |
 |---|---|---|
@@ -39,7 +65,7 @@
 
 验证只覆盖决策片段，未驱动 Windows 热键、托盘、游戏或桌面进程。桌面端收到快捷键选项后调用 `remember` 保存选择，这条路径没有重发显示开关。桌面端主动重新选择写入 `visible: true`，与本例不同。不能据此推断发生频率。
 
-依据见 [桌面端](../src/desktop/src/main.rs) 的 `selection.json`、`remember` 与 `runtime`，[方案校验和能力](../src/shared/build_data/mod.rs) 的 `validate_selection` 与 `has_guidance`，[热键和托盘](../src/overlay/src/overlay.rs) 的 `poll_events`、`show_tray_menu`，以及 [主循环](../src/overlay/src/main.rs) 第 591–695 行。
+依据见 [桌面端](../src/desktop/src/main.rs) 的 `selection.json`、`remember` 与 `runtime`，[方案校验和能力](../src/shared/build_data/mod.rs) 的 `validate_selection` 与 `has_guidance`，[热键和托盘](../src/overlay/src/overlay.rs) 的 `poll_events`、`show_tray_menu`，以及 [历史主循环](https://github.com/HongHUD/HongHUD-D4/blob/a2afcc5c11a116835f611f0c08df0a405efc8365/src/overlay/src/main.rs#L591-L695)。
 
 ## 一、运行全景 · 改造前基线
 

@@ -1,5 +1,7 @@
 //! Decisions shared by the live loop and deterministic offline replays.
 mod display;
+mod live;
+pub(crate) use live::run_overlay;
 mod page;
 mod panels;
 pub(crate) use display::{Display, Publication};

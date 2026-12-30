@@ -32,6 +32,8 @@ struct Input {
     check_tree: bool,
     #[serde(default)]
     check_paragon: bool,
+    // Manually reviewed number of highlighted picker/preview controls, including zero.
+    expect_paragon_controls: Option<usize>,
     // A manually inspected edge view with no reliable anchors may explicitly
     // require *no* lock or marks. Never infer this flag from the algorithm.
     tree_lock: Option<bool>,
@@ -66,7 +68,7 @@ enum StripLabel {
     Visible(bool),
 }
 
-fn classify(p: &[u8], (w, h): (usize, usize), evidence: Evidence) -> crate::scene::Scene {
+pub(super) fn classify(p: &[u8], (w, h): (usize, usize), evidence: Evidence) -> crate::scene::Scene {
     let mut class = ClassFrame::new(p, w, h).unwrap();
     class.gpu = Some(evidence);
     let frame = crate::paragon::Frame {
@@ -175,6 +177,66 @@ fn enchant_panel() {
     }
 }
 
+// Keep one original texture and one exact-size staging texture. WGC already
+// reuses its frame pool; per-file uploads used to grow the driver's deferred
+// allocation cache in proportion to the number of pictures in a replay.
+struct ReplayTextures {
+    original: (usize, usize),
+    client: (usize, usize),
+    src: ID3D11Texture2D,
+    staging: ID3D11Texture2D,
+}
+
+impl ReplayTextures {
+    fn upload(
+        cache: &mut Option<Self>,
+        gpu: &mut Hardware,
+        pixels: &[u8],
+        original: (usize, usize),
+        client: (usize, usize),
+    ) -> (ID3D11Texture2D, ID3D11Texture2D) {
+        if let Some(t) = cache.as_ref() {
+            if (t.original, t.client) == (original, client) {
+                let pitch = original.0.checked_mul(4).unwrap();
+                assert_eq!(Some(pixels.len()), pitch.checked_mul(original.1));
+                // SAFETY: the complete original has the matching BGRA stride.
+                // The previous iteration's same-frame readback has completed.
+                unsafe {
+                    gpu.ctx.UpdateSubresource(
+                        &t.src, 0, None, pixels.as_ptr().cast(), pitch.try_into().unwrap(), 0,
+                    );
+                }
+                return (t.src.clone(), t.staging.clone());
+            }
+            if t.client.1 != client.1 {
+                // This template scale will be replaced by the next dispatch.
+                gpu.detector.layout = None;
+            }
+            drop(cache.take());
+            // Only at a replay surface rebuild, never on a steady frame or on
+            // the game's capture thread. Release deferred driver allocations
+            // before uploading the next independent original.
+            if let Ok(device) = gpu.dev.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>() {
+                unsafe {
+                    gpu.ctx.ClearState();
+                    device.Trim();
+                }
+            }
+        }
+        let src = gpu.upload(pixels, original);
+        let staging = whispers::texture(
+            &gpu.dev,
+            client.0 as _,
+            client.1 as _,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            D3D11_BIND_FLAG(0),
+            None,
+        ).unwrap();
+        *cache = Some(Self { original, client, src: src.clone(), staging: staging.clone() });
+        (src, staging)
+    }
+}
+
 #[test]
 #[ignore = "requires a verified D4_REAL_FRAMES manifest and D3D11 hardware"]
 fn replay() {
@@ -191,6 +253,12 @@ fn replay() {
     let mut log = fs::File::create_new(std::env::var_os("D4_REAL_RESULTS").unwrap()).unwrap();
     let mut gpu = Hardware::new();
     gpu.enable_skill_profile();
+    let mut surfaces = None;
+    // The regular result schema stays unchanged for the pinned replay checker.
+    let mut card_probe = std::env::var_os("D4_REAL_CARD_PROBE")
+        .map(|path| fs::File::create_new(path).unwrap());
+    gpu.detector.request_cards = card_probe.is_some();
+    let mut details = crate::capture::plan::Details::default();
     let mut world = whispers::Detector::new(&gpu.dev).unwrap();
     let mut pixels = crate::capture::ClientBuffer::default();
     let mut errors = Vec::new();
@@ -241,11 +309,13 @@ fn replay() {
         step,
         check_tree,
         check_paragon,
+        expect_paragon_controls,
         tree_lock,
         bullet_rows,
         marker_rows,
     } in inputs
     {
+        assert!(check_paragon || expect_paragon_controls.is_none(), "{id}: controls require check_paragon");
         let (p, source) = load_original(std::path::Path::new(&path), [x, y, w, h]);
         assert!(
             ids.insert(id.clone()) && !id.is_empty(),
@@ -259,17 +329,8 @@ fn replay() {
             x <= source.0 - w && y <= source.1 - h,
             "{id}: invalid client"
         );
-        let src = gpu.upload(&p, source);
         let size = (w, h);
-        let staging = whispers::texture(
-            &gpu.dev,
-            w as _,
-            h as _,
-            DXGI_FORMAT_B8G8R8A8_UNORM,
-            D3D11_BIND_FLAG(0),
-            None,
-        )
-        .unwrap();
+        let (src, staging) = ReplayTextures::upload(&mut surfaces, &mut gpu, &p, source, size);
         gpu.skill_previous_lock(sequence.as_ref().is_some_and(|s| s.class_locked()));
         let t = Instant::now();
         let vision = gpu
@@ -369,11 +430,38 @@ fn replay() {
             input_cost(&mut gpu, &src, (x, y), &pixels, size, &id);
         }
         let detected = classify(&pixels, size, found);
+        // Only a recording provides a predecessor. Keep the full read above
+        // as the byte and classification reference, never as a second vote.
+        use crate::capture::Pixels;
+        let demand = sequence.as_ref().map_or(Pixels::Client, |s| s.demand(found));
+        let region = (demand == Pixels::Details).then(|| {
+            assert!(details.read(&gpu.dev, &gpu.ctx, &src, (x, y), size));
+            let page = pixels.view(w, h);
+            let rect = crate::hero_select::region(&page).unwrap();
+            assert_eq!(crate::panel_text::copy(&page, rect), details.bytes, "{id}: region");
+            details.bytes.as_slice()
+        });
         let mut global_bounds = [None; 2];
-        let global = (global_candidate.is_some() || std::env::var_os("D4_REAL_GLOBAL").is_some()).then(|| {
+        let global = (global_candidate.is_some() || card_probe.is_some() || std::env::var_os("D4_REAL_GLOBAL").is_some()).then(|| {
+            let evidence = found.global_card;
             let start = Instant::now();
             let found = crate::affix_card::CardLocator::default().find_global(&pixels, size, -1);
             let elapsed = start.elapsed().as_micros();
+            if let Some(sidecar) = card_probe.as_mut() {
+                assert_ne!(evidence, CardEvidence::Unavailable, "{id}: missing GPU card result");
+                if std::env::var_os("D4_REAL_CARD_VERIFY").is_some() {
+                    gpu.detector.card_probe.as_ref().unwrap().verify_samples(
+                        &gpu.dev, &gpu.ctx, &pixels, size, &id,
+                    );
+                }
+                assert!(found.is_none() || evidence == CardEvidence::Possible, "{id}: GPU rejected card");
+                writeln!(sidecar, "{}", serde_json::json!({"id":id, "probe":evidence,
+                    "global":found.is_some(), "observed":format!("{detected:?}"), "cpu_us":elapsed,
+                    "pixels":demand, "bgra":match demand {
+                        Pixels::Client => pixels.len(), Pixels::Details => region.unwrap().len(),
+                        Pixels::EvidenceOnly => 0,
+                    }})).unwrap();
+            }
             if let Some(card) = &found {
                 global_bounds = [Some(card.hovered), card.equipped];
             }
@@ -493,7 +581,9 @@ fn replay() {
                 crate::overlay::Direct2DOverlay::inspect_rune_paint(build, *variant, &page, m)
             }).unwrap_or_default());
         }
-        let trace = sequence.as_mut().map(|s| s.observe(detected, f, &page, source, step, &mut errors));
+        let trace = sequence.as_mut().map(|s| {
+            s.observe(detected, f, &page, demand, region, source, step, &mut errors)
+        });
         let map_detail = maps.as_mut().map(|replay| {
             replay.inspect(&id, &page, f, detected, sequence.as_ref(), global_bounds)
         });
@@ -584,7 +674,12 @@ fn replay() {
                 std::env::var_os("D4_REAL_PARAGON_GUIDE")
                     .expect("check_paragon requires D4_REAL_PARAGON_GUIDE"),
             );
-            crate::overlay::real_paragon::inspect(&page, field, &guide, &id)
+            let draw = crate::overlay::real_paragon::inspect(&page, field, &guide, &id);
+            if let Some(expected) = expect_paragon_controls {
+                let count = draw["controls"].as_array().map_or(0, Vec::len);
+                assert_eq!(count, expected, "{id}: highlighted paragon controls");
+            }
+            draw
         });
         let war = crate::warplan::replay_evidence(&page);
         let activity = activities.as_mut().map(|a| {

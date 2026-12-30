@@ -1,6 +1,8 @@
 # 工程文档导航
 
-日常使用先读玩家说明，修改代码从开发与启动开始。验收、性能和回放记录反映文中标记的版本、设备与时间，不能替代当前版本的回归结果。
+日常使用先读[玩家说明](player-guide.md)。接手开发从[工程地图](ARCHITECTURE.md)进入，按任务找到源码，再选[本地构建](development.md)和[验证范围](../test/README.md)。[测试资产与缓存](maintenance.md)说明实验、历史基线、原图和可重建文件的边界。
+
+当前开发命令以以上入口为准。下方验收、性能、专题记录中的命令和行号属于当时的版本。先核对[画面证据规范](scene-detection.md#游戏画面证据规范)和[当前用例清单](../test/overlay/release-cases.json)，不要照搬旧的整组测试命令。
 
 继续游戏画面检测工作，先看[Phase 8 非实机验收与待补项](phase8-validation.md)、[下一步与开发顺序](scene-review-roadmap.md)和[03 遗留项](scene-review-roadmap.md#03-遗留项)。
 
@@ -27,6 +29,7 @@
 - [用带注释的 Tag 发布 Windows 便携版](release-highlights.md) · [悬浮层检查](release-highlights.md#悬浮层检查) · [下载文件名](release-highlights.md#windows-下载文件名)
 
 - [场景识别规则与回放范围](scene-detection.md) · [GPU 场景检测](scene-detection.md#gpu-场景检测) · [GPU 回放与计时](scene-detection.md#gpu-回放与计时) · [模板质量与运行容差](scene-detection.md#模板质量与运行容差) · [角色选择界面](scene-detection.md#角色选择界面) · [断线弹窗](scene-detection.md#断线弹窗) · [游戏主界面](scene-detection.md#游戏主界面) · [四项纹理回放结果](scene-detection.md#四项纹理回放结果) · [技能栏职业识别](scene-detection.md#技能栏职业识别) · [大地图](scene-detection.md#大地图) · [职业确认状态机](scene-detection.md#职业确认状态机)
+- [GPU 任务与按需回读](overlay-runtime.md#同帧计算与回读) · [装备与回读对照](../test/performance/frame-demand.md) · [三类面板对照](../test/performance/panel-probes.md) · [D3D12 文字检测、识别与首卡对照](../test/performance/ocr/README.md) · [GPU 试用版](../test/performance/ocr/gpu-build.md)
 - [悬浮层运行架构与失效规则](overlay-runtime.md) · [五阶段验收与实测数据](overlay-runtime-validation.md)
 - [游戏数据建模](game-data.md) · [技能树分类图标](game-data.md#技能树分类图标)
 - [调谐棱柱图标与词缀池核验](prisms.md)

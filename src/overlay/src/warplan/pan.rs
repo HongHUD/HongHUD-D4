@@ -1,30 +1,31 @@
 //! Register a translated controller tree from visible passive rims. The
 //! randomized route on the left never enters the correspondence search.
-use super::{Mouse, WarplanBranch};
+use super::{AnchorSearch, Mouse, WarplanBranch};
+
+pub(crate) const ANCHOR_RAYS: [(i32, i32, i32, i32); 16] = [
+    (21, 0, 23, 0),
+    (-21, 0, -23, 0),
+    (0, 21, 0, 23),
+    (0, -21, 0, -23),
+    (15, 15, 16, 16),
+    (-15, -15, -16, -16),
+    (15, -15, 16, -16),
+    (-15, 15, -16, 16),
+    (19, 8, 21, 9),
+    (-19, -8, -21, -9),
+    (19, -8, 21, -9),
+    (-19, 8, -21, 9),
+    (8, 19, 9, 21),
+    (-8, -19, -9, -21),
+    (8, -19, 9, -21),
+    (-8, 19, -9, 21),
+];
 
 impl Mouse<'_> {
     // Search in the same right-relative units as center() and rim_at().
     // Test opposite sides first to discard flat background early.
-    fn anchors(&self, gain: i32) -> Vec<(i32, i32)> {
+    pub(super) fn anchors(&self, gain: i32) -> Vec<(i32, i32)> {
         let mut candidates = Vec::new();
-        let rays = [
-            (21, 0, 23, 0),
-            (-21, 0, -23, 0),
-            (0, 21, 0, 23),
-            (0, -21, 0, -23),
-            (15, 15, 16, 16),
-            (-15, -15, -16, -16),
-            (15, -15, 16, -16),
-            (-15, 15, -16, 16),
-            (19, 8, 21, 9),
-            (-19, -8, -21, -9),
-            (19, -8, 21, -9),
-            (-19, 8, -21, 9),
-            (8, 19, 9, 21),
-            (-8, -19, -9, -21),
-            (8, -19, 9, -21),
-            (-8, 19, -9, 21),
-        ];
         // Map each axis once per frame instead of dividing for every ray.
         let xs: [i32; 704] = std::array::from_fn(|i| self.pos(1340 + i as i32, 0).0);
         let ys: [i32; 680] = std::array::from_fn(|i| self.pos(0, 275 + i as i32).1);
@@ -35,7 +36,7 @@ impl Mouse<'_> {
             for x in (1365 + y % 3..2019).step_by(3) {
                 let mut votes = 0;
                 let mut strength = 0;
-                for (i, (a, b, c, d)) in rays.iter().enumerate() {
+                for (i, (a, b, c, d)) in ANCHOR_RAYS.iter().enumerate() {
                     let contrast = (light(x + c, y + d) - light(x + a, y + b)) * gain;
                     votes += i32::from(contrast >= 12);
                     strength += contrast.clamp(-35, 35);
@@ -48,19 +49,28 @@ impl Mouse<'_> {
                 }
             }
         }
-        candidates.sort_unstable_by(|a, b| b.cmp(a));
-        let mut centers = Vec::new();
-        for (_, x, y) in candidates {
-            if centers.iter().all(|&(u, v)| x.abs_diff(u) > 8 || y.abs_diff(v) > 8) {
-                centers.push((x, y));
-                if centers.len() == 64 {
-                    break;
-                }
+        rank_anchors(candidates)
+    }
+}
+
+pub(crate) fn rank_anchors(mut candidates: Vec<(i32, i32, i32)>) -> Vec<(i32, i32)> {
+    candidates.sort_unstable_by(|a, b| b.cmp(a));
+    let mut centers = Vec::new();
+    for (_, x, y) in candidates {
+        if centers
+            .iter()
+            .all(|&(u, v)| x.abs_diff(u) > 8 || y.abs_diff(v) > 8)
+        {
+            centers.push((x, y));
+            if centers.len() == 64 {
+                break;
             }
         }
-        centers
     }
+    centers
+}
 
+impl Mouse<'_> {
     // The controller initially centers the root, including when the route
     // on the left has focus. Repeated rows of passive discs can otherwise
     // tie or favor a different row. A white diamond must cross all four
@@ -104,14 +114,32 @@ impl Mouse<'_> {
         icon.score(&frame, Anchor::Right, x, 698., 117.) >= 0.62
     }
 
+    #[cfg(test)]
     pub(super) fn panned_nodes(&self, branch: &WarplanBranch) -> Option<Vec<(u32, i32, i32)>> {
+        self.panned_nodes_with_gpu(branch, &mut AnchorSearch::new(None))
+    }
+
+    pub(super) fn panned_nodes_with_gpu(
+        &self,
+        branch: &WarplanBranch,
+        search: &mut AnchorSearch<'_>,
+    ) -> Option<Vec<(u32, i32, i32)>> {
         let gain = if self.dimmed() { 2 } else { 1 };
         if self.centered_focus() && self.root_art(branch) {
             let root = branch.nodes.iter().find(|n| n.kind == "root")?;
             let (x, y) = Self::center(root)?;
             return self.project_visible(branch, 1671 - x, 558 - y, gain);
         }
-        let anchors = self.anchors(gain);
+        search.requested = true;
+        let cpu;
+        let size = (self.0.width as usize, self.0.height as usize);
+        let anchors = if let Some(centers) = search.gpu.and_then(|g| g.anchors(size, self.0.sidebar, gain)) {
+            crate::telemetry::count("gpu_warplan_used");
+            centers
+        } else {
+            cpu = self.anchors(gain);
+            &cpu
+        };
         let nodes: Vec<_> = branch
             .nodes
             .iter()
@@ -121,7 +149,7 @@ impl Mouse<'_> {
         // Each observed disc votes once for each possible translation.
         // Group near-identical translations without quantizing across bin edges.
         let mut votes = Vec::new();
-        for &(x, y) in &anchors {
+        for &(x, y) in anchors {
             for &(node, (u, v)) in &nodes {
                 if node.kind == "passive" {
                     votes.push((x - u, y - v));

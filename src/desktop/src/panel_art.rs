@@ -118,30 +118,31 @@ fn embedded_panel_smoke() {
                     &panel,
                     r#"(async()=>{
                   try {
-                    beginGuide();
-                    if(!importDialog.open)throw Error('missing import dialog');
-                    previewGuide(99,build,variantIndex,true,false);
-                    if($('offer-options').children.length!==build.variants.length)throw Error('missing plans');
+                    importFlow.beginGuide();
+                    const dialog = $('import-dialog');
+                    if(!dialog.open)throw Error('missing import dialog');
+                    previewGuide(99,session.build,session.variantIndex,true,false);
+                    if($('offer-options').children.length!==session.build.variants.length)throw Error('missing plans');
                     await Promise.all([...$('offer-options').querySelectorAll('img')].map(x=>x.decode()));
                     const mark=$('offer-options').querySelector('.inventory');
                     if(mark){
                       mark.onpointermove();
-                      if(!offerCard.querySelector('.card-body'))throw Error('missing preview card');
+                      if(!dialog.querySelector('.preview-item .card-body'))throw Error('missing preview card');
                       mark.onpointerleave();
                     }
-                    cancelGuide();
-                    if(importDialog.open)throw Error('cannot cancel');
+                    importFlow.cancelGuide();
+                    if(dialog.open)throw Error('cannot cancel');
                     for(const id of ['gear','skills','boards','merc','warplan']){
                       const tab=document.getElementById('tab-'+id);
                       tab.click();
                       if(tab.getAttribute('aria-selected')!=='true')throw Error(id+' tab');
-                      if(id==='gear'&&items(id).length){
+                      if(id==='gear'&&guideModel.items(id).length){
                         document.querySelector('.piece .slot').click();
                         await Promise.all(['ItemBody','ItemTitle','ItemLore'].map(f=>document.fonts.load('18px '+f)));
                         if(!document.querySelector('.card-body'))throw Error('missing item card');
                       }
                       const imgs=[...document.querySelectorAll('#reader img,#reader svg image')];
-                      if(!imgs.length && items(id).length)throw Error(id+' empty');
+                      if(!imgs.length && guideModel.items(id).length)throw Error(id+' empty');
                       const urls=new Set(imgs.map(x=>x.src||x.getAttribute('href')));
                       await Promise.all([...urls].map(async src=>{
                         const img=new Image();img.src=src;

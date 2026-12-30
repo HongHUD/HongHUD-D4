@@ -1,3 +1,4 @@
+const {panelScript,launchPanelBrowser}=require('./panel-harness.cjs');
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -5,15 +6,14 @@ const path=require('node:path');
 
 // Local Chromium, with the same HTML, styles, script and IPC boundary as the desktop.
 if(process.env.D4_SHELF_DRAG) test('shelf pointer drag, both groups, filters and click isolation',async t=>{
-  const browser=await require('playwright-core').chromium.launch({headless:true});
+  const browser=await launchPanelBrowser();
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:1220,height:820}});
   await page.context().setOffline(true);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   const read=ext=>fs.readFileSync(path.join(__dirname,'../../src/desktop/web/panel.'+ext),'utf8');
-  const js=read('js').replace('/* OVERLAY_STATES */',
-    'const overlayStates={};window.sent=[];window.ipc={postMessage(m){sent.push(JSON.parse(m))}};');
+  const js=panelScript('window.sent=[];window.ipc={postMessage(m){sent.push(JSON.parse(m))}};');
   await page.setContent(read('html').replace('/* PANEL_CSS */',read('css')).replace('/* PANEL_JS */',js));
   async function show(stars,others){
     await page.evaluate(([a,b])=>{
@@ -45,7 +45,8 @@ if(process.env.D4_SHELF_DRAG) test('shelf pointer drag, both groups, filters and
   assert.equal(await page.locator('.shelf-divider').count(),1);
   await row('D').locator('.guide-open').click();
   assert.equal((await messages())[0].action,'open');
-  await page.evaluate(()=>{build={bd:'D'};openingId=null;drawShelf();});
+  await page.evaluate(()=>{session.build={bd:'D',variants:[{nodes:[],gearAffixes:[]}]};});
+  await show('AB','CD');
   assert.equal(await order(),'ABCD');
   await drag('A','B',true,true);
   await drag('D','C',false);
@@ -64,7 +65,7 @@ if(process.env.D4_SHELF_DRAG) test('shelf pointer drag, both groups, filters and
   await show('ABCD','');
   await drag('A',null,false);
   await show('A','BCD');
-  await page.evaluate(()=>{cards[1].title=cards[3].title='筛选';});
+  await page.evaluate(()=>setShelf([..."ABCD"].map((id,i)=>({id,title:i%2?'筛选':'攻略 '+id,class:'Rogue',starred:i===0}))));
   await page.fill('#guide-search','筛选');
   assert.equal(await order(),'BD');
   await drag('B','D',false,true);

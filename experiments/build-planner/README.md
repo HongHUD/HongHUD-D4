@@ -1,14 +1,16 @@
 # HongHUD 八职业界面预览
 
+> 本目录用于隔离实验。当前正式面板入口和验证方式见[工程地图](../../docs/ARCHITECTURE.md)。实验构筑和导出仅留在本机，不用于游戏画面回归，不随包发布。
+
 在仓库根目录使用带 Pillow 和 WebP 支持的 Python 3.11+ 执行以下命令。已验证的客户端为国服 3.3.1 build 74542，已安装简中资源。
 
 ```powershell
-python -X utf8 experiments/build-planner/extract.py "E:\Games\Diablo IV"
-python -X utf8 experiments/build-planner/library.py "E:\Games\Diablo IV"
-python -X utf8 experiments/build-planner/planner_data.py "E:\Games\Diablo IV"
-python -X utf8 experiments/build-planner/planner_art.py "E:\Games\Diablo IV"
-python -X utf8 experiments/build-planner/formula_data.py "E:\Games\Diablo IV"
-python -X utf8 experiments/build-planner/native_ui.py "E:\Games\Diablo IV"
+python -X utf8 experiments/build-planner/extract.py "<游戏安装目录>"
+python -X utf8 experiments/build-planner/library.py "<游戏安装目录>"
+python -X utf8 experiments/build-planner/planner_data.py "<游戏安装目录>"
+python -X utf8 experiments/build-planner/planner_art.py "<游戏安装目录>"
+python -X utf8 experiments/build-planner/formula_data.py "<游戏安装目录>"
+python -X utf8 experiments/build-planner/native_ui.py "<游戏安装目录>"
 node experiments/build-planner/build.cjs --serve
 ```
 
@@ -18,14 +20,14 @@ node experiments/build-planner/build.cjs --serve
 
 角色背景取自客户端内的职业外观宣传图。预览需要当前版本资源库中的卡片边框、分隔线、神符和封印词条。方案、品质、目标词条、等级和技能分配为交互示例，不代表实际角色。装备、技能加点和巅峰盘变更后自动重新计算。悬停预览、点击固定、Esc 收起。星标仅在本次页面有效。
 
-在 build 74542 中，同名神符「骄狂」保留有图标和词缀的 2584017。无独立图标和词缀的 2393546 保留在 scan.json，图鉴不重复列出。已有该版本资源库时可运行 `python -X utf8 experiments/build-planner/library.py "E:\Games\Diablo IV" --audit-only` 重建清单。
+在 build 74542 中，同名神符「骄狂」保留有图标和词缀的 2584017。无独立图标和词缀的 2393546 保留在 scan.json，图鉴不重复列出。已有该版本资源库时可运行 `python -X utf8 experiments/build-planner/library.py "<游戏安装目录>" --audit-only` 重建清单。
 
 ## 当前版本资源库
 
 使用国服 3.3.1 build 74542，按本地赛季表的 S16「泰瑞尔之谋」筛选。客户端可包含历史内容，筛选依据是当前树、棋盘的直接引用、物品类型、简中正式名称、版本标志与关联神符。旧赛季专属条目、测试占位和商城外观不列入。常驻物品可能保留早期内部名。静态表不能证明服务器当前启用或掉落某件物品。共享 UI 图集以原图存放，切片数量不等于物品数量。
 
 ```powershell
-python -X utf8 experiments/build-planner/library.py "E:\Games\Diablo IV"
+python -X utf8 experiments/build-planner/library.py "<游戏安装目录>"
 python -X utf8 experiments/build-planner/verify_library.py
 node experiments/build-planner/browse.cjs
 ```

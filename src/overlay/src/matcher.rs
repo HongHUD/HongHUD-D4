@@ -4,6 +4,9 @@ use crate::motion::TreeMotion;
 use std::path::Path;
 use std::time::Instant;
 
+mod hubs;
+pub(crate) use hubs::{HubLayout, HubTemplates};
+
 const HUB_SPECS: [(&str, f32, f32); 6] = [
     ("hub_basic.webp", 1265.5, 1083.8),
     ("hub_core.webp", 966.3, 1618.6),
@@ -243,12 +246,7 @@ fn extract_bgra_roi_gray(
 ) -> (usize, usize, f32) {
     let rw = roi.w as usize;
     let rh = roi.h as usize;
-    let (dw, dh, wscale) = if rw > max_w {
-        let s = max_w as f32 / rw as f32;
-        (max_w, ((rh as f32 * s).round() as usize).max(16), s)
-    } else {
-        (rw, rh, 1.0)
-    };
+    let (dw, dh, wscale) = hubs::dimensions(roi, max_w);
     out.clear();
     out.resize(dw * dh, 0);
     let step_x = rw as f32 / dw as f32;
@@ -301,7 +299,7 @@ fn find_best_coarse<const SIZE: usize>(
     let max_y = h - SIZE;
     let max_x = w - SIZE;
     // Use exact 1px stride on compact levels (Panel & Max-Zoom), 2px stride only on wide zoomed-out levels
-    let stride = if w > 260 { 2usize } else { 1usize };
+    let stride = hubs::stride(w);
 
     let mut y = 0usize;
     while y <= max_y {
@@ -966,47 +964,54 @@ impl SkillTreeMatcher {
         fh: usize,
         roi: RectI,
         is_panel: bool,
+        gpu: Option<&crate::capture::panels::HubPeaks>,
         cancelled: &impl Fn() -> bool,
     ) -> Option<(f32, f32, f32)> {
-        let work_max_w = if is_panel { 360 } else { 640 };
+        let view = if is_panel { ViewKind::Panel } else { ViewKind::Fullscreen };
+        let gpu = gpu.filter(|g| {
+            g.layout.roi == roi && g.layout.view == view && g.templates.same(&self.hub_templates())
+        });
+        let layout;
         let mut gray = Vec::new();
-        let (gw, gh, wscale) = extract_bgra_roi_gray(bgra, fw, roi, work_max_w, &mut gray);
-
-        let fracs: &[f32] = if is_panel {
-            &[0.088, 0.110, 0.138, 0.172, 0.215, 0.270]
+        let plan = if let Some(peaks) = gpu {
+            crate::telemetry::count("gpu_skill_hubs_used");
+            &peaks.layout
         } else {
-            &[0.032, 0.0355, 0.040, 0.050, 0.063, 0.079, 0.099, 0.124]
+            layout = HubLayout::new((fw, fh), view);
+            extract_bgra_roi_gray(bgra, fw, roi, layout.width, &mut gray);
+            &layout
         };
-
+        let (gw, gh, wscale) = (plan.width, plan.height, plan.sampling);
         let mut peaks = Vec::new();
         let mut small = Vec::new();
         let mut int_sum = Vec::new();
         let mut int_sq = Vec::new();
 
-        for &frac in fracs {
-            let ipx = gw as f32 * frac;
-            if ipx < 12.0 {
-                continue;
+        for (li, level) in plan.levels.iter().enumerate() {
+            let (nw, nh, ipx) = (level.width, level.height, level.icon);
+            if gpu.is_none() {
+                resize_gray(&gray, gw, gh, nw, nh, &mut small);
+                build_integrals(&small, nw, nh, &mut int_sum, &mut int_sq);
             }
-            let s = COARSE_T as f32 / ipx;
-            let nw = ((gw as f32 * s).round() as usize).max(COARSE_T + 2);
-            let nh = ((gh as f32 * s).round() as usize).max(COARSE_T + 2);
-            resize_gray(&gray, gw, gh, nw, nh, &mut small);
-            build_integrals(&small, nw, nh, &mut int_sum, &mut int_sq);
 
             for (idx, tmpl) in self.tmpls.iter().enumerate() {
                 if cancelled() {
                     return None;
                 }
-                let (sc, mx, my) = find_best_coarse::<COARSE_T>(
-                    &small,
-                    nw,
-                    nh,
-                    &int_sum,
-                    &int_sq,
-                    &tmpl.t18_zm,
-                    tmpl.t18_l2,
-                );
+                let (sc, mx, my) = if let Some(data) = gpu {
+                    let (score, at) = data.scores[li * self.tmpls.len() + idx];
+                    (score, at % nw, at / nw)
+                } else {
+                    find_best_coarse::<COARSE_T>(
+                        &small,
+                        nw,
+                        nh,
+                        &int_sum,
+                        &int_sq,
+                        &tmpl.t18_zm,
+                        tmpl.t18_l2,
+                    )
+                };
                 if sc >= 0.42 {
                     let cx = (mx as f32 + COARSE_T as f32 * 0.5) * gw as f32 / nw as f32;
                     let cy = (my as f32 + COARSE_T as f32 * 0.5) * gh as f32 / nh as f32;
@@ -1444,7 +1449,7 @@ impl SkillTreeMatcher {
         fh: usize,
         cursor: (f32, f32),
     ) -> MatchResult {
-        self.acquire_until_cancelled(bgra, fw, fh, cursor, || false)
+        self.acquire_until_cancelled(bgra, fw, fh, cursor, None, || false)
     }
 
     pub fn acquire_until_cancelled(
@@ -1453,6 +1458,7 @@ impl SkillTreeMatcher {
         fw: usize,
         fh: usize,
         cursor: (f32, f32),
+        peaks: Option<&crate::capture::panels::HubPeaks>,
         cancelled: impl Fn() -> bool,
     ) -> MatchResult {
         let t0 = Instant::now();
@@ -1491,7 +1497,7 @@ impl SkillTreeMatcher {
             }
             self.drawer=crate::skill_progress::drawer::bounds(&RimFrame{pixels:bgra,width:fw,height:fh},view);
             if let Some((scale, tx, ty)) =
-                match self.match_hubs_pyramid(bgra, fw, fh, roi, view == ViewKind::Panel, &cancelled) {
+                match self.match_hubs_pyramid(bgra, fw, fh, roi, view == ViewKind::Panel, peaks, &cancelled) {
                     Some(pose)
                         if self.class_confirmed
                             && pose.0 * SKILL_ART_WIDTH >= fh as f32 * 0.043 =>
@@ -1540,7 +1546,7 @@ mod tests {
         let project = Path::new(env!("CARGO_MANIFEST_DIR"));
         let data = project.join("../../data");
         let assets = data.join("assets");
-        let build = BuildData::load(&data.join("build_25BM.json")).unwrap();
+        let build = BuildData::load(&project.join("../../test/fixtures/build_25BM.json")).unwrap();
         let mut matcher = SkillTreeMatcher::for_build(&assets, &assets, &build).unwrap();
         matcher.set_skill_view(Some(view), true);
         let path = project.join(format!("../../test/fixtures/skill-pair-{name}.webp"));

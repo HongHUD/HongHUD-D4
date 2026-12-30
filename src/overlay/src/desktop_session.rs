@@ -1,10 +1,10 @@
-use crate::affix::AffixStyle;
+use crate::session;
 #[path = "../../shared/boss_notice.rs"]
 mod boss_notice;
 use boss_notice::{BossNotice, PERIOD};
 use crate::build_data::BuildData;
 use crate::telemetry::{self, Level};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{fs, io};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -53,18 +53,7 @@ macro_rules! status_enum {
 
 overlay_states!(status_enum);
 
-#[derive(Deserialize)]
-pub struct Selection {
-    pub revision: u64,
-    pub build_key: String,
-    pub build: BuildData,
-    pub variant: usize,
-    // Older snapshots always include an explicit choice. An omitted field on
-    // a running session means keep the most recent F9 or tray choice.
-    pub visible: Option<bool>,
-    #[serde(default)]
-    pub affix_style: AffixStyle,
-}
+pub type Selection = session::Selection<BuildData>;
 
 impl Selection {
     /// Validate the desktop snapshot before resolving local choices. Returns
@@ -91,34 +80,8 @@ impl Selection {
     }
 }
 
-#[derive(PartialEq, Eq, Serialize)]
-pub struct DesktopStatus {
-    pub revision: u64,
-    pub bd: String,
-    pub variant: usize,
-    pub visible: bool,
-    pub visibility_requested: bool,
-    pub state: OverlayState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hero: Option<crate::hero_select::Details>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub previous_hero: Option<crate::hero_select::Details>,
-    pub game_class: Option<&'static str>,
-    // Part of internal change detection even when class and state are
-    // already None/Idle. There is no new desktop protocol state.
-    #[serde(skip)]
-    pub reset_character: bool,
-    pub error: Option<String>,
-    pub affix_issue: Option<&'static str>,
-}
-
-#[derive(PartialEq, Eq, Serialize)]
-struct Snapshot {
-    #[serde(flatten)]
-    current: DesktopStatus,
-    last_match: Option<OverlayState>,
-    last_problem: Option<String>,
-}
+pub type DesktopStatus = session::Status<OverlayState, crate::hero_select::Details, &'static str>;
+type Snapshot = session::Snapshot<OverlayState, crate::hero_select::Details, &'static str>;
 
 impl Snapshot {
     fn next(current: DesktopStatus, previous: Option<&Self>) -> Self {
@@ -277,7 +240,7 @@ mod tests {
         }
         build.variants[0].source.as_mut().unwrap().number = 2;
         assert!(build.validate_selection(0).is_err());
-        let legacy = BuildData::load(std::path::Path::new("../../data/build_25BM.json")).unwrap();
+        let legacy = BuildData::load(std::path::Path::new("../../test/fixtures/build_25BM.json")).unwrap();
         assert!(crate::load_skill_matcher(assets, assets, &legacy).is_some());
     }
 
@@ -726,7 +689,7 @@ impl DesktopSession {
             return None;
         }
         self.next_poll = now + Duration::from_millis(120);
-        self.stopping = self.dir.join("stop").exists();
+        self.stopping = self.dir.join(session::STOP_FILE).exists();
         if self.stopping {
             return None;
         }
@@ -747,7 +710,7 @@ impl DesktopSession {
     }
 
     fn read_selection(&mut self) -> io::Result<Option<Selection>> {
-        let path = self.dir.join("selection.json");
+        let path = self.dir.join(session::SELECTION_FILE);
         let modified = fs::metadata(&path)?.modified()?;
         if self.selection_modified == Some(modified) {
             return Ok(None);
@@ -766,7 +729,7 @@ impl DesktopSession {
             return;
         };
         let pending = self.dir.join("status.tmp");
-        match fs::write(&pending, data).and_then(|()| fs::rename(&pending, self.dir.join("status.json"))) {
+        match fs::write(&pending, data).and_then(|()| fs::rename(&pending, self.dir.join(session::STATUS_FILE))) {
             Ok(()) => self.last_status = Some(status),
             Err(error) => {
                 telemetry::event(Level::Warn, "overlay_status_write_failed", error);

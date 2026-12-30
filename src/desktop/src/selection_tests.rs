@@ -179,22 +179,22 @@ fn platform_panels_offline() -> Result<()> {
                     const rendered=new Set();
                     try {
                         await window.language;
-                        if(!gameText)throw Error('English unavailable');
+                        if(!catalogs.gameText)throw Error('English unavailable');
                         for(const [b,hints,plans] of window.samples)for(const [i,v] of b.variants.entries()){
                             where=b.bd+'/'+i;
                             if(!v.totalPoints){
                                 if(Object.keys(v.source?.warplan||{}).length){
                                     show(b,i,1,true,null,hints,plans);
-                                    browse('warplan');
+                                    reader.browse('warplan');
                                     if(!document.querySelector('.slot.has-plan'))throw Error('war plan only');
                                 }
                                 continue;
                             }
                             show(b,i,1,true,null,hints,plans);
-                            browse('gear');
+                            reader.browse('gear');
                             const item=v.gearAffixes?.find(t=>t.labels?.length);
                             if(item&&!rendered.has(b.bd)){
-                                const card=await targetPreview(item,b,v);
+                                const card=await targetCards.targetPreview(item,b,v);
                                 if(!card.grade || !card.rows.some(r=>r.kind==='title') ||
                                     !card.rows.some(r=>r.label) || card.rows.some(r=>r.label&&!item.labels.includes(r.label)))
                                     throw Error('target card');
@@ -202,13 +202,13 @@ fn platform_panels_offline() -> Result<()> {
                             }
                             const rows=document.querySelectorAll('.piece');
                             if(rows.length!==Object.keys(v.source.gear).length)throw Error('slots '+rows.length);
-                            if(!rows.length && talismanModel(v,b) && ($('talisman').hidden ||
+                            if(!rows.length && talisman.talismanModel(v,b) && ($('talisman').hidden ||
                                 $('reader').dataset.mode!=='overview' || $('slots').parentElement.hidden))
                                 throw Error('missing standalone talisman');
                             for(const r of rows)r.querySelector('button').click();
-                            browse('skills');
+                            reader.browse('skills');
                             if(!document.querySelector('.talent.chosen'))throw Error('skill');
-                            browse('boards');
+                            reader.browse('boards');
                             const gates=document.querySelectorAll('.gate-link').length;
                             if(window.multiSeasonSample && v.paragon.length && !v.paragonTopologyComplete){
                                 const partial=v.paragonPartial && $('context-hint').textContent.includes('未配置');
@@ -217,8 +217,8 @@ fn platform_panels_offline() -> Result<()> {
                                     throw Error('unconfirmed board fallback');
                             }else if(gates!==(window.multiSeasonSample?Math.max(0,v.paragon.length-1)+
                                 v.paragon.reduce((n,p)=>n+Math.max(0,(p.connections?.length||0)-1),0):4))throw Error('gates');
-                            browse('merc');
-                            browse('warplan');
+                            reader.browse('merc');
+                            reader.browse('warplan');
                             count++;
                         }
                         if(rendered.size<5)throw Error('Missing target previews '+rendered.size);
@@ -233,9 +233,9 @@ fn platform_panels_offline() -> Result<()> {
                             show({...sample,variants},0,1,true,null);
                             for(const i of [0,1,2,0]){
                                 selected(i);
-                                browse('gear');
+                                reader.browse('gear');
                                 if(document.querySelectorAll('.piece').length!==2-i)throw Error('partial gear');
-                                browse('boards');
+                                reader.browse('boards');
                                 if(document.querySelectorAll('.board-plate').length!==2-i ||
                                     document.querySelectorAll('.gate-link').length!==(i===0?1:0) ||
                                     (i===2 && ($('empty').hidden || !$('empty').textContent.includes('未配置'))))
@@ -243,7 +243,9 @@ fn platform_panels_offline() -> Result<()> {
                             }
                         }
                         if(window.smithFixture){
-                            gameText=null;
+                            $('game-language').value='zhCN';
+                            $('game-language').onchange();
+                            if(catalogs.gameText) throw Error('Language reset failed');
                             show(window.smithFixture,0,1,true,null);
                             await cacheTargetCards(1);
                         }
@@ -317,10 +319,10 @@ fn export_benchmark_cards() -> Result<()> {
     Ok(())
 }
 
-struct TestHome(PathBuf);
+pub(super) struct TestHome(pub(super) PathBuf);
 
 impl TestHome {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         // Windows can return the same clock tick to parallel test threads.
         use std::sync::atomic::{AtomicUsize, Ordering};
         static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
@@ -335,18 +337,8 @@ impl TestHome {
         fs::create_dir(path.join("session")).unwrap();
         Self(path)
     }
-    fn engine(&self) -> Engine {
-        Engine {
-            root: self.0.clone(),
-            home: self.0.clone(),
-            session: self.0.join("session"),
-            child: None,
-            revision: 0,
-            key: 0,
-            saved_variant: None,
-            cache_error: None,
-            start_error: None,
-        }
+    pub(super) fn engine(&self) -> Engine {
+        Engine::new(self.0.clone(), self.0.clone(), self.0.join("session"))
     }
     fn selection(&self) -> Value {
         serde_json::from_slice(&fs::read(self.0.join("session/selection.json")).unwrap()).unwrap()
@@ -360,6 +352,7 @@ impl Drop for TestHome {
             "last-complete.json",
             "character-guides.json",
             "session/selection.json",
+            "session/status.json",
             "core-25BM.json",
         ] {
             let _ = fs::remove_file(self.0.join(name));
@@ -398,6 +391,78 @@ fn selection_refresh_does_not_send_an_accidental_show_command() {
         assert_eq!(snapshot["variant"], variant);
         assert!(snapshot.get("visible").is_none());
     }
+}
+
+#[test]
+fn session_files_keep_the_exact_guide_and_reject_stale_replies() {
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    let guide = sample();
+    engine.publish(&guide, 0, true).unwrap();
+    let selected: session::Selection<build_data::BuildData> =
+        serde_json::from_value(home.selection()).unwrap();
+    assert_eq!(selected.build.bd, guide["bd"]);
+    assert_eq!(selected.build_key, "1");
+    assert_eq!(selected.affix_style, session::AffixStyle::Wash);
+    assert_eq!(selected.visible, Some(true));
+    let mut legacy = home.selection();
+    legacy.as_object_mut().unwrap().remove("affix_style");
+    legacy["visible"] = json!(false);
+    let selected: session::Selection<build_data::BuildData> = serde_json::from_value(legacy).unwrap();
+    assert_eq!(selected.affix_style, session::AffixStyle::Wash);
+    assert_eq!(selected.visible, Some(false));
+
+    let path = engine.session.join("status.json");
+    let mut reply = json!({
+        "bd": guide["bd"], "revision":1, "variant":1, "state":"idle",
+        "visible":false, "visibility_requested":true, "game_class":null,
+        "error":null, "affix_issue":null, "last_match":null, "last_problem":null
+    });
+    atomic(&path, &reply).unwrap();
+    engine.publish(&guide, 0, false).unwrap();
+    assert_eq!(home.selection()["build_key"], "1");
+    assert!(engine.read_status(&guide).is_none());
+    reply["revision"] = json!(2);
+    reply["bd"] = json!(guide["bd"].as_str().unwrap().to_lowercase());
+    atomic(&path, &reply).unwrap();
+    assert!(engine.read_status(&guide).is_none());
+    assert_eq!(engine.saved_variant, None);
+    reply["bd"] = guide["bd"].clone();
+    atomic(&path, &reply).unwrap();
+    assert_eq!(engine.read_status(&guide).unwrap(), reply);
+    assert_eq!(engine.saved_variant, Some(1));
+    fs::write(&path, b"{").unwrap();
+    assert!(engine.read_status(&guide).is_none());
+    assert_eq!(engine.saved_variant, Some(1));
+}
+
+#[test]
+fn only_matching_target_cards_replace_existing_rows() {
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    let mut guide = sample();
+    guide["variants"][0]["gearAffixes"] = json!([{"slot":"头盔"}]);
+    engine.publish(&guide, 0, true).unwrap();
+    engine.saved_variant = Some(0);
+    let card = json!({"targetCard":engine.revision, "variant":0, "index":0,
+        "grade":"rare", "art":"", "rows":[{"kind":"title","runs":[["","标题"]]}]});
+    let save = |command| target_card::save(&engine, &guide, &serde_json::from_value(command).unwrap());
+    save(card.clone());
+    let path = engine.session.join("target-0.card");
+    let original = fs::read(&path).unwrap();
+    let saved: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(saved["rows"], card["rows"]);
+    assert_eq!(saved["slot"], "头盔");
+    for (key, value) in [("targetCard",json!(0)), ("variant",json!(1)), ("index",json!(1)),
+                         ("rows",json!(vec![json!({});65]))] {
+        let mut other = card.clone();
+        other["grade"] = json!("common");
+        other[key] = value;
+        save(other);
+        assert_eq!(fs::read(&path).unwrap(), original, "{key}");
+    }
+    assert!(!engine.session.join("target-1.card").exists());
+    fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -637,7 +702,7 @@ fn live_webview_selection_and_overlay_acknowledgement() -> Result<()> {
 #[test]
 fn legacy_cache_starts_offline_without_assuming_a_revision() {
     let home = TestHome::new();
-    let legacy: Value = serde_json::from_str(include_str!("../../../data/build_25BM.json")).unwrap();
+    let legacy: Value = serde_json::from_str(include_str!("../../../test/fixtures/build_25BM.json")).unwrap();
     atomic(
         &home.0.join("last.json"),
         &json!({"build":legacy,"variant":4}),
@@ -675,19 +740,6 @@ fn refresh_does_not_rebind_a_reordered_or_renamed_variant() {
     let mut next = old.clone();
     next["source"]["issues"] = json!(["缺少巅峰盘目录"]);
     assert_eq!(Request::Refresh.resolve(&next, &old, 1).unwrap(), None);
-}
-
-#[test]
-fn only_the_current_import_ticket_can_complete_once() {
-    let mut pending = Some(Pending {
-        ticket: 5,
-        id: "25BM".into(),
-        request: Request::Refresh,
-        started: Instant::now(),
-    });
-    assert!(Pending::response(&mut pending, 4).is_none());
-    assert_eq!(Pending::response(&mut pending, 5).unwrap().id, "25BM");
-    assert!(Pending::response(&mut pending, 5).is_none());
 }
 
 #[test]

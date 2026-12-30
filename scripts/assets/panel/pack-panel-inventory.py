@@ -152,8 +152,10 @@ assert "Tempered_Pet_Necro_InheritThorns_Tier3" not in temper_groups
 # Subset the three client fonts to characters used by the localized panel.
 from fontTools import subset
 from fontTools.ttLib import TTFont
+desktop = root / "src/desktop"
+scripts = (desktop / "panel-scripts.txt").read_text("utf8").splitlines()
 chars = set("".join(p.read_text("utf8") for p in (data/"panel-meta.json",
-    data/"skills_zhCN.json",root/"src/desktop/web/panel.js")))
+    data/"skills_zhCN.json", *(desktop / "web" / name for name in scripts))))
 chars.update(chr(i) for i in range(32,127))
 for role,sno in (("body",1300),("title",1302),("lore",171976)):
     font=TTFont(current / f"fonts/zhCN/{sno}.ttf", recalcTimestamp=False)

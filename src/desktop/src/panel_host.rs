@@ -1,0 +1,279 @@
+//! WebView command routing and lifetime of the desktop application state.
+mod command;
+mod imports;
+mod library;
+mod selection;
+#[cfg(test)]
+mod tests;
+
+use self::{
+    command::{Command, Locale, Update},
+    imports::Imports,
+};
+use crate::{
+    atomic_bytes, build_cache, build_error, diagnostics_settings, guide_import, hero_guides,
+    message, open_url, panel_art, show_shelf, target_card, ui, update, world_boss, Action,
+    Diagnostics, Engine, Level, GUIDE_SITES, STANDARD,
+};
+use base64::Engine as _;
+use serde_json::{json, Value};
+use std::{fs, time::Instant};
+use tao::{
+    event_loop::EventLoopProxy,
+    window::{Window, WindowId},
+};
+use wry::{WebContext, WebView};
+
+pub(super) struct PanelHost {
+    // Drop both webviews before their context and the verification window.
+    panel: WebView,
+    imports: Imports,
+    context: WebContext,
+    verification: Window,
+    proxy: EventLoopProxy<Action>,
+    engine: Engine,
+    current: Value,
+    last_text: String,
+    heroes: hero_guides::Memory,
+    removed: Vec<(String, Instant)>,
+    boss: world_boss::Timer,
+    diagnostics: Diagnostics,
+    updating: bool,
+    startup: Option<String>,
+}
+
+impl PanelHost {
+    pub(super) fn new(
+        panel: WebView,
+        context: WebContext,
+        verification: Window,
+        proxy: EventLoopProxy<Action>,
+        engine: Engine,
+        diagnostics: Diagnostics,
+    ) -> Self {
+        Self {
+            panel,
+            context,
+            verification,
+            proxy,
+            diagnostics,
+            boss: world_boss::Timer::new(&engine.home),
+            engine,
+            imports: Imports::default(),
+            current: Value::Null,
+            last_text: String::new(),
+            heroes: hero_guides::Memory::default(),
+            removed: Vec::new(),
+            updating: false,
+            startup: std::env::args().skip_while(|a| a != "--import").nth(1),
+        }
+    }
+
+    pub(super) fn verification_window(&self) -> WindowId {
+        self.verification.id()
+    }
+
+    pub(super) fn shutdown(&mut self, reason: &str) {
+        self.engine.stop();
+        self.diagnostics.record(Level::Info, "desktop_exit", reason);
+    }
+
+    pub(super) fn dispatch(&mut self, raw: &str) {
+        let Some(command) = Command::parse(raw, self.engine.key) else {
+            return;
+        };
+        match command {
+            Command::Card(card) => target_card::save(&self.engine, &self.current, &card),
+            Command::Ready { ready: true } => self.ready(),
+            Command::GuideSite { url } => {
+                if GUIDE_SITES.contains(&url.as_str()) && !open_url(&url) {
+                    ui(
+                        &self.panel,
+                        "$('feedback').textContent='无法打开浏览器，请右键复制平台链接。'",
+                    );
+                }
+            }
+            Command::Language { locale } => self.language(locale),
+            Command::Boss { boss } => self.boss.command(&self.panel, boss),
+            Command::Update { update } => self.check_updates(update),
+            Command::Library(action) => self.library(action),
+            Command::OpenReports {
+                open_scene_reports: true,
+            } => self.open_reports(),
+            Command::Preference(change) => {
+                let error = self.diagnostics.update(&json!(change));
+                self.settings(error);
+            }
+            Command::Restore { restore: true, .. } => self.restore(),
+            Command::Paste { paste_guide: true } => match guide_import::clipboard_text() {
+                Some(text) => ui(&self.panel, &format!("pasteGuide({})", json!(text))),
+                None => ui(
+                    &self.panel,
+                    "feedback('没有可用的文本，请复制攻略链接或编号后重试。',false,true)",
+                ),
+            },
+            Command::Cancel {
+                cancel_import: true,
+            } => self.cancel_import(),
+            Command::Refresh { refresh: true, .. } => self.refresh(),
+            Command::Import {
+                import,
+                online,
+                article,
+            } => self.import(&import, online, article),
+            Command::Offer(choice) => self.choose(choice),
+            Command::Core {
+                core_affix,
+                checked,
+                bd,
+                ..
+            } => self.edit_core(&bd, &core_affix, checked),
+            Command::Variant {
+                variant,
+                visit: Some(visit),
+                ..
+            } => self.link_hero(variant, visit),
+            Command::Variant {
+                variant,
+                visit: None,
+                ..
+            } => self.choose_variant(variant),
+            // A false flag is never an action.
+            Command::Ready { .. }
+            | Command::OpenReports { .. }
+            | Command::Restore { .. }
+            | Command::Paste { .. }
+            | Command::Cancel { .. }
+            | Command::Refresh { .. } => {}
+        }
+    }
+
+    fn ready(&mut self) {
+        self.boss.command(&self.panel, world_boss::Command::Ready);
+        self.check_updates(Update::Check);
+        ui(&self.panel, panel_art::CATALOGS);
+        let english = fs::read_to_string(self.engine.home.join("game-language.txt"))
+            .is_ok_and(|s| s == "enUS");
+        ui(
+            &self.panel,
+            &format!(
+                "loadLanguagePack('{}',{english})",
+                STANDARD.encode(include_bytes!("../../../data/import-enUS.json.gz"))
+            ),
+        );
+        self.settings(None);
+        let root = &self.engine.root;
+        if root.join("approved").is_file() && update::installation(root) != *root {
+            let _ = fs::write(root.join("ready"), []);
+        }
+        // Restore from disk before handling a command-line import. No online
+        // revision lookup is implied by a cached guide or a prior selection.
+        if let Some((build, index)) = build_cache::startup(&self.engine.home) {
+            self.activate_saved(build, index);
+        }
+        if self.current.is_null() {
+            show_shelf(&self.panel, &self.engine.home, None);
+        }
+        if let Some(input) = self.startup.take() {
+            let _ = self
+                .proxy
+                .send_event(Action::Panel(json!({"import":input}).to_string()));
+        }
+    }
+
+    fn language(&self, locale: Locale) {
+        let tag = match locale {
+            Locale::English => "enUS",
+            Locale::Chinese => "zhCN",
+        };
+        if atomic_bytes(&self.engine.home.join("game-language.txt"), tag.as_bytes()).is_err() {
+            message(&self.panel, "语言设置未能保存，本次选择仍有效。", false);
+        }
+    }
+
+    fn settings(&self, error: Option<String>) {
+        ui(
+            &self.panel,
+            &format!(
+                "diagnosticsSettings({})",
+                self.diagnostics.panel_state(error)
+            ),
+        );
+    }
+
+    fn open_reports(&self) {
+        let dir = self.engine.home.join(diagnostics_settings::SNAPSHOTS);
+        if fs::create_dir_all(&dir).is_err() || !open_url(&dir.to_string_lossy()) {
+            self.settings(Some("无法打开诊断目录".into()));
+        }
+    }
+
+    fn check_updates(&mut self, update: Update) {
+        if !update::configured() {
+            ui(&self.panel, "updateStatus({state:'disabled'})");
+        } else if !self.updating {
+            self.updating = true;
+            update::start(
+                self.engine.root.clone(),
+                self.engine.home.clone(),
+                matches!(update, Update::Install),
+                self.proxy.clone(),
+            );
+        }
+    }
+
+    /// The event loop may exit only after the updater has its approval file.
+    pub(super) fn update_status(&mut self, status: Value) -> bool {
+        let state = status["state"].as_str().unwrap_or("error");
+        self.updating = matches!(state, "progress" | "restart");
+        if state != "restart" {
+            ui(&self.panel, &format!("updateStatus({status})"));
+            return false;
+        }
+        let id = status["message"].as_str().unwrap_or("");
+        if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let approved = update::installation(&self.engine.root)
+                .join(".honghud-updates")
+                .join(id)
+                .join("approved");
+            if fs::write(approved, []).is_ok() {
+                self.shutdown("Desktop closed for update");
+                return true;
+            }
+        }
+        self.updating = false;
+        ui(
+            &self.panel,
+            "updateStatus({state:'error',message:'安装目录不可写'})",
+        );
+        false
+    }
+
+    pub(super) fn poll(&mut self) {
+        self.purge_removed();
+        self.boss.tick(&self.panel);
+        if let Some(e) = self.engine.start_error.take() {
+            self.diagnostics
+                .record(Level::Error, "desktop_overlay_start_failed", &e);
+            ui(
+                &self.panel,
+                &format!("stopped({})", json!(format!("识别引擎启动失败（{e}）"))),
+            );
+        }
+        if let Some(e) = self.engine.cache_error.take() {
+            self.diagnostics
+                .record(Level::Error, "desktop_variant_save_failed", &e);
+            message(
+                &self.panel,
+                "配装已生效，但未能保存到本机。请检查存储空间和写入权限。",
+                false,
+            );
+        }
+        self.check_import_timeout();
+        self.poll_selection();
+    }
+
+    fn error(&mut self, error: impl std::fmt::Display) {
+        build_error(&mut self.diagnostics, &self.panel, error);
+    }
+}

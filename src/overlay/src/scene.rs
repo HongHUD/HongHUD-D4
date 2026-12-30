@@ -254,6 +254,15 @@ impl SceneTracker {
         *self = Self { awaiting_game: self.awaiting_game, ..Self::default() };
     }
 
+    // Only a same-frame exit result can bypass the full-client readers.
+    // Exits never use panel input, tabs or source-side hints.
+    pub(crate) fn observe_exit(&mut self, scene: Scene, evidence: crate::capture::Evidence) -> bool {
+        debug_assert!(scene.ends_character());
+        let revoked = self.observe_frame(scene, None);
+        self.gpu = Some(evidence);
+        revoked
+    }
+
     // Return the revocation decision before any old job is polled. These
     // remembered observations can invalidate an identity, never supply one.
     pub(crate) fn observe_frame(&mut self, scene: Scene, class: Option<ClassFrame<'_>>) -> bool {

@@ -111,6 +111,11 @@ impl Recording {
         self.classes.trusted().is_some()
     }
 
+    pub(super) fn demand(&self, evidence: crate::capture::Evidence) -> crate::capture::Pixels {
+        crate::capture::Request { previous: self.tracker.observed(), ..Default::default() }
+            .pixels(Some(evidence))
+    }
+
     pub(super) fn observation(&self) -> (&SceneTracker, crate::character_class::ClassStatus, Instant) {
         (&self.tracker, self.classes.status(), self.last_observation.expect("no current observation"))
     }
@@ -156,13 +161,20 @@ impl Recording {
         scene: Scene,
         class: ClassFrame<'_>,
         client: &impl crate::capture::FrameSource,
+        demand: crate::capture::Pixels,
+        details: Option<&[u8]>,
         source: (usize, usize),
         expected: Option<Expected>,
         errors: &mut Vec<String>,
     ) -> serde_json::Value {
         let record = self.frames.next().unwrap();
         assert_eq!((record.width, record.height), source);
-        let revoked = self.tracker.observe_frame(scene, Some(class));
+        let revoked = if let Some(exit) = demand.reduced_scene() {
+            assert_eq!(scene, exit);
+            self.tracker.observe_exit(exit, class.gpu.unwrap())
+        } else {
+            self.tracker.observe_frame(scene, Some(class))
+        };
         // Consume direct observations at the original WGC spacing. Do not
         // schedule asynchronous work on the replay machine's wall clock.
         let now = self.origin + Duration::from_millis(record.timestamp_ms - self.start_ms);
@@ -174,7 +186,7 @@ impl Recording {
         // Poll only on recorded frames. Completion timing on the replay host
         // cannot be used as a live latency measurement.
         let hero = self.text.as_ref().and_then(|text| {
-            self.hero.observe(text, client.frame(), scene, now);
+            self.hero.observe_capture(text, client.frame(), scene, now, details);
             self.hero.status(self.classes.trusted().filter(|_| !self.tracker.awaiting_game()), suspended)
         });
         let access = FrameAccess::new(&self.tracker, true, suspended);

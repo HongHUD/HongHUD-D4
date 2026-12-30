@@ -61,6 +61,15 @@ pub struct Tick {
     pub guidance: bool,
     pub submitted: Option<(bool, u64)>,
     pub cancelled: bool,
+    // Frame-only trace fields. The event-only @capture log must ignore these.
+    pub began: u64,
+    pub wake: bool,
+    pub details: bool,
+    pub grabbed: u64,
+    pub detected: u64,
+    pub revoked: bool,
+    pub alt: Option<bool>,
+    pub choice: Option<crate::affix::SlotChoice>,
 }
 
 pub struct Probe {
@@ -96,6 +105,12 @@ impl Probe {
             tx: Some(tx),
             worker: Some(worker),
         }
+    }
+
+    // Raw recordings must contain complete original clients throughout.
+    // The telemetry-only request still exercises the production readback plan.
+    pub fn recording_pixels(&self) -> bool {
+        self.request.split_once(' ').is_some_and(|(_, target)| target != "@capture")
     }
 
     pub fn stop_frames(&mut self) {
@@ -219,6 +234,10 @@ impl Probe {
             run.last = now;
         }
         let mut event = row();
+        if fresh && pixels.is_empty() {
+            self.stop_frames();
+            return;
+        }
         if fresh {
             run.seq += 1;
             let name = format!("{:05}.bgra", run.seq);

@@ -415,8 +415,10 @@ fn variants(part: Part, height: i32) -> ([Variant; 4], usize) {
     (values, count)
 }
 
-// Reserve eight GPU headers per part, with at most five in use. Store one packed offset and one
-// luma word per opaque pixel. Empty headers disable unused variants.
+// Reserve eight headers per part, with at most five in use. The largest
+// native width is 530 and height 175 in 1440-high units. Even with both
+// edges rounded outward at D3D11's 16384 texel limit they fit in 13 and
+// 11 bits. Preserve all eight luma bits and the original iteration order.
 pub(super) fn templates(f: ClassFrame, words: &mut Vec<u32>) {
     // Horizontal centring belongs to this frame, never to the height-keyed
     // texture table. The CPU path retains absolute client coordinates.
@@ -441,8 +443,9 @@ pub(super) fn templates(f: ClassFrame, words: &mut Vec<u32>) {
                 part.threshold().to_bits(),
             ]);
             for &(i, t, _) in &p.pixels {
-                let offset = ((i / 4 / f.width) << 16 | (i / 4 % f.width)) as u32;
-                words.extend([offset, u32::from(t)]);
+                let (x, y) = (i / 4 % f.width, i / 4 / f.width);
+                debug_assert!(x < (1 << 13) && y < (1 << 11));
+                words.push(x as u32 | ((y as u32) << 13) | (u32::from(t) << 24));
             }
             if p.count > 0 {
                 // A second ordering lets a group reduce all glyphs in parallel.
@@ -452,12 +455,33 @@ pub(super) fn templates(f: ClassFrame, words: &mut Vec<u32>) {
                     words[table + glyph] = words.len() as u32;
                     for (i, &(_, _, g)) in p.pixels.iter().enumerate() {
                         if g as usize == glyph {
-                            words.push(words[start as usize + 2 * i]);
-                            words.push(words[start as usize + 2 * i + 1]);
+                            words.push(words[start as usize + i]);
                         }
                     }
                 }
                 words[table + p.count] = words.len() as u32;
+            }
+        }
+    }
+}
+
+#[test]
+fn gpu_template_offsets_fit_all_d3d11_texture_extents() {
+    use windows::Win32::Graphics::Direct3D11::D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    // Dimensions only: cover both the filtered reference's extra edge and
+    // each rounded variant. This test does not synthesize a game frame.
+    for height in 1080..=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION as i32 {
+        let sx = (height * 2 / 3) as f32 / MODAL_WIDTH as f32;
+        let sy = height as f32 / MODAL_HEIGHT as f32;
+        for part in PARTS {
+            let (_, _, _, w, h) = part.layout();
+            let check = |width: i32, rows: i32| {
+                assert!((1..=8192).contains(&width) && (1..=2048).contains(&rows));
+            };
+            check((w as f32 * sx).ceil() as i32 + 1, (h as f32 * sy).ceil() as i32 + 1);
+            let (all, count) = variants(part, height);
+            for &((dx, dy), _) in &all[..count] {
+                check((w as f32 * sy).round() as i32 + dx, (h as f32 * sy).round() as i32 + dy);
             }
         }
     }

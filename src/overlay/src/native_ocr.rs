@@ -8,6 +8,67 @@ use unicode_normalization::UnicodeNormalization;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const EQUIPMENT_DETECTOR_HEIGHT: usize = 1280;
 
+#[cfg(all(test, feature = "ocr-directml"))]
+mod provider_probe;
+#[cfg(any(test, feature = "ocr-gpu"))]
+mod buckets;
+#[cfg(any(test, all(feature = "ocr-gpu", not(feature = "ocr-compute"))))]
+mod detector_layout;
+#[cfg(any(test, all(feature = "ocr-gpu", not(feature = "ocr-compute"))))]
+mod phases;
+#[cfg(feature = "ocr-gpu")]
+mod gpu;
+#[cfg(feature = "ocr-compute")]
+mod compute;
+mod rows;
+use rows::Batch;
+
+enum Recognition<'a> {
+    Scores(ort::session::SessionOutputs<'a>),
+    #[cfg(all(feature = "ocr-gpu", not(feature = "ocr-compute")))]
+    Tokens(gpu::Tokens),
+}
+
+fn cpu_recognition<'a>(
+    session: &'a mut Session, shape: [usize; 4], tensor: &[f32],
+) -> ort::Result<Recognition<'a>> {
+    let input = TensorRef::from_array_view((shape, tensor))?;
+    session.run(ort::inputs![input]).map(Recognition::Scores)
+}
+
+fn winner(row: &[f32]) -> usize {
+    // A clear blank majority cannot be beaten by another symbol.
+    if row[0] > 0.55 {
+        0
+    } else if std::is_x86_feature_detected!("avx2") {
+        unsafe { argmax_avx2(row) }
+    } else {
+        argmax_sse2(row)
+    }
+}
+
+fn decode_line(
+    rect: &RectI,
+    alphabet: &[String],
+    symbols: impl Iterator<Item = usize>,
+    lines: &mut Vec<OcrLine>,
+) {
+    let mut text = String::new();
+    let mut prev = 0;
+    for best in symbols {
+        if best != 0 && best != prev {
+            text.push_str(&alphabet[best]);
+        }
+        prev = best;
+    }
+    if !text.trim().is_empty() {
+        lines.push(OcrLine {
+            text: text.nfkc().collect(),
+            x: rect.x, y: rect.y, w: rect.w, h: rect.h,
+        });
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Detection {
     First,
@@ -40,10 +101,14 @@ struct ModelTiming {
 }
 
 impl ModelTiming {
-    // Only count work actually sent to ORT. A dispatch can be cancelled
+    // Only count dispatched model calls. A dispatch can be cancelled
     // before detection, or resolve from verified text without any inference.
     fn record_batch(&mut self, pass: RowPass, rows: usize, stride: usize, us: u64) {
         self.batches.push((rows, stride));
+        self.complete_groups(pass, 1, us);
+    }
+
+    fn complete_groups(&mut self, pass: RowPass, groups: usize, us: u64) {
         self.recognition_us += us;
         // Subsets of recognition_us, not additional elapsed time.
         let (count, time) = match pass {
@@ -52,7 +117,7 @@ impl ModelTiming {
             RowPass::LossSign => (&mut self.loss_sign_batches, &mut self.loss_sign_us),
             RowPass::Multiplier => (&mut self.multiplier_batches, &mut self.multiplier_us),
         };
-        *count += 1;
+        *count += groups;
         *time += us;
     }
 }
@@ -60,14 +125,20 @@ impl ModelTiming {
 pub(crate) struct OcrWorker {
     detector: Session,
     recognizer: Session,
+    #[cfg(feature = "ocr-gpu")]
+    gpu: gpu::Pipeline,
     alphabet: Vec<String>,
     tensor: Vec<f32>,
     sample_x: Vec<(usize, usize, f32)>,
+    #[cfg(feature = "ocr-compute")]
+    regions: compute::Regions,
     mask: Vec<u8>,
     components: Vec<(usize, usize)>,
     boxes: Vec<RectI>,
     lower_boxes: Vec<RectI>,
     timing: Option<ModelTiming>,
+    #[cfg(all(test, feature = "ocr-directml"))]
+    probe: Option<provider_probe::Probe>,
     #[cfg(test)]
     pub(crate) batch_completed: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -99,22 +170,89 @@ fn inference_threads(cores: usize, equipment: bool) -> usize {
     if equipment && cores >= 24 { 8 } else { (cores / 4).clamp(1, 4) }
 }
 
+// The default CPU package keeps serial session creation. In the optional
+// build, prepare the two fallback sessions independently on a cold card.
+fn open_models(
+    environment: &Environment,
+    assets: &Path,
+    threads: usize,
+    parallel: bool,
+    configure: impl Fn(ort::session::builder::SessionBuilder, bool) -> Result<ort::session::builder::SessionBuilder>
+        + Sync,
+) -> Result<(Session, Session)> {
+    let open = |detector: bool| -> Result<Session> {
+        let spin_us = if threads > 4 { "150" } else { "100" };
+        let base = Session::builder(environment)?
+            .with_intra_threads(threads)?
+            .with_thread_manager(OcrThreads)?
+            .with_inter_threads(1)?
+            .with_intra_op_spinning(true)?
+            .with_config_entry("session.intra_op.spin_duration_us", spin_us)?
+            .with_config_entry("session.intra_op.spin_backoff_max", "8")?
+            .with_inter_op_spinning(false)?;
+        let mut options = configure(base, detector)?;
+        let name = if detector {
+            // Reuse individual CPU activations instead of allocating a
+            // second contiguous arena for repeated tooltip shapes.
+            options = options.with_memory_pattern(false)?;
+            "tiny_det.onnx"
+        } else {
+            "tiny_rec.onnx"
+        };
+        Ok(options.commit_from_file(assets.join(name))?)
+    };
+    if !parallel {
+        return Ok((open(true)?, open(false)?));
+    }
+    std::thread::scope(|scope| {
+        let job = std::thread::Builder::new()
+            .name("ocr-cpu-load".into())
+            .spawn_scoped(scope, || {
+                crate::background::lower_priority();
+                open(true).map_err(|e| e.to_string())
+            });
+        let recognizer = open(false);
+        let detector = match job {
+            Ok(job) => job.join().map_err(|_| "detector initialization stopped")??,
+            Err(_) => open(true)?,
+        };
+        Ok((detector, recognizer?))
+    })
+}
+
 impl OcrWorker {
     pub(crate) fn start(assets: &Path) -> Result<Self> {
-        Self::start_for(assets, true)
+        Self::start_for(assets, true, false)
+    }
+
+    #[cfg(feature = "ocr-gpu")]
+    pub(super) fn start_preparing(assets: &Path) -> Result<Self> {
+        Self::start_for(assets, true, true)
+    }
+
+    #[cfg(feature = "ocr-gpu")]
+    pub(super) fn prepare_gpu(&mut self) {
+        self.gpu.prepare();
+    }
+
+    #[cfg(feature = "ocr-gpu")]
+    pub(super) fn release_gpu(&mut self) {
+        self.gpu.release();
     }
 
     pub(crate) fn start_paragon(assets: &Path) -> Result<Self> {
-        Self::start_for(assets, false)
+        Self::start_for(assets, false, false)
     }
 
-    fn start_for(assets: &Path, equipment: bool) -> Result<Self> {
-        Self::load(assets, equipment).inspect_err(|error| {
+    fn start_for(assets: &Path, equipment: bool, prepare: bool) -> Result<Self> {
+        Self::load(assets, equipment, prepare).inspect_err(|error| {
             telemetry::event(Level::Error, "ocr_model_load_failed", error);
         })
     }
 
-    fn load(assets: &Path, equipment: bool) -> Result<Self> {
+    fn load(assets: &Path, equipment: bool, _prepare: bool) -> Result<Self> {
+        #[cfg(all(test, feature = "ocr-directml"))]
+        let mut probe = provider_probe::Probe::open(equipment)?;
         // Equipment and paragon OCR run on different threads; ORT allows
         // only one environment per process. Each worker keeps its own sessions.
         static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
@@ -129,33 +267,77 @@ impl OcrWorker {
                 env
             }
         };
-        let threads = inference_threads(std::thread::available_parallelism().map_or(1, usize::from), equipment);
-        // Keep the equipment pool awake across short gaps between operators.
-        let spin_us = if threads > 4 { "150" } else { "100" };
-        let mut options = Session::builder(&environment)?
-            .with_intra_threads(threads)?
-            .with_thread_manager(OcrThreads)?
-            .with_inter_threads(1)?
-            .with_intra_op_spinning(true)?
-            .with_config_entry("session.intra_op.spin_duration_us", spin_us)?
-            .with_config_entry("session.intra_op.spin_backoff_max", "8")?
-            .with_inter_op_spinning(false)?;
+        #[cfg(feature = "ocr-gpu")]
+        let gpu = if equipment {
+            #[cfg(all(test, feature = "ocr-directml"))]
+            if let Some(probe) = probe.as_ref() {
+                probe.accelerator(&environment, assets)?
+            } else {
+                gpu::Pipeline::default()
+            }
+            #[cfg(not(all(test, feature = "ocr-directml")))]
+            {
+                let mut pipeline = gpu::Pipeline::deferred(environment.clone(), assets);
+                if _prepare {
+                    pipeline.prepare();
+                }
+                pipeline
+            }
+        } else {
+            gpu::Pipeline::default()
+        };
+        let threads = inference_threads(
+            std::thread::available_parallelism().map_or(1, usize::from),
+            equipment,
+        );
         let dictionary = std::fs::read_to_string(assets.join("tiny_dict.txt"))?;
+        let regular = || {
+            open_models(
+                &environment,
+                assets,
+                threads,
+                cfg!(feature = "ocr-gpu") && equipment,
+                |opts, _| Ok(opts),
+            )
+        };
+        #[cfg(all(test, feature = "ocr-directml"))]
+        let (detector, recognizer) = match &mut probe {
+            Some(p) => p.sessions(|p, det_gpu, rec_gpu| {
+                open_models(&environment, assets, threads, p.live(), |opts, det| {
+                    if det {
+                        p.configure(opts, "det", det_gpu)
+                    } else {
+                        p.configure(opts, "rec", rec_gpu)
+                    }
+                })
+            })?,
+            None => regular()?,
+        };
+        #[cfg(not(all(test, feature = "ocr-directml")))]
+        let (detector, recognizer) = regular()?;
+        #[cfg(all(test, feature = "ocr-directml"))]
+        let gpu = {
+            let mut gpu = gpu;
+            if let Some(p) = &mut probe {
+                p.await_ready(&mut gpu)?;
+            }
+            gpu
+        };
         Ok(Self {
-            detector: options
-                .clone()
-                // Repeating a tooltip shape can allocate a second contiguous
-                // activation buffer in ORT's CPU arena. Reuse individual
-                // allocations instead. Keep the recognizer's pattern cache.
-                .with_memory_pattern(false)?
-                .commit_from_file(assets.join("tiny_det.onnx"))?,
-            recognizer: options.commit_from_file(assets.join("tiny_rec.onnx"))?,
+            detector,
+            recognizer,
+            #[cfg(feature = "ocr-gpu")]
+            gpu,
+            #[cfg(all(test, feature = "ocr-directml"))]
+            probe,
             alphabet: std::iter::once(String::new())
                 .chain(dictionary.lines().map(str::to_owned))
                 .chain(std::iter::once(" ".into()))
                 .collect(),
             tensor: Vec::new(),
             sample_x: Vec::new(),
+            #[cfg(feature = "ocr-compute")]
+            regions: Default::default(),
             mask: Vec::new(),
             components: Vec::new(),
             boxes: Vec::new(),
@@ -188,7 +370,7 @@ impl OcrWorker {
     }
 
     // The generation test stays true once a request is superseded.
-    // Never cancel an ORT call in progress or tear down a warm session.
+    // Never interrupt a model call in progress or tear down a warm session.
     pub(crate) fn read_cancellable(
         &mut self,
         crop: RectI,
@@ -199,7 +381,18 @@ impl OcrWorker {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<OcrResponse>> {
         self.timing = trace.then(ModelTiming::default);
-        self.infer_crop(crop, screen_height, pixels, equipment, trace, cancelled).inspect_err(|error| {
+        #[cfg(feature = "ocr-gpu")]
+        if equipment { self.gpu.begin_card(); }
+        let result = self.infer_crop(crop, screen_height, pixels, equipment, trace, cancelled);
+        // No preceding HUD or inventory Prepare: let the first scalar read
+        // finish before GPU compilation competes with its CPU inference.
+        #[cfg(feature = "ocr-gpu")]
+        if equipment && matches!(result, Ok(Some(_))) && !cancelled() {
+            self.prepare_gpu();
+        }
+        #[cfg(all(test, feature = "ocr-directml"))]
+        if let Some(probe) = &mut self.probe { probe.after_read(); }
+        result.inspect_err(|error| {
             let source = if equipment { "Equipment" } else { "Paragon" };
             telemetry::event(Level::Error, "ocr_inference_failed", format_args!("{source} OCR: {error}"));
         })
@@ -226,6 +419,11 @@ impl OcrWorker {
         if w == 0 || h == 0 || w.checked_mul(h).and_then(|n| n.checked_mul(4)) != Some(pixels.len())
         {
             return Err("invalid OCR crop".into());
+        }
+        #[cfg(feature = "ocr-compute")]
+        if equipment {
+            if cancelled() {return Ok(None);}
+            self.gpu.upload(pixels,(w,h))?;
         }
         let whole = RectI { x: 0, y: 0, w: crop.w, h: crop.h };
         let region = if equipment { equipment_detector_crop(pixels, w, whole, screen_height) } else { whole };
@@ -270,39 +468,140 @@ impl OcrWorker {
     }
 
     fn detect(
-        &mut self, pixels: &[u8], pitch: usize, region: RectI, (dw, dh): (usize, usize),
-        pass: Detection, cancelled: &dyn Fn() -> bool,
+        &mut self,
+        pixels: &[u8],
+        pitch: usize,
+        region: RectI,
+        (dw, dh): (usize, usize),
+        pass: Detection,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<bool> {
         let equipment = pass != Detection::Other;
         let det = crate::telemetry::span(if equipment { "ocr_det" } else { "paragon_ocr_det" });
         let len = 3 * dw * dh;
-        self.tensor.resize(self.tensor.len().max(len), 0.);
-        let tensor = &mut self.tensor[..len];
-        sample(pixels, pitch, region, dw, dh, dw, tensor, &mut self.sample_x, &DETECTOR_NORMALIZATION);
-        // The generation can change during sampling. Check again before
-        // starting a non-interruptible detector call, including a fallback.
-        if cancelled() { return Ok(false); }
-        let input = TensorRef::from_array_view(([1, 3, dh, dw], &*tensor))?;
-        if pass == Detection::FullFallback { telemetry::count("ocr_detector_full_fallback"); }
-        let output = {
-            let _infer = crate::telemetry::span(if equipment { "ocr_det_model" } else { "paragon_ocr_det_model" });
-            let start = self.timing.as_ref().map(|_| std::time::Instant::now());
-            let result = self.detector.run(ort::inputs![input]);
+        #[cfg(all(feature = "ocr-gpu", not(feature = "ocr-compute")))]
+        let capacity = equipment.then(|| self.gpu.detector_capacity(dw, dh)).flatten();
+        #[cfg(feature = "ocr-compute")]
+        let capacity = (equipment && self.gpu.can_detect((dw,dh))).then_some(len);
+        #[cfg(not(feature = "ocr-gpu"))]
+        let capacity: Option<usize> = None;
+        #[cfg(feature = "ocr-compute")]
+        let host = capacity.is_none() || self.gpu.verifying();
+        #[cfg(not(feature = "ocr-compute"))]
+        let host = true;
+        let sample_host = |tensor:&mut Vec<f32>, xs:&mut Vec<_>| {
+            tensor.resize(tensor.len().max(capacity.unwrap_or(len)),0.);
+            sample(pixels, pitch, region, dw, dh, dw, &mut tensor[..len], xs, &DETECTOR_NORMALIZATION);
+        };
+        if host {sample_host(&mut self.tensor,&mut self.sample_x);}
+        if cancelled() {return Ok(false);}
+        if pass == Detection::FullFallback {
+            telemetry::count("ocr_detector_full_fallback");
+        }
+        let mut infer = Some(crate::telemetry::span(if equipment {
+            "ocr_det_model"
+        } else {
+            "paragon_ocr_det_model"
+        }));
+        let start = self.timing.as_ref().map(|_| std::time::Instant::now());
+        let mut complete = |finished: Option<std::time::Instant>| {
+            drop(infer.take());
             if let (Some(t), Some(start)) = (&mut self.timing, start) {
-                let us = start.elapsed().as_micros() as u64;
+                let us = finished.unwrap_or_else(std::time::Instant::now).duration_since(start).as_micros() as u64;
                 t.detection_us += us;
-                if pass == Detection::FullFallback { t.fallback_detection_us += us; }
+                if pass == Detection::FullFallback {
+                    t.fallback_detection_us += us;
+                }
                 t.detector_runs += 1;
             }
-            result?
         };
-        if cancelled() { return Ok(false); }
-        let (shape, map) = output[0].try_extract_tensor::<f32>()?;
-        if shape.as_ref() != [1, 1, dh as i64, dw as i64] {
-            return Err("unexpected detector shape".into());
+        let (ow, oh) = (region.w as usize, region.h as usize);
+        #[cfg(feature = "ocr-gpu")]
+        let accelerated = if let Some(_capacity) = capacity {
+            self.gpu.detect(
+                #[cfg(not(feature = "ocr-compute"))]
+                &self.tensor[.._capacity],
+                #[cfg(feature = "ocr-compute")]
+                region,
+                #[cfg(feature = "ocr-compute")]
+                host.then(|| &self.tensor[..len]),
+                (dw, dh), |map, stride, _verify| {
+                    // A malformed result must not register as a successful
+                    // detection and then count its CPU retry a second time.
+                    if stride < dw || map.len() != stride * dh {
+                        return Err("invalid detector map dimensions".into());
+                    }
+                    if cancelled() {
+                        complete(None);
+                        return Ok(false);
+                    }
+                    let received = start.map(|_|std::time::Instant::now());
+                    #[cfg(feature = "ocr-compute")]
+                    self.regions.locate(map,(dw,dh),(ow,oh),&mut self.boxes)?;
+                    complete(received);
+                    #[cfg(not(feature = "ocr-compute"))]
+                    text_regions_pitched(
+                        map,
+                        stride,
+                        dw,
+                        dh,
+                        ow,
+                        oh,
+                        &mut self.mask,
+                        &mut self.components,
+                        &mut self.boxes,
+                    );
+                    #[cfg(all(test, feature = "ocr-directml"))]
+                    if _verify {
+                        verify_detector(
+                            &mut self.detector,
+                            &self.tensor[..len],
+                            (dw, dh),
+                            (ow, oh),
+                            map,
+                            stride,
+                            &self.boxes,
+                        )?;
+                    }
+                    Ok(true)
+                })?
+        } else {
+            false
+        };
+        #[cfg(not(feature = "ocr-gpu"))]
+        let accelerated = false;
+        if !accelerated {
+            if cancelled() {
+                return Ok(false);
+            }
+            if !host {
+                sample_host(&mut self.tensor,&mut self.sample_x);
+                if cancelled() {return Ok(false);}
+            }
+            let input = TensorRef::from_array_view(([1, 3, dh, dw], &self.tensor[..len]))?;
+            let result = self.detector.run(ort::inputs![input]);
+            complete(None);
+            let output = result?;
+            if cancelled() {
+                return Ok(false);
+            }
+            let (shape, map) = output[0].try_extract_tensor::<f32>()?;
+            if shape.as_ref() != [1, 1, dh as i64, dw as i64] {
+                return Err("unexpected detector shape".into());
+            }
+            text_regions(
+                map,
+                dw,
+                dh,
+                ow,
+                oh,
+                &mut self.mask,
+                &mut self.components,
+                &mut self.boxes,
+            );
+        } else if cancelled() {
+            return Ok(false);
         }
-        text_regions(map, dw, dh, region.w as usize, region.h as usize,
-            &mut self.mask, &mut self.components, &mut self.boxes);
         for rect in &mut self.boxes {
             rect.x += region.x;
             rect.y += region.y;
@@ -472,7 +771,6 @@ impl OcrWorker {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
         boxes.sort_by(|a, b| (a.w * b.h).cmp(&(b.w * a.h)));
-        let argmax = if std::is_x86_feature_detected!("avx2") { argmax_avx2 } else { argmax_sse2 };
         // A geometric hint can postpone right-aligned metadata, never
         // discard it. Confirm the actual level text and the card header
         // before skipping it. Ambiguity reads just the deferred rows.
@@ -496,7 +794,7 @@ impl OcrWorker {
             // Includes the first batch after detection, any lower rows
             // and a possible red-sign retry. infer_crop drops partial lines.
             if cancelled() { break; }
-            let width = |r: &RectI| ((48 * r.w + r.h - 1) / r.h).clamp(1, 3200) as usize;
+            let width = row_width;
             // Retain the model's padding context for short lines. Grouping
             // similar widths bounds the extra padding for longer lines.
             let stride = width(original.last().unwrap()).max(320);
@@ -515,20 +813,45 @@ impl OcrWorker {
             } else {
                 original
             };
-            let start = self.timing.as_ref().map(|_| std::time::Instant::now());
-            let len = group.len() * 3 * 48 * stride;
-            self.tensor.resize(self.tensor.len().max(len), 0.);
-            let tensor = &mut self.tensor[..len];
-            for (rect, dst) in group.iter().zip(tensor.chunks_exact_mut(3 * 48 * stride)) {
-                let width = width(rect);
-                sample(pixels, w, *rect, width, 48, stride, dst, &mut self.sample_x, &RECOGNIZER_NORMALIZATION);
-                if pass == RowPass::LossSign {
-                    enhance_red_text(dst, width, stride);
+            let batch = Batch { rows:group, stride };
+            #[cfg(feature = "ocr-compute")]
+            if equipment && self.gpu.can_read(group.len(),stride) {
+                let mut groups = [batch;rows::TOGETHER];
+                let mut count = 1;
+                #[cfg(test)]
+                let stop_after_one = self.batch_completed.is_some();
+                #[cfg(not(test))]
+                let stop_after_one = false;
+                if level.is_none() && pass == RowPass::Text && !stop_after_one {
+                    for next in batches.clone().take(rows::TOGETHER-1) {
+                        let stride = row_width(next.last().unwrap()).max(320);
+                        if !self.gpu.can_read(next.len(),stride) {break;}
+                        groups[count] = Batch {rows:next,stride};
+                        count+=1;
+                    }
                 }
+                // Commit the iterator only after successful readback. On an
+                // error, resample each original group with the CPU reader.
+                if self.compute_rows(pixels,w,&groups[..count],pass,lines,cancelled)? {
+                    if cancelled(){ break; }
+                    for _ in 1..count { batches.next(); }
+                    continue;
+                }
+                if cancelled(){ break; }
             }
-            if cancelled() { break; }
+            let start = self.timing.as_ref().map(|_| std::time::Instant::now());
+            let len = batch.elements();
+            #[cfg(all(feature = "ocr-gpu", not(feature = "ocr-compute")))]
+            let reserve = if equipment {
+                self.gpu.storage_len(group.len(), stride).unwrap_or(len)
+            } else { len };
+            #[cfg(any(not(feature = "ocr-gpu"),feature = "ocr-compute"))]
+            let reserve = len;
+            self.tensor.resize(self.tensor.len().max(reserve),0.);
+            let tensor=&mut self.tensor[..len];
+            batch.sample(pixels,w,pass,tensor,&mut self.sample_x);
+            if cancelled(){break;}
             let shape = [group.len(), 3, 48, stride];
-            let input = TensorRef::from_array_view((shape, &*tensor))?;
             if equipment {
                 for _ in group { telemetry::count("ocr_rec_line"); }
             }
@@ -540,14 +863,37 @@ impl OcrWorker {
             let results = {
                 let _infer = crate::telemetry::span(if equipment { "ocr_rec_model" } else { "paragon_ocr_rec_model" });
                 let infer = start.map(|_| std::time::Instant::now());
-                let result = self.recognizer.run(ort::inputs![input]);
+                #[cfg(all(feature = "ocr-gpu",not(feature = "ocr-compute")))]
+                let tokens = if equipment {
+                    self.gpu.read(&self.tensor[..reserve], group.len(), stride, self.alphabet.len(), cancelled)?
+                } else { None };
+                #[cfg(all(feature = "ocr-gpu",not(feature = "ocr-compute")))]
+                let result = match tokens {
+                    Some(tokens) => {
+                        #[cfg(all(test, feature = "ocr-directml"))]
+                        self.gpu.check_tokens(&mut self.recognizer, shape, &self.tensor[..len], self.alphabet.len(), tokens.steps, &tokens.values)?;
+                        Ok(Recognition::Tokens(tokens))
+                    }
+                    None if cancelled() => {
+                        // Subcalls may have finished. Preserve their elapsed
+                        // time without counting an incomplete logical batch.
+                        if let (Some(t), Some(start), Some(infer)) = (&mut self.timing, start, infer) {
+                            t.sampling_us += (infer - start).as_micros() as u64;
+                            t.recognition_us += infer.elapsed().as_micros() as u64;
+                        }
+                        break;
+                    }
+                    None => cpu_recognition(&mut self.recognizer, shape, &self.tensor[..len]),
+                };
+                #[cfg(any(not(feature = "ocr-gpu"),feature = "ocr-compute"))]
+                let result = cpu_recognition(&mut self.recognizer, shape, &self.tensor[..len]);
                 if let (Some(t), Some(start), Some(infer)) = (&mut self.timing, start, infer) {
                     t.sampling_us += (infer - start).as_micros() as u64;
                     t.record_batch(pass, group.len(), stride, infer.elapsed().as_micros() as u64);
                 }
                 result?
             };
-            // Stop a protocol test at a completed ORT call, independently
+            // Stop a protocol test at a completed model call, independently
             // of how many cancellation checks preceded it.
             #[cfg(test)]
             if let Some(flag) = self.batch_completed.take() {
@@ -558,37 +904,24 @@ impl OcrWorker {
             if cancelled() { break; }
             let _decode = crate::telemetry::span(if equipment { "ocr_rec_decode" } else { "paragon_ocr_rec_decode" });
             let decode = start.map(|_| std::time::Instant::now());
-            let (shape, scores) = results[0].try_extract_tensor::<f32>()?;
-            if shape.len() != 3
-                || shape[0] != group.len() as i64
-                || shape[2] != self.alphabet.len() as i64
-            {
-                return Err("recognition model/dictionary mismatch".into());
-            }
-            for (rect, seq) in group
-                .iter()
-                .zip(scores.chunks_exact(shape[1] as usize * self.alphabet.len()))
-            {
-                let mut text = String::new();
-                let mut prev = 0;
-                for row in seq.chunks_exact(self.alphabet.len()) {
-                    // tiny_rec.onnx outputs Softmax along the alphabet axis. A
-                    // clear blank majority cannot be beaten by any other symbol.
-                    // Keep a margin from ties and run the full decoder otherwise.
-                    let best = if row[0] > 0.55 { 0 } else { unsafe { argmax(row) } };
-                    if best != 0 && best != prev {
-                        text.push_str(&self.alphabet[best]);
+            match results {
+                Recognition::Scores(outputs) => {
+                    let (shape, scores) = outputs[0].try_extract_tensor::<f32>()?;
+                    if shape.len() != 3 || shape[0] != group.len() as i64
+                        || shape[1] <= 0 || shape[2] != self.alphabet.len() as i64 {
+                        return Err("recognition model/dictionary mismatch".into());
                     }
-                    prev = best;
+                    let classes = self.alphabet.len();
+                    for (rect, seq) in group.iter().zip(scores.chunks_exact(shape[1] as usize * classes)) {
+                        let symbols = seq.chunks_exact(classes).map(winner);
+                        decode_line(rect, &self.alphabet, symbols, lines);
+                    }
                 }
-                if !text.trim().is_empty() {
-                    lines.push(OcrLine {
-                        text: text.nfkc().collect(),
-                        x: rect.x,
-                        y: rect.y,
-                        w: rect.w,
-                        h: rect.h,
-                    });
+                #[cfg(all(feature = "ocr-gpu",not(feature = "ocr-compute")))]
+                Recognition::Tokens(tokens) => {
+                    for (rect, seq) in group.iter().zip(tokens.values.chunks_exact(tokens.steps)) {
+                        decode_line(rect, &self.alphabet, seq.iter().map(|&id| id as usize), lines);
+                    }
                 }
             }
             if let (Some(t), Some(decode)) = (&mut self.timing, decode) {
@@ -912,6 +1245,15 @@ const fn normalization(detector: bool) -> [[f32; 256]; 3] {
     table
 }
 
+fn row_width(rect: &RectI) -> usize {
+    ((48 * rect.w + rect.h - 1) / rect.h).clamp(1, 3200) as usize
+}
+
+fn sample_axis(size: i32, n: usize, i: usize) -> (usize,usize,f32) {
+    let p = ((i as f32 + 0.5) * size as f32 / n as f32 - 0.5).clamp(0., (size - 1) as f32);
+    (p as usize, (p as usize + 1).min(size as usize - 1), p.fract())
+}
+
 // The game renders horizontal text. Keep its native BGR channel order and use
 // pixel-centred bilinear sampling for both detector and recognizer tensors.
 fn sample(
@@ -926,14 +1268,7 @@ fn sample(
     normalization: &[[f32; 256]; 3],
 ) {
     use std::arch::x86_64::*;
-    let axis = |size: i32, n: usize, i: usize| {
-        let p = ((i as f32 + 0.5) * size as f32 / n as f32 - 0.5).clamp(0., (size - 1) as f32);
-        (
-            p as usize,
-            (p as usize + 1).min(size as usize - 1),
-            p.fract(),
-        )
-    };
+    let axis = sample_axis;
     xs.clear();
     xs.extend((0..width).map(|x| {
         let (l, r, fx) = axis(rect.w, width, x);
@@ -1008,15 +1343,66 @@ fn take_run(mask: &mut [u8], seed: usize) -> (usize, usize) {
     (left, right)
 }
 
+#[cfg(all(test, feature = "ocr-directml"))]
+fn verify_detector(
+    cpu: &mut Session,
+    tensor: &[f32],
+    (w, h): (usize, usize),
+    (ow, oh): (usize, usize),
+    actual: &[f32],
+    pitch: usize,
+    boxes: &[RectI],
+) -> Result<()> {
+    let input = TensorRef::from_array_view(([1, 3, h, w], tensor))?;
+    let reference = cpu.run(ort::inputs![input])?;
+    let (shape, map) = reference[0].try_extract_tensor::<f32>()?;
+    if shape.as_ref() != [1, 1, h as i64, w as i64] || actual.len() != pitch * h || pitch < w {
+        return Err("detector comparison dimensions differ".into());
+    }
+    for (a, b) in actual.chunks_exact(pitch).zip(map.chunks_exact(w)) {
+        if a[..w]
+            .iter()
+            .zip(b)
+            .any(|(&v, &t)| !v.is_finite() || !t.is_finite() || (v > 0.3) != (t > 0.3))
+        {
+            return Err("CPU and GPU text masks differ".into());
+        }
+        #[cfg(feature = "ocr-compute")]
+        if a[..w].iter().zip(b).any(|(&v, &t)| v.to_bits() != t.to_bits()) {
+            return Err("GPU detector probabilities differ from the CPU reference".into());
+        }
+    }
+    let mut expected = Vec::new();
+    text_regions(map, w, h, ow, oh, &mut Vec::new(), &mut Vec::new(), &mut expected);
+    if expected != boxes {
+        return Err("CPU and GPU text rectangles differ".into());
+    }
+    Ok(())
+}
+
 fn text_regions(
     map: &[f32], w: usize, h: usize, ow: usize, oh: usize,
     mask: &mut Vec<u8>, queue: &mut Vec<(usize, usize)>, boxes: &mut Vec<RectI>,
 ) {
+    text_regions_pitched(map,w,w,h,ow,oh,mask,queue,boxes)
+}
+
+fn text_regions_pitched(
+    map: &[f32],
+    pitch: usize,
+    w: usize,
+    h: usize,
+    ow: usize,
+    oh: usize,
+    mask: &mut Vec<u8>,
+    queue: &mut Vec<(usize, usize)>,
+    boxes: &mut Vec<RectI>,
+) {
     let stride = w + 2;
     mask.clear();
     mask.resize(stride + 1, 0);
-    for row in map.chunks_exact(w) {
-        mask.extend(row.iter().map(|&v| u8::from(v > 0.3)));
+    for row in map.chunks_exact(pitch).take(h) {
+        mask.extend(row[..w].iter().map(|&v| u8::from(v > 0.3)));
         mask.extend([0, 0]);
     }
     mask.resize((h + 2) * stride, 0);
@@ -1048,34 +1434,38 @@ fn text_regions(
             }
         }
         cursor = seed + 1;
-        if r - l < 3 || b - t < 3 {
-            continue;
-        }
-        let score: f32 = (t..=b)
-            .map(|y| map[y * w + l..=y * w + r].iter().sum::<f32>())
-            .sum();
-        if score < 0.6 * ((b - t + 1) * (r - l + 1)) as f32 {
-            continue;
-        }
-        let (bw, bh) = ((r - l) as f32, (b - t) as f32);
-        let pad = 0.75 * bw * bh / (bw + bh);
-        let coord = |v: f32, dim: usize, orig: usize| {
-            (v * orig as f32 / dim as f32)
-                .clamp(0., (orig - 1) as f32)
-                .round() as i32
-        };
-        let x = coord(l as f32 - pad, w, ow);
-        let y = coord(t as f32 - pad, h, oh);
-        let right = coord(r as f32 + pad, w, ow);
-        let bottom = coord(b as f32 + pad, h, oh);
-        if right > x && bottom > y {
-            boxes.push(RectI {
-                x,
-                y,
-                w: right - x + 1,
-                h: bottom - y + 1,
-            });
-        }
+        text_box(map,pitch,(w,h),(ow,oh),[l,r,t,b],boxes);
+    }
+}
+
+fn text_box(map:&[f32],pitch:usize,(w,h):(usize,usize),(ow,oh):(usize,usize),[l,r,t,b]:[usize;4],boxes:&mut Vec<RectI>) {
+    if r - l < 3 || b - t < 3 {
+        return;
+    }
+    let score: f32 = (t..=b)
+        .map(|y| map[y * pitch + l..=y * pitch + r].iter().sum::<f32>())
+        .sum();
+    if score < 0.6 * ((b - t + 1) * (r - l + 1)) as f32 {
+        return;
+    }
+    let (bw, bh) = ((r - l) as f32, (b - t) as f32);
+    let pad = 0.75 * bw * bh / (bw + bh);
+    let coord = |v: f32, dim: usize, orig: usize| {
+        (v * orig as f32 / dim as f32)
+            .clamp(0., (orig - 1) as f32)
+            .round() as i32
+    };
+    let x = coord(l as f32 - pad, w, ow);
+    let y = coord(t as f32 - pad, h, oh);
+    let right = coord(r as f32 + pad, w, ow);
+    let bottom = coord(b as f32 + pad, h, oh);
+    if right > x && bottom > y {
+        boxes.push(RectI {
+            x,
+            y,
+            w: right - x + 1,
+            h: bottom - y + 1,
+        });
     }
 }
 

@@ -1,12 +1,23 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, ParameterSetName='Release')][ValidateNotNullOrEmpty()][string]$Stage,
-    [Parameter(Mandatory, ParameterSetName='Contribution')][switch]$Contribution
+    [Parameter(Mandatory, ParameterSetName='Contribution')][switch]$Contribution,
+    [switch]$Release
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
-$messages = cargo test --locked --manifest-path "$root/src/overlay/Cargo.toml" --bin HongHUD-Overlay --no-run --message-format=json-render-diagnostics
-if ($LASTEXITCODE) { throw 'Could not compile overlay tests' }
+$profileArgs = @()
+if ($Release) { $profileArgs += '--release' }
+$oldPath = $env:Path
+$oldCpp = $env:WINDRES_PREPROCESSOR
+try {
+    & "$root/scripts/dev/Set-DevToolPath.ps1"
+    $messages = cargo test --locked @profileArgs --manifest-path "$root/src/overlay/Cargo.toml" --bin HongHUD-Overlay --no-run --message-format=json-render-diagnostics
+    if ($LASTEXITCODE) { throw 'Could not compile overlay tests' }
+} finally {
+    $env:Path = $oldPath
+    $env:WINDRES_PREPROCESSOR = $oldCpp
+}
 $artifacts = @($messages | ForEach-Object { $_ | ConvertFrom-Json } |
     Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable })
 if ($artifacts.Count -ne 1) { throw 'Expected exactly one overlay test executable' }

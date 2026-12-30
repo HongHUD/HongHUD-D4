@@ -136,6 +136,29 @@ impl SkillSearch {
         );
     }
 
+    fn cold_search_due(
+        &self,
+        matcher: &SkillTreeMatcher,
+        unlocked: bool,
+        dragging: bool,
+        now: Instant,
+    ) -> bool {
+        unlocked && !dragging && self.backoff.ready(now)
+            && !(self.waiting_class && matcher.needs_class_evidence())
+    }
+
+    pub(crate) fn wants_gpu(
+        &self,
+        matcher: &SkillTreeMatcher,
+        unlocked: bool,
+        dragging: bool,
+        now: Instant,
+    ) -> bool {
+        self.worker.ready() && !(self.reanchor && matcher.has_reference())
+            && self.cold_search_due(matcher, unlocked, dragging, now)
+    }
+
+    #[cfg(test)]
     pub fn submit_frame(
         &mut self,
         matcher: &SkillTreeMatcher,
@@ -146,16 +169,28 @@ impl SkillSearch {
         unlocked: bool,
         now: Instant,
     ) {
+        self.submit_frame_with_gpu(matcher, source, bar, cursor, dragging, unlocked, now, None)
+    }
+
+    pub fn submit_frame_with_gpu(
+        &mut self,
+        matcher: &SkillTreeMatcher,
+        source: &impl crate::capture::FrameSource,
+        bar: Option<crate::capture::BarPose>,
+        cursor: (f32, f32),
+        dragging: bool,
+        unlocked: bool,
+        now: Instant,
+        evidence: Option<&crate::capture::panels::Evidence>,
+    ) {
         let reanchor = self.reanchor && matcher.has_reference();
-        if !self.worker.ready()
-            || (self.waiting_class && matcher.needs_class_evidence() && !reanchor)
-            || (!reanchor && (!unlocked || dragging || !self.backoff.ready(now)))
-        {
+        if !self.worker.ready() || (!reanchor && !self.cold_search_due(matcher, unlocked, dragging, now)) {
             return;
         }
         let start = telemetry::start();
         let frame = source.frame();
         let (width, height) = (frame.width, frame.height);
+        let peaks = evidence.and_then(|g| g.hubs((width, height))).cloned();
         self.stamp = Some(stamp(frame.pixels, width, matcher.view_clip(width, height)));
         let pixels = source.snapshot("snapshot_skill_shared");
         telemetry::elapsed("skill_dispatch_share", start);
@@ -167,11 +202,9 @@ impl SkillSearch {
             let result = if reanchor {
                 matcher.reanchor_after_drag(&pixels, width, height, cursor)
             } else {
-                Some(
-                    matcher.acquire_until_cancelled(&pixels, width, height, cursor, || {
-                        ticket.cancelled()
-                    }),
-                )
+                Some(matcher.acquire_until_cancelled(
+                    &pixels, width, height, cursor, peaks.as_deref(), || ticket.cancelled(),
+                ))
             };
             let matched = result.filter(|m| m.locked && !ticket.cancelled());
             let stage = if ticket.cancelled() {

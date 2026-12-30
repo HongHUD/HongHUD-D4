@@ -1,4 +1,6 @@
-// One group per translation and border height. Only the bottom strip is bound.
+// One group per translation and border height. Address the same client
+// strip directly on an SRV-capable frame or relative to a fallback copy.
+cbuffer StripLayout : register(b1) { int2 offset; uint h, rows; };
 Texture2D<float4> strip : register(t0);
 Texture2D<float4> border : register(t1);
 Texture2D<float4> skull : register(t2);
@@ -16,7 +18,7 @@ float correlation(uint lane, bool icon, int2 origin, int2 size, uint step, float
         float4 t = icon ? skull.SampleLevel(linearClamp, uv, 0)
                         : border.SampleLevel(linearClamp, uv, 0);
         if (t.a > 210.0 / 255) {
-            float3 v = strip[origin + p].rgb;
+            float3 v = strip[offset + origin + p].rgb;
             a += float4(t.rgb, dot(t.rgb,t.rgb));
             b += float4(v, dot(v,v));
             ab.xy += float2(dot(t.rgb,v), 1);
@@ -51,7 +53,7 @@ float column(int2 pos, int2 size, int x, float ratio) {
     for (int i = floor(lo); i < hi; ++i) {
         float weight = min(hi,i+1) - max(lo,i);
         for (int y = top; y < bottom; ++y)
-            sum += strip[pos + int2(i,y)].g * weight;
+            sum += strip[offset + pos + int2(i,y)].g * weight;
     }
     return sum * 255 / (ratio * (bottom-top));
 }
@@ -59,8 +61,6 @@ float column(int2 pos, int2 size, int x, float ratio) {
 groupshared uint dividers;
 [numthreads(64,1,1)]
 void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
-    uint h, rows;
-    strip.GetDimensions(h,rows);
     // Map (4015): Bounties_Container is bottom-centered. The localized
     // title and count determine the horizontal start. Search around the
     // observed Chinese stack offset, never treat it as the detected edge.

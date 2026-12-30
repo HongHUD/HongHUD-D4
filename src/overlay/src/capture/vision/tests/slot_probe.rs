@@ -23,6 +23,8 @@ struct Case {
     expected: Option<String>,
     // Optional independent check on the recognized guide and its placement.
     expect_panel: Option<bool>,
+    // For a reviewed guide: [focus, worn], each null or [target index, marked stat rows].
+    expect_affixes: Option<[Option<(usize, usize)>; 2]>,
     // Require (or exclude) actual use of the adjacent artwork fallback.
     expect_icon: Option<bool>,
     // A reviewed fade retains its original label for historical comparison.
@@ -324,6 +326,11 @@ fn compare() {
         if case.card_transition {
             excluded.push(case.id.clone());
         } else {
+            if let Some(want) = case.expect_affixes {
+                assert!(!always, "expect_affixes requires D4_SLOT_GUIDE");
+                let actual = reading.views.map(|view| view.map(|v| (v.target_index, v.stats.len())));
+                assert_eq!(actual, want, "{}: selected gear and marked stat rows", case.id);
+            }
             if let Some(want) = &case.expected {
                 checked += 1;
                 if want != direction(new) {

@@ -189,7 +189,7 @@ impl FramePool {
         size: (usize, usize),
         origin: impl FnOnce((usize, usize)) -> Option<(usize, usize)>,
         out_bgra: &mut Vec<u8>,
-        probe: impl FnOnce(&ID3D11Device, &ID3D11DeviceContext, &ID3D11Texture2D, (usize, usize)),
+        probe: impl FnOnce(&ID3D11Device, &ID3D11DeviceContext, &ID3D11Texture2D, (usize, usize)) -> bool,
     ) -> CaptureStatus {
         let frame = match self.drain_latest_frame() {
             Ok(frame) => frame,
@@ -230,6 +230,14 @@ impl FramePool {
             }
             // Never attribute a previous timestamp to an untimed diagnostic.
             self.source_time = source;
+            // A proven session exit needs neither a world-map pass nor a
+            // client image. Never pass a partial or old buffer to a reader.
+            if probe(&self.device, &self.ctx, &tex, (left, top)) {
+                out_bgra.clear();
+                self.whispers = None;
+                let _ = frame.Close();
+                return CaptureStatus::NewFrame;
+            }
             if self.staging.as_ref().map(|s| s.0) == Some(size) {
                 self.group = readback::Group::Steady;
             } else {
@@ -261,7 +269,6 @@ impl FramePool {
                 return CaptureStatus::Error;
             };
 
-            probe(&self.device, &self.ctx, &tex, (left, top));
             let pending = self.detector.as_mut().and_then(|detector| {
                 let _dispatch = telemetry::span("capture_whispers_submit");
                 detector

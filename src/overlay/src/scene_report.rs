@@ -27,6 +27,7 @@ mod replay;
 struct Sample {
     frame_id: u64,
     source_time_100ns: Option<i64>,
+    capture: Option<crate::capture::Receipt>,
     last_submission: Option<u64>,
     at: Instant,
     observed: Scene,
@@ -101,6 +102,7 @@ impl Reporter {
         mode: WorkMode,
         task: &'static str,
         source_time_100ns: Option<i64>,
+        capture: Option<crate::capture::Receipt>,
     ) {
         if self.history.len() == 12 {
             self.history.pop_front();
@@ -109,6 +111,7 @@ impl Reporter {
         self.history.push_back(Sample {
             frame_id: self.frame_id,
             source_time_100ns,
+            capture,
             last_submission: None,
             at,
             observed: tracker.observed(),
@@ -453,6 +456,7 @@ impl Reporter {
             .map(|s| {
                 json!({
                     "frame_id":s.frame_id,"source_time_100ns":s.source_time_100ns,
+                    "capture":s.capture,
                     "last_submission_id":s.last_submission,
                     "age_ms":now.saturating_duration_since(s.at).as_millis() as u64,
                     "observed":format!("{:?}",s.observed), "stable":format!("{:?}",s.stable),
@@ -607,6 +611,7 @@ fn recent_decisions_distinguish_a_retained_scene_from_an_authorized_page() {
             WorkMode::Idle,
             "skip",
             None,
+            None,
         );
     }
     assert_eq!(report.history.len(), 12);
@@ -642,6 +647,7 @@ fn report_is_opt_in_bounded_and_keeps_the_original_separate() {
             FrameAccess::new(&tracker, false, false),
             WorkMode::Idle,
             "skip",
+            None,
             None,
         );
     }

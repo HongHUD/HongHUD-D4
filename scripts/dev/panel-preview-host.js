@@ -9,10 +9,10 @@
     try {
       const next = await (await get("/revision")).json();
       if (next.page !== previewRevision.page) {
-        if (typeof build !== "undefined" && build)
+        if (typeof session !== "undefined" && session.build)
           sessionStorage.setItem(
             "panel-reload",
-            JSON.stringify({ bd: build.bd, variantIndex, category }),
+            JSON.stringify({ bd: session.build.bd, variantIndex: session.variantIndex, category: session.category }),
           );
         location.reload();
         return;
@@ -37,6 +37,8 @@
     hellwyrmAvailable: true,
   };
   const settingKeys = {
+    snapshot_hotkey: "snapshotKey",
+    boss_gameplay_only: "bossGameplayOnly",
     perf_telemetry: "enabled",
     diagnostics_max_mb: "maxMb",
     always_show_affix_details: "alwaysShowDetails",
@@ -50,8 +52,8 @@
   const tick = () => bossTick(now(), next, 12600, null, now() < alertUntil);
   let visible = true;
   function status() {
-    runtime({ variant: variantIndex, visible, state: "idle" });
-    setEngine("neutral", "浏览器预览 · 未连接游戏");
+    runtime({ variant: session.variantIndex, visible, state: "idle" });
+    guidance.setEngine("neutral", "浏览器预览 · 未连接游戏");
   }
   function load(b, i) {
     const plans = {};
@@ -94,7 +96,7 @@
     const b=entry.build,same=saved?.bd===b.bd;
     const i=same?saved.variantIndex:entry.variant;
     load(b,b.variants[i]?i:0);
-    if (same && Object.hasOwn(pages, saved.category)) browse(saved.category);
+    if (same && Object.hasOwn(pages, saved.category)) reader.browse(saved.category);
     diagnosticsSettings(settings);
     bossSettings(boss.lead, boss.sound, null, boss.pinned);
     tick();
@@ -121,6 +123,8 @@
         console.error(e);
         feedback("预览数据加载失败，请查看控制台。", false, true);
       });
+    if (cmd.targetCard != null) return;
+    const {build} = session;
     if (cmd.variant != null) {
       library.get(build.bd).variant=cmd.variant;
       selected(cmd.variant);
@@ -172,7 +176,7 @@
     } else if (cmd.offer_ticket != null) {
       if(cmd.offer_ticket!==ticket)return;
       if(cmd.choose_index==null)return dismissOffer();
-      const next=offeredGuide.b,entry=library.get(next.bd);
+      const next=importFlow.preview,entry=library.get(next.bd);
       entry.removed=false;
       if(cmd.favorite_only){
         entry.starred=true;

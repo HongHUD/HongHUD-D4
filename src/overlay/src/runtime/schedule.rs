@@ -224,7 +224,8 @@ pub(crate) enum CardTask<'a> {
     Skip,
     Equipment(&'a [GearAffixes], EquipmentFocus),
     // Same worker and OCR checks as inventory. No bag pointer, cell cache,
-    // scene inference or pre-warming just because gameplay is visible.
+    // or scene inference. Only the optional GPU build may prime its models
+    // on a fresh actionable HUD, after routing to actual gear targets.
     Global(&'a [GearAffixes]),
     Talisman(&'a Arc<talisman::Plan>, usize),
 }
@@ -353,7 +354,8 @@ impl<'a> CardTask<'a> {
                 trace_hover,
             ),
             Self::Global(targets) => {
-                scanner.update_global_at(frame.pixels, size, targets, pointer.0, fresh, trace_hover)
+                scanner.update_global_at(frame.pixels, size, targets, pointer.0, fresh, trace_hover,
+                    gpu.map(|e| e.global_card).unwrap_or_default())
             }
             Self::Equipment(targets, focus) => {
                 let origin = ClassFrame::new(frame.pixels, frame.width, frame.height).map_or(

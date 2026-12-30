@@ -7,7 +7,14 @@ use platform::Source;
 mod shelf;
 mod hero_guides;
 mod panel_art;
+mod panel_host;
 mod target_card;
+mod engine;
+use engine::Engine;
+#[cfg(test)]
+use std::process::Command;
+#[path = "../../shared/session.rs"]
+mod session;
 #[path = "../../shared/card_event.rs"]
 mod card_event;
 #[path = "../../shared/panel_assets.rs"]
@@ -27,6 +34,7 @@ mod diagnostics_settings;
 mod hellwyrm_data;
 mod overlay_states;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+#[cfg(test)]
 use build_cache::Request;
 use diagnostics::Diagnostics;
 use diagnostics_log::Level;
@@ -36,7 +44,6 @@ use std::{
     fs, io,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command},
     time::{Duration, Instant},
 };
 use tao::{
@@ -59,19 +66,6 @@ enum Action {
     Import(u64, String),
     Verification(u64),
     ImportProgress(u64, &'static str),
-}
-
-struct Pending {
-    ticket: u64,
-    id: String,
-    request: Request,
-    started: Instant,
-}
-
-impl Pending {
-    fn response(slot: &mut Option<Self>, ticket: u64) -> Option<Self> {
-        slot.take_if(|request| request.ticket == ticket)
-    }
 }
 
 // explorer.exe turns a URL containing a query string into a path and opens a
@@ -149,91 +143,6 @@ fn atomic_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
 fn atomic(path: &Path, data: &Value) -> io::Result<()> {
     atomic_bytes(path, &serde_json::to_vec(data)?)
 }
-struct Engine {
-    root: PathBuf,
-    home: PathBuf,
-    session: PathBuf,
-    child: Option<Child>,
-    revision: u64,
-    key: u64,
-    saved_variant: Option<usize>,
-    cache_error: Option<io::Error>,
-    start_error: Option<io::Error>,
-}
-impl Engine {
-    fn publish(&mut self, b: &Value, i: usize, new: bool) -> Result<()> {
-        if i >= b["variants"].as_array().ok_or("配装缺少变体")?.len() {
-            return Err("变体不存在".into());
-        }
-        let revision = self.revision + 1;
-        let key = if new { revision } else { self.key };
-        // A guide edit or selection is not a visibility command. Once running,
-        // the overlay owns F9/tray changes, including ones not yet reported.
-        let mut s = json!({"revision":revision,"build_key":key.to_string(),"build":b,"variant":i,"affix_style":"wash"});
-        if self.revision == 0 { s["visible"] = json!(true); }
-        atomic(&self.session.join("selection.json"), &s)?;
-        self.revision = revision;
-        self.key = key;
-        Ok(())
-    }
-    fn select(&mut self, b: &Value, i: usize, new: bool) -> Result<()> {
-        self.publish(b, i, new)?;
-        self.remember(b, i);
-        // Keep the imported plans browsable and restartable even if the engine is absent.
-        self.start_error = self.ensure_running().err();
-        Ok(())
-    }
-    fn ensure_running(&mut self) -> io::Result<()> {
-        if self
-            .child
-            .as_mut()
-            .map(|c| c.try_wait())
-            .transpose()?
-            .flatten()
-            .is_some()
-        {
-            self.child = None;
-        }
-        if self.child.is_none() {
-            let stop = self.session.join("stop");
-            if stop.exists() {
-                fs::remove_file(stop)?;
-            }
-            self.child = Some(
-                Command::new(self.root.join("bin/HongHUD-Overlay.exe"))
-                    .arg("--desktop")
-                    .arg(&self.session)
-                    .current_dir(&self.root)
-                    .spawn()?,
-            );
-        }
-        Ok(())
-    }
-    fn remember(&mut self, build: &Value, variant: usize) {
-        // A disk error must not roll the panel back after the overlay has switched.
-        self.saved_variant = Some(variant);
-        self.cache_error = build_cache::remember(&self.home, build, variant).err();
-    }
-    fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = fs::write(self.session.join("stop"), []);
-            let deadline = Instant::now() + Duration::from_millis(800);
-            while Instant::now() < deadline {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-impl Drop for Engine {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
 const GUIDE_SITES: [&str; 5] = [
     "https://www.d2core.com/d4/builds",
     "https://maxroll.gg/d4/build-guides",
@@ -258,7 +167,7 @@ fn panel_document() -> String {
         .replace("/* PANEL_CSS */", &styles)
         .replace(
             "/* PANEL_JS */",
-            &concat!(include_str!("../web/panel.js"),"\n",include_str!("../web/target_card.js"))
+            &include_str!(concat!(env!("OUT_DIR"), "/panel.js"))
                 .replace("/* OVERLAY_STATES */", &overlay_states::script()),
         )
 }
@@ -348,7 +257,7 @@ fn run() -> Result<()> {
     let session = home.join("session");
     fs::create_dir_all(&session)?;
     target_card::clear(&session);
-    let old_status = session.join("status.json");
+    let old_status = session.join(session::STATUS_FILE);
     if old_status.is_file() {
         fs::remove_file(old_status)?;
     }
@@ -382,414 +291,36 @@ fn run() -> Result<()> {
             }
         })
         .build(&window)?;
-    let mut engine = Engine {
-        root,
-        home: home.clone(),
-        session,
-        child: None,
-        revision: 0,
-        key: 0,
-        saved_variant: None,
-        cache_error: None,
-        start_error: None,
-    };
-    let mut updating = false;
-    let mut current = Value::Null;
-    let mut seq = 0u64;
-    let mut pending = None::<Pending>;
-    let mut origin = None::<Source>;
-    let mut offered = None::<(Value, bool)>;
-    let mut removed: Vec<(String,Instant)> = Vec::new();
-    let mut remote = None::<WebView>;
-    let mut heroes = hero_guides::Memory::default();
+    let engine = Engine::new(root, home, session);
+    let mut host = panel_host::PanelHost::new(panel, context, remote_window, proxy, engine, diagnostics);
     let mut next_status = Instant::now();
-    let mut boss = world_boss::Timer::new(&home);
-    let mut last_text = String::new();
-    let mut startup = std::env::args().skip_while(|a| a != "--import").nth(1);
-    events.run(move |event,_,flow|{
-        let _keep=(&window,&remote_window,&lock);
-        *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(250));
-        match event{
-            Event::WindowEvent{event:WindowEvent::CloseRequested,window_id,..} if window_id==remote_window.id()=>{
-                remote_window.set_visible(false);
-                pending=None; remote.take();
-                message(&panel,"已取消网站验证，当前构筑保持不变。",false);
+    events.run(move |event, _, flow| {
+        let _keep = (&window, &lock);
+        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(250));
+        match event {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. }
+                if window_id == host.verification_window() => host.close_verification(),
+            Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. }
+                if window_id == window.id() => {
+                    host.shutdown("Desktop closed");
+                    *flow = ControlFlow::Exit;
+                }
+            Event::UserEvent(Action::Update(status)) => {
+                if host.update_status(status) { *flow = ControlFlow::Exit; }
             }
-            Event::WindowEvent{event:WindowEvent::CloseRequested,window_id,..} if window_id==window.id()=>{
-                engine.stop();
-                diagnostics.record(Level::Info, "desktop_exit", "Desktop closed");
-                *flow=ControlFlow::Exit;
+            Event::UserEvent(Action::Panel(raw)) => host.dispatch(&raw),
+            Event::UserEvent(Action::Verification(ticket)) => host.verify(ticket),
+            Event::UserEvent(Action::ImportProgress(ticket, text)) => host.progress(ticket, text),
+            Event::UserEvent(Action::Import(ticket, raw)) => host.imported(ticket, &raw),
+            Event::MainEventsCleared if Instant::now() >= next_status => {
+                next_status = Instant::now() + Duration::from_millis(400);
+                host.poll();
             }
-            Event::UserEvent(Action::Update(status))=>{
-                let state=status["state"].as_str().unwrap_or("error");
-                updating=matches!(state,"progress"|"restart");
-                if state=="restart" {
-                    let id=status["message"].as_str().unwrap_or("");
-                    if id.len()==32 && id.bytes().all(|b|b.is_ascii_hexdigit()) {
-                        let approved=update::installation(&engine.root).join(".honghud-updates").join(id).join("approved");
-                        if fs::write(approved, []).is_ok() {
-                            engine.stop();
-                            diagnostics.record(Level::Info, "desktop_exit", "Desktop closed for update");
-                            *flow=ControlFlow::Exit; return;
-                        }
-                    }
-                    updating=false;
-                    ui(&panel,"updateStatus({state:'error',message:'安装目录不可写'})");
-                }else{ui(&panel,&format!("updateStatus({status})"));}
-            }
-            Event::UserEvent(Action::Panel(raw))=>{
-                let Ok(cmd)=serde_json::from_str::<Value>(&raw) else{return;};
-                if cmd.get("targetCard").is_some(){
-                    target_card::save(&engine,&current,&cmd);
-                    return;
-                }
-                if cmd.get("build_key").is_some() && cmd["build_key"]!=engine.key {return;}
-                if let Some(visit)=cmd["linkHero"].as_u64(){
-                    if let Some(i)=engine.saved_variant.filter(|i|cmd["variant"]==*i && cmd["build_key"]==engine.key) {
-                        let ok=heroes.link(&home,visit,&current,i).is_ok();
-                        ui(&panel,&format!("heroNotice({})",json!(if ok {"已记住攻略和方案"} else {"未保存，请重新确认角色或攻略"})));
-                    }
-                    return;
-                }
-                let ready=cmd["ready"]==true;
-                if let Some(url) = cmd["guideSite"].as_str() {
-                    if GUIDE_SITES.contains(&url) && !open_url(url) {
-                        ui(&panel, "$('feedback').textContent='无法打开浏览器，请右键复制平台链接。'");
-                    }
-                    return;
-                }
-                if let Some(locale @ ("enUS" | "zhCN"))=cmd["gameLanguage"].as_str() {
-                    if atomic_bytes(&home.join("game-language.txt"),locale.as_bytes()).is_err(){
-                        message(&panel,"语言设置未能保存，本次选择仍有效。",false);
-                    }
-                    return;
-                }
-                if ready || cmd.get("boss").is_some() {
-                    boss.command(&panel, &cmd);
-                    if !ready { return; }
-                }
-                if ready || cmd["update"].is_string() {
-                    if update::configured() && !updating {
-                        updating=true;
-                        update::start(engine.root.clone(),home.clone(),cmd["update"]=="install",proxy.clone());
-                    } else if !update::configured() {
-                        ui(&panel,"updateStatus({state:'disabled'})");
-                    }
-                    if !ready {return;}
-                }
-                if ready {
-                    ui(&panel, panel_art::CATALOGS);
-                    let english=fs::read_to_string(home.join("game-language.txt")).is_ok_and(|s|s=="enUS");
-                    ui(&panel,&format!("loadLanguagePack('{}',{english})",STANDARD.encode(include_bytes!("../../../data/import-enUS.json.gz"))));
-                    ui(&panel,&format!("diagnosticsSettings({})",diagnostics.panel_state(None)));
-                    if engine.root.join("approved").is_file() && update::installation(&engine.root)!=engine.root {
-                        let _=fs::write(engine.root.join("ready"),[]);
-                    }
-                    // Load offline first. Never use a cached index to fetch a newer revision.
-                    if let Some((b,i))=build_cache::startup(&home) {
-                        match engine.select(&b,i,true) {
-                            Ok(())=>{show(&panel,&engine,&b,i,true);current=b;},
-                            Err(e)=>build_error(&mut diagnostics,&panel,e)
-                        }
-                    }
-                    if current.is_null() { show_shelf(&panel, &home, None); }
-                    if let Some(input)=startup.take(){let _=proxy.send_event(Action::Panel(json!({"import":input}).to_string()));}
-                }else if let Some(id)=cmd["guide"].as_str() {
-                    if pending.is_some() || offered.is_some() {
-                        show_shelf(&panel,&home,Some("请先完成或取消导入。"));
-                        return;
-                    }
-                    match cmd["action"].as_str() {
-                        Some("history") => match shelf::history(&home,id) {
-                            Ok(rows)=>ui(&panel,&format!("historyList({},{})",json!(id),json!(rows))),
-                            Err(_)=>show_shelf(&panel,&home,Some("无法读取历史版本")),
-                        },
-                        Some("version") => {
-                            let Some((b,i))=cmd["stamp"].as_u64().and_then(|n|shelf::version(&home,id,n)) else {
-                                show_shelf(&panel,&home,Some("历史版本已失效"));return;
-                            };
-                            let Some((old,j))=shelf::open(&home,id) else{return};
-                            seq+=1;
-                            ui(&panel,&format!("previewGuide({seq},{b},{i},false,true,{old},{j},true)"));
-                            offered=Some((b,false));
-                        }
-                        Some("source" | "article") if build_cache::valid_id(id) => {
-                            let saved=if current["bd"]==id {
-                                Some((current.clone(),engine.saved_variant.unwrap_or(0)))
-                            }else{shelf::open(&home,id)};
-                            let link=saved.and_then(|(b,i)|if cmd["action"]=="article" {
-                                Source::article_url(&b["source"]["articleUrl"])
-                            }else{Source::saved(&b).ok().map(|s|s.link(&b,i))});
-                            if !link.is_some_and(|url|open_url(url.as_str())){
-                                show_shelf(&panel,&home,Some("无法打开原攻略，请复制链接。"));
-                            }
-                        }
-                        Some("note") => {
-                            let result=shelf::note(&home,id,cmd["text"].as_str().unwrap_or_default());
-                            show_shelf(&panel,&home,result.err().map(|_|"备注保存失败"));
-                        }
-                        Some("undo") if removed.iter().any(|(key,_)|key==id) => {
-                            let result=shelf::undo(&home,id);
-                            if result.is_ok(){removed.retain(|(key,_)|key!=id);}
-                            show_shelf(&panel,&home,result.err().map(|_|"无法撤销，攻略可能已重新导入"));
-                        }
-                        Some("open") => {
-                            let Some((b,i))=shelf::open(&home,id) else {
-                                show_shelf(&panel,&home,Some("此攻略的本机数据已损坏，请重新导入。"));
-                                return;
-                            };
-                            match engine.select(&b,i,true) {
-                                Ok(())=>{last_text.clear();show(&panel,&engine,&b,i,true);current=b;},
-                                Err(e)=>build_error(&mut diagnostics,&panel,e),
-                            }
-                        }
-                        Some("move") if cmd["on"].is_boolean() && cmd["after"].is_boolean()
-                            && (cmd["anchor"].is_null() || cmd["anchor"].is_string()) => {
-                            let anchor=cmd["anchor"].as_str().map(|key|(key,cmd["after"]==true));
-                            let result=shelf::reposition(&home,id,cmd["on"]==true,anchor);
-                            show_shelf(&panel,&home,result.err().map(|_|"排序未保存，请检查攻略库或重试。"));
-                        }
-                        Some("star") if cmd["on"].is_boolean() => {
-                            let result=shelf::star(&home,id,cmd["on"]==true);
-                            show_shelf(&panel,&home,result.err().map(|_|"收藏状态未保存，请检查写入权限。"));
-                        }
-                        Some("forget") if current["bd"]!=id => {
-                            let result=shelf::forget(&home,id);
-                            if result.is_ok(){
-                                removed.retain(|(key,_)|key!=id);
-                                removed.push((id.into(),Instant::now()));
-                                ui(&panel,&format!("removedGuide({})",json!(id)));
-                            }
-                            show_shelf(&panel,&home,result.err().map(|_|"无法移除该攻略。"));
-                        }
-                        _=>{}
-                    }
-                }else if cmd["open_scene_reports"] == true {
-                    let dir = home.join(diagnostics_settings::SNAPSHOTS);
-                    if fs::create_dir_all(&dir).is_err() || !open_url(&dir.to_string_lossy()) {
-                        ui(&panel, &format!("diagnosticsSettings({})",
-                            diagnostics.panel_state(Some("无法打开诊断目录".into()))));
-                    }
-                }else if [diagnostics_settings::SNAPSHOT_KEY, diagnostics_settings::BOSS_PLAY_KEY,
-                    diagnostics_settings::DETAILS_KEY, diagnostics_settings::MINI_KEY,
-                    diagnostics_settings::WORLD_KEY, diagnostics_settings::ENABLED_KEY,
-                    diagnostics_settings::MAX_MB_KEY].iter().any(|&key| cmd.get(key).is_some()) {
-                    let error = diagnostics.update(&cmd);
-                    ui(&panel,&format!("diagnosticsSettings({})",diagnostics.panel_state(error)));
-                }else if cmd["restore"]==true && cmd["build_key"]==engine.key
-                    && !build_cache::complete(&current) && pending.is_none() && offered.is_none() {
-                    let Some((b,i))=build_cache::restore(&home,&current) else{
-                        message(&panel,"完整缓存已不可用，当前配装保持不变。",false);
-                        return;
-                    };
-                    match engine.select(&b,i,true) {
-                        Ok(())=>{show(&panel,&engine,&b,i,true);current=b;},
-                        Err(e)=>build_error(&mut diagnostics,&panel,e)
-                    }
-                }else if cmd["paste_guide"]==true {
-                    match guide_import::clipboard_text() {
-                        Some(text)=>ui(&panel,&format!("pasteGuide({})",json!(text))),
-                        None=>ui(&panel,"feedback('没有可用的文本，请复制攻略链接或编号后重试。',false,true)"),
-                    }
-                }else if cmd["cancel_import"]==true {
-                    remote_window.set_visible(false);
-                    seq+=1;
-                    pending=None;
-                    offered=None;
-                    remote.take();
-                }else if cmd["refresh"]==true || cmd["import"].is_string(){
-                    let refreshing=cmd["refresh"]==true;
-                    let mut site=match if refreshing { Source::saved(&current) } else { Source::parse(cmd["import"].as_str().unwrap()) } {
-                        Ok(src)=>src,
-                        Err(e)=>{message(&panel,&e.to_string(),false);return;}
-                    };
-                    site.referring_page=Source::article_url(&cmd["articleUrl"]);
-                    let id=site.id.clone();
-                    let request=if refreshing {Request::Refresh}else{Request::Link(site.index)};
-                    remote_window.set_visible(false);
-                    offered=None;
-                    seq+=1; let ticket=seq;
-                    remote.take();
-                    pending=None;
-                    if cmd["online"]!=true && !refreshing && !site.article {
-                            if let Some((b,saved))=shelf::open(&home,&id) {
-                                if let Ok(index)=site.resolve(&b) {
-                                  if Source::saved(&b).is_ok_and(|s|s.label==site.label) && index.is_none_or(|i|i<b["variants"].as_array().unwrap().len()){
-                                    guide_import::preview(&panel,ticket,&b,index.or(Some(saved)),true,false);
-                                    offered=Some((b,true));
-                                    return;
-                                  }
-                                }
-                            }
-                    }
-                    let view=source_view(&mut context,&remote_window,proxy.clone(),ticket,&site);
-                    match view{Ok(view)=>{remote=Some(view);pending=Some(Pending{ticket,id,request,started:Instant::now()});message(&panel,&format!("正在连接 {}，读取公开构筑…",site.label),true);origin=Some(site);},
-                        Err(e)=>{pending=None;build_error(&mut diagnostics,&panel,e);}}
-                }else if cmd["offer_ticket"].as_u64()==Some(seq){
-                    if let Some((b,cached))=offered.as_ref(){
-                        if let Some(i)=cmd["choose_index"].as_u64().and_then(|n|usize::try_from(n).ok()) {
-                            if b["variants"].get(i).is_none(){return;}
-                            if cmd["save_update"]==true && !cached && b["bd"]!=current["bd"] {
-                                if let Err(e)=guide_import::save_update(&home,b,i) {
-                                    ui(&panel,&format!("offerError({})",json!(e.to_string())));return;
-                                }
-                                show_shelf(&panel,&home,None);
-                                ui(&panel,&format!("updateBadge({},false);importDone('已保存到攻略库，当前配装保持不变')",b["bd"]));
-                            }else if cmd["favorite_only"]==true {
-                                match guide_import::favorite(&home,b,i,*cached) {
-                                    Ok(note)=>{show_shelf(&panel,&home,None);ui(&panel,&format!("importDone({})",json!(note)));},
-                                    Err(e)=>{ui(&panel,&format!("offerError({})",json!(e.to_string())));return;}
-                                }
-                            }else if *cached && current==*b && engine.saved_variant==Some(i) {
-                                ui(&panel,"importDone('当前已在使用这套方案')");
-                            }else{
-                                match engine.select(b,i,true) {
-                                    Ok(())=>{
-                                        last_text.clear();
-                                        if !cached {ui(&panel,&format!("updateBadge({},false)",b["bd"]));}
-                                        show(&panel,&engine,b,i,*cached);current=b.clone();
-                                    },
-                                    Err(e)=>{ui(&panel,&format!("offerError({})",json!(e.to_string())));return;}
-                                }
-                            }
-                        }else{ui(&panel,"dismissOffer()");}
-                        offered=None;
-                    }
-                }else if let (Some(name),Some(checked),Some(bd))=(cmd["core_affix"].as_str(),cmd["checked"].as_bool(),current["bd"].as_str()) {
-                    if cmd["bd"] != bd {return;}
-                    let mut keys:Vec<String>=serde_json::from_value(current["coreAffixes"].clone()).unwrap_or_default();
-                    keys.retain(|key|key!=name);
-                    if checked {keys.push(name.to_owned());}
-                    let mut updated=current.clone();
-                    updated["coreAffixes"]=json!(keys);
-                    let i=engine.saved_variant.unwrap_or(0);
-                    let path=shelf::core_path(&home,bd);
-                    match engine.select(&updated,i,false) {
-                        Ok(())=>{
-                            current=updated;
-                            if let Err(e)=path.and_then(|p|atomic(&p,&json!(keys))){build_error(&mut diagnostics,&panel,e);}
-                        }
-                        Err(e)=>build_error(&mut diagnostics,&panel,e),
-                    }
-                    ui(&panel,&format!("coreUpdated({}, {});cacheTargetCards({})",current["bd"],current.get("coreAffixes").cloned().unwrap_or(json!([])),engine.revision));
-                }else if let Some(i)=cmd["variant"].as_u64(){
-                    match engine.select(&current,i as usize,false){
-                        Ok(())=>{last_text.clear();ui(&panel,&format!("selected({i}); connecting();cacheTargetCards({})",engine.revision));},
-                        Err(e)=>{
-                            diagnostics.record(Level::Error,"desktop_build_sync_failed",&e);
-                            ui(&panel,&format!("stopped({})",json!(e.to_string())));
-                        }
-                    }
-                }
-            }
-            Event::UserEvent(Action::Verification(ticket))=>{
-                if pending.as_ref().is_some_and(|p|p.ticket==ticket){
-                    if let Some(site)=&origin{
-                        remote_window.set_title(&format!("网站验证 · {}",site.load.host_str().unwrap()));
-                        remote_window.set_visible(true);
-                        message(&panel,"请在网站窗口完成验证，验证后将继续读取。",true);
-                    }
-                }
-            }
-            Event::UserEvent(Action::ImportProgress(ticket, text))=>{
-                if pending.as_ref().is_some_and(|p|p.ticket==ticket) {
-                    remote_window.set_visible(false);
-                    message(&panel,text,true);
-                }
-            }
-            Event::UserEvent(Action::Import(ticket,raw))=>{
-                let Some(Pending{id,request,..})=Pending::response(&mut pending,ticket) else{return;};
-                let Some(site)=origin.take() else{return;};
-                remote_window.set_visible(false);
-                remote.take();
-                let result=(||->Result<()> {
-                    if site.article {
-                        let response:Value=serde_json::from_str(&raw)?;
-                        if let Some(e)=response["error"].as_str(){return Err(e.to_owned().into());}
-                        let links:Vec<_>=response["links"].as_array().ok_or("文章内没有构筑")?.iter()
-                            .filter_map(Value::as_str).filter(|s|s.starts_with("https://") && Source::parse(s).is_ok_and(|p|!p.article)).take(32).collect();
-                        if links.is_empty(){return Err("文章内没有可识别的构筑".into())}
-                        ui(&panel,&format!("articleLinks({},{})",json!(links),json!(site.page.as_str())));
-                        return Ok(());
-                    }
-                    let mut b=build_cache::imported(&home,&id,&raw)?;
-                    let saved=Source::saved(&b)?;
-                    if saved.label!=site.label || saved.page!=site.page {return Err("来源核对失败".into())}
-                    let index=site.resolve(&b)?.or(request.resolve(&b,&current,engine.saved_variant.unwrap_or(0))?);
-                    let old=if current["bd"]==id {
-                        Some((current.clone(),engine.saved_variant.unwrap_or(0)))
-                    }else{shelf::open(&home,&id)};
-                    let article=site.referring_page.or_else(||old.as_ref().and_then(|(prev,_)|Source::article_url(&prev["source"]["articleUrl"])));
-                    if let Some(url)=article { b["source"]["articleUrl"]=json!(url.as_str()); }
-                    if let Some((previous,j))=old {
-                        let same=shelf::same_content(&previous,&b) && previous["source"]["articleUrl"]==b["source"]["articleUrl"];
-                        ui(&panel,&format!("updateBadge({},{})",json!(id),!same));
-                        if same && site.variant.is_none() && (matches!(request,Request::Refresh)||matches!(request,Request::Link(None))){
-                            ui(&panel,"importDone('已检查，攻略内容没有变化')");
-                            return Ok(());
-                        }
-                        let selected=index.or_else(||guide_import::match_plan(&previous,j,&b));
-                        ui(&panel,&format!("previewGuide({ticket},{b},{},false,{},{previous},{j})",json!(selected),!same));
-                    }else{
-                        guide_import::preview(&panel,ticket,&b,index,false,false);
-                    }
-                    offered=Some((b,false));
-                    Ok(())
-                })();
-                if let Err(e)=result{build_error(&mut diagnostics,&panel,e);}
-            }
-            Event::MainEventsCleared if Instant::now()>=next_status=>{
-                next_status=Instant::now()+Duration::from_millis(400);
-                removed.retain(|(id,at)|{
-                    if at.elapsed()<Duration::from_secs(12){return true;}
-                    let _=shelf::purge_removed(&home,id);
-                    false
-                });
-                boss.tick(&panel);
-                if let Some(e)=engine.start_error.take() {
-                    diagnostics.record(Level::Error,"desktop_overlay_start_failed",&e);
-                    ui(&panel,&format!("stopped({})",json!(format!("识别引擎启动失败（{e}）"))));
-                }
-                if let Some(e)=engine.cache_error.take() {
-                    diagnostics.record(Level::Error,"desktop_variant_save_failed",&e);
-                    message(&panel,"配装已生效，但未能保存到本机。请检查存储空间和写入权限。",false);
-                }
-                if pending.as_ref().is_some_and(|v|v.started.elapsed()>Duration::from_secs(if remote_window.is_visible(){150}else{50})){
-                    remote_window.set_visible(false);
-                    pending=None;remote.take();
-                    diagnostics.record(Level::Warn,"desktop_import_timeout","Build import timed out");
-                    message(&panel,"读取超时，请检查网络和配装公开状态后重试。",false);
-                }
-                if let Ok(Some(exit))=engine.child.as_mut().map_or(Ok(None),|c|c.try_wait()){
-                    engine.child=None;
-                    heroes=hero_guides::Memory::default();
-                    diagnostics.record(Level::Warn,"desktop_overlay_stopped",exit);
-                    ui(&panel,&format!("stopped({})",json!(format!("识别引擎已退出（{exit}）"))));
-                }
-                if engine.child.is_none(){return;}
-                if let Some(s)=fs::read(engine.session.join("status.json")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).filter(|s|s["revision"]==engine.revision && s["bd"]==current["bd"]){
-                    if let Some(i)=s["variant"].as_u64().map(|n|n as usize) {
-                        if s["error"].is_null() && current["variants"].get(i).is_some() && engine.saved_variant!=Some(i) {
-                            // Also persist variants chosen by the overlay hotkey or tray.
-                            engine.remember(&current,i);
-                        }
-                    }
-                    match heroes.update(&home,&s,&current,pending.is_some() || offered.is_some() || updating){
-                        Ok(Some((b,i)))=>match engine.select(&b,i,true){
-                            Ok(())=>{last_text.clear();show(&panel,&engine,&b,i,true);current=b;return;},
-                            Err(e)=>build_error(&mut diagnostics,&panel,e),
-                        },
-                        Err(_)=>ui(&panel,"heroNotice('角色攻略记录不可用，请选择完整攻略后重新关联。')"),
-                        Ok(None)=>{},
-                    }
-                    let js=format!("runtime({s})");
-                    if js!=last_text{ui(&panel,&js);last_text=js;}
-                }
-            }
-            _=>{}
+            _ => {}
         }
     })
 }
+
 fn main() {
     if let Err(e) = run() {
         let msg: Vec<u16> = format!("HongHUD 启动失败\n{e}\0")

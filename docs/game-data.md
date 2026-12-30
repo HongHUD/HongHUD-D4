@@ -34,5 +34,5 @@ InfinityBuilds 的「破碎的誓言」保留 `2HPolearm_Unique_Generic_001`（2
 8 个职业的 6 个分类槽位共用 23 个帧。客户端 3.3.1.74542 的 Texture（组 44）记录 `2DUI_SkillCategoryIcon`（SNO 1305010）包含这些帧。`src/shared/catalog.json` 的 `icons` 按职业保存帧 ID 和已有槽位顺序。帧 ID 不是纹理 SNO。按原始尺寸和 RGBA 保存无损 WebP，保留非正方形帧。旧版无分类 ID 的野蛮人方案仍使用 6 个 `hub_*.webp` 别名。
 
 - 普通构建从 `data/assets/` 读取，缺失或文件头损坏时在编译前报错。开发启动器针对旧工作区缺失的数字帧可使用启动器所在仓库的同 ID 文件。无需安装游戏或下载图标。
-- 复核时安装 Python 3.10+ 和 Pillow，运行 `python scripts/assets/build-skill-icons.py --client "<游戏目录>"`。默认对照客户端逐像素检查。仅在确认版本和帧映射后加 `--write` 更新，再运行 `node --test test/integration/skill-icons.test.cjs` 和悬浮层 `matcher::tests`。
+- 复核时安装 Python 3.10+ 和 Pillow，运行 `python scripts/assets/build-skill-icons.py --client "<游戏目录>"`。默认对照客户端逐像素检查。仅在确认版本和帧映射后加 `--write` 更新，再运行 `node --test test/integration/skill-icons.test.cjs` 和 `./scripts/dev/Test-HongHUD.ps1 -Scope Overlay`。历史技能树改图用例保留在[输入审查清单](../test/overlay/release-cases.json)，不执行。
 - 攻略平台负责提供配装选择、组合和变体。新增静态游戏数据优先从对应版本客户端生成，平台别名只在导入层解释。目前暗黑核导入仍会读取平台的技能树、巅峰、词缀等目录，部分本地导入表也使用平台快照。迁移这些目录时需要逐项核对客户端引用与平台键，不能把平台编号直接当成 SNO。

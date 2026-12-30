@@ -175,6 +175,9 @@ void selection(uint3 id:SV_DispatchThreadID){
     }
 }
 // 03.2 The crest sets the search origin for all remaining modal elements.
+// Only modal template cells use x:13, y:11 and luma:8. The size header
+// and the other atlases keep their original formats.
+int2 modalXY(uint cell) { return int2(cell&8191, (cell>>13)&2047); }
 uint header(uint part,uint variant){return 48+5*(8*part+variant);}
 int2 basePos(uint k){
     return int2((size.x-size.y*2/3)/2,0)+int2(art[k+2],art[k+3]);
@@ -188,8 +191,8 @@ float modalScore(uint k,int2 p,uint step) {
     Stats s=(Stats)0;
     uint start=art[k],count=art[k+1];
     [loop] for(uint i=0;i<count;i+=step){
-        uint at=start+2*i;
-        s.add(mono(p+unpackXY(art[at])),art[at+1]&255);
+        uint cell=art[start+i];
+        s.add(mono(p+modalXY(cell)),cell>>24);
     }
     return s.score();
 }
@@ -221,8 +224,8 @@ bool checkPatch(uint lane,uint k,int2 p,float threshold){
     if(!gate) return false;
     Stats s=(Stats)0;
     [loop] for(uint i=lane;i<count;i+=128){
-        uint at=start+2*i;
-        s.add(mono(p+unpackXY(art[at])),art[at+1]&255);
+        uint cell=art[start+i];
+        s.add(mono(p+modalXY(cell)),cell>>24);
     }
     saveStats(lane,s);
     [unroll] for(uint n=64;n>0;n>>=1) reduceStats(lane,n);
@@ -264,21 +267,22 @@ void refine(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
 // Four lanes per ideograph. Test both half-pixel phases only if needed.
 groupshared uint passed;
 void checkLetters(uint lane,uint k,int2 p,uint count,uint part){
-    uint table=art[k]+2*art[k+1], glyph=lane%32;
+    uint table=art[k]+art[k+1], glyph=lane%32;
     if(lane==0) passed=0;
     GroupMemoryBarrierWithGroupSync();
     [unroll] for(int phase=0;phase<3;phase++){
         Stats s=(Stats)0;
         if(glyph<count){
             uint start=art[table+glyph],end=art[table+glyph+1];
-            [loop] for(uint a=start+2*(lane/32);a<end;a+=8){
-                int2 xy=unpackXY(art[a]);
+            [loop] for(uint a=start+lane/32;a<end;a+=4){
+                uint cell=art[a];
+                int2 xy=modalXY(cell);
                 int l=mono(p+xy);
                 if(phase!=0) {
                     if((phase==1 && xy.x==0) || (phase==2 && p.x+xy.x+1>=size.x)) continue;
                     l+=mono(p+xy+int2(phase==1?-1:1,0));
                 }
-                s.add(l,art[a+1]);
+                s.add(l,cell>>24);
             }
         }
         saveStats(lane,s);

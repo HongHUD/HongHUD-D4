@@ -16,7 +16,6 @@ if (!$Source) {
 $root = (Resolve-Path -LiteralPath $Source).Path
 $layout = & "$PSScriptRoot/../build/Get-SourceLayout.ps1" -Root $root
 $devHome = Join-Path $env:LOCALAPPDATA 'HongHUD-Dev'
-$tools = Join-Path $devHome 'tools'
 $dir = Join-Path $root 'dist/dev'
 [void](New-Item -ItemType Directory -Force -Path $dir)
 try {
@@ -30,12 +29,7 @@ foreach ($name in 'Path','WINDRES_PREPROCESSOR','CARGO_TARGET_DIR','CARGO_PROFIL
 }
 try {
     Push-Location -LiteralPath $root
-    if (Test-Path -LiteralPath $tools) {
-        $env:Path = "$tools;$env:Path"
-        if (!$env:WINDRES_PREPROCESSOR -and (Test-Path -LiteralPath "$tools/cpp-passthrough.exe")) {
-            $env:WINDRES_PREPROCESSOR = "$tools/cpp-passthrough.exe"
-        }
-    }
+    & "$PSScriptRoot/Set-DevToolPath.ps1"
     $versionLine = Select-String -LiteralPath "$root/$($layout.Desktop)/Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
     if (!$versionLine) { throw "无法从 $root/$($layout.Desktop)/Cargo.toml 读取版本号。" }
     $version = $versionLine.Matches[0].Groups[1].Value
@@ -93,5 +87,15 @@ try {
 } finally {
     $lock.Dispose()
     Pop-Location
-    foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }
+    foreach ($name in $previous.Keys) {
+        # PowerShell can coerce a missing value to an empty .NET string.
+        # Cargo rejects an empty target directory on the next invocation.
+        if ($null -eq $previous[$name]) {
+            if (Test-Path -LiteralPath "Env:$name") {
+                Remove-Item -LiteralPath "Env:$name"
+            }
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $previous[$name])
+        }
+    }
 }

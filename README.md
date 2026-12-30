@@ -10,7 +10,7 @@
 
 安装包已内置[地狱狂潮蠕虫候选点数据](docs/hellwyrm.md)，无需另行下载。小地图和大地图标记默认开启，可在设置中分别关闭。该功能仅提示候选位置，不判断实际刷新。
 
-更多资料见[文档导航](docs/README.md)。
+更多资料见[文档导航](docs/README.md)。开发者可以从[工程地图](docs/ARCHITECTURE.md)按任务找到源码和对应检查，或直接查看[开发环境与启动](docs/development.md)。
 
 ## 使用测试包
 
@@ -67,12 +67,12 @@ GitHub Release 提供未签名的 Windows ZIP 和 SHA-256 校验文件。需要�
 
 装备模型与字典来自 PaddlePaddle PP-OCRv6 tiny，许可证随模型提供。游戏界面图标和配装数据来自暗黑核公开资源。
 
-### 技能树回放
+### 提交前检查
 
-旧版 `--verify` 依赖未随仓库提供的截图，已退役。使用仓库内的技能树样本验证定位和拖动跟踪。
+在 Windows x64 的 PowerShell 7 中，从仓库根目录运行与贡献 CI 相同的检查。首次使用需要安装依赖。只核对一个组件时，按[测试入口](test/README.md)选取范围。游戏原图回放的来源与操作见[画面规范](docs/scene-detection.md#游戏画面证据规范)。
 
 ```powershell
-cargo test --locked --release --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- matcher::tests
+./scripts/dev/Test-HongHUD.ps1
 ```
 
 ## 诊断日志

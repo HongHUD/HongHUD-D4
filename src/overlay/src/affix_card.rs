@@ -2,9 +2,14 @@ use crate::matcher::RectI;
 
 mod power_label;
 
-const SAMPLE_HEIGHT: usize = 384;
-const MIN_BORDER: usize = 46;
-const MAX_GAP: usize = 3;
+pub(crate) const SAMPLE_HEIGHT: usize = 384;
+pub(crate) const MIN_BORDER: usize = 46;
+pub(crate) const MAX_GAP: usize = 3;
+
+// ItemTooltipTemplate (49777), MainStack and its two inset rails.
+pub(crate) fn rail_widths(rows: usize) -> (usize, usize) {
+    (((450 - 2 * 11) * rows / 1200).saturating_sub(2), 450 * rows / 1200 + 1)
+}
 
 #[derive(Clone, Copy)]
 struct Border {
@@ -22,6 +27,13 @@ struct Candidate {
 }
 
 impl Candidate {
+    // Different trim edges of the same tooltip can be interrupted at different heights.
+    fn same_rails(self, other: Self) -> bool {
+        self.left.abs_diff(other.left) <= 8
+            && self.right.abs_diff(other.right) <= 9
+            && self.bottom.min(other.bottom) >= self.top.max(other.top) + MIN_BORDER
+    }
+
     fn bounds(self) -> RectI {
         RectI {
             x: self.left as i32,
@@ -343,8 +355,7 @@ impl CardLocator {
         // across the entire frame, including cards away from the equipment pane.
         // ItemTooltipTemplate (49777) MainStack is 450 wide, with 11
         // units of inner padding per side. Include partial sampled edge cells.
-        let min_width = ((450-2*11) * rows / 1200).saturating_sub(2);
-        let max_width = 450 * rows / 1200 + 1;
+        let (min_width, max_width) = rail_widths(rows);
         let min_span = 140 * rows / 1152;
         let strong_border = if COLOR { 3300 } else { 3000 };
         let weak_border = if COLOR { 2750 } else { 2450 };
@@ -396,25 +407,16 @@ impl CardLocator {
             }
         }
         let strongest = *self.candidates.iter().max_by_key(|card| card.score)?;
-        let neighbor = self
-            .candidates
-            .iter()
-            .copied()
-            .filter(|card| {
-                is_left_comparison(strongest.bounds(), card.bounds(), rows)
-                    || is_left_comparison(card.bounds(), strongest.bounds(), rows)
-            })
-            .max_by_key(|card| card.score);
-        let Some(other) = neighbor else {
+        let pair = self.comparison(strongest).or_else(|| {
+            // Leave global color searches on their existing power-label gate.
+            if COLOR { return None; }
+            self.recover_comparison(frame, strongest)
+        });
+        let Some((left, right)) = pair else {
             return Some(LocatedCards {
                 hovered: self.crop(strongest, (width, height)),
                 equipped: None,
             });
-        };
-        let (left, right) = if strongest.left < other.left {
-            (strongest, other)
-        } else {
-            (other, strongest)
         };
         // A controller can move focus without moving the Windows pointer.
         // Prefer a unique equipped banner. A hidden pointer without a
@@ -441,6 +443,29 @@ impl CardLocator {
             (right, left)
         };
         Some(LocatedCards { hovered, equipped: Some(equipped) })
+    }
+
+    fn comparison(&self, item: Candidate) -> Option<(Candidate, Candidate)> {
+        let other = self.candidates.iter().copied().filter(|card| {
+            is_left_comparison(item.bounds(), card.bounds(), self.ys.len())
+                || is_left_comparison(card.bounds(), item.bounds(), self.ys.len())
+        }).max_by_key(|card| card.score)?;
+        Some(if item.left < other.left { (item, other) } else { (other, item) })
+    }
+
+    // A bright lower section can outrank the complete card and start too far
+    // below its neighbor to pair. Try one earlier span on the same rails. A
+    // unique equipped banner and two power labels must corroborate the pair.
+    fn recover_comparison(&self, frame: &[u8], fragment: Candidate) -> Option<(Candidate, Candidate)> {
+        let full = self.candidates.iter().copied()
+            .filter(|c| c.top + self.ys.len() / 16 < fragment.top && c.same_rails(fragment))
+            .max_by_key(|c| c.score)?;
+        let (left, right) = self.comparison(full)?;
+        let top = left.top.min(right.top);
+        (self.equipped_banner(left, top) != self.equipped_banner(right, top)
+            && power_label::present(frame, self.size, self.crop(left, self.size))
+            && power_label::present(frame, self.size, self.crop(right, self.size)))
+            .then_some((left, right))
     }
 
     pub(crate) fn lone_equipped_banner(&self) -> bool {
@@ -547,11 +572,7 @@ impl CardLocator {
         let mut top = best.top;
         let mut bottom = best.bottom;
         for card in &self.candidates {
-            if card.left.abs_diff(best.left) <= 8
-                && card.right.abs_diff(best.right) <= 9
-                && card.bottom.min(best.bottom) >= card.top.max(best.top) + MIN_BORDER
-                && card.score * 3 >= best.score * 2
-            {
+            if card.same_rails(best) && card.score * 3 >= best.score * 2 {
                 top = top.min(card.top);
                 bottom = bottom.max(card.bottom);
             }
@@ -1128,5 +1149,56 @@ mod tests {
         let left = RectI { x: 200, y: 20, w: 420, h: 800 };
         let right = RectI { x: 620, y: 140, w: 420, h: 600 };
         assert!(!is_left_comparison(left, right, 1152));
+    }
+}
+
+#[cfg(test)]
+impl CardLocator {
+    pub(crate) fn verify_card_probe(
+        &mut self,
+        words: &[u32],
+        frame: &[u8],
+        size: (usize, usize),
+        id: &str,
+    ) -> (usize, usize) {
+        self.find::<true>(frame, size, -1);
+        let cols = self.xs.len();
+        let rows = self.ys.len();
+        assert_eq!(rows, 384);
+        let mut checks = 0;
+        let mut spans = 0;
+        for x in 0..cols {
+            for y in 0..rows {
+                let v = words[(y / 16) * cols + x];
+                assert_eq!(
+                    self.gray[y * cols + x] < 103,
+                    (v >> (16 + y % 16)) & 1 == 1,
+                    "{id}: dark {x} {y}"
+                );
+                if x != 0 && x + 1 < cols {
+                    assert_eq!(
+                        self.edges[x * rows + y] >= 15,
+                        (v >> (y % 16)) & 1 == 1,
+                        "{id}: hit {x} {y}"
+                    );
+                }
+            }
+            if x == 0 || x + 1 == cols {
+                continue;
+            }
+            let accepted = &self.borders[x];
+            let base = 24 * cols + x;
+            assert_eq!(words[base] as usize, accepted.len(), "{id}: count {x}");
+            checks += 1;
+            for (j, b) in accepted.iter().enumerate() {
+                assert_eq!(
+                    words[base + (j + 1) * cols] as usize,
+                    b.top | (b.bottom << 16),
+                    "{id}: span {x} {j}"
+                );
+                spans += 1;
+            }
+        }
+        (checks, spans)
     }
 }
