@@ -1,0 +1,28 @@
+# 构建独立的 DirectML 试用版
+
+[构建脚本](../../../scripts/dev/New-OcrGpuBuild.ps1)只在本机生成一个新的试用目录。它不启动程序、不安装依赖、不修改正式 CPU 版或已有开发目录，也不生成发布包。此版本仅将装备 OCR 的文字识别交给 DirectML，行框检测继续使用 CPU。
+
+## 构建前准备
+
+- Windows x64、PowerShell 7、[开发环境](../../../docs/development.md)及已缓存的双端 Cargo 锁定依赖。已有的 `dist/dev/run` 提供 CPU 参照、WebView2 加载器、VC 运行库和两份地图索引。缺少此目录时，可先按开发流程执行 `./scripts/dev/Start-HongHUD.ps1 -Source $PWD.Path -BuildOnly`。
+- Python 环境已安装 `onnx`，验证版本为 Python 3.12 和 onnx 1.24.0。只在构建时需要 Python。
+- 准备微软发布的 [onnxruntime-directml 1.24.4](https://pypi.org/project/onnxruntime-directml/1.24.4/#files) 的 `onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl`。将文件路径赋给 `$wheel`，将上述 Python 可执行文件路径赋给 `$python`。脚本直接从归档中提取所需文件，无需安装该 wheel。
+
+从仓库根目录运行以下命令。
+
+```powershell
+$stage = ./scripts/dev/New-OcrGpuBuild.ps1 -DirectMLWheel $wheel -Python $python
+$stage
+```
+
+脚本离线锁定编译两个 Release 程序。悬浮层使用 `--no-default-features --features ocr-gpu` 和 ORT API 24。普通构建使用 API 31 和 CPU 版 ONNX Runtime 1.32.0。两套运行库不能混装。脚本核对 CPU 参照、wheel、三份 GPU 运行库和三个[转换模型](../../../scripts/assets/build-ocr-recognizer.py)的 SHA-256，并验证 DLL 签名。
+
+试用目录内的 ONNX Runtime 许可和第三方声明来自该 wheel。DirectML 1.15.4 另见[微软许可条款](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License)。此目录仅供本地试用，不用于分发。
+
+## 手动试用和撤回
+
+成功后会输出 `dist/ocr-gpu-<唯一标识>` 的路径。先退出已运行的助手，再双击该目录中的 **Start-HongHUD.bat**。这个入口把本次程序及其子进程的应用数据放到同级的 `ocr-gpu-<唯一标识>.profile` 目录。请在试用版内单独导入攻略。直接运行 EXE 会使用常规配置目录，请避免这样做。
+
+试用版保留原始 OCR 模型。GPU 模型在后台加载，尚未就绪或 GPU 不可用时由同一套 1.24.4 运行库中的 CPU 提供程序处理。构建成功只证明文件就绪。启用诊断后，`ocr_gpu_batch` 表示成功返回的 GPU 识别批次，`ocr_gpu_load_failed` 和 `ocr_gpu_fallback` 分别记录加载和推理失败。实际执行位置、识别结果及耗时仍需按[独立回放](README.md)核对。
+
+退出试用程序即可重新使用原有入口。清理试用目录前请另行保留需要的试用数据，尤其是 `.profile` 中的攻略和设置。

@@ -29,7 +29,7 @@
 - [用带注释的 Tag 发布 Windows 便携版](release-highlights.md) · [悬浮层检查](release-highlights.md#悬浮层检查) · [下载文件名](release-highlights.md#windows-下载文件名)
 
 - [场景识别规则与回放范围](scene-detection.md) · [GPU 场景检测](scene-detection.md#gpu-场景检测) · [GPU 回放与计时](scene-detection.md#gpu-回放与计时) · [模板质量与运行容差](scene-detection.md#模板质量与运行容差) · [角色选择界面](scene-detection.md#角色选择界面) · [断线弹窗](scene-detection.md#断线弹窗) · [游戏主界面](scene-detection.md#游戏主界面) · [四项纹理回放结果](scene-detection.md#四项纹理回放结果) · [技能栏职业识别](scene-detection.md#技能栏职业识别) · [大地图](scene-detection.md#大地图) · [职业确认状态机](scene-detection.md#职业确认状态机)
-- [GPU 任务与按需回读](overlay-runtime.md#同帧计算与回读) · [装备与回读对照](../test/performance/frame-demand.md) · [三类面板对照](../test/performance/panel-probes.md) · [OCR 对照](../test/performance/ocr/README.md)
+- [GPU 任务与按需回读](overlay-runtime.md#同帧计算与回读) · [装备与回读对照](../test/performance/frame-demand.md) · [三类面板对照](../test/performance/panel-probes.md) · [OCR 对照](../test/performance/ocr/README.md) · [GPU 试用版](../test/performance/ocr/gpu-build.md)
 - [悬浮层运行架构与失效规则](overlay-runtime.md) · [五阶段验收与实测数据](overlay-runtime-validation.md)
 - [游戏数据建模](game-data.md) · [技能树分类图标](game-data.md#技能树分类图标)
 - [调谐棱柱图标与词缀池核验](prisms.md)
