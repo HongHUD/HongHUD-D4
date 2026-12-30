@@ -19,7 +19,7 @@
 - 首次进入、跨场景返回、要求截图或复核槽位时读取完整客户区。上一轮处于选角或断线时，先查当前 GPU 结果。确认断线只读取结构化结果，确认选角只复制原始角色详情区域，OCR 保留客户区高度和原始矩形。无法确认、区域无效或局部传输失败时回到完整回读。局部路径清空完整像素视图，不能借用旧图。
 - [装备预筛](../src/overlay/src/capture/vision/card_probe.rs)只在预计需要全局查找时运行。完成标记与排除结果同时成立才省去原全局搜索。原有轨迹继续验证文字、累计未检出次数并撤标。背包、护符、焦点、读词条和槽位确认沿用各自的判断。预筛不会直接触发 OCR。
 - [面板计算](../src/overlay/src/capture/vision/panels.rs)按需返回技能中心匹配、巅峰盘投影或战争计划锚点。只向新帧消费者提供结果。模板、布局或尺寸不符，或附加读回尚未就绪时，保留同帧 CPU 路径。入口权限由原页面状态机决定。详见[面板对照](../test/performance/panel-probes.md)。
-- 完整回读和局部回读共用请求与实际字节计数。局部成功量另计入 `capture_details_bytes`，不重复相加。结构化主结果为 616 字节，面板、地图与按需槽框另计。分段时间与原图对照见[验证方法](../test/performance/frame-demand.md)。默认 OCR 使用 CPU。[独立试用版](../test/performance/ocr/gpu-build.md)可启用三档 DirectML 文字识别，参见[分批核验、回退与性能对照](../test/performance/ocr/README.md)。
+- 完整回读和局部回读共用请求与实际字节计数。局部成功量另计入 `capture_details_bytes`，不重复相加。结构化主结果为 616 字节，面板、地图与按需槽框另计。分段时间与原图对照见[验证方法](../test/performance/frame-demand.md)。默认 OCR 使用 CPU。[独立试用版](../test/performance/ocr/gpu-build.md)使用共享 D3D12 队列执行三档 DirectML 文字识别。授权的游戏主界面可提前准备，加载期间用 CPU。参见[试用版预检、计算边界和性能对照](../test/performance/ocr/README.md)。
 
 ### 功能入口
 
