@@ -34,15 +34,6 @@ impl Reader {
         self.background.as_mut()?.poll()
     }
     pub fn submit(&mut self, engine: &Arc<Engine>, f: &Frame<'_>, rect: RectI) -> bool {
-        if self.background.is_none() {
-            self.background = Background::new("panel-text").ok();
-        }
-        let Some(bg) = &mut self.background else {
-            return false;
-        };
-        if !bg.ready() {
-            return false;
-        }
         if rect.x < 0
             || rect.y < 0
             || rect.w <= 0
@@ -53,9 +44,27 @@ impl Reader {
         {
             return false;
         }
+        self.submit_crop(engine, rect, f.height, || copy(f, rect))
+    }
+
+    pub(crate) fn submit_crop(
+        &mut self,
+        engine: &Arc<Engine>,
+        rect: RectI,
+        height: usize,
+        pixels: impl FnOnce() -> Vec<u8>,
+    ) -> bool {
+        if self.background.is_none() {
+            self.background = Background::new("panel-text").ok();
+        }
+        let Some(bg) = &mut self.background else {
+            return false;
+        };
+        if !bg.ready() {
+            return false;
+        }
         let engine = Arc::clone(engine);
-        let data = copy(f, rect);
-        let height = f.height;
+        let data = pixels();
         bg.submit(move |ticket| {
             let mut guard = engine.worker.lock().ok()?;
             if ticket.cancelled() {

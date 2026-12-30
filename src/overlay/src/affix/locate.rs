@@ -26,7 +26,13 @@ impl AffixScanner {
         true
     }
 
-    pub(super) fn observe_frame(
+    #[cfg(test)]
+    pub(super) fn observe_frame(&mut self, frame: &[u8], size: (usize, usize), equipment_tab: bool,
+        cursor_x: i32, now: Instant, wheel: bool) -> bool {
+        self.observe_with_probe(frame, size, equipment_tab, cursor_x, now, wheel, Default::default())
+    }
+
+    pub(super) fn observe_with_probe(
         &mut self,
         frame: &[u8],
         size: (usize, usize),
@@ -34,6 +40,7 @@ impl AffixScanner {
         cursor_x: i32,
         now: Instant,
         wheel: bool,
+        probe: super::CardEvidence,
     ) -> bool {
         let locate_due = now >= self.next_locate;
         let tracking = self.cards.iter().any(|track| track.cached.is_some());
@@ -64,6 +71,11 @@ impl AffixScanner {
             let found = if wheel {
                 self.locator.find_talisman(frame, size, cursor_x)
                     .filter(|cards| cards.equipped.is_none())
+            } else if !equipment_tab && probe == super::CardEvidence::Absent {
+                // Preserve the ordinary miss path, including revocation,
+                // stamps, comparisons and the next global search deadline.
+                crate::telemetry::count("card_global_excluded");
+                None
             } else if !equipment_tab {
                 // In combat the red vignette can erase a luminance edge.
                 // Search chromatic rails as well, in a single global pass.

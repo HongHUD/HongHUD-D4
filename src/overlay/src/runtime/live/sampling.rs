@@ -11,7 +11,7 @@ use crate::{
 use std::{thread, time::Instant};
 
 impl Live {
-    pub(super) fn sample(&mut self, active: Active, controls: &Controls) -> Sample {
+    pub(super) fn sample(&mut self, mut active: Active, controls: &Controls) -> Sample {
         let target = active.target;
         let surface = &mut self.surface;
         let layer = &mut self.layer;
@@ -100,6 +100,8 @@ impl Live {
             }
         }
         let sampled = active.snapshot || work.pace.ready(now);
+        // Claim the next scheduled capture, including a new input wake.
+        active.snapshot |= sampled && surface.snapshot_wait.is_some();
         let slot_request = (sampled
             && controls.visible
             && work.page.mode == WorkMode::Equipment
@@ -112,7 +114,53 @@ impl Live {
             surface.pixels.release_spare();
         }
         let (status, grab_timing) = if sampled {
-            self.grab(target, slot_request.is_some())
+            // A first observation can prepare the confirming frame. It never
+            // authorizes a reader, and an incorrect prediction falls back to CPU.
+            let matcher = work.jobs.matcher.as_ref();
+            let dragging = pressed || work.page.drag_settle.check_at.is_some();
+            let classes = &surface.observations.classes;
+            let hero = classes.trusted();
+            let eligible = controls.visible
+                && !classes.suspended()
+                && hero.is_none_or(|c| c.id() == self.guide.build.class_name);
+            let variant = &self.guide.build.variants[layer.overlay.variant_idx];
+            let prediction = match surface.observations.scenes.observed() {
+                scene @ Scene::SkillTree(_)
+                    if eligible
+                        && matcher.is_some_and(|m| {
+                            work.jobs
+                                .skills
+                                .wants_gpu(m, !work.page.current.locked, dragging, now)
+                        }) =>
+                {
+                    scene
+                }
+                scene @ Scene::Paragon(_)
+                    if eligible
+                        && hero.is_some()
+                        && !variant.paragon.is_empty()
+                        && work.jobs.paragon.wants_gpu(now) =>
+                {
+                    scene
+                }
+                Scene::Warplan if eligible && work.page.warplan_anchor_search => Scene::Warplan,
+                _ => Scene::Unknown,
+            };
+            let previous = surface.observations.scenes.observed();
+            surface.capturer.request(capture::Request {
+                snapshot: active.snapshot,
+                slot: slot_request.is_some(),
+                cards: eligible
+                    && controls.has_affix_targets
+                    && !previous.ends_character()
+                    && !matches!(previous, Scene::Equipment | Scene::Talisman)
+                    && work.jobs.cards.global_search_due(now),
+                previous,
+                panel: prediction,
+                revision: self.guide.applied_revision,
+                epoch: surface.epoch,
+            }, matcher);
+            self.grab(target)
         } else {
             let status = if surface.failed {
                 CaptureStatus::Error
@@ -123,6 +171,16 @@ impl Live {
         };
         let dimensions_match = (target.width, target.height)
             == (self.surface.capturer.width, self.surface.capturer.height);
+        if active.snapshot && status == CaptureStatus::Unchanged
+            && self.surface.capturer.reduced_scene().is_some()
+        {
+            self.surface.snapshot_wait.get_or_insert((
+                now + std::time::Duration::from_millis(500), controls.settings.snapshot_key,
+            ));
+            active.snapshot = false;
+        } else if active.snapshot || status.invalidates() {
+            self.surface.snapshot_wait = None;
+        }
         Sample {
             active,
             now,
@@ -141,7 +199,6 @@ impl Live {
     fn grab(
         &mut self,
         target: capture::WindowTarget,
-        request_slot: bool,
     ) -> (CaptureStatus, Option<(Instant, Instant)>) {
         let surface = &mut self.surface;
         let layer = &mut self.layer;
@@ -153,11 +210,11 @@ impl Live {
         } else {
             "capture_grab_active"
         });
-        surface.capturer.request_slot(request_slot);
         let status = surface.capturer.grab(&mut surface.pixels);
         if status.invalidates() && surface.observations.has_frame() {
             // A malformed surface cannot retain even a same-size overlay.
             // Revoke once before polling any work scheduled on the old one.
+            surface.epoch += 1;
             work.invalidate(surface, layer, Invalidation::Fault(target));
         }
         if status == CaptureStatus::Error && !surface.failed {
@@ -220,9 +277,15 @@ impl Live {
             }
             let observed = {
                 let _page = telemetry::span("page_probe");
-                class_frame.map_or(Scene::Unknown, |class| scene::classify(&frame, class))
+                surface.capturer.reduced_scene().unwrap_or_else(|| {
+                    class_frame.map_or(Scene::Unknown, |class| scene::classify(&frame, class))
+                })
             };
-            input_changed = scene_tracker.observe_frame(observed, class_frame);
+            input_changed = if surface.capturer.reduced_scene().is_some() {
+                scene_tracker.observe_exit(observed, surface.capturer.evidence())
+            } else {
+                scene_tracker.observe_frame(observed, class_frame)
+            };
             surface.observations.warplan.observe(observed, now);
         }
         let input = scene_tracker.input;
@@ -249,9 +312,13 @@ impl Live {
         if !usable {
             surface.hero.clear();
         } else if new_frame && self.guide.desktop.is_some() {
-            surface
-                .hero
-                .observe(&work.readers.ocr, &frame, scene_tracker.observed(), now);
+            surface.hero.observe_capture(
+                &work.readers.ocr,
+                &frame,
+                scene_tracker.observed(),
+                now,
+                surface.capturer.hero_details(),
+            );
         }
         let game_class = class_tracker.trusted();
         let class_confirmed =

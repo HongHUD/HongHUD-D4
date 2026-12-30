@@ -68,7 +68,7 @@ enum StripLabel {
     Visible(bool),
 }
 
-fn classify(p: &[u8], (w, h): (usize, usize), evidence: Evidence) -> crate::scene::Scene {
+pub(super) fn classify(p: &[u8], (w, h): (usize, usize), evidence: Evidence) -> crate::scene::Scene {
     let mut class = ClassFrame::new(p, w, h).unwrap();
     class.gpu = Some(evidence);
     let frame = crate::paragon::Frame {
@@ -193,6 +193,11 @@ fn replay() {
     let mut log = fs::File::create_new(std::env::var_os("D4_REAL_RESULTS").unwrap()).unwrap();
     let mut gpu = Hardware::new();
     gpu.enable_skill_profile();
+    // The regular result schema stays unchanged for the pinned replay checker.
+    let mut card_probe = std::env::var_os("D4_REAL_CARD_PROBE")
+        .map(|path| fs::File::create_new(path).unwrap());
+    gpu.detector.request_cards = card_probe.is_some();
+    let mut details = crate::capture::plan::Details::default();
     let mut world = whispers::Detector::new(&gpu.dev).unwrap();
     let mut pixels = crate::capture::ClientBuffer::default();
     let mut errors = Vec::new();
@@ -373,11 +378,33 @@ fn replay() {
             input_cost(&mut gpu, &src, (x, y), &pixels, size, &id);
         }
         let detected = classify(&pixels, size, found);
+        // Only a recording provides a predecessor. Keep the full read above
+        // as the byte and classification reference, never as a second vote.
+        use crate::capture::Pixels;
+        let demand = sequence.as_ref().map_or(Pixels::Client, |s| s.demand(found));
+        let region = (demand == Pixels::Details).then(|| {
+            assert!(details.read(&gpu.dev, &gpu.ctx, &src, (x, y), size));
+            let page = pixels.view(w, h);
+            let rect = crate::hero_select::region(&page).unwrap();
+            assert_eq!(crate::panel_text::copy(&page, rect), details.bytes, "{id}: region");
+            details.bytes.as_slice()
+        });
         let mut global_bounds = [None; 2];
-        let global = (global_candidate.is_some() || std::env::var_os("D4_REAL_GLOBAL").is_some()).then(|| {
+        let global = (global_candidate.is_some() || card_probe.is_some() || std::env::var_os("D4_REAL_GLOBAL").is_some()).then(|| {
+            let evidence = found.global_card;
             let start = Instant::now();
             let found = crate::affix_card::CardLocator::default().find_global(&pixels, size, -1);
             let elapsed = start.elapsed().as_micros();
+            if let Some(sidecar) = card_probe.as_mut() {
+                assert_ne!(evidence, CardEvidence::Unavailable, "{id}: missing GPU card result");
+                assert!(found.is_none() || evidence == CardEvidence::Possible, "{id}: GPU rejected card");
+                writeln!(sidecar, "{}", serde_json::json!({"id":id, "probe":evidence,
+                    "global":found.is_some(), "observed":format!("{detected:?}"), "cpu_us":elapsed,
+                    "pixels":demand, "bgra":match demand {
+                        Pixels::Client => pixels.len(), Pixels::Details => region.unwrap().len(),
+                        Pixels::EvidenceOnly => 0,
+                    }})).unwrap();
+            }
             if let Some(card) = &found {
                 global_bounds = [Some(card.hovered), card.equipped];
             }
@@ -497,7 +524,9 @@ fn replay() {
                 crate::overlay::Direct2DOverlay::inspect_rune_paint(build, *variant, &page, m)
             }).unwrap_or_default());
         }
-        let trace = sequence.as_mut().map(|s| s.observe(detected, f, &page, source, step, &mut errors));
+        let trace = sequence.as_mut().map(|s| {
+            s.observe(detected, f, &page, demand, region, source, step, &mut errors)
+        });
         let map_detail = maps.as_mut().map(|replay| {
             replay.inspect(&id, &page, f, detected, sequence.as_ref(), global_bounds)
         });

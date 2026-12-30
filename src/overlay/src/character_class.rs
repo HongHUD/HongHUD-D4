@@ -175,6 +175,10 @@ impl ClassTracker {
         let frame = source.frame();
         if fresh {
             let _probe = crate::telemetry::span("class_probe");
+            if scenes.observed().ends_character() {
+                self.end_character();
+                return;
+            }
             if let Some(mut class) = ClassFrame::new(frame.pixels, frame.width, frame.height) {
                 class.gpu = scenes.gpu;
                 let resumed = self.resume_canvas(frame, scenes.observed());
@@ -299,6 +303,11 @@ impl ClassTracker {
         );
     }
 
+    fn end_character(&mut self) {
+        *self = Self::default();
+        self.last_event = Some("character_exit");
+    }
+
     /// Called only for a fresh, size-matched frame. The return value records
     /// whether we actually ran the template matchers on this frame.
     pub(crate) fn observe_scene(
@@ -308,8 +317,7 @@ impl ClassTracker {
         scene: Scene,
     ) -> bool {
         if scene.ends_character() {
-            *self = Self::default();
-            self.last_event = Some("character_exit");
+            self.end_character();
             return false;
         }
         let board = matches!(scene, Scene::Paragon(_));

@@ -7,6 +7,7 @@ mod boards;
 mod evidence;
 mod fit;
 mod grid;
+pub(crate) use grid::{profile_light, projection_stride};
 mod guide;
 mod labels;
 mod marks;
@@ -159,7 +160,7 @@ impl ParagonView {
             || x >= (self.clip.x + self.clip.w) as f32
             || y < self.clip.y as f32
             || y >= (self.clip.y + self.clip.h) as f32
-            || (self.full_board && x > width as f32 * 0.775 && y < height as f32 * 0.138)
+            || (self.full_board && x > width as f32 * Field::RIGHT && y < height as f32 * Field::TOP)
         {
             return None;
         }
@@ -217,12 +218,17 @@ pub enum CharacterTab {
 }
 
 impl Field {
+    // Exclude the top-right controls on the expanded board, including
+    // when the projection is accumulated on the capture texture.
+    pub(crate) const RIGHT: f32 = 0.775;
+    pub(crate) const TOP: f32 = 0.138;
+
     fn covers(self, x: f32, y: f32, frame: &Frame<'_>) -> bool {
         x >= self.clip.x as f32
             && y >= self.clip.y as f32
             && x < (self.clip.x + self.clip.w) as f32
             && y < (self.clip.y + self.clip.h) as f32
-            && !(self.full && x > frame.width as f32 * 0.775 && y < frame.height as f32 * 0.138)
+            && !(self.full && x > frame.width as f32 * Self::RIGHT && y < frame.height as f32 * Self::TOP)
     }
 }
 

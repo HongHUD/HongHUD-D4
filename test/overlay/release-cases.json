@@ -109,6 +109,7 @@
     "capture::hud::rounding_candidates_cover_both_endpoints",
     "capture::input::xinput_activity_excludes_drift_and_packet_noise",
     "capture::invalid_capture_has_one_deadline_until_a_valid_frame",
+    "capture::plan::tests::exit_requires_current_evidence_and_yields_to_pixel_consumers",
     "capture::prompts::native_templates_fit_shader_layout",
     "capture::readback::tests::invalid_pitch_or_size_leaves_the_previous_buffer_untouched",
     "capture::readback::tests::packed_and_padded_frames_replace_pixels_without_row_padding",

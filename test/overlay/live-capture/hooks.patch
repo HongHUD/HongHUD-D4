@@ -54,18 +54,22 @@ diff --git a/src/overlay/src/runtime/live/sampling.rs b/src/overlay/src/runtime/
 @@ -102,2 +104,3 @@
          let sampled = active.snapshot || work.pace.ready(now);
 +        layer.tick.details = layer.overlay.affix_details;
-         let slot_request = (sampled
-@@ -123,2 +126,3 @@
+         // Claim the next scheduled capture, including a new input wake.
+@@ -149,2 +152,2 @@
+-                snapshot: active.snapshot,
++                snapshot: active.snapshot || layer.probe.recording_pixels(),
+                 slot: slot_request.is_some(),
+@@ -169,2 +172,3 @@
          };
 +        self.layer.tick.grabbed = crate::live_capture::us(Instant::now());
          let dimensions_match = (target.width, target.height)
-@@ -198,2 +202,5 @@
+@@ -254,2 +258,5 @@
          let (new_frame, usable) = surface.observations.capture(status, dimensions_match);
 +        layer.tick.capture = sample.sampled.then_some(status);
 +        layer.tick.fresh = new_frame;
 +        layer.tick.usable = usable;
          let scene_tracker = &mut surface.observations.scenes;
-@@ -227,2 +234,5 @@
+@@ -289,2 +296,5 @@
          }
 +        layer.tick.detected = crate::live_capture::us(Instant::now());
 +        layer.tick.revoked = input_changed;

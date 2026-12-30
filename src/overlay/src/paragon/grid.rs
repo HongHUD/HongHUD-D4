@@ -5,6 +5,10 @@ use std::f32::consts::TAU;
 
 const MAX_PITCH_FRACTION: f32 = 0.103;
 
+pub(crate) fn projection_stride(height: usize) -> usize { (height / 540).max(2) }
+
+pub(crate) fn profile_light(sum: usize) -> f32 { (sum as f32 / 3.0 - 30.0).clamp(0.0, 125.0) }
+
 impl Frame<'_> {
     pub(super) fn cell(&self, x: f32, y: f32, pitch: f32, field: Field) -> Option<Cell> {
         let reach = pitch * 0.20;
@@ -49,7 +53,7 @@ impl Frame<'_> {
                 let x = rect.x as usize + ix * stride;
                 if field.covers(x as f32, y as f32, self) && visible(x as f32, y as f32, 0.0) {
                     let (r, g, b) = self.rgb(x, y);
-                    let strength = ((r.min(g.max(b)) + g + b) / 3.0 - 30.0).clamp(0.0, 125.0);
+                    let strength = profile_light((r.min(g.max(b)) + g + b) as usize);
                     *sum += strength;
                     *total += strength;
                 }
@@ -69,8 +73,59 @@ impl Frame<'_> {
     pub(super) fn grid_visible(&self, field: Field, known: Option<f32>, visible: impl Fn(f32, f32, f32) -> bool) -> Option<Grid> {
         // A pan preserves cell spacing. At large zoom five-pixel sampling
         // still gives more than sixteen samples per cell on each axis.
-        let stride = (self.height / if known.is_some() { 270 } else { 540 }).max(2);
-        let (mut xs, mut ys) = self.profiles(field, stride, &visible);
+        let stride = if known.is_some() { (self.height / 270).max(2) } else { projection_stride(self.height) };
+        let (xs, ys) = self.profiles(field, stride, &visible);
+        self.fit_profiles(field, known, visible, stride, xs, ys)
+    }
+
+    pub(super) fn projected_grid(
+        &self,
+        field: Field,
+        profile: Option<&crate::capture::panels::Projection>,
+    ) -> Option<Grid> {
+        let Some(profile) = profile.filter(|p| p.field == field) else {
+            return self.grid(field);
+        };
+        crate::telemetry::count("gpu_paragon_used");
+        self.fit_profiles(
+            field,
+            None,
+            |_, _, _| true,
+            projection_stride(self.height),
+            profile.columns.clone(),
+            profile.rows.clone(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn validate_projection(
+        &self,
+        field: Field,
+        profile: &crate::capture::panels::Projection,
+    ) -> (usize, usize, f32) {
+        let (x, y) = self.profiles(field, projection_stride(self.height), &|_, _, _| true);
+        assert_eq!((&x, &y), (&profile.columns, &profile.rows));
+        let pose = |g: Grid| (g.x, g.y, g.pitch, g.rows, g.cols);
+        let cpu = self.grid(field).map(pose);
+        let gpu = self.projected_grid(field, Some(profile)).map(pose);
+        assert_eq!(cpu, gpu);
+        (x.len(), y.len(), gpu.map_or(0., |g| g.2))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn time_projection(
+        &self,
+        field: Field,
+        gpu: Option<&crate::capture::panels::Projection>,
+    ) {
+        let profiles = match gpu {
+            Some(g) => (g.columns.clone(), g.rows.clone()),
+            None => self.profiles(field, projection_stride(self.height), &|_, _, _| true),
+        };
+        std::hint::black_box(profiles);
+    }
+
+    fn fit_profiles(&self, field: Field, known: Option<f32>, visible: impl Fn(f32,f32,f32) -> bool, stride: usize, mut xs: Vec<f32>, mut ys: Vec<f32>) -> Option<Grid> {
         let size = self.height as f32;
         let radius = (size * 0.047 / stride as f32).round() as usize;
         taper(&mut xs, radius);

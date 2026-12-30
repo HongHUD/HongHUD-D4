@@ -151,7 +151,8 @@ impl Frame<'_> {
                 }
             }
             let had_wheel = work.page.panels.talisman.is_some();
-            let panel = work.page.read_panel(
+            let probes = new_frame.then(|| self.capturer.panel_evidence()).flatten();
+            let panel = work.page.read_panel_with_gpu(
                 &frame,
                 &guide.build,
                 layer.overlay.variant_idx,
@@ -160,6 +161,7 @@ impl Frame<'_> {
                 scene,
                 self.scenes.gpu,
                 branch,
+                probes,
             );
             if had_wheel && work.page.panels.talisman.is_none() {
                 work.jobs.cards.clear();
@@ -175,7 +177,7 @@ impl Frame<'_> {
                 let next = match scene {
                     Scene::Paragon(field) => {
                         let _probe = telemetry::span("paragon_probe");
-                        Some(work.jobs.paragon.update(
+                        Some(work.jobs.paragon.update_with_gpu(
                             &frame,
                             field,
                             &guide.build,
@@ -183,6 +185,7 @@ impl Frame<'_> {
                             self.evidence.class_confirmed,
                             cursor,
                             pressed,
+                            probes,
                         ))
                     }
                     _ => {
@@ -231,6 +234,7 @@ impl Frame<'_> {
                 work.page.mode,
                 task_name,
                 self.capturer.source_time_100ns(),
+                Some(self.capturer.receipt(self.scenes.observed(), input)),
             );
         }
         let scanning_affixes = matches!(card_task, runtime::schedule::CardTask::Equipment(..));
@@ -403,7 +407,7 @@ impl Frame<'_> {
                 }
             }
             let following_drag = pressed || page.drag_settle.check_at.is_some();
-            skills.submit_frame(
+            skills.submit_frame_with_gpu(
                 matcher,
                 &frame,
                 live_bar,
@@ -411,6 +415,7 @@ impl Frame<'_> {
                 following_drag,
                 !page.current.locked,
                 Instant::now(),
+                new_frame.then(|| self.capturer.panel_evidence()).flatten(),
             );
         } else {
             if !dimensions_match || capture_failed {

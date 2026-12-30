@@ -21,6 +21,7 @@ impl Change {
 }
 impl Page {
     // Entering a mode resets all page-local outputs, so only its reader runs.
+    #[cfg(test)]
     pub(crate) fn read_panel(
         &mut self,
         frame: &Frame<'_>,
@@ -31,6 +32,21 @@ impl Page {
         scene: crate::scene::Scene,
         gpu: Option<crate::capture::Evidence>,
         branch: &mut super::schedule::BranchChange,
+    ) -> Change {
+        self.read_panel_with_gpu(frame, build, index, plans, class, scene, gpu, branch, None)
+    }
+
+    pub(crate) fn read_panel_with_gpu(
+        &mut self,
+        frame: &Frame<'_>,
+        build: &BuildData,
+        index: usize,
+        plans: &Plans,
+        class: Option<CharacterClass>,
+        scene: crate::scene::Scene,
+        gpu: Option<crate::capture::Evidence>,
+        branch: &mut super::schedule::BranchChange,
+        panel: Option<&crate::capture::panels::Evidence>,
     ) -> Change {
         match self.mode {
             WorkMode::Expertise => {
@@ -47,14 +63,17 @@ impl Page {
             WorkMode::Warplan => {
                 // The timeout only filters accidental clicks. It cannot turn
                 // a cached pre-click page into evidence of the current branch.
+                self.warplan_anchor_search = false;
                 if !branch.can_read() {
                     return Change::default();
                 }
                 let _probe = telemetry::span("warplan_probe");
-                let next = warplan::read(frame, build, &build.variants[index]);
+                let mut search = warplan::AnchorSearch::new(panel);
+                let next = warplan::read_with_gpu(frame, build, &build.variants[index], &mut search);
                 if !branch.accept(next.branch.as_deref()) {
                     return Change::default();
                 }
+                self.warplan_anchor_search = search.requested;
                 let redraw = self
                     .warplan_view
                     .as_ref()

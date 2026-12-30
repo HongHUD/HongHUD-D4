@@ -43,6 +43,7 @@ impl BarPose {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Evidence {
+    pub global_card: CardEvidence,
     pub prompts: super::prompts::Prompts,
     pub bag: Option<crate::ui_layout::BagTabs>,
     pub selection: bool,
@@ -73,6 +74,7 @@ impl Default for Evidence {
     fn default() -> Self {
         Self {
             prompts: Default::default(),
+            global_card: CardEvidence::Unavailable,
             bag: None,
             selection: false,
             disconnect: false,
@@ -87,7 +89,7 @@ impl Default for Evidence {
 }
 
 // Only the instrumented shaders use the three counters and the skipped-slot mask.
-const WORDS: usize = 148 + if cfg!(test) { 4 } else { 0 };
+const WORDS: usize = card_probe::OFFSET + 2;
 const ICON_WORDS: usize = 258;
 const EMPTY: [u32; WORDS] = [0; WORDS];
 
@@ -147,6 +149,10 @@ struct Layout {
     copy: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
 }
 pub(super) struct Detector {
+    pub(crate) panels: panels::Probes,
+    card_probe: Option<card_probe::Probe>,
+    card_probe_failed: bool,
+    pub(super) request_cards: bool,
     slot_probe: Option<slot::Probe>,
     pub(super) request_slot: bool,
     pub(super) slot: SlotObservation,
@@ -170,6 +176,7 @@ macro_rules! shader {
         include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".cso")).as_slice()
     };
 }
+pub(crate) mod panels;
 impl Detector {
     pub(super) fn new(dev: &ID3D11Device) -> Result<Self> {
         let mut shaders = Vec::new();
@@ -224,6 +231,10 @@ impl Detector {
             )?;
         }
         Ok(Self {
+            panels: panels::Probes::default(),
+            card_probe: None,
+            card_probe_failed: false,
+            request_cards: false,
             slot_probe: None,
             request_slot: false,
             slot: SlotObservation::Uncertain,
@@ -391,6 +402,20 @@ impl Detector {
                     ctx.Dispatch(a, b, c);
                 }
             }
+            if self.request_cards && !self.card_probe_failed {
+                let work = (|| -> Result<()> {
+                    if self.card_probe.is_none() {
+                        self.card_probe = Some(card_probe::Probe::new(dev)?);
+                    }
+                    self.card_probe.as_mut().unwrap().dispatch(dev, ctx, size)
+                })();
+                if let Err(error) = work {
+                    // Keep the scalar path until capture recreates this device.
+                    self.card_probe = None;
+                    self.card_probe_failed = true;
+                    crate::telemetry::event(crate::telemetry::Level::Warn, "gpu_card_probe_failed", error);
+                }
+            }
             self.slot = SlotObservation::Uncertain;
             if self.request_slot {
                 if self.slot_probe.is_none() {
@@ -400,6 +425,7 @@ impl Detector {
                     probe.dispatch(ctx, size);
                 }
             }
+            self.panels.dispatch(dev, ctx, size);
             ctx.CSSetShaderResources(0, Some(&[None, None, None]));
             ctx.CSSetUnorderedAccessViews(0, 2, Some([None, None].as_ptr()), None);
             ctx.CopyResource(&self.staging, &self.output);
@@ -461,6 +487,7 @@ impl Detector {
             words
         };
         crate::telemetry::bytes("capture_vision_result", std::mem::size_of_val(&words));
+        self.panels.read(ctx);
         if self.request_slot {
             if let Some(probe) = &self.slot_probe {
                 self.slot = probe.read(ctx).map(|words| slot::unique(&words)).unwrap_or_default();
@@ -517,7 +544,8 @@ impl Detector {
             (edges[1] + edges[2]) * 0.5,
         ];
         Ok(Evidence {
-            prompts: super::prompts::decode(&words[140..], (w, h)),
+            global_card: CardEvidence::decode(&words[card_probe::OFFSET..], self.request_cards),
+            prompts: super::prompts::decode(&words[140..148], (w, h)),
             bag: None,
             selection: words[1] & 3 == 3 && words[1] & 12 != 0,
             disconnect: words[4] == 1022,
@@ -531,6 +559,8 @@ impl Detector {
     }
 }
 
+mod card_probe;
+pub(crate) use card_probe::CardEvidence;
 mod slot;
 pub(crate) use slot::SlotObservation;
 #[cfg(test)]

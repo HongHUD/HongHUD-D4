@@ -4,6 +4,7 @@ use std::time::Instant;
 use windows::{core::Interface, Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE};
 
 mod pipeline;
+mod panels_probe;
 mod real_frames;
 pub(super) mod skill_profile;
 pub(super) mod slot_probe;
@@ -113,6 +114,7 @@ fn cpu(r: &mut Reader, p: &[u8], (w, h): (usize, usize)) -> Evidence {
         return Evidence::default();
     };
     Evidence {
+        global_card: CardEvidence::Unavailable,
         selection: f.character_selection(),
         disconnect: f.disconnected(),
         hud: None,

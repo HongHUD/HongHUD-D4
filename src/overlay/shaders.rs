@@ -34,6 +34,10 @@ pub fn build() {
         ),
         ("whispers", &["main"][..]),
         ("slot_probe", &["slotEdges", "slotCorners"][..]),
+        ("card_probe", &["cardSamples", "cardRails", "cardPairs"][..]),
+        ("panel_probes", &[
+            "panelParagon", "panelWarplan", "panelGray", "panelResize", "panelSkills", "panelPeaks",
+        ][..]),
     ] {
         let path = format!("src/capture/{file}.hlsl");
         println!("cargo:rerun-if-changed={path}");

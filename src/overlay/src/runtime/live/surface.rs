@@ -132,7 +132,19 @@ impl Live {
             layer.reports.notify("诊断快捷键已被占用，请在设置中更换");
         }
         let snapshot = std::mem::take(&mut layer.overlay.snapshot_requested);
+        if window.changed || controls.reset_context || snapshot || capture_target.is_none() {
+            surface.snapshot_wait = None;
+        } else if let Some((until, key)) = surface.snapshot_wait {
+            let now = Instant::now();
+            if key != controls.settings.snapshot_key || self.guide.home().is_none() {
+                surface.snapshot_wait = None;
+            } else if now >= until {
+                surface.snapshot_wait = None;
+                layer.reports.notify("未收到新的完整游戏画面，请稍后重试");
+            }
+        }
         if window.changed {
+            surface.epoch += 1;
             surface.failed = false;
             surface.previous_hero = if foreground.is_none() && !game_exited {
                 surface.hero.last_visible()

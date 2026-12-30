@@ -1,6 +1,7 @@
 //! Compare submission order on one verified, resident source at a time.
 //! Repetitions never feed a scene tracker or stand in for a capture sequence.
 use super::*;
+mod demand;
 use crate::capture::{has_visual_detail, readback, whispers, CaptureStatus};
 use std::{env, fs, io::Write, path::Path};
 

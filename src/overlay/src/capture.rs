@@ -6,6 +6,8 @@ mod input;
 pub(crate) use input::InputWake;
 pub(crate) use game_window::GameWindows;
 mod readback;
+mod plan;
+pub(crate) use plan::{Pixels, Receipt, Request};
 pub(crate) use readback::{Group as ReadbackGroup, Transfer as ReadbackTransfer};
 mod wgc;
 mod whispers;
@@ -13,7 +15,8 @@ mod hud;
 pub(crate) mod prompts;
 pub(crate) use hud::locate_bar;
 mod vision;
-pub(crate) use vision::{BarPose, Evidence, SlotObservation};
+pub(crate) use vision::panels;
+pub(crate) use vision::{BarPose, CardEvidence, Evidence, SlotObservation};
 #[cfg(test)]
 pub(crate) use vision::tests::gpu_reader;
 #[cfg(test)]
@@ -702,6 +705,10 @@ pub struct ScreenCapturer {
     wgc: Option<wgc::FramePool>,
     vision: Option<vision::Detector>,
     evidence: Evidence,
+    request: Request,
+    sequence: u64,
+    pixels: Pixels,
+    details: plan::Details,
     recovery: Recovery,
     target: Option<WindowTarget>,
     pub width: usize,
@@ -712,6 +719,7 @@ impl ScreenCapturer {
     fn invalidate(&mut self) {
         (self.width, self.height) = (0, 0);
         self.evidence = Evidence::default();
+        self.pixels = Pixels::Client;
     }
 
     pub fn attach_window(&mut self, target: WindowTarget) {
@@ -779,11 +787,40 @@ impl ScreenCapturer {
         self.evidence
     }
 
-    pub(crate) fn request_slot(&mut self, enabled: bool) {
+    pub(crate) fn panel_evidence(&self) -> Option<&panels::Evidence> {
+        self.vision.as_ref()?.panels.evidence()
+    }
+
+    pub(crate) fn request(
+        &mut self,
+        request: Request,
+        matcher: Option<&crate::matcher::SkillTreeMatcher>,
+    ) {
+        self.request = request;
         if let Some(detector) = self.vision.as_mut() {
-            detector.request_slot = enabled;
+            detector.panels.request(request.panel, matcher);
+            detector.request_slot = request.slot;
+            detector.request_cards = request.cards;
             detector.slot = SlotObservation::Uncertain;
         }
+    }
+
+    pub(crate) fn reduced_scene(&self) -> Option<crate::scene::Scene> {
+        self.pixels.reduced_scene()
+    }
+
+    pub(crate) fn hero_details(&self) -> Option<&[u8]> {
+        (self.pixels == Pixels::Details).then_some(self.details.bytes.as_slice())
+    }
+
+    pub(crate) fn receipt(&self, scene: crate::scene::Scene, input: crate::scene::PanelInput) -> Receipt {
+        let payload = match self.pixels {
+            Pixels::Client => self.width * self.height * 4,
+            Pixels::Details => self.details.bytes.len(),
+            Pixels::EvidenceOnly => 0,
+        };
+        self.request.receipt(self.sequence, (self.width, self.height), self.pixels, input,
+                             scene, self.panel_evidence().is_some(), self.evidence.global_card, payload)
     }
 
     pub(crate) fn observed_slot(&self) -> SlotObservation {
@@ -796,6 +833,18 @@ impl ScreenCapturer {
         };
         let size = (target.width, target.height);
         let mut pending = false;
+        let mut early = None;
+        let mut pixels = Pixels::Client;
+        let read = |detector: &mut vision::Detector, ctx: &_| {
+            let _read = telemetry::span(if detector.request_slot {
+                "capture_vision_read_slot_requested"
+            } else {
+                "capture_vision_read"
+            });
+            detector.read(ctx).map_err(|error| {
+                telemetry::event(Level::Warn, "scene_gpu_read", format_args!("{error}"));
+            }).ok()
+        };
         let mut pipeline = None;
         // Rotate on a successful transport copy, before rejecting uniform RGB.
         // Whether a worker holds the previous image must not change which
@@ -808,7 +857,20 @@ impl ScreenCapturer {
                     telemetry::event(Level::Warn, "scene_gpu_dispatch", format_args!("{error}"));
                     false
                 });
+                drop(_dispatch);
+                // Only wait early on a session-exit page. On other pages
+                // submit the full copy before waiting for any GPU results.
+                if pending && self.request.can_reduce() {
+                    let evidence = read(detector, ctx);
+                    early = Some(evidence);
+                    pixels = self.request.pixels(evidence);
+                    if pixels == Pixels::Details && !self.details.read(dev, ctx, tex, offset, size) {
+                        telemetry::count("capture_details_fallback");
+                        pixels = Pixels::Client;
+                    }
+                }
             }
+            pixels != Pixels::Client
         }));
         if status == CaptureStatus::Error {
             telemetry::count("capture_wgc_transport_error");
@@ -816,31 +878,34 @@ impl ScreenCapturer {
         let status = self.recovery.observe(Instant::now(), status);
         // A flat loading screen proves the transport is alive, but contains
         // no anchors. Do not let it confirm a vote or trigger a device reset.
-        if status == CaptureStatus::NewFrame && !has_visual_detail(out_bgra) {
+        if status == CaptureStatus::NewFrame && pixels == Pixels::Client && !has_visual_detail(out_bgra) {
             telemetry::elapsed("capture_pipeline_uniform", pipeline);
             self.invalidate();
             return CaptureStatus::InvalidFrame;
         }
         match status {
             CaptureStatus::NewFrame => {
-                let evidence = self.vision.as_mut().filter(|_| pending)
-                    .and_then(|detector| {
-                        let _read = telemetry::span(if detector.request_slot {
-                            "capture_vision_read_slot_requested"
-                        } else {
-                            "capture_vision_read"
-                        });
-                        detector.read(&w.ctx).map_err(|error| {
-                            telemetry::event(Level::Warn, "scene_gpu_read", format_args!("{error}"));
-                        }).ok()
-                    });
+                self.sequence += 1;
+                self.pixels = pixels;
+                let evidence = early.unwrap_or_else(|| self.vision.as_mut().filter(|_| pending)
+                    .and_then(|detector| read(detector, &w.ctx)));
                 self.evidence = evidence.unwrap_or_default();
-                {
+                telemetry::count(match pixels {
+                    Pixels::Client => "capture_client",
+                    Pixels::Details => "capture_hero_details",
+                    Pixels::EvidenceOnly => "capture_gpu_only",
+                });
+                if pixels == Pixels::Details {
+                    telemetry::bytes("capture_details_bytes", self.details.bytes.len());
+                }
+                if pixels == Pixels::Client {
                     let _refine = telemetry::span("capture_vision_refine");
                     self.evidence.refine(out_bgra, size);
                     self.evidence.set_whispers(w.whispers);
                 }
                 telemetry::elapsed(match (evidence.is_some(), w.group) {
+                    _ if pixels == Pixels::Details => "capture_pipeline_details",
+                    _ if pixels == Pixels::EvidenceOnly => "capture_pipeline_gpu_only",
                     (false, _) if !pending => "capture_pipeline_vision_skipped",
                     (false, _) => "capture_pipeline_vision_failed",
                     (true, ReadbackGroup::First) => "capture_pipeline_first",
@@ -854,6 +919,7 @@ impl ScreenCapturer {
             CaptureStatus::Error => {
                 self.wgc = None;
                 self.vision = None;
+                self.details = Default::default();
                 self.invalidate();
             }
         }

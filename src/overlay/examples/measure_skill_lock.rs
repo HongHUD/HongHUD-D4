@@ -251,7 +251,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (width as usize, height as usize),
                 |_| Some((left as usize, top as usize)),
                 &mut pixels,
-                |_,_,_,_| {},
+                |_,_,_,_| false,
             ) {
                 CaptureStatus::NewFrame => return Ok(Some(pixels)),
                 CaptureStatus::Error => return Err("WGC readback failed".into()),

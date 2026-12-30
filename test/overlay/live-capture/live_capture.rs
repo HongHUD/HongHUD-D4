@@ -107,6 +107,12 @@ impl Probe {
         }
     }
 
+    // Raw recordings must contain complete original clients throughout.
+    // The telemetry-only request still exercises the production readback plan.
+    pub fn recording_pixels(&self) -> bool {
+        self.request.split_once(' ').is_some_and(|(_, target)| target != "@capture")
+    }
+
     pub fn stop_frames(&mut self) {
         self.run = None;
     }
@@ -228,6 +234,10 @@ impl Probe {
             run.last = now;
         }
         let mut event = row();
+        if fresh && pixels.is_empty() {
+            self.stop_frames();
+            return;
+        }
         if fresh {
             run.seq += 1;
             let name = format!("{:05}.bgra", run.seq);

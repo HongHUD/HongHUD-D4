@@ -1,5 +1,6 @@
 //! Schedule the two item-card tracks, bind them to the current selection, and
 //! publish only replies confirmed by the foreground frame.
+use crate::capture::CardEvidence;
 use crate::affix_card::{BodyEdges, CardLocator};
 use crate::build_data::{BuildData, GearAffixes};
 use crate::matcher::RectI;
@@ -469,7 +470,7 @@ impl AffixScanner {
         trace_hover: Option<Instant>,
     ) -> bool {
         let focus = equipment_tab.then(|| EquipmentFocus::detect(frame, size, cursor_x, self.inventory_y));
-        self.update_cards(frame, size, targets, focus, cursor_x, new_frame, trace_hover, None)
+        self.update_cards(frame, size, targets, focus, cursor_x, new_frame, trace_hover, None, CardEvidence::Unavailable)
     }
 
     pub(crate) fn update_equipment(
@@ -477,22 +478,27 @@ impl AffixScanner {
         focus: EquipmentFocus, (x, y): (i32, i32), fresh: bool, hover: Option<Instant>,
     ) -> bool {
         self.set_inventory_y(y);
-        self.update_cards(frame.pixels, (frame.width, frame.height), targets, Some(focus), x, fresh, hover, None)
+        self.update_cards(frame.pixels, (frame.width, frame.height), targets, Some(focus), x, fresh, hover, None, CardEvidence::Unavailable)
     }
 
     #[cfg(test)]
     pub(crate) fn update_global(&mut self, frame: &[u8], size: (usize, usize),
         targets: &[GearAffixes], fresh: bool, hover: Option<Instant>) -> bool {
-        self.update_global_at(frame, size, targets, -1, fresh, hover)
+        self.update_global_at(frame, size, targets, -1, fresh, hover, CardEvidence::Unavailable)
+    }
+
+    // Forecast only. A deadline crossed during capture still uses the CPU.
+    pub(crate) fn global_search_due(&self, now: Instant) -> bool {
+        now >= self.next_locate || self.cards.iter().any(|t| t.opening.is_some() || t.cached.is_some())
     }
 
     pub(crate) fn update_global_at(&mut self, frame: &[u8], size: (usize, usize),
-        targets: &[GearAffixes], source_x: i32, fresh: bool, hover: Option<Instant>) -> bool {
+        targets: &[GearAffixes], source_x: i32, fresh: bool, hover: Option<Instant>, probe: CardEvidence) -> bool {
         let revoked = self.wheel_slot.is_some() && self.clear();
         self.inventory_y = None;
         if fresh { crate::telemetry::count("card_global_frame"); }
         // The source orders the cards but never restricts the global search.
-        revoked | self.update_cards(frame, size, targets, None, source_x, fresh, hover, None)
+        revoked | self.update_cards(frame, size, targets, None, source_x, fresh, hover, None, probe)
     }
 
     #[cfg(test)]
@@ -528,7 +534,7 @@ impl AffixScanner {
         // pending read of the very same charm in the previous socket.
         let (x, y) = crate::talisman::SLOTS[index];
         let (cx, _) = crate::ui_layout::Anchor::Right.xy(size.0 as i32, size.1 as i32, x, y);
-        revoked | self.update_cards(frame, size, &[], None, cx, new_frame, trace_hover, Some((plan, index)))
+        revoked | self.update_cards(frame, size, &[], None, cx, new_frame, trace_hover, Some((plan, index)), CardEvidence::Unavailable)
     }
 
     /// Release completed work even if the current page has no OCR tasks. No
@@ -619,6 +625,7 @@ impl AffixScanner {
         new_frame: bool,
         trace_hover: Option<Instant>,
         wheel: Option<(&Arc<crate::talisman::Plan>, usize)>,
+        probe: CardEvidence,
     ) -> bool {
         if (targets.is_empty() && wheel.is_none()) || self.unavailable.get().is_some() {
             return self.clear();
@@ -682,7 +689,7 @@ impl AffixScanner {
             }
             if matches!(focus, rune_item::Focus::Equipment | rune_item::Focus::Worn { .. })
             {
-                changed |= self.observe_frame(frame, size, equipment_tab, cursor_x, now, wheel.is_some());
+                changed |= self.observe_with_probe(frame, size, equipment_tab, cursor_x, now, wheel.is_some(), probe);
             }
         }
         if new_frame && (self.in_flight.is_some() || self.cards.iter().any(|t| t.opening.is_some())) {

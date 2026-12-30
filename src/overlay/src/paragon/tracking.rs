@@ -64,7 +64,7 @@ impl ParagonTracking {
         confirmed: bool,
         pointer: ((f32, f32), bool),
     ) -> ParagonView {
-        self.view_with_background(frame, field, build, variant, confirmed, pointer, None)
+        self.view_with_background(frame, field, build, variant, confirmed, pointer, None, None)
     }
 
     pub(super) fn view_with_background(
@@ -76,11 +76,12 @@ impl ParagonTracking {
         confirmed: bool,
         pointer: ((f32, f32), bool),
         search: Option<&mut guide::ParagonSearch>,
+        profile: Option<&Arc<crate::capture::panels::Projection>>,
     ) -> ParagonView {
         let now = Instant::now();
         let (cursor, down) = pointer;
         let just_pressed = down && !self.left_was_down;
-        let mut view = self.measured_view(input, field, build, variant, confirmed, pointer, search);
+        let mut view = self.measured_view(input, field, build, variant, confirmed, pointer, search, profile);
         let frame = input.frame();
         self.left_was_down = down;
         view.full_board = field.full;
@@ -162,6 +163,7 @@ impl ParagonTracking {
         confirmed: bool,
         pointer: ((f32, f32), bool),
         mut search: Option<&mut guide::ParagonSearch>,
+        profile: Option<&Arc<crate::capture::panels::Projection>>,
     ) -> ParagonView {
         let frame = input.frame();
         let mut result = ParagonView {
@@ -272,10 +274,10 @@ impl ParagonTracking {
             self.next_scan = Some(now + Duration::from_millis(if tracked.is_some() { 200 } else { 55 }));
             let atlas = self.atlas.get_or_insert_with(|| Arc::new(Atlas::new(&plans, &models)));
             if let Some(search) = search {
-                search.submit_grid(input, field, Some(atlas.clone()));
+                search.submit_grid(input, field, Some(atlas.clone()), profile);
                 None
             } else {
-                frame.grid(field).and_then(|grid| locate_grid(frame, field, &models, &grid, Some(atlas)))
+                frame.projected_grid(field, profile.map(AsRef::as_ref)).and_then(|grid| locate_grid(frame, field, &models, &grid, Some(atlas)))
             }
         });
         if let Some((alignment, matches, origin)) = fit {

@@ -8,6 +8,7 @@ mod header;
 mod hover;
 mod mouse;
 mod pan;
+pub(crate) use pan::{rank_anchors, ANCHOR_RAYS};
 mod panel;
 mod rank;
 
@@ -107,7 +108,48 @@ pub(crate) fn page(frame: &Frame<'_>) -> bool {
     Panel::new(frame).is_some_and(|panel| panel.page())
 }
 
+// Only a translated, unanchored tree needs the expensive disc search. Keep
+// that forecast separate from the visible marks and from branch approval.
+pub(crate) struct AnchorSearch<'a> {
+    gpu: Option<&'a crate::capture::panels::Evidence>,
+    pub requested: bool,
+}
+
+impl<'a> AnchorSearch<'a> {
+    pub(crate) fn new(gpu: Option<&'a crate::capture::panels::Evidence>) -> Self {
+        Self { gpu, requested: false }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn check_gpu_anchors(
+    frame: &Frame<'_>,
+    gpu: &crate::capture::panels::Evidence,
+) -> (bool, u128) {
+    let panel = Panel::new(frame).unwrap();
+    let mouse = Mouse(&panel);
+    let gain = if mouse.dimmed() { 2 } else { 1 };
+    let actual = gpu.anchors((frame.width, frame.height), panel.sidebar, gain);
+    let start = std::time::Instant::now();
+    let expected = mouse.anchors(gain);
+    let micros = start.elapsed().as_micros();
+    if let Some(actual) = actual {
+        assert_eq!(actual, expected);
+    }
+    (actual.is_some(), micros)
+}
+
+#[cfg(test)]
 pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant) -> WarplanView {
+    read_with_gpu(frame, build, variant, &mut AnchorSearch::new(None))
+}
+
+pub(crate) fn read_with_gpu(
+    frame: &Frame<'_>,
+    build: &BuildData,
+    variant: &BuildVariant,
+    search: &mut AnchorSearch<'_>,
+) -> WarplanView {
     let mut view = WarplanView::default();
     let Some(panel) = Panel::new(frame) else {
         return view;
@@ -167,10 +209,10 @@ pub(crate) fn read(frame: &Frame<'_>, build: &BuildData, variant: &BuildVariant)
         match panel.root() {
             Err(()) => return view,
             Ok(Some(root)) => panel.locate(branch, root),
-            Ok(None) => mouse.panned_nodes(branch),
+            Ok(None) => mouse.panned_nodes_with_gpu(branch, search),
         }
     } else {
-        mouse.panned_nodes(branch)
+        mouse.panned_nodes_with_gpu(branch, search)
     };
     let Some(nodes) = nodes else { return view };
     view.located = true;

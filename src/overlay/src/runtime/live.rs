@@ -60,6 +60,8 @@ struct Guide {
 /// Sources are window-scoped. A guide change must not erase a confirmed class.
 #[derive(Default)]
 struct Surface {
+    epoch: u64,
+    snapshot_wait: Option<(Instant, u8)>,
     game_window: Option<HWND>,
     active_target: Option<WindowTarget>,
     capturer: ScreenCapturer,

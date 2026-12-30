@@ -9,8 +9,8 @@ use windows::Win32::Graphics::Direct3D11::{
 #[path = "readback/bench.rs"]
 mod bench;
 
-// The window frame is never part of the client's BGRA image. Both paths
-// transfer the entire client. A crop is not a partial client readback.
+// Copy the requested client or detail rectangle, excluding window chrome.
+// The source origin includes WGC decorations and any within-client offset.
 // SAFETY: origin and size must describe a valid rectangle on src, and the
 // staging texture must have that exact size and a compatible BGRA format.
 pub(super) unsafe fn copy_client(

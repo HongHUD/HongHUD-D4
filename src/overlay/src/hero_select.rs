@@ -35,16 +35,20 @@ pub(crate) fn region(f: &Frame<'_>) -> Option<RectI> {
     if !crate::ui_layout::valid(f) {
         return None;
     }
+    client_region((f.width, f.height))
+}
+
+pub(crate) fn client_region((width, height): (usize, usize)) -> Option<RectI> {
     // Central name, realm/campaign and class/progression stack around the
     // native details divider. Never inspect the hovered row on the left.
-    let px = |v: i32| (v * f.height as i32 + 720) / 1440;
+    let px = |v: i32| (v * height as i32 + 720) / 1440;
     let r = RectI {
-        x: f.width as i32 / 2 - px(530),
+        x: width as i32 / 2 - px(530),
         y: px(1010),
         w: px(1060),
         h: px(315),
     };
-    (r.x >= 0 && r.x + r.w <= f.width as i32 && r.y + r.h <= f.height as i32).then_some(r)
+    (r.x >= 0 && r.x + r.w <= width as i32 && r.y + r.h <= height as i32).then_some(r)
 }
 fn number(text: &str, label: &str) -> Option<u32> {
     let (_, v) = text.split_once(label)?;
@@ -148,12 +152,13 @@ impl Reader {
         self.left = None;
         self.lobby = false;
     }
-    pub fn observe(
+    pub fn observe_capture(
         &mut self,
         engine: &Arc<panel_text::Engine>,
         frame: &Frame<'_>,
         scene: Scene,
         now: Instant,
+        details: Option<&[u8]>,
     ) {
         if scene == Scene::Disconnected {
             self.clear();
@@ -180,11 +185,25 @@ impl Reader {
             self.visit += 1;
             self.lobby = true;
         }
-        let Some(rect) = region(frame) else {
+        let Some(rect) = (if details.is_some() {
+            client_region((frame.width, frame.height))
+        } else {
+            region(frame)
+        }) else {
             self.clear();
             return;
         };
-        let mask = text_mask(frame, rect);
+        let mask = if let Some(crop) = details {
+            if crop.len() != (rect.w * rect.h * 4) as usize {
+                self.clear();
+                return;
+            }
+            crop.chunks_exact(4)
+                .map(|p| p[1].saturating_sub(144))
+                .collect()
+        } else {
+            text_mask(frame, rect)
+        };
         // Compare name and lower text separately so that small name changes
         // cannot be hidden by identical class and campaign text.
         let cut = (rect.h * 135 / 315 * rect.w) as usize;
@@ -215,7 +234,12 @@ impl Reader {
             }
             self.first = next;
         }
-        if self.retry.is_none_or(|at| now >= at) && self.ocr.submit(engine, frame, rect) {
+        // Preserve the original client height and coordinates for OCR scaling.
+        if self.retry.is_none_or(|at| now >= at)
+            && self.ocr.submit_crop(engine, rect, frame.height, || {
+                details.map_or_else(|| panel_text::copy(frame, rect), <[u8]>::to_vec)
+            })
+        {
             if self.mask.is_empty() {
                 self.mask = mask;
             }

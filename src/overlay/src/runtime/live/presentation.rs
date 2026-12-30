@@ -91,7 +91,8 @@ impl Layer {
         let publication = draw.publication;
         let draw_start = draw.draw_start;
         // Badge, bezel, pointer and tooltip all refer to this client image.
-        let overlay_frame = frame.evidence.usable.then_some(&frame.pixels[..]);
+        let overlay_frame = (frame.evidence.usable && frame.capturer.reduced_scene().is_none())
+            .then_some(&frame.pixels[..]);
         let message = self.reports.poll(now);
         if self.overlay.report_notice != message {
             self.overlay.report_notice = message;

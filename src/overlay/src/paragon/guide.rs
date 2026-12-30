@@ -139,18 +139,38 @@ impl ParagonSearch {
         });
     }
 
-    pub(super) fn submit_grid(&mut self, input: &impl crate::capture::FrameSource, field: Field, atlas: Option<Arc<Atlas>>) {
-        self.submit(input, field, "paragon_grid_solve", move |frame, build, _| {
-            let solution = frame.grid(field).and_then(|grid| {
-                let models = models_for(build);
-                let (alignment, matches, origin) = locate_grid(frame, field, &models, &grid, atlas.as_deref())?;
-                let matches = matches.into_iter().map(|m| {
-                    (m.x, m.y, m.board.id.to_owned(), m.board.rotation, m.score)
-                }).collect();
-                Some(GridSolution { alignment, matches, origin })
-            });
-            Solution::Grid(solution)
-        });
+    pub(super) fn submit_grid(
+        &mut self,
+        input: &impl crate::capture::FrameSource,
+        field: Field,
+        atlas: Option<Arc<Atlas>>,
+        profile: Option<&Arc<crate::capture::panels::Projection>>,
+    ) {
+        let profile = profile.cloned();
+        self.submit(
+            input,
+            field,
+            "paragon_grid_solve",
+            move |frame, build, _| {
+                let solution = frame
+                    .projected_grid(field, profile.as_deref())
+                    .and_then(|grid| {
+                        let models = models_for(build);
+                        let (alignment, matches, origin) =
+                            locate_grid(frame, field, &models, &grid, atlas.as_deref())?;
+                        let matches = matches
+                            .into_iter()
+                            .map(|m| (m.x, m.y, m.board.id.to_owned(), m.board.rotation, m.score))
+                            .collect();
+                        Some(GridSolution {
+                            alignment,
+                            matches,
+                            origin,
+                        })
+                    });
+                Solution::Grid(solution)
+            },
+        );
     }
 
     pub(super) fn take_grid<'a>(&mut self, models: &'a [Rotated<'a>]) -> Option<GridFit<'a>> {
@@ -404,6 +424,16 @@ impl ParagonGuide {
         self.tracking.refresh_display(view, cursor, down, Instant::now())
     }
 
+    pub(crate) fn wants_gpu(&self, now: Instant) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(|s| s.worker.ready() && s.result.is_none() && s.backoff.ready(now))
+            && !self.modal_open
+            && self.tracking.pose.is_none()
+            && !self.left_pressed
+    }
+
+    #[cfg(test)]
     pub fn update(
         &mut self,
         input: &impl crate::capture::FrameSource,
@@ -414,7 +444,22 @@ impl ParagonGuide {
         cursor: (f32, f32),
         left_pressed: bool,
     ) -> ParagonView {
+        self.update_with_gpu(input, field, build, variant, confirmed, cursor, left_pressed, None)
+    }
+
+    pub fn update_with_gpu(
+        &mut self,
+        input: &impl crate::capture::FrameSource,
+        field: Field,
+        build: &BuildData,
+        variant: &BuildVariant,
+        confirmed: bool,
+        cursor: (f32, f32),
+        left_pressed: bool,
+        evidence: Option<&crate::capture::panels::Evidence>,
+    ) -> ParagonView {
         let frame = input.frame();
+        let profile = evidence.and_then(|ev| ev.projection((frame.width, frame.height), field));
         if !confirmed {
             self.clear();
             return ParagonView::waiting_for_class(field);
@@ -449,7 +494,7 @@ impl ParagonGuide {
             }
             let Some(search) = &mut self.search else { return result };
             let Some(Solution::Grid(Some(grid))) = &search.result else {
-                search.submit_grid(input, field, None);
+                search.submit_grid(input, field, None, profile);
                 self.invalidate_glyphs();
                 return result;
             };
@@ -496,7 +541,7 @@ impl ParagonGuide {
                 }
             }
             let mut result = self.tracking.view_with_background(
-                input, field, build, variant, confirmed, (cursor, left_pressed), self.search.as_mut(),
+                input, field, build, variant, confirmed, (cursor, left_pressed), self.search.as_mut(), profile,
             );
             result.mask_tooltip(board_tooltip(frame, field, cursor, &result));
             if let Some(card) = result.hover_rect {

@@ -353,7 +353,8 @@ impl<'a> CardTask<'a> {
                 trace_hover,
             ),
             Self::Global(targets) => {
-                scanner.update_global_at(frame.pixels, size, targets, pointer.0, fresh, trace_hover)
+                scanner.update_global_at(frame.pixels, size, targets, pointer.0, fresh, trace_hover,
+                    gpu.map(|e| e.global_card).unwrap_or_default())
             }
             Self::Equipment(targets, focus) => {
                 let origin = ClassFrame::new(frame.pixels, frame.width, frame.height).map_or(

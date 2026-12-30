@@ -26,6 +26,8 @@ pub(crate) struct Page {
     pub paragon_view: Option<paragon::ParagonView>,
     pub expertise_view: Option<expertise::View>,
     pub warplan_view: Option<warplan::WarplanView>,
+    // Demand only. No pixels or previous anchor locations cross a sample boundary.
+    pub warplan_anchor_search: bool,
     pub panels: Feedback,
     pub assignment_reader: Reader,
     pub affix_help_until: Option<Instant>,

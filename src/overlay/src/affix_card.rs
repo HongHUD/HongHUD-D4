@@ -2,9 +2,14 @@ use crate::matcher::RectI;
 
 mod power_label;
 
-const SAMPLE_HEIGHT: usize = 384;
-const MIN_BORDER: usize = 46;
-const MAX_GAP: usize = 3;
+pub(crate) const SAMPLE_HEIGHT: usize = 384;
+pub(crate) const MIN_BORDER: usize = 46;
+pub(crate) const MAX_GAP: usize = 3;
+
+// ItemTooltipTemplate (49777), MainStack and its two inset rails.
+pub(crate) fn rail_widths(rows: usize) -> (usize, usize) {
+    (((450 - 2 * 11) * rows / 1200).saturating_sub(2), 450 * rows / 1200 + 1)
+}
 
 #[derive(Clone, Copy)]
 struct Border {
@@ -350,8 +355,7 @@ impl CardLocator {
         // across the entire frame, including cards away from the equipment pane.
         // ItemTooltipTemplate (49777) MainStack is 450 wide, with 11
         // units of inner padding per side. Include partial sampled edge cells.
-        let min_width = ((450-2*11) * rows / 1200).saturating_sub(2);
-        let max_width = 450 * rows / 1200 + 1;
+        let (min_width, max_width) = rail_widths(rows);
         let min_span = 140 * rows / 1152;
         let strong_border = if COLOR { 3300 } else { 3000 };
         let weak_border = if COLOR { 2750 } else { 2450 };

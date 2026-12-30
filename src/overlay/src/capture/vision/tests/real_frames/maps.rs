@@ -123,7 +123,7 @@ impl Replay {
             (access, access.next_mode(WorkMode::Idle, || false))
         };
         if let Some((report, ..)) = &mut self.reports {
-            report.observe(tracker, identity, now, access, mode, "not_run", None);
+            report.observe(tracker, identity, now, access, mode, "not_run", None, None);
         }
         let task = access.map_task(layer.hellwyrm.enabled(), true, false);
         let start = Instant::now();
