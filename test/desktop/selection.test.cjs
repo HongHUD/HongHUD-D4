@@ -607,6 +607,21 @@ test('share text extracts only valid planner links and keeps the requested plan'
     assert.equal(c.parseGuideText(bad).length,0);
 });
 
+test('news roundups reach the host as articles with their exact URLs',()=>{
+  for (const article of ['https://infinitybuilds.gg/zh/news/five-diablo-4-classes-have-already-cleared-tier-150-in-season-16',
+    'https://mobalytics.gg/diablo-4/news/best-season-16-leveling-builds']) {
+    const {context:c,elements:e,messages}=panel();
+    e['import-dialog'].open=true;
+    e.offer.hidden=true;
+    e.entry.value=article;
+    e.form.onsubmit({preventDefault(){}});
+    assert.deepEqual(messages,[{import:article,online:false}]);
+    for (const bad of [article.slice(0,article.lastIndexOf('/')),article+'/extra',article.replace('.gg/', '.gg.invalid/')]) {
+      assert.equal(c.parseGuideText(bad).length,0);
+    }
+  }
+});
+
 test('five sources preserve variant selectors, article origin and reject lookalikes',()=>{
   const {context:c,elements:e,messages}=panel();
   const links=['https://www.d2core.com/d4/planner?bd=25BM&var=5','https://maxroll.gg/d4/planner/abc#2',
