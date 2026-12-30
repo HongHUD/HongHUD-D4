@@ -12,6 +12,17 @@
 
 各阶段源码见[工程地图](ARCHITECTURE.md#悬浮层一轮做什么)。[窗口与失效](../src/overlay/src/runtime/live/surface.rs)集中处理 `WindowChange` 和 `Work::invalidate`，`Guide::publish` 在[会话模块](../src/overlay/src/runtime/live/controls.rs)统一回报等待与活动状态。当前接口以这些模块为准，下文历史分析仍对照原基线。
 
+### 同帧计算与回读
+
+[采样](../src/overlay/src/runtime/live/sampling.rs)按上一轮页面、当前选择和任务空闲状态预测工作量。一次 WGC 交付只使用这次的纹理。[回读计划](../src/overlay/src/capture/plan.rs)与诊断历史一起记录窗口代次、帧号、选择修订、画面尺寸、输入方式、请求和实际 BGRA 字节数。诊断快捷键只保存完整客户区。若缓存只有局部结果且本次轮询没有新帧，沿用原轮询节奏等待最多 500 毫秒。窗口、选择上下文或快捷键改变时取消等待。
+
+- 首次进入、跨场景返回、要求截图或复核槽位时读取完整客户区。上一轮处于选角或断线时，先查当前 GPU 结果。确认断线只读取结构化结果，确认选角只复制原始角色详情区域，OCR 保留客户区高度和原始矩形。无法确认、区域无效或局部传输失败时回到完整回读。局部路径清空完整像素视图，不能借用旧图。
+- [装备预筛](../src/overlay/src/capture/vision/card_probe.rs)只在预计需要全局查找时运行。完成标记与排除结果同时成立才省去原全局搜索。原有轨迹继续验证文字、累计未检出次数并撤标。背包、护符、焦点、读词条和槽位确认沿用各自的判断。预筛不会直接触发 OCR。
+- [面板计算](../src/overlay/src/capture/vision/panels.rs)按需返回技能中心匹配、巅峰盘投影或战争计划锚点。只向新帧消费者提供结果。模板、布局或尺寸不符，或附加读回尚未就绪时，保留同帧 CPU 路径。入口权限由原页面状态机决定。详见[面板对照](../test/performance/panel-probes.md)。
+- 完整回读和局部回读共用请求与实际字节计数。局部成功量另计入 `capture_details_bytes`，不重复相加。结构化主结果为 616 字节，面板、地图与按需槽框另计。分段时间与原图对照见[验证方法](../test/performance/frame-demand.md)。生产 OCR 继续使用 CPU，[DirectML](../test/performance/ocr/README.md)仅用于隔离测试。
+
+### 功能入口
+
 | 需要改什么 | 入口 | 约束 |
 |---|---|---|
 | 显隐或方案能力 | [Visibility、Plans](../src/overlay/src/runtime.rs) | 首次启动默认开启。运行期间省略 `Selection.visible` 表示保留意愿，明确的布尔值仍有效。状态文件中的 `visible` 是有效开关，`visibility_requested` 是用户意愿。两者都不能证明绘制已成功。 |
