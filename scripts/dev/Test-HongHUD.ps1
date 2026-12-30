@@ -6,10 +6,11 @@ Run the same contribution checks as the Windows CI job.
 Use -Scope Panel, Node, Desktop or Overlay for one part. The default runs all
 four. First use installs the locked TypeScript checker in its own directory.
 The overlay test inventory is reviewed per case, never run by module prefix.
+Use -Scope OcrCompute or OcrDirectML for the separate GPU compile checks.
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('All','Panel','Node','Desktop','Overlay')][string]$Scope = 'All',
+    [ValidateSet('All','Panel','Node','Desktop','Overlay','OcrCompute','OcrDirectML')][string]$Scope = 'All',
     [switch]$Release
 )
 $ErrorActionPreference = 'Stop'
@@ -44,6 +45,33 @@ try {
         Write-Host "== Node tests ($($tests.Count) files) =="
         node --test $tests.FullName
         if ($LASTEXITCODE) { throw 'Node tests failed.' }
+    }
+    if ($Scope -in 'OcrCompute','OcrDirectML') {
+        & "$PSScriptRoot/Set-DevToolPath.ps1"
+        $backend = if ($Scope -eq 'OcrCompute') { 'Compute' } else { 'DirectML' }
+        Write-Host "== $backend OCR overlay and preflight builds =="
+        $runner = & "$PSScriptRoot/New-OcrGpuBuild.ps1" -CompileOnly $backend -Release:$Release
+        # No hardware or model inputs. Require each name to actually run.
+        $cases = @(
+            'native_ocr::gpu::recovery::tests::only_known_device_and_temporary_resource_errors_retry'
+            'native_ocr::gpu::recovery::tests::retries_are_bounded_until_gpu_success_or_explicit_release'
+            'native_ocr::gpu::tests::retired_loader_cannot_override_a_later_request'
+        )
+        if ($backend -eq 'Compute') {
+            $cases += @(
+                'native_ocr::gpu::tests::only_validated_readbacks_complete_submitted_batches'
+                'native_ocr::compute::detector::tests::bounds_are_model_capacity_not_client_admission'
+                'native_ocr::compute::detector::tests::all_supported_shapes_fit_the_workspace'
+                'native_ocr::compute::recognizer::tests::all_batch_shapes_use_bounded_disjoint_feature_ranges'
+                'native_ocr::compute::recognizer::tests::unsupported_shapes_do_not_enqueue_partial_recognition'
+            )
+        }
+        $log = & $runner --exact --test-threads=1 --color never --format pretty @cases
+        $log | Out-Host
+        if ($LASTEXITCODE) { throw "$backend OCR checks failed." }
+        foreach ($case in $cases) {
+            if ($log -cnotcontains "test $case ... ok") { throw "Missing $backend OCR result: $case" }
+        }
     }
     if ($Scope -in 'All','Desktop','Overlay') {
         & "$PSScriptRoot/Set-DevToolPath.ps1"
