@@ -87,5 +87,15 @@ try {
 } finally {
     $lock.Dispose()
     Pop-Location
-    foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }
+    foreach ($name in $previous.Keys) {
+        # PowerShell can coerce a missing value to an empty .NET string.
+        # Cargo rejects an empty target directory on the next invocation.
+        if ($null -eq $previous[$name]) {
+            if (Test-Path -LiteralPath "Env:$name") {
+                Remove-Item -LiteralPath "Env:$name"
+            }
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $previous[$name])
+        }
+    }
 }
