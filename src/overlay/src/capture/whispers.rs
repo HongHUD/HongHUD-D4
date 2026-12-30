@@ -167,6 +167,23 @@ impl Detector {
         })
     }
 
+    // A shared main-pass view eliminates both the second SRV request and
+    // (for a non-bindable WGC texture) the second device-local crop.
+    pub(super) fn dispatch_shared(
+        &mut self,
+        ctx: &ID3D11DeviceContext,
+        client: super::wgc::ClientView,
+    ) -> bool {
+        let (w, h) = client.size;
+        if h < 1080 || w < h {
+            return false;
+        }
+        let (x, y) = client.origin;
+        self.strip = None;
+        self.submit(ctx, client.input, [(x + w / 2 - h / 2) as u32, (y + h - h / 7) as u32], h);
+        true
+    }
+
     pub(super) fn dispatch(
         &mut self,
         dev: &ID3D11Device,
@@ -215,7 +232,12 @@ impl Detector {
             crate::telemetry::bytes("capture_whispers_gpu_copy", h * rows * 4);
             (input.clone(), [0, 0])
         };
-        let extent = [offset[0], offset[1], h as u32, rows as u32];
+        self.submit(ctx, input, offset, h);
+        Ok(true)
+    }
+
+    fn submit(&mut self, ctx: &ID3D11DeviceContext, input: ID3D11ShaderResourceView, offset: [u32; 2], h: usize) {
+        let extent = [offset[0], offset[1], h as u32, (h / 7) as u32];
         unsafe {
             if self.extent != Some(extent) {
                 ctx.UpdateSubresource(&self.layout, 0, None, extent.as_ptr().cast(), 0, 0);
@@ -249,7 +271,6 @@ impl Detector {
             ctx.CSSetUnorderedAccessViews(0, 1, Some([None].as_ptr()), None);
             ctx.CopyResource(&self.staging, &self.output);
         }
-        Ok(true)
     }
 
     #[cfg(test)]

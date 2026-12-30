@@ -155,11 +155,11 @@ impl Reader {
     pub fn observe_capture(
         &mut self,
         engine: &Arc<panel_text::Engine>,
-        frame: &Frame<'_>,
+        input: &crate::capture::FrameInput<'_>,
         scene: Scene,
         now: Instant,
-        details: Option<&[u8]>,
     ) {
+        use crate::capture::FrameInput;
         if scene == Scene::Disconnected {
             self.clear();
             return;
@@ -185,24 +185,22 @@ impl Reader {
             self.visit += 1;
             self.lobby = true;
         }
-        let Some(rect) = (if details.is_some() {
-            client_region((frame.width, frame.height))
-        } else {
-            region(frame)
-        }) else {
-            self.clear();
-            return;
-        };
-        let mask = if let Some(crop) = details {
-            if crop.len() != (rect.w * rect.h * 4) as usize {
+        let (height, rect, mask) = match input {
+            FrameInput::Client(frame) => {
+                let Some(rect) = region(frame) else {
+                    self.clear();
+                    return;
+                };
+                (frame.height, rect, text_mask(frame, rect))
+            }
+            FrameInput::Details { height, rect, pixels } => {
+                let mask = pixels.chunks_exact(4).map(|p| p[1].saturating_sub(144)).collect();
+                (*height, *rect, mask)
+            }
+            FrameInput::Disconnected => {
                 self.clear();
                 return;
             }
-            crop.chunks_exact(4)
-                .map(|p| p[1].saturating_sub(144))
-                .collect()
-        } else {
-            text_mask(frame, rect)
         };
         // Compare name and lower text separately so that small name changes
         // cannot be hidden by identical class and campaign text.
@@ -236,8 +234,10 @@ impl Reader {
         }
         // Preserve the original client height and coordinates for OCR scaling.
         if self.retry.is_none_or(|at| now >= at)
-            && self.ocr.submit_crop(engine, rect, frame.height, || {
-                details.map_or_else(|| panel_text::copy(frame, rect), <[u8]>::to_vec)
+            && self.ocr.submit_crop(engine, rect, height, || match input {
+                FrameInput::Client(frame) => panel_text::copy(frame, rect),
+                FrameInput::Details { pixels, .. } => pixels.to_vec(),
+                FrameInput::Disconnected => unreachable!(),
             })
         {
             if self.mask.is_empty() {

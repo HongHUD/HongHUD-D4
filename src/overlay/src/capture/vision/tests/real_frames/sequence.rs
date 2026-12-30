@@ -1,6 +1,6 @@
 //! Optional synchronous decisions on a contiguous run of original WGC captures.
 //! This does not run a wall clock, supply mouse events or emulate a display.
-use super::{ClassFrame, Input};
+use super::Input;
 use crate::{
     character_class::ClassTracker,
     runtime::{
@@ -53,7 +53,7 @@ pub(super) struct Recording {
 
 impl Recording {
     pub(super) fn open(inputs: &[Input]) -> Option<Self> {
-        let Some(path) = std::env::var_os("D4_REAL_SEQUENCE").map(PathBuf::from) else {
+        let Some(path) = std::env::var_os("D4_REAL_SEQUENCE").filter(|p| !p.is_empty()).map(PathBuf::from) else {
             assert!(
                 inputs.iter().all(|i| i.step.is_none()),
                 "step requires original WGC metadata"
@@ -159,34 +159,28 @@ impl Recording {
     pub(super) fn observe(
         &mut self,
         scene: Scene,
-        class: ClassFrame<'_>,
-        client: &impl crate::capture::FrameSource,
-        demand: crate::capture::Pixels,
-        details: Option<&[u8]>,
+        evidence: crate::capture::Evidence,
+        input: &crate::capture::FrameInput<'_>,
         source: (usize, usize),
         expected: Option<Expected>,
         errors: &mut Vec<String>,
     ) -> serde_json::Value {
         let record = self.frames.next().unwrap();
         assert_eq!((record.width, record.height), source);
-        let revoked = if let Some(exit) = demand.reduced_scene() {
-            assert_eq!(scene, exit);
-            self.tracker.observe_exit(exit, class.gpu.unwrap())
-        } else {
-            self.tracker.observe_frame(scene, Some(class))
-        };
+        let (observed, revoked) = self.tracker.observe_input(input, evidence);
+        assert_eq!(scene, observed, "capture plan changed the original scene");
         // Consume direct observations at the original WGC spacing. Do not
         // schedule asynchronous work on the replay machine's wall clock.
         let now = self.origin + Duration::from_millis(record.timestamp_ms - self.start_ms);
         self.last_observation = Some(now);
         if !self.tracker.awaiting_game() || scene.ends_character() {
-            self.classes.observe(client, &self.tracker, true, false, now);
+            self.classes.observe_input(input, &self.tracker, true, false, now);
         }
         let suspended = self.classes.suspended();
         // Poll only on recorded frames. Completion timing on the replay host
         // cannot be used as a live latency measurement.
         let hero = self.text.as_ref().and_then(|text| {
-            self.hero.observe_capture(text, client.frame(), scene, now, details);
+            self.hero.observe_capture(text, input, scene, now);
             self.hero.status(self.classes.trusted().filter(|_| !self.tracker.awaiting_game()), suspended)
         });
         let access = FrameAccess::new(&self.tracker, true, suspended);

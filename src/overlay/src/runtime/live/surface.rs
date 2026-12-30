@@ -122,27 +122,22 @@ impl Live {
             reattach,
         );
         let capture_target = window.capture_target();
-        if !layer.overlay.set_snapshot_key(
-            if capture_target.is_some() && self.guide.home().is_some() {
-                controls.settings.snapshot_key
-            } else {
-                0
-            },
-        ) {
+        let key = if capture_target.is_some() && self.guide.home().is_some() {
+            controls.settings.snapshot_key
+        } else { 0 };
+        let requested = layer.overlay.snapshot_requested.take();
+        if !layer.overlay.set_snapshot_key(key) {
             layer.reports.notify("诊断快捷键已被占用，请在设置中更换");
         }
-        let snapshot = std::mem::take(&mut layer.overlay.snapshot_requested);
-        if window.changed || controls.reset_context || snapshot || capture_target.is_none() {
-            surface.snapshot_wait = None;
-        } else if let Some((until, key)) = surface.snapshot_wait {
-            let now = Instant::now();
-            if key != controls.settings.snapshot_key || self.guide.home().is_none() {
-                surface.snapshot_wait = None;
-            } else if now >= until {
-                surface.snapshot_wait = None;
-                layer.reports.notify("未收到新的完整游戏画面，请稍后重试");
+        let snapshot = match snapshot_request(
+            requested, &mut surface.snapshot_wait, key, window.changed || controls.reset_context,
+        ) {
+            Ok(new) => new,
+            Err(notice) => {
+                layer.reports.notify(notice);
+                false
             }
-        }
+        };
         if window.changed {
             surface.epoch += 1;
             surface.failed = false;
@@ -209,6 +204,7 @@ impl Live {
         } = window;
         let surface = &mut self.surface;
         let layer = &mut self.layer;
+        layer.poll_reports(Instant::now(), false);
         if surface_changed {
             surface.capturer.detach();
         }
@@ -285,6 +281,45 @@ impl Live {
         });
         thread::sleep(Duration::from_millis(60));
     }
+}
+
+fn snapshot_request(
+    requested: Option<u8>,
+    pending: &mut Option<(Instant, u8)>,
+    key: u8,
+    reset: bool,
+) -> Result<bool, &'static str> {
+    let Some(source) = requested.or_else(|| pending.map(|(_, k)| k)) else {
+        return Ok(false);
+    };
+    if reset || key == 0 || key != source {
+        *pending = None;
+        return Err("诊断已取消，请返回游戏后重新截图");
+    }
+    if requested.is_some() {
+        *pending = None;
+        return Ok(true);
+    }
+    if pending.is_some_and(|(until, _)| Instant::now() >= until) {
+        *pending = None;
+        return Err("未收到新的完整游戏画面，请稍后重试");
+    }
+    Ok(false)
+}
+
+#[test]
+fn a_diagnostic_request_cannot_follow_a_new_surface_or_hotkey() {
+    let mut pending = None;
+    assert!(snapshot_request(Some(7), &mut pending, 7, false).unwrap());
+    for (key, reset) in [(0, false), (6, false), (7, true)] {
+        assert!(snapshot_request(Some(7), &mut pending, key, reset).is_err());
+        pending = Some((Instant::now(), 7));
+        assert!(snapshot_request(None, &mut pending, key, reset).is_err());
+        assert!(pending.is_none());
+    }
+    pending = Some((Instant::now(), 7));
+    assert!(snapshot_request(None, &mut pending, 7, false).is_err());
+    assert!(!snapshot_request(None, &mut pending, 7, false).unwrap());
 }
 
 #[test]

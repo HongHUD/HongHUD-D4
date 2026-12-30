@@ -1,5 +1,6 @@
 //! GPU probes for character selection, disconnect and the gameplay HUD.
 //! A dispatch sequence writes one compact result for this exact WGC frame.
+use super::wgc::ClientView;
 use crate::character_class::{CharacterClass, ClassFrame};
 use crate::skill_progress::identity::{gpu_icons, Vote};
 use windows::core::Result;
@@ -43,6 +44,9 @@ impl BarPose {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Evidence {
+    // A failed main pass can still prove a session exit from the full client.
+    // Its empty action bar, input and class fields must never grant work.
+    pub exit_check_only: bool,
     pub global_card: CardEvidence,
     pub prompts: super::prompts::Prompts,
     pub bag: Option<crate::ui_layout::BagTabs>,
@@ -56,6 +60,32 @@ pub(crate) struct Evidence {
     pub whispers: Option<super::whispers::Bounds>,
 }
 impl Evidence {
+    pub(super) fn from_client(
+        primary: Option<Self>,
+        pixels: &[u8],
+        size: (usize, usize),
+        whispers: Option<super::whispers::Bounds>,
+    ) -> Option<Self> {
+        let mut evidence = match primary {
+            Some(mut e) => {
+                e.refine(pixels, size);
+                e
+            }
+            None => {
+                let frame = ClassFrame::new(pixels, size.0, size.1)?;
+                let disconnect = frame.disconnected();
+                Self {
+                    exit_check_only: true,
+                    disconnect,
+                    selection: !disconnect && frame.character_selection(),
+                    ..Self::default()
+                }
+            }
+        };
+        evidence.set_whispers(whispers);
+        Some(evidence)
+    }
+
     /// Complete the GPU candidates from the same client readback once. All
     /// panel, input and scanner consumers share this frame's tab measurement.
     pub(super) fn refine(&mut self, pixels: &[u8], size: (usize, usize)) {
@@ -73,6 +103,7 @@ impl Evidence {
 impl Default for Evidence {
     fn default() -> Self {
         Self {
+            exit_check_only: false,
             prompts: Default::default(),
             global_card: CardEvidence::Unavailable,
             bag: None,
@@ -254,17 +285,29 @@ impl Detector {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn dispatch(
+        &mut self,
+        dev: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        src: &ID3D11Texture2D,
+        origin: (usize, usize),
+        size: (usize, usize),
+    ) -> Result<bool> {
+        Ok(self.dispatch_client(dev, ctx, src, origin, size)?.is_some())
+    }
+
+    pub(super) fn dispatch_client(
         &mut self,
         dev: &ID3D11Device,
         ctx: &ID3D11DeviceContext,
         src: &ID3D11Texture2D,
         (x, y): (usize, usize),
         size: (usize, usize),
-    ) -> Result<bool> {
+    ) -> Result<Option<ClientView>> {
         let (w, h) = size;
         if w < 320 || h < 240 || w < h * 2 / 3 {
-            return Ok(false);
+            return Ok(None);
         }
         if self.layout.as_ref().map(|l| l.size.1) != Some(h) {
             let mut data = ClassFrame::gpu_templates(w, h);
@@ -336,14 +379,8 @@ impl Detector {
             constants[8..].copy_from_slice(&layout.hints);
             ctx.UpdateSubresource(&self.constants, 0, None, constants.as_ptr().cast(), 0, 0);
             ctx.CSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
-            ctx.CSSetShaderResources(
-                0,
-                Some(&[
-                    Some(input),
-                    Some(layout.art.clone()),
-                    Some(self.icons.clone()),
-                ]),
-            );
+            let resources = [Some(input), Some(layout.art.clone()), Some(self.icons.clone())];
+            ctx.CSSetShaderResources(0, Some(&resources));
             ctx.ClearUnorderedAccessViewUint(&self.view, &[0; 4]);
             let views = [Some(self.view.clone()), Some(self.cache.clone())];
             ctx.CSSetUnorderedAccessViews(0, 2, Some(views.as_ptr()), None);
@@ -429,8 +466,9 @@ impl Detector {
             ctx.CSSetShaderResources(0, Some(&[None, None, None]));
             ctx.CSSetUnorderedAccessViews(0, 2, Some([None, None].as_ptr()), None);
             ctx.CopyResource(&self.staging, &self.output);
+            let [input, _, _] = resources;
+            Ok(Some(ClientView { input: input.unwrap(), origin: (left, top), size }))
         }
-        Ok(true)
     }
 
     // Class aggregation is shared across the six slots. Different art for a
@@ -544,6 +582,7 @@ impl Detector {
             (edges[1] + edges[2]) * 0.5,
         ];
         Ok(Evidence {
+            exit_check_only: false,
             global_card: CardEvidence::decode(&words[card_probe::OFFSET..], self.request_cards),
             prompts: super::prompts::decode(&words[140..148], (w, h)),
             bag: None,

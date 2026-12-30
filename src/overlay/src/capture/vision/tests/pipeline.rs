@@ -130,6 +130,17 @@ fn measure(
     clocks: Option<&Clocks>,
     first: bool,
 ) -> (Evidence, serde_json::Value) {
+    measure_view(gpu, world, frame, clocks, first, true)
+}
+
+fn measure_view(
+    gpu: &mut Hardware,
+    world: &mut whispers::Detector,
+    frame: &mut Surface,
+    clocks: Option<&Clocks>,
+    first: bool,
+    shared: bool,
+) -> (Evidence, serde_json::Value) {
     let ctx = &gpu.ctx;
     let mark = |i: usize| {
         if let Some(q) = clocks {
@@ -146,14 +157,17 @@ fn measure(
         frame.copy(ctx);
         mark(1);
     }
-    assert!(gpu
+    let view = gpu
         .detector
-        .dispatch(&gpu.dev, ctx, &frame.src, frame.origin, frame.size)
-        .unwrap());
+        .dispatch_client(&gpu.dev, ctx, &frame.src, frame.origin, frame.size)
+        .unwrap().expect("eligible client");
     mark(1 + usize::from(first));
-    assert!(world
-        .dispatch(&gpu.dev, ctx, &frame.src, frame.origin, frame.size)
-        .unwrap());
+    if shared {
+        assert!(world.dispatch_shared(ctx, view));
+    } else {
+        drop(view);
+        assert!(world.dispatch(&gpu.dev, ctx, &frame.src, frame.origin, frame.size).unwrap());
+    }
     mark(2 + usize::from(first));
     if !first {
         frame.copy(ctx);

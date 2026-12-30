@@ -16,7 +16,7 @@ use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
@@ -25,6 +25,19 @@ use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
+
+/// Direct views include WGC decorations. A device-local copy is already
+/// cropped to the client. Never keep a view across source-frame boundaries.
+pub(super) struct ClientView {
+    pub(super) input: ID3D11ShaderResourceView,
+    pub(super) origin: (usize, usize),
+    pub(super) size: (usize, usize),
+}
+
+pub(super) enum Readback {
+    Client(Option<ClientView>),
+    Reduced,
+}
 
 pub(super) struct FramePool {
     detector: Option<super::whispers::Detector>,
@@ -189,7 +202,7 @@ impl FramePool {
         size: (usize, usize),
         origin: impl FnOnce((usize, usize)) -> Option<(usize, usize)>,
         out_bgra: &mut Vec<u8>,
-        probe: impl FnOnce(&ID3D11Device, &ID3D11DeviceContext, &ID3D11Texture2D, (usize, usize)) -> bool,
+        probe: impl FnOnce(&ID3D11Device, &ID3D11DeviceContext, &ID3D11Texture2D, (usize, usize)) -> Readback,
     ) -> CaptureStatus {
         let frame = match self.drain_latest_frame() {
             Ok(frame) => frame,
@@ -232,12 +245,12 @@ impl FramePool {
             self.source_time = source;
             // A proven session exit needs neither a world-map pass nor a
             // client image. Never pass a partial or old buffer to a reader.
-            if probe(&self.device, &self.ctx, &tex, (left, top)) {
+            let Readback::Client(view) = probe(&self.device, &self.ctx, &tex, (left, top)) else {
                 out_bgra.clear();
                 self.whispers = None;
                 let _ = frame.Close();
                 return CaptureStatus::NewFrame;
-            }
+            };
             if self.staging.as_ref().map(|s| s.0) == Some(size) {
                 self.group = readback::Group::Steady;
             } else {
@@ -271,10 +284,12 @@ impl FramePool {
 
             let pending = self.detector.as_mut().and_then(|detector| {
                 let _dispatch = telemetry::span("capture_whispers_submit");
-                detector
-                    .dispatch(&self.device, &self.ctx, &tex, (left, top), size)
-                    .unwrap_or(false)
-                    .then_some(detector)
+                let submitted = match view {
+                    Some(view) => detector.dispatch_shared(&self.ctx, view),
+                    None => detector.dispatch(&self.device, &self.ctx, &tex, (left, top), size)
+                        .unwrap_or(false),
+                };
+                submitted.then_some(detector)
             });
             telemetry::bytes("capture_wgc_requested", size.0 * size.1 * 4);
             let _readback = telemetry::span("capture_wgc_readback");

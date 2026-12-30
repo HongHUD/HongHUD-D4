@@ -49,7 +49,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, VK_F10, VK_F8, VK_F9,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
@@ -236,7 +237,8 @@ pub struct Direct2DOverlay {
     target_card: target_card::Cache,
     always_show_details: bool,
     snapshot_key: u8,
-    pub snapshot_requested: bool,
+    snapshot_retry: Option<(u8, std::time::Instant)>,
+    pub snapshot_requested: Option<u8>,
     pub report_notice: Option<&'static str>,
     pub mismatch_notice: bool,
     pub boss_notice: Option<BossBadge>,
@@ -821,7 +823,8 @@ impl Direct2DOverlay {
                 target_card: target_card::Cache::default(),
                 always_show_details: false,
                 snapshot_key: 0,
-                snapshot_requested: false,
+                snapshot_retry: None,
+                snapshot_requested: None,
                 report_notice: None,
                 mismatch_notice: false,
                 boss_notice: None,
@@ -873,17 +876,52 @@ impl Direct2DOverlay {
         }
     }
 
+    pub(crate) fn report_in_tray(&self, text: &str) {
+        let mut notice = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: TRAY_ID,
+            uFlags: NIF_INFO,
+            dwInfoFlags: NIIF_INFO,
+            ..Default::default()
+        };
+        // Only fixed application notices; never include pixels or player details.
+        for (dst, ch) in notice.szInfoTitle.iter_mut().take(63).zip("HongHUD · 画面诊断".encode_utf16()) {
+            *dst = ch;
+        }
+        for (dst, ch) in notice.szInfo.iter_mut().take(255).zip(text.encode_utf16()) {
+            *dst = ch;
+        }
+        if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &notice) }.as_bool() {
+            crate::telemetry::count("diagnostic_tray_unavailable");
+        }
+    }
+
     // Register only while the game owns the foreground. Never intercept
     // diagnostic keys in another program or capture the desktop.
     pub fn set_snapshot_key(&mut self, key: u8) -> bool {
-        if key == self.snapshot_key { return true; }
-        self.snapshot_requested = false;
+        if key == self.snapshot_key {
+            self.snapshot_retry = None;
+            return true;
+        }
+        let retry = self.snapshot_retry.filter(|(pending, _)| *pending == key);
+        if retry.is_some_and(|(_, deadline)| std::time::Instant::now() < deadline) {
+            return true;
+        }
         unsafe {
             if self.snapshot_key != 0 { let _ = UnregisterHotKey(self.hwnd, HK_SNAPSHOT); }
-            self.snapshot_key = key;
-            key == 0 || RegisterHotKey(self.hwnd, HK_SNAPSHOT, MOD_NOREPEAT,
+            if key == 0 || RegisterHotKey(self.hwnd, HK_SNAPSHOT, MOD_NOREPEAT,
                 windows::Win32::UI::Input::KeyboardAndMouse::VK_F1.0 as u32 + u32::from(key) - 1).is_ok()
+            {
+                self.snapshot_key = key;
+                self.snapshot_retry = None;
+                return true;
+            }
         }
+        self.snapshot_key = 0;
+        self.snapshot_retry = Some((key, std::time::Instant::now() + std::time::Duration::from_secs(3)));
+        // Notify once for a conflict, then retry quietly while still active.
+        retry.is_some()
     }
 
     pub fn set_always_show_details(&mut self, always: bool) -> bool {
@@ -934,7 +972,7 @@ impl Direct2DOverlay {
                     if id == HK_QUIT {
                         return OverlayEvent::Quit;
                     } else if id == HK_SNAPSHOT && self.snapshot_key != 0 {
-                        self.snapshot_requested = true;
+                        self.snapshot_requested = Some(self.snapshot_key);
                     } else if id == HK_AFFIX_DETAILS && self.visibility.enabled() && !self.always_show_details {
                         if has_affix_tooltip {
                             self.affix_details = !self.affix_details;
