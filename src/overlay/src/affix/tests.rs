@@ -222,6 +222,82 @@ fn expired_reads_reply_without_loading_the_ocr_model() {
 }
 
 #[test]
+fn stopped_reader_retires_both_tickets_and_skips_global_probes() {
+    let mut scanner = AffixScanner::new(Path::new(""), false);
+    let (reply, responses) = mpsc::channel();
+    scanner.response = responses;
+    scanner.in_flight = Some((0, 2));
+    scanner.queued_equipped = Some(3);
+    // A completed focus may still be buffered when loading the next job fails.
+    reply.send(ScanReply {
+        fresh: None, card: 0, generation: 2, pixels: Vec::new(),
+        outcome: Err(AffixIssue::ReadFailed), timing: None,
+    }).unwrap();
+    assert!(scanner.global_search_due(Instant::now()));
+    scanner.unavailable.set(AffixIssue::OcrUnavailable).unwrap();
+    drop(reply);
+    assert!(!scanner.global_search_due(Instant::now()));
+    // No capture or pixels. The terminal path must run even on a cached tick.
+    let targets = [target("胸甲", "测试", &[])];
+    scanner.update_global(&[], (0, 0), &targets, false, None);
+    assert!(scanner.in_flight.is_none() && scanner.queued_equipped.is_none());
+    assert!(matches!(scanner.response.try_recv(), Err(TryRecvError::Disconnected)));
+    assert_eq!(scanner.issue(), Some(AffixIssue::OcrUnavailable));
+    assert_eq!(scanner.card_status(), [CardStatus::Absent; 2]);
+    assert!(!scanner.prepare_reader());
+    assert!(!scanner.global_search_due(Instant::now()));
+}
+
+#[test]
+fn failed_preparation_disables_card_work() {
+    let mut scanner = AffixScanner::new(Path::new(""), false);
+    let (tx, jobs) = mpsc::sync_channel(2);
+    scanner.request = tx;
+    drop(jobs);
+    assert!(!scanner.prepare_reader());
+    assert_eq!(scanner.issue(), Some(AffixIssue::OcrUnavailable));
+    assert!(!scanner.global_search_due(Instant::now()));
+    scanner.clear();
+    assert!(!scanner.prepare_reader());
+    assert!(!scanner.global_search_due(Instant::now()));
+    assert_eq!(scanner.scans_started(), 0);
+}
+
+#[test]
+fn closed_wake_channel_preserves_wait_and_reply_ownership() {
+    let mut scanner = AffixScanner::new(Path::new(""), false);
+    let (signal, wake) = mpsc::sync_channel(1);
+    let (reply, responses) = mpsc::channel();
+    scanner.wake = wake;
+    scanner.response = responses;
+    scanner.in_flight = Some((0, 2));
+    scanner.queued_equipped = Some(3);
+    reply.send(ScanReply {
+        fresh: None, card: 0, generation: 2, pixels: Vec::new(),
+        outcome: Ok(None), timing: None,
+    }).unwrap();
+    signal.send(()).unwrap();
+    scanner.wait_for_reply(Duration::ZERO);
+    assert!(matches!(scanner.wake.try_recv(), Err(TryRecvError::Empty)));
+    drop(signal);
+    let delay = Duration::from_millis(8);
+    let start = Instant::now();
+    scanner.wait_for_reply(delay);
+    assert!(start.elapsed() >= delay);
+    assert_eq!(scanner.in_flight, Some((0, 2)));
+    assert_eq!(scanner.queued_equipped, Some(3));
+    // The wake is only a hint. The result channel still owns both tickets.
+    scanner.retire_cancelled();
+    assert_eq!(scanner.in_flight, Some((1, 3)));
+    assert_eq!(scanner.cache_diagnostics().expired_replies, 1);
+    drop(reply);
+    scanner.retire_cancelled();
+    assert!(scanner.in_flight.is_none() && scanner.queued_equipped.is_none());
+    assert_eq!(scanner.issue(), Some(AffixIssue::OcrUnavailable));
+    assert!(!scanner.global_search_due(Instant::now()));
+}
+
+#[test]
 fn cancelled_replies_retire_without_another_equipment_frame() {
     let mut scanner = AffixScanner::new(Path::new(""), false);
     let (reply, responses) = mpsc::channel();
