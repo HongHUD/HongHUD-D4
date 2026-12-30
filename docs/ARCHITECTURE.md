@@ -35,10 +35,10 @@ Direct2D / DirectComposition
 ## 从核心词条看状态归属
 
 1. 面板[装备组件](../src/desktop/web/panel/equipment.js)通过[通信入口](../src/desktop/web/panel/bridge.js)发送 `core_affix`、`checked`、`bd` 和 `build_key`。命令类型在 [panel.d.ts](../scripts/dev/panel-types/panel.d.ts)。桌面端核对当前选择键和攻略标识，丢弃已过期的操作。
-2. [Engine::publish](../src/desktop/src/engine.rs) 先写临时文件，再替换 `selection.json`。写成功才推进 `revision`。切换攻略时生成新 `build_key`。同攻略编辑保留键。面板消息用数字键，进程间的选择文件用字符串键。
+2. [Engine::publish](../src/desktop/src/engine.rs) 先写临时文件，再替换 `selection.json`。写成功才推进 `revision`。切换攻略时生成新 `build_key`，同攻略编辑保留键。面板消息用数字键，进程间的选择文件用字符串键。`variant_revision` 记录最后一次显式切攻略或切方案的修订，纯偏好编辑不能撤销更新的托盘选择。
 3. 启动时发送 `visible: true`。后续省略 `visible` 代表保留玩家最新 F9 或托盘意愿。显式 `false` 仍有效。悬浮层自行核对修订、来源、攻略和变体。读文件失败时暂停旧选择，不能复用另一篇攻略。攻略来源和标识的转换留在导入边界，游戏定义遵循[数据建模](game-data.md)。
 4. [选择与输入](../src/overlay/src/runtime/live/controls.rs) 区分换攻略、换方案和仅修改词条。修改核心词条会清掉双卡旧结果，必要时撤销工匠标色。样式变化保留读数。纯修订变动无需重启技能或巅峰任务。
-5. 悬浮层通过 `status.json` 返回 `visibility_requested` 和 `visible`，分别表达用户意愿和可用开关。只有绘制成功才能说本轮已经提交。桌面按修订和区分大小写的攻略标识过滤回包，再通知[状态组件](../src/desktop/web/panel/overlay_status.js)。
+5. 悬浮层通过 `status.json` 返回 `visibility_requested` 和 `visible`，分别表达用户意愿和可用开关。只有绘制成功才能说本轮已经提交。桌面按启动实例、修订和区分大小写的攻略标识过滤回包，再通知[状态组件](../src/desktop/web/panel/overlay_status.js)。目标卡和停止请求也必须属于当前启动实例。详见[会话与失败恢复](runtime-reliability.md)。
 
 ## 悬浮层一轮做什么
 

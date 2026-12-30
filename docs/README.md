@@ -2,6 +2,8 @@
 
 日常使用先读[玩家说明](player-guide.md)。接手开发从[工程地图](ARCHITECTURE.md)进入，按任务找到源码，再选[本地构建](development.md)和[验证范围](../test/README.md)。[测试资产与缓存](maintenance.md)说明实验、历史基线、原图和可重建文件的边界。
 
+合并后修复与性能复核见[会话、捕获与装备 OCR](runtime-reliability.md)。其中区分了正式代码、可选构建、隔离的 D3D12 对照和仍待实机验证的部分。
+
 当前开发命令以以上入口为准。下方验收、性能、专题记录中的命令和行号属于当时的版本。先核对[画面证据规范](scene-detection.md#游戏画面证据规范)和[当前用例清单](../test/overlay/release-cases.json)，不要照搬旧的整组测试命令。
 
 继续游戏画面检测工作，先看[Phase 8 非实机验收与待补项](phase8-validation.md)、[下一步与开发顺序](scene-review-roadmap.md)和[03 遗留项](scene-review-roadmap.md#03-遗留项)。

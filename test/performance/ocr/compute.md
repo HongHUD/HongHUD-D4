@@ -66,3 +66,11 @@ node test/performance/ocr/compare.cjs $lab $originals $selection audit --compute
 ~~~
 
 省略 `-Sources` 只核对主组和补检组，审计命令也省略最后一个参数。省略 `-Measure` 只做诊断和显存记录。审计读取已有文件并重新核算，不运行推理。工具将输入摘要和运行库记录在 `identity.json`，逐组核验及采样统计在 `verification.json`，逐卡与轮换首图在 `timings.json`。完整曲线保存在各显存进程的 `probe/residency.json`。
+
+## 默认 CPU 的连通区
+
+合并后的 CPU 装备读卡在 AVX2 可用、检测结果连续且宽度为 32 的倍数时，共用[位掩码连通区](../../../src/overlay/src/native_ocr/regions.rs)。保留原来的严格大于 0.3、八连通、矩形内概率累加、平均值至少 0.6、框顺序和原帧坐标。非有限值不能作为有效分数。其他 CPU 路径继续用原字节掩码。DirectML 的固定步长和三档模型不变。
+
+在三次独立进程中，对同一份真实检测输出交错执行原实现和候选，另做同版对照。每轮 1,783 份稳定原件，247 张卡和 319 次检测。AVX2 位掩码的连通区 P50 从 149.95 降至 46.25 微秒，P95 从 228.85 降至 76.75 微秒。每轮 319 对均更快。强制标量位掩码在这台 AVX2 机器上反而更慢。结果仅覆盖连通区，不能折算成整卡或游戏帧率提升。
+
+额外核对时，使用默认特性构建的 Release 测试器和签名匹配的 CPU 运行库。用上述验证过的 `stable.json` 设置 `D4_REAL_FRAMES`，指定全新 `D4_REAL_RESULTS` 和包内 `D4_REAL_OCR`，设置 `D4_REAL_OCR_TRACE=1`、`D4_REAL_COMPARE_CPU=1`、`D4_REAL_CHECK_CPU_REGIONS=1`。单独运行 `capture::vision::tests::real_frames::replay` 的精确忽略用例，核对每次 `cpu_regions_checked` 返回的有效像素数和框数。参考记录为 126,475,264 个位置和 7,157 个检测框，未发现框顺序、坐标或非计时输出变化。该开关仅用于已确认支持 AVX2 的 CPU 对照，不用于计时或试用版硬件预检。

@@ -4,7 +4,7 @@
 
 ## 先跑哪一组
 
-在 Windows x64 PowerShell 7 中运行 `./scripts/dev/Test-HongHUD.ps1` 即可执行与贡献 CI 相同的检查。环境准备见[本地开发](../docs/development.md#第一次开发)。没有自备外部资料时保留跳过和忽略计数。自动发现的 Node 测试会显式跳过模拟悬停时序的历史用例，保留基于实际日志的检查。结果只证明相应用例的行为。
+在 Windows x64 PowerShell 7 中运行 `./scripts/dev/Test-HongHUD.ps1` 执行贡献 CI 的默认产品检查。另运行 `./scripts/dev/Test-HongHUD.ps1 -Scope OcrCompute` 和 `./scripts/dev/Test-HongHUD.ps1 -Scope OcrDirectML` 覆盖可选构建。环境准备见[本地开发](../docs/development.md#第一次开发)。没有自备外部资料时保留跳过和忽略计数。自动发现的 Node 测试会显式跳过模拟悬停时序的历史用例，保留基于实际日志的检查。结果只证明相应用例的行为。
 
 | 改动 | 在统一入口后追加的参数 | 实际执行 |
 | --- | --- | --- |
@@ -12,6 +12,7 @@
 | JS 行为、导入、更新、工程边界 | `-Scope Node` | 从 `test/` 递归发现 `*.test.cjs`。可另配 `D4_PANEL_CHROMIUM` 指向与本地 playwright-core 匹配的 Chromium 可执行文件 |
 | 桌面、缓存及协议 | `-Scope Desktop` | 锁定桌面工程的构建和默认 Rust 测试 |
 | 捕获、识别、调度和绘制 | `-Scope Overlay` | 采集补丁适用性、锁定程序与测试目标的编译、逐项审核的逻辑与原图用例 |
+| 可选装备 OCR | `-Scope OcrCompute`、`-Scope OcrDirectML` 分开运行 | 分别锁定编译 API 31 和 API 24 的程序与测试目标，按完整名称检查恢复逻辑和适用的工作区约束。无需 GPU 或模型运行库，硬件检查见[复核方法](../docs/runtime-reliability.md) |
 
 Rust 组可加 `-Release`。共享模块改动跑完整入口，覆盖两个程序的锁定构建、测试和发布清单反例检查。需要核对包内 OCR 时见[悬浮层发布检查](#悬浮层发布检查)。
 
