@@ -1,0 +1,236 @@
+'use strict';
+// Test-OcrProviders.ps1 verifies all native libraries before a run.
+// The read-only audit only parses a completed measurement, never loads a DLL.
+const assert = require('node:assert/strict');
+const {spawnSync} = require('node:child_process');
+const {createHash} = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const [dir, originals, selection, mode] = process.argv.slice(2);
+assert(['verify','measure','audit'].includes(mode));
+const audit = mode === 'audit';
+const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const put = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n', {flag:'wx'});
+const source = path.join(dir, 'source');
+const pins = json(path.join(source, 'test/baselines/phase4-affixes.json'));
+const suite = json(path.join(source, 'test/baselines/phase8-replay.json')).sets.all;
+const inputs = json(originals);
+assert.equal(inputs.length, suite.frames);
+assert.equal(createHash('sha256').update(JSON.stringify(inputs.map(({path, ...rest}) => rest))).digest('hex'),
+  suite.manifest, 'Unknown original order, client metadata or labels');
+assert.equal(sha(selection), pins.selectionSha256, 'Expected the original guide revision');
+const selected = pins.originals.filter(r => r.targets && !r.exclude);
+const approved = new Map(selected.map(r => [r.id, r]));
+assert.equal(approved.size, selected.length, 'Duplicate baseline id');
+assert.equal(new Set(selected.map(r => r.sha256)).size, selected.length, 'Duplicate original');
+const cases = inputs.filter(r => approved.has(r.id)).map(({id, path:file, client}) => {
+  const ref = approved.get(id);
+  assert(ref.batch && ['identical','client','live'].includes(ref.source), 'Review source for ' + id);
+  assert(client[3] >= 1080 && path.isAbsolute(file));
+  assert.deepEqual(client, ref.client, id);
+  assert.equal(sha(file), ref.sha256, id);
+  return {id, path:file, client};
+});
+assert.equal(new Set(cases.map(r => r.id)).size, approved.size);
+assert.equal(cases.length, approved.size);
+assert(cases.length > 1);
+const manifest = path.join(dir,'guide.json');
+if (audit) assert.deepEqual(json(manifest), cases);
+else put(manifest, cases);
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^D4_/i.test(key)));
+const exe = runtime => path.join(dir, runtime, 'replay.exe');
+assert.equal(sha(exe('dml')), sha(exe('cpu')), 'Paired processes need identical code');
+const assets = path.join(source, 'data/assets/ocr');
+const summary = {
+  originals:cases.length, executable:sha(exe('cpu')), selection:sha(selection),
+  models:Object.fromEntries(['tiny_det.onnx','tiny_rec.onnx','tiny_dict.txt'].map(f=>[f,sha(path.join(assets,f))])),
+  diagnostics:[], timings:[],
+};
+
+function placement(probe, model, expected) {
+  const files = fs.readdirSync(probe).filter(name => name.startsWith(model + '_') && name.endsWith('.json'));
+  assert.equal(files.length, 1, model + ' profile count');
+  const calls = {};
+  for (const {cat, args} of json(path.join(probe,files[0]))) {
+    if (cat !== 'Node' || !args?.provider || /^Memcpy/.test(args.op_name)) continue;
+    calls[args.provider] = (calls[args.provider] ?? 0) + 1;
+  }
+  assert(calls[expected + 'ExecutionProvider'] > 0, model + ' ran no compute on ' + expected);
+  return calls;
+}
+
+// Only discard measured durations. A future field such as a timeout or
+// a recorded event timestamp must remain part of the comparison.
+const durations = new Set(['wall_us', 'comparison_us', 'read_us', 'special_us', 'us',
+  'first_detector_ms', 'detection_us', 'recognition_us', 'sampling_us', 'decoding_us',
+  'fallback_detection_us', 'fallback_recognition_us', 'loss_sign_us', 'multiplier_us']);
+function normalize(x) {
+  if (Array.isArray(x)) return x.map(normalize);
+  if (x === null || typeof x !== 'object') return x;
+  // Keep every line, rectangle, target, trait, row mark and observed page.
+  return Object.fromEntries(Object.entries(x).filter(([k]) => !durations.has(k))
+    .map(([k,v]) => [k,normalize(v)]));
+}
+const percentile = (arr, q) => [...arr].sort((a,b) => a-b)[Math.ceil(arr.length*q) - 1];
+function stats(arr) {
+  assert(arr.length > 0 && arr.every(v => Number.isSafeInteger(v) && v > 0), 'Missing OCR time');
+  return {count:arr.length,p50:percentile(arr,.5),p95:percentile(arr,.95)};
+}
+
+function execute(runtime, provider, profile, dest, expectedFailure) {
+  const file = path.join(dest, 'process.log');
+  if (audit) return fs.readFileSync(file, 'utf8');
+  fs.mkdirSync(dest);
+  const results = path.join(dest, 'results.jsonl');
+  const probe = path.join(dest, 'probe');
+  const result = spawnSync(exe(runtime), [
+    '--ignored','--exact','capture::vision::tests::real_frames::replay','--test-threads=1','--nocapture',
+  ], {
+    env:{...env, D4_REAL_FRAMES:manifest,D4_REAL_RESULTS:results,D4_REAL_COMPARE_CPU:'1',
+      D4_REAL_OCR:assets,D4_REAL_AFFIX_GUIDE:selection,D4_REAL_OCR_TRACE:'1',
+      D4_OCR_PROVIDER:provider,D4_OCR_PROBE:probe,...(profile ? {D4_OCR_PROFILE:'1'} : {})},
+    cwd:path.join(source,'src/overlay'), encoding:'utf8', windowsHide:true, timeout:300000, maxBuffer:16*1024*1024,
+  });
+  if (result.error) throw result.error;
+  const log = result.stdout + '\n' + result.stderr;
+  fs.writeFileSync(file,log,{flag:'wx'});
+  if (expectedFailure) assert.notEqual(result.status, 0);
+  else assert.equal(result.status, 0, 'Failed replay: ' + dest);
+  return log;
+}
+
+let reference;
+const pairedReads = {'cpu-aligned':[], dml:[]};
+function replay(runtime, provider, profile, label, expectedFailure = false) {
+  const dest = path.join(dir, label);
+  const results = path.join(dest, 'results.jsonl');
+  const probe = path.join(dest, 'probe');
+  const log = execute(runtime, provider, profile, dest, expectedFailure);
+  if (expectedFailure) {
+    assert.match(log, /0 passed; 1 failed/);
+    assert.match(log, /DirectML is not supported in this build/);
+    assert(!fs.existsSync(path.join(probe,'session.json')));
+    summary.strictMissingProviderRejected = true;
+    return;
+  }
+  assert.match(log, /1 passed; 0 failed/);
+  const meta = json(path.join(probe,'session.json'));
+  assert.equal(meta.api, 24);
+  assert.equal(meta.mode, provider);
+  assert.equal(meta.profile, profile);
+  if (provider === 'prefer-dml') assert.match(meta.fallback, /DirectML is not supported in this build/);
+  else assert.equal(meta.fallback, null);
+  const frames = fs.readFileSync(results,'utf8').trim().split(/\r?\n/).map(JSON.parse);
+  assert.deepEqual(frames.map(r=>r.id), cases.map(r=>r.id));
+  for (const frame of frames) {
+    const ref = approved.get(frame.id);
+    assert.deepEqual(frame.size, ref.client.slice(2));
+    assert.equal(frame.equipment.length, ref.cards, frame.id);
+    for (const card of frame.equipment) {
+      assert.deepEqual(card.applied?.views.map(v=>v.target_index),ref.targets,frame.id);
+      assert(Number.isSafeInteger(card.read_us) && card.read_us > 0);
+    }
+    const contains = ([a,b,w,h], x, y) => x>=a && x<a+w && y>=b && y<b+h;
+    const rowAt = (x, y) => {
+      const hits = frame.equipment.flatMap(card => card.rows
+        .filter(row => contains(row.rect, x, y)).map(row => ({row, card})));
+      assert.equal(hits.length, 1, frame.id);
+      return hits[0];
+    };
+    for (const [x, y, wanted] of ref.readings ?? []) {
+      const {row} = rowAt(x, y);
+      const text = row.ordinary ? row.text.replace(/^。/,'') : row.text;
+      assert.equal(text.replace(/\s/g,'').replace(/^[×X]/,'x'),wanted,frame.id);
+    }
+    for (const [x, y, wanted] of ref.bullet_rows ?? []) {
+      assert.equal(rowAt(x, y).row.ordinary, wanted, frame.id);
+    }
+    for (const [x, y, wanted] of ref.stat_rows ?? []) {
+      for (const view of rowAt(x, y).card.applied.views) {
+        const hits = view.stats.flatMap(([, , rect], i) => contains(rect, x, y) ? [view.stat_targets[i]] : []);
+        assert.deepEqual(hits, [wanted], frame.id);
+      }
+    }
+  }
+  const stable = normalize(frames);
+  if (!reference) reference = stable;
+  for (const [i,r] of stable.entries()) assert.deepEqual(r,reference[i],label + ' changed ' + r.id);
+  const cards = frames.flatMap(r=>r.equipment);
+  const row = {label,runtime,provider,cards:cards.length,rows:cards.reduce((n,c)=>n+c.rows.length,0),
+    digest:createHash('sha256').update(JSON.stringify(stable)).digest('hex')};
+  if (profile) {
+    const both = provider === 'dml';
+    row.detector = placement(probe, 'det', both || provider === 'dml-detector' ? 'Dml' : 'CPU');
+    row.recognizer = placement(probe, 'rec', both || provider === 'dml-recognizer' ? 'Dml' : 'CPU');
+    assert.equal(meta.dxgi.length, cards.length + 2);
+    row.memory = meta.dxgi[0].map(({index,vendor,device})=>{
+      const group = meta.dxgi.map(sample => sample.find(v=>v.index===index && v.vendor===vendor && v.device===device));
+      const measured = group.every(s=>Number.isFinite(s?.local));
+      return {index,vendor,device,localBytes:measured ? {initial:group[0].local,loaded:group[1].local,
+        maxSample:Math.max(...group.map(s=>s.local)),last:group.at(-1).local} : null};
+    });
+    summary.diagnostics.push(row);
+  } else {
+    assert.deepEqual(meta.dxgi,[]);
+    assert.deepEqual(fs.readdirSync(probe),['session.json']);
+    assert(Number.isSafeInteger(meta.startup_us) && meta.startup_us > 0);
+    row.startupUs = meta.startup_us;
+    row.firstCropUs = cards[0].read_us;
+    row.residentUs = stats(cards.slice(1).map(c=>c.read_us));
+    row.allCropsUs = cards.reduce((t,c)=>t+c.read_us,0);
+    row.residentDetectorUs = stats(cards.slice(1).map(c=>c.ocr_trace.model.detection_us));
+    row.residentRecognizerUs = stats(cards.slice(1).map(c=>c.ocr_trace.model.recognition_us));
+    summary.timings.push(row);
+    if (runtime === 'dml') pairedReads[provider].push(cards.slice(1).map(c=>c.read_us));
+  }
+  if (!audit) console.log(JSON.stringify(row));
+}
+
+// Only compare medium/long runs when both models demonstrably ran on the
+// requested provider, including the mixed detector/recognizer checks.
+replay('cpu','dml',false,'unsupported',true);
+replay('cpu','cpu',true,'package');
+replay('cpu','prefer-dml',true,'fallback');
+for (const provider of ['cpu','cpu-aligned','dml','dml-detector','dml-recognizer']) {
+  replay('dml',provider,true,'profile-'+provider);
+}
+function checkOrWrite(file) {
+  const output = path.join(dir, file);
+  if (audit) assert.deepEqual(json(output), summary, 'Archive mismatch: ' + file);
+  else put(output, summary);
+}
+checkOrWrite('diagnostics.json');
+if (mode !== 'verify') {
+  // Compare the same runtime and memory-pattern policy in mirrored rounds.
+  // Package runs use a different DLL and are reported separately.
+  const order = ['cpu-aligned','dml','dml','cpu-aligned','dml','cpu-aligned','cpu-aligned','dml'];
+  replay('cpu','cpu',false,'package-before');
+  order.forEach((v,i) => replay('dml',v,false,'paired-'+i));
+  replay('cpu','cpu',false,'package-after');
+  checkOrWrite('measurements.json');
+  // Each row is a fresh process. Do not pool the repeated reads across runs.
+  const medianMs = values => {
+    values.sort((a,b) => a-b);
+    const mid = values.length / 2;
+    return (values[mid-1] + values[mid]) / 2000;
+  };
+  const runs = ['cpu-aligned', 'dml', 'cpu'].map(provider => {
+    const rows = summary.timings.filter(r => r.provider === provider);
+    assert.equal(rows.length, provider === 'cpu' ? 2 : 4);
+    return {
+      provider, processes:rows.length, cardsPerProcess:rows[0].cards,
+      startupMs:medianMs(rows.map(r=>r.startupUs)), firstCropMs:medianMs(rows.map(r=>r.firstCropUs)),
+      residentP50Ms:medianMs(rows.map(r=>r.residentUs.p50)),
+      residentP95Ms:medianMs(rows.map(r=>r.residentUs.p95)),
+    };
+  });
+  // Compare the same card across all four processes per provider. Output
+  // equality above guarantees that the crops and their order are identical.
+  const perCard = (provider, index) => medianMs(pairedReads[provider].map(xs=>xs[index]));
+  const deltas = pairedReads.dml[0].map((_,i)=>perCard('dml', i) - perCard('cpu-aligned', i));
+  const residentCards = {
+    count:deltas.length, slowerOnDml:deltas.filter(d=>d>0).length, fasterOnDml:deltas.filter(d=>d<0).length,
+  };
+  console.log(JSON.stringify({originals:cases.length,rowsPerProcess:summary.timings[0].rows,runs,residentCards}, null, 2));
+}

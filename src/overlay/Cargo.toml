@@ -15,6 +15,10 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+[features]
+# Only the opt-in OCR replay test harness can select a different provider.
+ocr-directml = ["ort/directml"]
+
 [build-dependencies]
 windows = { version = "0.58", features = ["Win32_Graphics_Direct3D_Fxc"] }
 serde_json = "1"

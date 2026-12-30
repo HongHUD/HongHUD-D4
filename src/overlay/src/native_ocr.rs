@@ -8,6 +8,9 @@ use unicode_normalization::UnicodeNormalization;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const EQUIPMENT_DETECTOR_HEIGHT: usize = 1280;
 
+#[cfg(all(test, feature = "ocr-directml"))]
+mod provider_probe;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Detection {
     First,
@@ -68,6 +71,8 @@ pub(crate) struct OcrWorker {
     boxes: Vec<RectI>,
     lower_boxes: Vec<RectI>,
     timing: Option<ModelTiming>,
+    #[cfg(all(test, feature = "ocr-directml"))]
+    probe: Option<provider_probe::Probe>,
     #[cfg(test)]
     pub(crate) batch_completed: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -115,6 +120,8 @@ impl OcrWorker {
     }
 
     fn load(assets: &Path, equipment: bool) -> Result<Self> {
+        #[cfg(all(test, feature = "ocr-directml"))]
+        let mut probe = provider_probe::Probe::open(equipment)?;
         // Equipment and paragon OCR run on different threads; ORT allows
         // only one environment per process. Each worker keeps its own sessions.
         static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
@@ -132,7 +139,7 @@ impl OcrWorker {
         let threads = inference_threads(std::thread::available_parallelism().map_or(1, usize::from), equipment);
         // Keep the equipment pool awake across short gaps between operators.
         let spin_us = if threads > 4 { "150" } else { "100" };
-        let mut options = Session::builder(&environment)?
+        let options = Session::builder(&environment)?
             .with_intra_threads(threads)?
             .with_thread_manager(OcrThreads)?
             .with_inter_threads(1)?
@@ -141,15 +148,27 @@ impl OcrWorker {
             .with_config_entry("session.intra_op.spin_backoff_max", "8")?
             .with_inter_op_spinning(false)?;
         let dictionary = std::fs::read_to_string(assets.join("tiny_dict.txt"))?;
+        let sessions = |detector: ort::session::builder::SessionBuilder,
+                        mut recognizer: ort::session::builder::SessionBuilder| -> Result<_> {
+            // Repeating a tooltip shape can allocate a second contiguous
+            // activation buffer in ORT's CPU arena. Reuse individual
+            // allocations instead. Keep the recognizer's pattern cache.
+            let detector = detector.with_memory_pattern(false)?
+                .commit_from_file(assets.join("tiny_det.onnx"))?;
+            Ok((detector, recognizer.commit_from_file(assets.join("tiny_rec.onnx"))?))
+        };
+        #[cfg(all(test, feature = "ocr-directml"))]
+        let (detector, recognizer) = match &mut probe {
+            Some(p) => p.sessions(options, sessions)?,
+            None => sessions(options.clone(), options)?,
+        };
+        #[cfg(not(all(test, feature = "ocr-directml")))]
+        let (detector, recognizer) = sessions(options.clone(), options)?;
         Ok(Self {
-            detector: options
-                .clone()
-                // Repeating a tooltip shape can allocate a second contiguous
-                // activation buffer in ORT's CPU arena. Reuse individual
-                // allocations instead. Keep the recognizer's pattern cache.
-                .with_memory_pattern(false)?
-                .commit_from_file(assets.join("tiny_det.onnx"))?,
-            recognizer: options.commit_from_file(assets.join("tiny_rec.onnx"))?,
+            detector,
+            recognizer,
+            #[cfg(all(test, feature = "ocr-directml"))]
+            probe,
             alphabet: std::iter::once(String::new())
                 .chain(dictionary.lines().map(str::to_owned))
                 .chain(std::iter::once(" ".into()))
@@ -199,7 +218,10 @@ impl OcrWorker {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<OcrResponse>> {
         self.timing = trace.then(ModelTiming::default);
-        self.infer_crop(crop, screen_height, pixels, equipment, trace, cancelled).inspect_err(|error| {
+        let result = self.infer_crop(crop, screen_height, pixels, equipment, trace, cancelled);
+        #[cfg(all(test, feature = "ocr-directml"))]
+        if let Some(probe) = &mut self.probe { probe.after_read(); }
+        result.inspect_err(|error| {
             let source = if equipment { "Equipment" } else { "Paragon" };
             telemetry::event(Level::Error, "ocr_inference_failed", format_args!("{source} OCR: {error}"));
         })
