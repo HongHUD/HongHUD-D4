@@ -224,10 +224,20 @@ pub(crate) struct Captions<'a> {
     pub titles: Vec<(&'a str, RectI, Option<&'a str>)>,
 }
 
+// A gate cue must stay on its exit. A detached glyph name is useful only
+// for a single visible socket and never takes priority over a board title.
+fn summary_label<'a>(board: Option<&'a str>, glyph: Option<&'a str>, visible_glyphs: usize) -> Option<&'a str> {
+    if visible_glyphs == 1 { board.or(glyph) } else { board }
+}
+
 impl ParagonView {
     pub(crate) fn captions(&self, width: i32, height: i32) -> Captions<'_> {
         let mut result = Captions::default();
+        let mut visible_glyphs = 0;
+        let mut unplaced_glyph = None;
         for (mark, (x, y)) in self.visible_marks(width, height) {
+            let glyph = mark.kind == MarkKind::Glyph;
+            visible_glyphs += usize::from(glyph);
             let Some(text) = mark.label.as_deref() else {
                 continue;
             };
@@ -239,7 +249,6 @@ impl ParagonView {
                 + 14.)
                 .ceil()
                 .max(56.) as i32;
-            let glyph = mark.kind == MarkKind::Glyph;
             let (w, h) = if glyph { (w + 32, 30) } else { (w, 21) };
             let (cx, cy) = (x.round() as i32, y.round() as i32);
             // Search the four sides before the diagonals. Only unselected
@@ -294,11 +303,12 @@ impl ParagonView {
                 .or_else(nearby);
             if let Some(rect) = position {
                 result.placed.push((mark, rect));
-            } else {
-                result.summary.get_or_insert(text);
+            } else if glyph {
+                unplaced_glyph = Some(text);
             }
         }
         self.place_board_titles(&mut result, width, height);
+        result.summary = summary_label(result.summary, unplaced_glyph, visible_glyphs);
         result
     }
 }
@@ -306,6 +316,19 @@ impl ParagonView {
 #[cfg(test)]
 mod title_tests {
     use super::*;
+
+    #[test]
+    fn only_one_unplaced_glyph_can_use_an_empty_summary() {
+        let (board, glyph) = (Some("血怒"), Some("旋风"));
+        assert_eq!(summary_label(None, glyph, 1), glyph);
+        assert_eq!(summary_label(None, None, 1), None);
+        for count in [0, 2, 3] {
+            assert_eq!(summary_label(None, glyph, count), None);
+        }
+        for count in 0..=3 {
+            assert_eq!(summary_label(board, glyph, count), board);
+        }
+    }
 
     #[test]
     fn board_name_and_absolute_turns_do_not_follow_the_guide() {

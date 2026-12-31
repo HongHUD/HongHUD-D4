@@ -229,6 +229,7 @@
     "paragon::guide::tests::square_preview_preserves_the_measured_centre_after_cropping",
     "paragon::labels::title_tests::board_name_and_absolute_turns_do_not_follow_the_guide",
     "paragon::labels::title_tests::every_catalog_board_has_four_distinct_clockwise_node_masks_within_class",
+    "paragon::labels::title_tests::only_one_unplaced_glyph_can_use_an_empty_summary",
     "paragon::tests::a_plan_without_board_models_does_not_position",
     "paragon::tests::accumulates_visible_connections_without_hiding_a_conflict",
     "paragon::tests::an_unobserved_gate_is_not_an_inactive_gate",

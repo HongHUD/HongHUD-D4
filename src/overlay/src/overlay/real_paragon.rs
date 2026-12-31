@@ -117,13 +117,13 @@ pub(crate) fn inspect(
     // The icon and caption are drawn after the rings. Checking the ring
     // centres alone cannot catch a pill covering a neighbouring outline.
     let mut glyph_labels = Vec::new();
-    for (mark, _) in view.visible_marks(width as i32, height as i32) {
-        if mark.kind == MarkKind::Glyph && mark.label.is_some() {
-            assert!(
-                cues.placed.iter().any(|(owner, _)| std::ptr::eq(*owner, mark))
-                    || cues.summary == mark.label.as_deref(),
-                "{id}: missing glyph caption"
-            );
+    if let Some(summary) = cues.summary {
+        let marks = || view.visible_marks(width as i32, height as i32);
+        for (mark, _) in marks().filter(|(m, _)| m.label.as_deref() == Some(summary)) {
+            assert!(mark.kind == MarkKind::Glyph
+                && marks().filter(|(m, _)| m.kind == MarkKind::Glyph).count() == 1
+                && !cues.placed.iter().any(|(owner, _)| std::ptr::eq(*owner, mark)),
+                "{id}: ambiguous or repeated node caption in HUD");
         }
     }
     for &(owner, r) in &cues.placed {
