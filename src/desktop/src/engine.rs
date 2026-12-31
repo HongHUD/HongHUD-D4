@@ -26,6 +26,7 @@ use windows::{
 };
 
 type Snapshot = session::Snapshot<String, Value, String>;
+pub(super) type Startup = std::result::Result<Option<Value>, String>;
 
 pub(super) enum Change {
     Guide(usize),
@@ -85,6 +86,39 @@ pub(super) struct Engine {
     pub(super) start_error: Option<io::Error>,
 }
 impl Engine {
+    /// Only the selection worker crosses the thread boundary. The UI closure
+    /// and its result stay on the event-loop thread. Always join before
+    /// returning a UI error so Drop can stop a child launched in parallel.
+    pub(super) fn restore_during<T>(
+        &mut self,
+        create_ui: impl FnOnce() -> Result<T>,
+    ) -> Result<(T, Startup)> {
+        let (ui, restored) = std::thread::scope(|scope| -> Result<_> {
+            let worker = std::thread::Builder::new()
+                .name("restore-guide".into())
+                .spawn_scoped(scope, || self.restore_startup());
+            let ui = create_ui()?;
+            let restored = match worker {
+                Ok(task) => Some(task.join().map_err(|_| "恢复攻略线程异常退出")?),
+                Err(_) => None,
+            };
+            Ok((ui, restored))
+        })?;
+        Ok((ui, restored.unwrap_or_else(|| self.restore_startup())))
+    }
+
+    // Restore exactly once, independently of WebView2's own initialization.
+    // The launch and atomic selection still use the same path as a manual
+    // selection. Only the UI thread can display the resulting snapshot.
+    fn restore_startup(&mut self) -> Startup {
+        let Some((build, variant)) = build_cache::startup(&self.home) else {
+            return Ok(None);
+        };
+        self.select(&build, Change::Guide(variant))
+            .map_err(|e| e.to_string())?;
+        Ok(Some(build))
+    }
+
     pub(super) fn new(root: PathBuf, home: PathBuf, session: PathBuf) -> Self {
         Self {
             root,
@@ -148,12 +182,13 @@ impl Engine {
     pub(super) fn select(&mut self, b: &Value, change: Change) -> Result<()> {
         let start = !matches!(change, Change::Preferences);
         let i = self.publish(b, change)?;
-        self.remember(b, i);
-        // Keep the imported plans browsable and restartable even if the engine is absent.
-        // After F10 only a guide or explicit variant selection restarts it.
+        // The child reads only the atomic selection. Let it initialize while
+        // the desktop persists the full snapshot and updates the shelf.
         if start {
             self.start_error = self.ensure_running().err();
         }
+        // Keep plans browsable and restartable even if the engine is absent.
+        self.remember(b, i);
         if self.overlay.is_none() {
             self.instance = None;
         }

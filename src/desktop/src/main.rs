@@ -265,40 +265,36 @@ fn run() -> Result<()> {
     }
     let mut diagnostics = Diagnostics::new(&home, &root, diagnostics_settings::environment_path().as_deref());
     diagnostics.record(Level::Info, "desktop_start", "Desktop started");
+    // Clear the optional reminder before a restored engine can poll it.
+    // A locked reminder must not prevent opening the guide library.
+    let boss = world_boss::Timer::new(&home);
     let runtime = update::installation(&root).join("WebView2");
     if runtime.join("msedgewebview2.exe").is_file() {
         std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", &runtime);
     }
-    let mut context = WebContext::new(Some(home.join("webview")));
-    let events = EventLoopBuilder::<Action>::with_user_event().build();
-    let proxy = events.create_proxy();
-    let window = WindowBuilder::new()
-        .with_title("HongHUD · 洪哥暗黑4助手")
-        .with_window_icon(Some(Icon::from_resource(1, None)?))
-        .with_taskbar_icon(Some(Icon::from_resource(1, Some(PhysicalSize::new(64, 64)))?))
-        .with_inner_size(LogicalSize::new(1240., 790.))
-        .with_min_inner_size(LogicalSize::new(380., 480.))
-        .build(&events)?;
-    let remote_window = WindowBuilder::new().with_visible(false).with_inner_size(LogicalSize::new(900.,680.)).build(&events)?;
-    let tx = proxy.clone();
-    let panel_html = panel_document();
-    let panel = WebViewBuilder::new_with_web_context(&mut context)
-        .with_navigation_handler(|url| url == "about:blank" || url.starts_with("data:text/html"))
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_custom_protocol("hudart".into(), |_, request| panel_art::image(request.uri().path()))
-        .with_html(&panel_html)
-        .with_ipc_handler(move |r| {
-            if r.body().len() <= 4096 || (r.body().starts_with("{\"targetCard\":") && r.body().len() <= target_card::ipc_limit()) {
-                let _ = tx.send_event(Action::Panel(r.body().clone()));
-            }
-        })
-        .build(&window)?;
-    let engine = Engine::new(root, home, session);
-    let mut host = panel_host::PanelHost::new(panel, context, remote_window, proxy, engine, diagnostics);
+    let profile = home.join("webview");
+    let mut engine = Engine::new(root, home, session);
+    let ((events, window, views), restored) = engine.restore_during(|| {
+        let mut context = WebContext::new(Some(profile));
+        let events = EventLoopBuilder::<Action>::with_user_event().build();
+        let window = WindowBuilder::new()
+            .with_title("HongHUD · 洪哥暗黑4助手")
+            .with_window_icon(Some(Icon::from_resource(1, None)?))
+            .with_taskbar_icon(Some(Icon::from_resource(1, Some(PhysicalSize::new(64, 64)))?))
+            .with_inner_size(LogicalSize::new(1240., 790.))
+            .with_min_inner_size(LogicalSize::new(380., 480.))
+            .build(&events)?;
+        let verification = WindowBuilder::new().with_visible(false)
+            .with_inner_size(LogicalSize::new(900.,680.)).build(&events)?;
+        let panel = create_panel(&mut context, &window, events.create_proxy())?;
+        let views = panel_host::Views { panel, context, verification, proxy: events.create_proxy() };
+        Ok((events, window, views))
+    })?;
+    let mut host = panel_host::PanelHost::new(views, engine, diagnostics, boss, restored);
     let mut next_status = Instant::now();
     events.run(move |event, _, flow| {
         let _keep = (&window, &lock, &session_lock);
-        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(250));
+        *flow = ControlFlow::WaitUntil(next_status);
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. }
                 if window_id == host.verification_window() => host.close_verification(),
@@ -317,10 +313,28 @@ fn run() -> Result<()> {
             Event::MainEventsCleared if Instant::now() >= next_status => {
                 next_status = Instant::now() + Duration::from_millis(400);
                 host.poll();
+                *flow = ControlFlow::WaitUntil(next_status);
             }
             _ => {}
         }
     })
+}
+
+fn create_panel(
+    context: &mut WebContext, window: &tao::window::Window, tx: tao::event_loop::EventLoopProxy<Action>,
+) -> wry::Result<WebView> {
+    let panel_html = panel_document();
+    WebViewBuilder::new_with_web_context(context)
+        .with_navigation_handler(|url| url == "about:blank" || url.starts_with("data:text/html"))
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_custom_protocol("hudart".into(), |_, request| panel_art::image(request.uri().path()))
+        .with_html(&panel_html)
+        .with_ipc_handler(move |r| {
+            if r.body().len() <= 4096 || (r.body().starts_with("{\"targetCard\":") && r.body().len() <= target_card::ipc_limit()) {
+                let _ = tx.send_event(Action::Panel(r.body().clone()));
+            }
+        })
+        .build(window)
 }
 
 fn main() {

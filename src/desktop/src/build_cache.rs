@@ -159,7 +159,14 @@ impl Request {
 }
 
 pub fn remember(home: &Path, build: &Value, variant: usize) -> io::Result<()> {
-    let data = serde_json::to_vec(&json!({"build":build,"variant":variant}))?;
+    // Serialize the existing guide directly. An owned JSON wrapper would
+    // duplicate every subtree on startup and every variant change.
+    #[derive(serde::Serialize)]
+    struct Saved<'a> {
+        build: &'a Value,
+        variant: usize,
+    }
+    let data = serde_json::to_vec(&Saved { build, variant })?;
     atomic_bytes(&home.join(LAST), &data)?;
     super::shelf::save(home, build, variant, &data)
 }

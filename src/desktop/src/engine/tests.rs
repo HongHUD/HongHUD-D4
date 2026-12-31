@@ -11,6 +11,64 @@ use windows::Win32::{
     System::Threading::{OpenProcess, WaitForSingleObject, CREATE_NO_WINDOW, PROCESS_SYNCHRONIZE},
 };
 
+#[test]
+fn startup_only_publishes_a_valid_selection_and_keeps_it_on_launch_failure() -> Result<()> {
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    assert!(engine.restore_startup()?.is_none());
+    fs::write(home.0.join("last.json"), b"{")?;
+    assert!(engine.restore_startup()?.is_none());
+    assert_eq!(engine.revision, 0);
+    let selection = engine.session.join(session::SELECTION_FILE);
+    assert!(!selection.exists());
+
+    let guide = sample();
+    build_cache::remember(&home.0, &guide, 1)?;
+    let expected = build_cache::startup(&home.0).unwrap().0;
+    let ui_thread = std::thread::current().id();
+    let (caller, restored) = engine.restore_during(|| Ok(std::thread::current().id()))?;
+    assert_eq!(caller, ui_thread);
+    assert_eq!(restored?.as_ref(), Some(&expected));
+    assert_eq!(engine.saved_variant, Some(1));
+    assert_eq!(engine.revision, 1);
+    let request: Value = serde_json::from_slice(&fs::read(selection)?)?;
+    assert_eq!(request["build"], expected);
+    assert_eq!(request["variant"], 1);
+    assert!(engine.start_error.is_some()); // No product executable in the test home.
+    assert!(!engine.running() && engine.instance.is_none());
+    Ok(())
+}
+
+#[test]
+fn failed_startup_publication_keeps_the_previous_snapshot() -> Result<()> {
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    build_cache::remember(&home.0, &sample(), 1)?;
+    let previous = fs::read(home.0.join("last.json"))?;
+    fs::remove_dir(&engine.session)?;
+    assert!(engine.restore_startup().is_err());
+    assert_eq!(engine.revision, 0);
+    assert_eq!(engine.saved_variant, None);
+    assert_eq!(fs::read(home.0.join("last.json"))?, previous);
+    assert!(!engine.running());
+    Ok(())
+}
+
+#[test]
+fn failed_window_creation_returns_after_the_startup_worker() -> Result<()> {
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    build_cache::remember(&home.0, &sample(), 0)?;
+    let error = engine
+        .restore_during::<()>(|| Err("panel unavailable".into()))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "panel unavailable");
+    assert_eq!(engine.revision, 1);
+    assert_eq!(engine.saved_variant, Some(0));
+    assert!(!engine.running());
+    Ok(())
+}
+
 /// Spawn only this test, never the app. The inner process executes the same
 /// join as the overlay. The outer test holds a separate wait-only handle to it.
 #[test]

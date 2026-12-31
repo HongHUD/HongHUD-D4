@@ -92,3 +92,13 @@ test("invalid language resources preserve the original display",async()=>{
     assert.equal(select.disabled,true);
     assert.equal(c.catalogs.skillText({name:"陨石术",id:296998}).name,"陨石术");
 });
+
+test("older WebView2 decodes the same local English pack without fromBase64",async()=>{
+    const {context:c,select}=panel();
+    // Each panel owns its VM globals. Do not change the runner's Uint8Array.
+    require('node:vm').runInContext('Uint8Array.fromBase64 = undefined',c);
+    await c.loadLanguagePack(pack,true);
+    assert.equal(select.disabled,false);
+    assert.equal(select.value,'enUS');
+    assert.equal(c.catalogs.skillText({id:296998,name:'陨石术'}).name,'Meteor');
+});
