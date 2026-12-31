@@ -82,6 +82,39 @@ test('malformed seal and equipment modifiers do not break the gear page', () => 
   assert.equal(target.dataset.grade,'common');
 });
 
+test('target acquisition follows the selected item and its exact catalog identity', () => {
+  const {context:c} = panel();
+  const data = require('../../data/equipment-sources.json');
+  const catalog = JSON.parse(require('node:zlib').gunzipSync(fs.readFileSync(
+    path.join(__dirname, '../../data/import-catalog.json.gz'))));
+  assert.equal(data.build, catalog.build);
+  c.loadCatalogs({}, {}, [], null, data);
+  for (const source of data.sources) {
+    for (const [key, id] of Object.entries(source.Item || source.Affix)) {
+      const type = source.Item ? 'uniqueItem' : 'legendary';
+      const row = (source.Item ? catalog.uniqueItem : catalog.aspect).find(item => item.id === id);
+      assert.equal(row.key, source.Item ? key : 'Affix_' + key);
+      const raw = {key:row.key, name:row.name, type};
+      assert.equal(c.catalogs.acquisition(raw,row), source.zhCN);
+      assert.equal(c.catalogs.acquisition(raw,{...row,id:0}), '');
+      assert.equal(c.catalogs.acquisition(raw,null), '');
+      if (row.dropBoss?.some(name => name !== 'WorldDrop')) assert.match(source.zhCN, /^定向掉落/);
+      if (row.isRuneword) assert.doesNotMatch(source.zhCN, /世界掉落/);
+    }
+  }
+  const raw = {type:'legendary',key:9};
+  assert.equal(c.catalogs.acquisition(raw,null,{9:raw}), '世界掉落');
+  assert.equal(c.catalogs.acquisition(raw,null,{10:raw}), '');
+  const row = catalog.uniqueItem.find(t => t.equipType==='Ring' && t.dropBoss?.length===2);
+  const v = {source:{gear:{9:{...row,type:'uniqueItem',itemType:'Ring'}}}};
+  const guide = {gearEffects:{uniqueItem:{[row.key]:{...row,affixesDesc:[]}}}};
+  const card = c.document.createElement('div');
+  c.equipment.itemCard({slot:'戒指一',name:row.name},false,guide,v,card);
+  const last = card.firstElementChild.children.at(-1);
+  assert.equal(last.className,'item-source');
+  assert.match(last.textContent,/^定向掉落 · /);
+});
+
 test('item cards match client types and only project verified gem effects', () => {
   const {context:c} = panel();
   function card(itemType,equipType,slot) {

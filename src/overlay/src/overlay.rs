@@ -1528,6 +1528,11 @@ impl Direct2DOverlay {
         let effects = view.effect_group(equipped, &variant.gear_affixes);
         let mut groups = vec![lines, effects, comparison, view.trait_lines(build, variant)];
         groups.extend(missing.into_iter().map(|line| vec![line]));
+        if view.talisman_slot.is_none() {
+            if let Some(source) = variant.acquisition(view.target_index) {
+                groups.push(vec![source.to_owned()]);
+            }
+        }
         groups
     }
 

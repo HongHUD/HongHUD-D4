@@ -153,7 +153,7 @@ foreach ($path in 'HongHUD-D4.exe','bin/HongHUD-Overlay.exe') {
         Get-ChildItem -LiteralPath "$Source/src/desktop/web" -Recurse -File
         Get-Item -LiteralPath "$Source/brand/variants-3d-open/app-black.svg","$Source/brand/variants-3d-open/wordmark.svg"
         foreach ($name in 'panel.pack','panel-index.json','panel-meta.json','skilltree_zhCN.json','skills_zhCN.json',
-            'prisms.json','import-catalog.json.gz','import-enUS.json.gz') { Get-Item -LiteralPath "$Source/data/$name" }
+            'prisms.json','equipment-sources.json','import-catalog.json.gz','import-enUS.json.gz') { Get-Item -LiteralPath "$Source/data/$name" }
     )
     foreach ($inputFile in $inputs) {
         $content = [IO.File]::ReadAllBytes($inputFile.FullName)

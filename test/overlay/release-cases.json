@@ -1,5 +1,6 @@
 {
   "logic": [
+    "build_data::acquisition::tests::item_and_affix_require_the_exact_key_and_sno",
     "affix::comparison::tests::above_base_and_multiplier_need_three_consistent_readings",
     "affix::comparison::tests::ambiguous_rows_never_authorize_a_delta_in_either_order",
     "affix::comparison::tests::confirmed_temper_wins_over_an_earlier_unclassified_name",

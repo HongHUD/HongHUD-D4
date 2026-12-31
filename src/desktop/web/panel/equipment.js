@@ -324,6 +324,8 @@ const equipment = (() => {
     const story=catalogs.gameText?.uniqueItem?.[src.key]?.flavor || (lore?.name===item.name&&lore.flavor);
     if(story)body.append(node('div',readable(story),'item-lore'));
     if(Number.isInteger(src.requireLv))body.append(node('div','需要等级: '+src.requireLv,'item-level'));
+    const origin=catalogs.acquisition(source, src.type==='uniqueItem' ? base : aspect, v.source?.gear);
+    if(origin)body.append(node('div','','item-rule'),node('div',origin,'item-source'));
     target.dataset.grade=grade;
     target.dataset.pinned=String(pinned);
     target.replaceChildren(body);

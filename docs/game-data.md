@@ -1,38 +1,37 @@
 # 游戏数据建模
 
-装备、技能、巅峰、雕文、佣兵、符文等游戏对象优先采用对应客户端版本的记录结构。先确认记录所属的 SNO 组，再按组内标识关联。界面名称可能重复或因语言而变，不能单独作为身份依据。
-
-## 从客户端定义到攻略
-
-1. 查明客户端版本和原始记录。记录每个字段的类型、单位、缺失值、数组顺序和引用对象。保留游戏命名，例如 Rust 用 `sno_item_type` 对应 `snoItemType`。
-2. 区分静态定义和实例。物品定义中的 `nFixedIPowerLevel` 表示固定强度，攻略实例的 `itemPower` 可能不同。禁止用前者替代缺失的实例数值。
-3. 每个平台单独解释来源字段。保留原始数据用于回放，把能验证的引用转换成游戏标识。遇到未知类型、同名歧义或版本冲突时，保留可验证部分。
-4. 方案序号、用户选择、OCR 目标下标、显示文本及缓存修订号属于应用状态。仅在有依据时才给字段使用游戏定义的名字。新增平台时用同一套游戏定义核对转换结果。
+先查同版本游戏记录。用 SNO 组和组内 ID 关联，保留键名大小写、单位、顺序、空值和引用。界面名称、OCR 位置、用户选择不能代替游戏标识。各站别名与位置编号在[导入层](import-platforms.md)转换。
 
 ## 装备对照
 
-`data/game-items.json` 是客户端 3.3.1.74542 的引用子集。字段名对照 [DiabloTools/d4data 的 3.3.0.74415 社区解析定义](https://github.com/DiabloTools/d4data/blob/a611a3a48853828953fdacddde6e909cc7cf521c/definitions.json)。这两个版本不同，编号和允许槽位以本机 74542 数据为准。
+[游戏引用表](../data/game-items.json)基于客户端 3.3.1.74542。字段可对照[同版社区解析](https://github.com/DiabloTools/d4data/blob/889e094f956f30355951c9250c7e079a336f62f2/definitions.json)，编号与关系以客户端为准。
 
-| 游戏记录 | 本次保留的内容 | 读取规则 |
-| --- | --- | --- |
-| ItemType，组 98 | 31 种物品类型的 SNO 和 `arBodySlots` | 数组列出允许的位置。戒指的值为 `[20, 19]`，无法据此判断具体佩戴在哪一格 |
-| Item，组 73 | 381 个物品的 SNO 和 `snoItemType` | 以已核对的物品定义细分类型。例如 `1HFocus_Unique_Sorc_100` 指向 `FocusBookOffHand` |
-| Affix，组 104 | 1,414 个名称与 SNO 的对应关系 | 暗黑核威能键去掉来源前缀 `Affix_` 后核对。普通词缀保留重复项和未知位置 |
+| 记录 | 读取规则 |
+| --- | --- |
+| Item，组 73 | `snoItemType` 指向物品类型。静态的 `nFixedIPowerLevel` 不能填入攻略实例缺失的 `itemPower` |
+| ItemType，组 98 | `arBodySlots` 只表示允许位置。戒指的 `[20, 19]` 无法说明当前佩戴在哪一格 |
+| Affix，组 104 | 保留重复词缀和未知位置。主威能和嬗变威能分开保存 |
+| Aspect，组 128 | `snoAffix` 指向效果。平台的 `Affix_` 前缀仅在导入边界处理 |
 
-顶层分组和 `sno` 是本地索引格式。Rust 的 `Item` 汇集攻略实例中已知的引用。主威能、嬗变威能及普通词缀分别保留，`sno_transfigured_affix` 是应用为区分来源用途设置的字段。平台给通用装备的数字键可能只是位置，不能填入 `snoItem`。平台位置、原始词缀值及配方仍可从原始方案读取。
+[共享模型](../src/shared/build_data/equipment.rs)保留原始槽位和攻略目标下标的对应关系。同名装备、图标复用和跨版本记录均不得仅凭名称合并。`DruidOffhand` 是平台别名，`Crossbow` 和 `Crossbow2H` 却是两个不同的游戏记录。
 
-InfinityBuilds 的「破碎的誓言」保留 `2HPolearm_Unique_Generic_001`（2059813）。在 74542 中它和 `S14_2HPolearm_Unique_Generic_001`（2646275）都引用 Polearm（446813）与 twoHandPolearm_uniq16（2037232）。两者共用物品图标，分别保留各自的物品标识和词缀。
+## 获取途径
+
+[生成器](../scripts/assets/build-equipment-sources.py)将导入目录中的 `dropBoss` 与同版客户端 CoreTOC 和简中 StringList 对照。活动名取自战争计划，首领名取自巢穴任务或角色记录。外部掉落表只能说明推荐来源，不能证明服务器概率或独占掉落。
+
+- `WorldDrop` 单独出现时显示世界掉落，同时有定向来源时优先显示定向地点。通用位置占位符只说明装备种类。目录缺失、标识不符或旧物品无法确认时不编造来源。
+- 74542 的 363 个威能均为 `Legendary`。客户端保留旧地下城奖励记录，但[当前获取规则](https://www.icy-veins.com/d4/news/players-realize-aspects-cant-be-targeted-in-lord-of-hatred/)已取消普通地下城固定解锁。仅在确认当季奖励生效后才可恢复这类提示。
+- [巢穴首领](https://www.icy-veins.com/d4/guides/how-to-farm-uniques-from-bosses/)有机会掉落神话暗金。[母牛之王冠冕](https://www.duskforge.gg/news/diablo-4-season-16-get-the-cow-king-s-crown-at-level-1)单独核对。按[3.3.1 热修](https://us.forums.blizzard.com/en/d4/t/hotfix-1-december-16-2026-331/274527)区分停用的上季符文之语和正常镶嵌。
+
+面板和悬浮层文字回退读取同一份[离线来源表](../data/equipment-sources.json)。检查时传本机游戏安装目录，只有确认更新才追加 `--write`。
+
+```powershell
+python scripts/assets/build-equipment-sources.py --client $client
+node --test test/desktop/selection.test.cjs
+```
 
 ## 更新和验证
 
-- 从目标客户端的 CoreTOC 按组和原始名称核对 ID。以已有面板物品目录、导入目录和真实攻略覆盖的物品与词缀为范围，读取 Item 到 ItemType 的引用和 ItemType 的允许槽位。升级版本先复核字段布局，再更新版本号和引用表。
-- 区分平台别名和真实子类型。暗黑核的 `DruidOffhand` 对应 `OffHandTotem`。`Crossbow` 和 `Crossbow2H` 在游戏中是不同记录，即使界面都显示为“弩”，也要保留不同的 SNO。
-- 先运行 `cargo test --locked --manifest-path src/overlay/Cargo.toml build_data::equipment`。有离线攻略时，设置 `D4_IMPORT_REPLAY` 和独立的 `D4_IMPORT_EXPORT`，运行桌面端的 `public_plans_round_trip_through_desktop_selection`，再运行悬浮层的 `exported_effects_follow_every_original_slot` 和 `recipes_are_candidates_only_for_the_current_class_and_item`。这些回放用例需传入 `-- --ignored`。
-
-## 技能树分类图标
-
-8 个职业的 6 个分类槽位共用 23 个帧。客户端 3.3.1.74542 的 Texture（组 44）记录 `2DUI_SkillCategoryIcon`（SNO 1305010）包含这些帧。`src/shared/catalog.json` 的 `icons` 按职业保存帧 ID 和已有槽位顺序。帧 ID 不是纹理 SNO。按原始尺寸和 RGBA 保存无损 WebP，保留非正方形帧。旧版无分类 ID 的野蛮人方案仍使用 6 个 `hub_*.webp` 别名。
-
-- 普通构建从 `data/assets/` 读取，缺失或文件头损坏时在编译前报错。开发启动器针对旧工作区缺失的数字帧可使用启动器所在仓库的同 ID 文件。无需安装游戏或下载图标。
-- 复核时安装 Python 3.10+ 和 Pillow，运行 `python scripts/assets/build-skill-icons.py --client "<游戏目录>"`。默认对照客户端逐像素检查。仅在确认版本和帧映射后加 `--write` 更新，再运行 `node --test test/integration/skill-icons.test.cjs` 和 `./scripts/dev/Test-HongHUD.ps1 -Scope Overlay`。历史技能树改图用例保留在[输入审查清单](../test/overlay/release-cases.json)，不执行。
-- 攻略平台负责提供配装选择、组合和变体。新增静态游戏数据优先从对应版本客户端生成，平台别名只在导入层解释。目前暗黑核导入仍会读取平台的技能树、巅峰、词缀等目录，部分本地导入表也使用平台快照。迁移这些目录时需要逐项核对客户端引用与平台键，不能把平台编号直接当成 SNO。
+- 两端共享模型变更运行[完整检查](../test/README.md)。有真实攻略时，将 `D4_IMPORT_REPLAY` 指向原始目录、`D4_IMPORT_EXPORT` 指向空输出目录。桌面端单独运行 `public_plans_round_trip_through_desktop_selection`，悬浮层单独运行 `exported_effects_follow_every_original_slot`，均使用 `--locked` 和 `-- --ignored`。
+- 技能树分类图标来自 Texture 组 44 的 `2DUI_SkillCategoryIcon`，74542 共 23 帧。保留旧攻略使用的 `hub_*.webp` 别名。用 `python scripts/assets/build-skill-icons.py --client $client` 核对，改动后跑 `node --test test/integration/skill-icons.test.cjs`。两份生成器均需要 Python 3.10+ 和 Pillow。
+- [棱柱](prisms.md)按客户端配方与选择条件核对。赛季更新需要重查数据版本、别名、缺失值和真实攻略，不能用旧统计代替本版验证。

@@ -738,6 +738,7 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 .rune-name{color:#f6bc83}
 .item-lore{margin:.75em 0 .3em;font:.93em/1.37 ItemLore,ItemBody,serif;color:#aaa19a;white-space:pre-line}
 .item-level{margin-top:.5em;text-align:right}
+.item-source{color:#f3cc91;line-height:1.4;overflow-wrap:anywhere}
 @media(max-height:730px){.card-body{padding:13px 16px}}
 
 /* 536 px game card at 1440p. One em is 26 client pixels. Match native_item.rs. */
