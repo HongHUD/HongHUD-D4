@@ -182,6 +182,7 @@ impl Live {
             mouse_down,
             button_changed,
             previous_input,
+            gamepad_compare: self.input_wake.compare_held(),
             sampled,
             slot_request,
             status,

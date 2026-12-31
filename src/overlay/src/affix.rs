@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod attribute_bullet;
+mod compare_icon;
 mod comparison;
 pub(crate) mod gems;
 mod gutter;
@@ -156,6 +157,7 @@ pub struct AffixScanner {
     locator: CardLocator,
     wheel_slot: Option<usize>,
     lone_worn: bool,
+    comparison: compare_icon::Comparison,
     pub(crate) opens_right: Option<bool>,
     checked_slot: Option<SlotCheck>,
     pub(crate) body_edges: Option<BodyEdges>,
@@ -242,6 +244,7 @@ impl AffixScanner {
             locator: CardLocator::default(),
             wheel_slot: None,
             lone_worn: false,
+            comparison: Default::default(),
             opens_right: None,
             checked_slot: None,
             body_edges: None,
@@ -406,6 +409,7 @@ impl AffixScanner {
         self.checked_slot = None;
         self.body_edges = None;
         self.lone_worn = false;
+        self.comparison = Default::default();
         let [hovered, equipped] = &mut self.cards;
         let (changed, cached) = hovered.clear_with_cache();
         let changed = changed | equipped.clear();

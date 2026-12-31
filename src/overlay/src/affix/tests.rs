@@ -1538,7 +1538,7 @@ fn rail_replay_result(
         effect_details: Vec::new(), talisman_slot: None,
         sockets: sockets::Hints::default(),
         power_line: None, power_target: None,
-        total: 1, card: bounds, target_index: 0, choices: vec![0], alt_switch: false, kind_rect: row,
+        total: 1, card: bounds, target_index: 0, choices: vec![0], compare_key: None, kind_rect: row,
         title_rect: row, legendary: true, complete: true, has_affix_body: true, header: row,
     };
     Ok(Some(ScanResult {

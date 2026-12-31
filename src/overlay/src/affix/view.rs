@@ -62,7 +62,7 @@ pub struct AffixView {
     pub card: RectI,
     pub(crate) target_index: usize,
     pub choices: Vec<usize>,
-    pub(crate) alt_switch: bool,
+    pub(crate) compare_key: Option<&'static str>,
     pub(super) kind_rect: RectI,
     pub(super) title_rect: RectI,
     pub(super) legendary: bool,

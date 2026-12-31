@@ -1,13 +1,17 @@
 'use strict';
 // node check-slots.cjs --prepare logs cases.json
 // node check-slots.cjs logs cases.json selection.json results.jsonl
-// Static replay uses the default keyboard slot. The original recordings lack Alt.
+// --historical checks the old default-slot implementation. Current expectations
+// come from inspecting the equipped item and sockets, without an input trace.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
 const base = require('../baselines/phase4-slots.json');
 const args = process.argv.slice(2);
+const historical = args[0] === '--historical';
+if (historical) args.shift();
+const compared = require('../baselines/phase4-compared.json');
 const prepare = args[0] === '--prepare';
 if (prepare) args.shift();
 assert.equal(args.length, prepare ? 2 : 4, 'See check-slots.cjs for usage');
@@ -50,12 +54,17 @@ const rows = lines(output);
 assert.deepEqual(rows.map(r => r.id), inputs.map(i => i.id), 'Replay order');
 const report = {comparisons: 0, worn: 0, nonEquipment: 0, image: 0, text: 0};
 for (const [i, r] of rows.entries()) {
-  const {id, run, frame, slot, worn, direction} = base.cases[i];
+  const {id, run, frame, worn, direction} = base.cases[i];
+  const visual = historical ? undefined : compared[id];
+  const slot = visual?.slot ?? base.cases[i].slot;
+  const hand = visual?.hand ?? worn;
   const e = runs.get(run).fresh[frame - 1];
   assert.equal(r.input, e.input, id);
   assert.equal(r.card_transition, false, id);
   assert.equal(r.scene, 'Equipment', id);
-  assert.equal(r.alt_switch, r.input === 'KeyboardMouse' && slot === '剑', id);
+  const key = visual ? (r.input === 'Xbox' ? 'Y' : 'Alt') : null;
+  if (!historical) assert.equal(r.compare_key, key, id);
+  assert.equal(r.alt_switch, historical ? r.input === 'KeyboardMouse' && slot === '剑' : key === 'Alt', id);
   if (!slot) {
     assert.deepEqual(r.targets, [null, null], id);
     assert.deepEqual([r.index, r.panel, r.paint, r.text_paint, r.choice], Array(5).fill(null), id);
@@ -63,13 +72,13 @@ for (const [i, r] of rows.entries()) {
     continue;
   }
   // Indices are specific to this digest-pinned snapshot, never game slot IDs.
-  const index = slot === '剑' ? (worn === 'off' ? 11 : 6) : targets.findIndex(t => t.slot === slot);
+  const index = slot === '剑' ? (hand === 'off' ? 11 : 6) : targets.findIndex(t => t.slot === slot);
   assert.equal(targets[index]?.slot, slot, id);
   assert.equal(r.index, index, id);
   assert.deepEqual(r.targets, [index, worn ? null : index], id);
-  if (slot === '剑' || slot === '戒指一') {
+  if (slot === '剑' || slot === '戒指一' || slot === '戒指二') {
     assert.deepEqual(r.choice, {lone_worn: !!worn, rails: [worn === 'main', worn === 'off'],
-      secondary: worn === 'off'}, id);
+      secondary: hand === 'off' || slot === '戒指二'}, id);
   }
   if (direction) assert.equal(r.new, direction, id);
   const cards = r.new_cards.filter(Boolean);

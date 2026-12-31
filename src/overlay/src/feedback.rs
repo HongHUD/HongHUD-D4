@@ -186,7 +186,7 @@ impl Feedback {
     }
 
     pub fn comparison_status(
-        self, width: i32, power: [Option<(u32, u32)>; 2], key: &str, cycle: bool,
+        self, width: i32, power: [Option<(u32, u32)>; 2], key: &str, cycle: Option<&str>,
     ) -> String {
         let row = |index: usize, label: &str, hint: &str| {
             let state = match self.cards[index] {
@@ -209,7 +209,7 @@ impl Feedback {
         };
         let focus = row(0, "焦点", key);
         if self.cards[1] == CardStatus::Absent { return focus; }
-        let worn = row(1, "已装", if cycle { " Alt 切换" } else { "" });
+        let worn = row(1, "已装", match cycle { Some("Y") => " Y 切换", Some("Alt") => " Alt 切换", _ => "" });
         if self.cards[0] == CardStatus::Absent { return worn; }
         format!("{focus}\n{worn}")
     }
@@ -411,14 +411,14 @@ mod tests {
             let w = f.status_bounds(500, None, 1152).w;
             assert_eq!(w, gutter);
             assert!(!f.overlaps(RectI { x: 14, y: 4, w, h: 44 }));
-            assert_eq!(f.comparison_status(w, [None; 2], "", false), "焦点 读取中\n已装 无命中");
+            assert_eq!(f.comparison_status(w, [None; 2], "", None), "焦点 读取中\n已装 无命中");
             f.cards = [Unknown, NoTarget];
-            assert_eq!(f.comparison_status(w, [None; 2], "", false), "焦点 无法判断\n已装 无目标");
+            assert_eq!(f.comparison_status(w, [None; 2], "", None), "焦点 无法判断\n已装 无目标");
             f.bounds[1] = None;
             f.cards = [Reading, Absent];
             let single = f.status_bounds(500, None, 1152);
             assert!(!f.overlaps(single));
-            assert_eq!(f.comparison_status(single.w, [None; 2], "", false), "焦点 读取中");
+            assert_eq!(f.comparison_status(single.w, [None; 2], "", None), "焦点 读取中");
         }
         for (x, y) in [(100, 90), (720, 0)] {
             let f = Feedback { bounds: [card(x, y, 260), card(x + 270, y, 260)], ..Default::default() };
@@ -439,7 +439,7 @@ mod tests {
         let status = feedback.status_bounds(500, None, 1440);
         assert!(!feedback.overlaps(status), "{status:?}");
         assert_eq!(status.w, 172);
-        assert_eq!(feedback.comparison_status(status.w, [None; 2], "", false), "已装 读取中");
+        assert_eq!(feedback.comparison_status(status.w, [None; 2], "", None), "已装 读取中");
         assert!(feedback.detail_space((1440, 810)).is_none());
         assert!(feedback.details((1440, 810), (240, 320)).is_none());
     }

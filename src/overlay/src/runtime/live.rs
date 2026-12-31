@@ -136,6 +136,7 @@ struct Sample {
     mouse_down: bool,
     button_changed: bool,
     previous_input: PanelInput,
+    gamepad_compare: Option<bool>,
     sampled: bool,
     slot_request: Option<affix::SlotRequest>,
     status: CaptureStatus,

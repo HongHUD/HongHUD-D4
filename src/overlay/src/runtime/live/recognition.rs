@@ -259,8 +259,11 @@ impl Frame<'_> {
         );
         if scanning_affixes || global {
             use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
-            let alternate =
-                !input.masks_mouse() && unsafe { GetAsyncKeyState(VK_MENU.0.into()) < 0 };
+            let alternate = if input == crate::scene::PanelInput::Xbox {
+                self.sample.gamepad_compare
+            } else {
+                (!input.masks_mouse()).then(|| unsafe { GetAsyncKeyState(VK_MENU.0.into()) < 0 })
+            };
             let (changed, _) = work.jobs.cards.select_live_slot(
                 variant,
                 &guide.build.class_name,

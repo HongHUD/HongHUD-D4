@@ -1,8 +1,8 @@
-//! Input only wakes capture. A button, a connected pad or a parked mouse
-//! cannot authorize an overlay target.
+//! Input wakes capture. Only a recognized item may use the held comparison
+//! modifier. A button or a parked mouse never authorizes a target.
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc::{sync_channel, SyncSender},
         Arc,
     },
@@ -55,6 +55,7 @@ impl Controls {
 pub(crate) struct InputWake {
     poll: SyncSender<()>,
     changed: Arc<AtomicBool>,
+    comparison: Arc<AtomicU8>,
     next: Instant,
     desktop: Option<u32>,
 }
@@ -64,6 +65,8 @@ impl InputWake {
         let (poll, requests) = sync_channel(1);
         let changed = Arc::new(AtomicBool::new(false));
         let signal = changed.clone();
+        let comparison = Arc::new(AtomicU8::new(0));
+        let held = comparison.clone();
         let _ = std::thread::Builder::new()
             .name("xinput".into())
             .spawn(move || {
@@ -75,6 +78,7 @@ impl InputWake {
                     if probe {
                         discover = now + Duration::from_secs(2);
                     }
+                    let mut buttons = 0;
                     for (i, slot) in slots.iter_mut().enumerate() {
                         if slot.is_none() && !probe {
                             continue;
@@ -85,6 +89,7 @@ impl InputWake {
                             continue;
                         }
                         let controls = Controls::read(state.Gamepad);
+                        buttons |= if controls.buttons & XINPUT_GAMEPAD_Y.0 != 0 { 2 } else { 1 };
                         if slot
                             .as_ref()
                             .map_or_else(|| controls != Controls::default(), |old| old != &controls)
@@ -93,13 +98,25 @@ impl InputWake {
                         }
                         *slot = Some(controls);
                     }
+                    if held.swap(buttons, Ordering::Release) != buttons {
+                        signal.store(true, Ordering::Release);
+                    }
                 }
             });
         Self {
             poll,
             changed,
+            comparison,
             next: Instant::now(),
             desktop: None,
+        }
+    }
+
+    pub(crate) fn compare_held(&self) -> Option<bool> {
+        match self.comparison.load(Ordering::Acquire) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None, // no controller or conflicting devices
         }
     }
 

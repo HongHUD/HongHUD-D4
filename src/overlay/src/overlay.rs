@@ -1637,7 +1637,7 @@ fn compact_comparison_status_fits_above_details() {
             {
                 let f = Feedback { cards: [status; 2], ..Default::default() };
                 let key = if w >= 176 { " F8另12条" } else { "" };
-                let text = f.comparison_status(w, [Some((850, 900)); 2], key, w >= 176);
+                let text = f.comparison_status(w, [Some((850, 900)); 2], key, (w >= 176).then_some("Alt"));
                 assert!(text.contains("焦点") && text.contains("已装"));
                 assert_eq!(text.contains("F8另12条"), w >= 176);
                 let wide: Vec<_> = text.encode_utf16().collect();

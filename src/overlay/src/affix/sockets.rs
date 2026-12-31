@@ -51,6 +51,13 @@ pub(crate) struct Hints {
     details: Vec<String>,
 }
 
+impl Hints {
+    pub(super) fn single_socket(&self) -> Option<RectI> {
+        let [(_, rect)] = self.gem_lines.as_slice() else { return None };
+        Some(*rect)
+    }
+}
+
 #[cfg(test)]
 impl Hints {
     pub(super) fn stamped_bounds(&self, stamp: &TextStamp) -> Vec<[i32; 4]> {

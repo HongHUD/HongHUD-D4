@@ -1,6 +1,6 @@
 //! Bind the already-read tooltip to the actual source slot. OCR completion
 //! order, item names and affix overlap must not decide which ring is shown.
-use super::{rune_item::white_rail, weapon_slot, AffixScanner, AffixView, WeaponSlot};
+use super::{compare_icon::Evidence, rune_item::white_rail, weapon_slot, AffixScanner, AffixView, WeaponSlot};
 use crate::{build_data::BuildVariant, paragon::Frame, scene::PanelInput};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,18 +40,26 @@ impl Pair {
         }
     }
 
+    fn slots(self) -> [(f32, f32, f32); 2] {
+        match self {
+            Self::Rings => [(82., 421., 42.), (82., 547., 42.)],
+            Self::Barbarian => [(363., 805., 41.), (287., 805., 41.)],
+            Self::Rogue => [(167.5, 802.5, 41.), (85., 802.5, 41.)],
+        }
+    }
+
+    fn centers(self, frame: &Frame<'_>) -> [(i32, i32); 2] {
+        let px = |v: f32| (v * frame.height as f32 / 1440.).round() as i32;
+        self.slots().map(|(inset, cy, _)| (frame.width as i32 - px(inset), px(cy)))
+    }
+
     fn rails(self, frame: &Frame<'_>) -> [bool; 2] {
         // Same white side rails and base as the socketable-tab paper doll.
         // Anchor to the right of the client, never to the desktop pointer.
         let scale = frame.height as f32 / 1440.;
         let px = |f: f32| (f * scale).round() as i32;
         let rail = white_rail(frame.pixels, (frame.width, frame.height));
-        let slots = match self {
-            Self::Rings => [(82., 421., 42.), (82., 547., 42.)],
-            Self::Barbarian => [(363., 805., 41.), (287., 805., 41.)],
-            Self::Rogue => [(167.5, 802.5, 41.), (85., 802.5, 41.)],
-        };
-        slots.map(|(inset, cy, half)| {
+        self.slots().map(|(inset, cy, half)| {
             let (x, y) = (frame.width as i32 - px(inset), px(cy));
             let focused = |cx| {
                 rail(cx, y, true, -half) && rail(cx, y, true, half) && rail(cx, y, false, 61.)
@@ -69,7 +77,7 @@ impl Pair {
 
     #[cfg(test)]
     fn worn(self, frame: &Frame<'_>) -> Option<bool> {
-        SlotChoice::resolve(self.rails(frame), true, PanelInput::KeyboardMouse, false).secondary
+        SlotChoice::resolve(self.rails(frame), true, PanelInput::KeyboardMouse, None, None).secondary
     }
 
     fn target(
@@ -119,14 +127,28 @@ pub(crate) struct SlotChoice {
 }
 
 impl SlotChoice {
-    fn resolve(rails: [bool; 2], lone_worn: bool, input: PanelInput, alt: bool) -> Self {
-        let secondary = match (input, rails) {
-            (PanelInput::Uncertain, _) | (_, [true, true]) => None,
-            (_, [false, false]) if lone_worn => None,
-            (PanelInput::Xbox, _) => Some(rails[1]),
-            // Only an equipped item starts from its actual hand. A keyboard
-            // bag or chat comparison always starts at ring one / main hand.
-            _ => Some((lone_worn && rails[1]) ^ alt),
+    fn resolve(
+        rails: [bool; 2],
+        lone_worn: bool,
+        input: PanelInput,
+        alternate: Option<bool>,
+        comparison: Option<Evidence>,
+    ) -> Self {
+        let focus = (rails[0] != rails[1]).then_some(rails[1]);
+        let secondary = match (input, rails, comparison) {
+            (PanelInput::Uncertain, _, _) | (_, [true, true], _) => None,
+            // Direct inspection follows the item wearing the white frame.
+            // A modifier cannot change the item currently under that frame.
+            _ if lone_worn => focus,
+            (_, _, Some(Evidence::Conflict)) => None,
+            (_, _, Some(Evidence::Slot(slot))) => {
+                focus.is_none_or(|active| active == slot).then_some(slot)
+            }
+            // Never switch against a pending or unreadable equipped card.
+            (_, _, Some(Evidence::Unknown)) => focus,
+            // With no in-game comparison the player can still browse the
+            // two guide targets. A replay without recorded input cannot.
+            (_, _, None) => focus.or(alternate),
         };
         Self {
             rails,
@@ -143,45 +165,45 @@ impl AffixScanner {
         class: &str,
         frame: &Frame<'_>,
         input: PanelInput,
-        alternate: bool,
+        alternate: impl Into<Option<bool>>,
     ) -> (bool, Option<SlotChoice>) {
+        let alternate = alternate.into();
+        let pair_of = |track: &super::CardTrack| {
+            let view = track.views.first()?;
+            Pair::for_item(class, &variant.gear_affixes.get(view.target_index)?.slot)
+        };
+        let owners = self.cards.each_ref().map(pair_of);
+        let Some(pair) = owners[0].or(owners[1]) else { return (false, None) };
+        let comparison = self.card_bounds()[1].map(|_| {
+            if owners[1] == Some(pair) {
+                self.comparison.inspect(frame, &self.cards[1], pair.centers(frame), alternate)
+            } else {
+                Evidence::Unknown
+            }
+        });
+        let choice = SlotChoice::resolve(pair.rails(frame), self.lone_worn, input, alternate, comparison);
         let mut changed = false;
-        let mut decision = None;
-        for track in &mut self.cards {
-            let Some(view) = track.views.first() else {
-                continue;
-            };
-            let Some(target) = variant.gear_affixes.get(view.target_index) else {
-                continue;
-            };
-            let Some(pair) = Pair::for_item(class, &target.slot) else {
-                continue;
-            };
-            let (owner, choice) = *decision.get_or_insert_with(|| {
-                (
-                    pair,
-                    SlotChoice::resolve(pair.rails(frame), self.lone_worn, input, alternate),
-                )
-            });
-            // An unrelated comparison cannot inherit the focused item's slot.
+        for (track, owner) in self.cards.iter_mut().zip(owners) {
+            let Some(owner) = owner else { continue };
             let next = if owner == pair {
                 pair.target(variant, &track.views, choice.secondary)
             } else {
                 Selection::Uncertain
             };
             if let Selection::View(index) = next {
-                let alt_switch = !input.masks_mouse() && matches!(
+                let switchable = !self.lone_worn && matches!(
                     pair.target(variant, &track.views, choice.secondary.map(|v| !v)),
                     Selection::View(_)
                 );
                 let view = &mut track.views[index];
-                changed |= view.alt_switch != alt_switch;
-                view.alt_switch = alt_switch;
+                let key = switchable.then_some(if input == PanelInput::Xbox { "Y" } else { "Alt" });
+                changed |= view.compare_key != key;
+                view.compare_key = key;
             }
             changed |= track.selected != next;
             track.selected = next;
         }
-        (changed, decision.map(|(_, choice)| choice))
+        (changed, Some(choice))
     }
 }
 
@@ -191,23 +213,25 @@ mod tests {
     #[test]
     fn panel_evidence_controls_alt_and_conflicting_or_missing_rails() {
         use PanelInput::*;
-        for alt in [false, true] {
-            for input in [KeyboardMouse, Xbox, Outside, Uncertain] {
-                for worn in [false, true] {
-                    for rails in [[true, false], [false, true], [true, true], [false, false]] {
-                        let wanted = SlotChoice::resolve(rails, worn, input, alt).secondary;
-                        if input == Uncertain || rails == [true; 2] || (worn && rails == [false; 2])
-                        {
-                            assert_eq!(wanted, None);
-                        } else if input == Xbox {
-                            assert_eq!(wanted, Some(rails[1]));
-                        } else if worn {
-                            assert_eq!(wanted, Some(rails[1] != alt));
-                        } else {
-                            assert_eq!(wanted, Some(alt));
-                        }
-                    }
+        for input in [KeyboardMouse, Xbox, Outside, Uncertain] {
+            for key in [None, Some(false), Some(true)] {
+                let resolve = |rails, worn, compare| SlotChoice::resolve(
+                    rails, worn, input, key, compare,
+                ).secondary;
+                let known = |value| if input == Uncertain { None } else { Some(value) };
+                for side in [true, false] {
+                    let marked = [!side, side];
+                    let visible = Some(Evidence::Slot(side));
+                    assert_eq!(resolve(marked, true, None), known(side));
+                    assert_eq!(resolve([false; 2], false, visible), known(side));
+                    assert_eq!(resolve([side, !side], false, visible), None);
+                    assert_eq!(resolve([true; 2], false, visible), None);
+                    assert_eq!(resolve(marked, false, Some(Evidence::Unknown)), known(side));
+                    assert_eq!(resolve(marked, false, Some(Evidence::Conflict)), None);
                 }
+                assert_eq!(resolve([false; 2], true, None), None);
+                assert_eq!(resolve([false; 2], false, Some(Evidence::Unknown)), None);
+                assert_eq!(resolve([false; 2], false, None), key.and_then(known));
             }
         }
     }

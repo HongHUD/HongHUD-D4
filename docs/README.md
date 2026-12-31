@@ -4,7 +4,7 @@
 
 合并后修复与性能复核见[会话、捕获与装备 OCR](runtime-reliability.md)。[HUD 启动、切回与热卡性能](hud-performance.md)记录本轮计时口径、显存分配、真实原件验证方式及仍待实机验证的部分。
 
-当前指引跟随[手动选择的攻略](player-guide.md#职业和页面识别)。[回放验证](scene-detection.md#手动选择与回放验证)记录选择切换、旧缓存、选角与断线的核对结果。手柄装备对照与零命中攻略卡见[玩家指引](player-guide.md#装备对照与快捷键)。
+当前指引跟随[手动选择的攻略](player-guide.md#职业和页面识别)。[回放验证](scene-detection.md#手动选择与回放验证)记录选择切换、旧缓存、选角与断线的核对结果。[双槽比较证据](scene-equipment-review.md#当前比较槽位)单独核对。手柄装备对照与零命中攻略卡见[玩家指引](player-guide.md#装备对照与快捷键)。
 
 当前开发命令以以上入口为准。下方验收、性能、专题记录中的命令和行号属于当时的版本。先核对[画面证据规范](scene-detection.md#游戏画面证据规范)和[当前用例清单](../test/overlay/release-cases.json)，不要照搬旧的整组测试命令。
 

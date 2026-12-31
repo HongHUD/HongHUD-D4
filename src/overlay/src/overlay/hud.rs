@@ -164,7 +164,7 @@ impl Direct2DOverlay {
         let switch = affix_view
             .filter(|v| v.choices.len() > 1)
             .map(|v| {
-                let hint = if v.alt_switch { " · 按住 Alt 切换" } else { "" };
+                let hint = v.compare_key.map(|key| format!(" · 按住 {key} 切换")).unwrap_or_default();
                 format!("{}{hint}  |  ", single_line(&v.slot, 135))
             })
             .unwrap_or_default();
@@ -235,7 +235,7 @@ impl Direct2DOverlay {
                 available,
                 affixes.map(|v| v.and_then(AffixView::item_power)),
                 if available >= 176 { &key } else { "" },
-                available >= 176 && affix_view.is_some_and(|v| v.alt_switch),
+                affix_view.filter(|_| available >= 176).and_then(|v| v.compare_key),
             )
         }
     }

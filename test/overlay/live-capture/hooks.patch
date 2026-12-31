@@ -79,13 +79,13 @@ diff --git a/src/overlay/src/runtime/live/recognition.rs b/src/overlay/src/runti
 --- a/src/overlay/src/runtime/live/recognition.rs
 +++ b/src/overlay/src/runtime/live/recognition.rs
 @@ -261,3 +261,3 @@
-                 !input.masks_mouse() && unsafe { GetAsyncKeyState(VK_MENU.0.into()) < 0 };
+             };
 -            let (changed, _) = work.jobs.cards.select_live_slot(
 +            let (changed, choice) = work.jobs.cards.select_live_slot(
                  variant,
 @@ -268,2 +268,4 @@
              );
-+            layer.tick.alt = (!input.masks_mouse()).then_some(alternate);
++            layer.tick.alt = alternate.filter(|_| !input.masks_mouse());
 +            layer.tick.choice = choice;
              layer.need_redraw |= changed;
 diff --git a/src/overlay/src/runtime/live/presentation.rs b/src/overlay/src/runtime/live/presentation.rs
