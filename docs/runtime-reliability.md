@@ -2,6 +2,8 @@
 
 本页记录 #53 合并后复核中的故障处理和性能结论。合并基线为 `697d0ef`。运行架构见[任务授权](overlay-runtime.md#当前接入方式)，证据要求见[画面规范](scene-detection.md#游戏画面证据规范)。计时涉及的原生 D3D12 和 D3D11.1 常量批传只在隔离副本执行，没有新增发布开关。
 
+后续以 `9de350e` 为基线的[HUD 启动与热卡复核](hud-performance.md)另行计量，不和本页历史批次混合。
+
 ## 双端会话
 
 - [桌面引擎](../src/desktop/src/engine.rs)为每次悬浮层启动创建新的 `session_id`。启动参数确定所属实例，选择文件不能改变它。悬浮层在读选择、建窗口前加入对应的 [Windows Job](../src/shared/session_job.rs)。每个 Job 最多容纳一个进程，桌面意外退出后由 Windows 回收。手动 `--desktop` 可读独立目录的历史导出，不能占用活动桌面的目录。独立 `--build` 不需要桌面。
