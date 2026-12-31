@@ -815,7 +815,7 @@ mod tests {
             for i in 0..v.gear_affixes.len() {
                 let (slot, item) = v.gear_source(i).unwrap();
                 let imported = v.equipment(i).unwrap();
-                let origin = v.acquisition(i).expect("published target has verified acquisition data");
+                let origin = b.acquisition(v, i).expect("published target has verified acquisition data");
                 if item["key"].is_number() {
                     assert_eq!(origin, "世界掉落");
                 }

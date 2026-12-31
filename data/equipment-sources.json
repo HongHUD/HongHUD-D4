@@ -2,7 +2,7 @@
   "build": 74542,
   "sources": [
     {
-      "zhCN": "世界掉落 · 分解带有该威能的传奇装备",
+      "zhCN": "世界掉落 · 分解对应传奇装备",
       "enUS": "World drop · Salvage a Legendary with this Aspect",
       "Affix": {
         "Legendary_Barb_110": 578755,
@@ -376,19 +376,29 @@
       "Item": {
         "1HAxe_Unique_Generic_003": 2538899,
         "1HDagger_Unique_Generic_001": 2424373,
+        "1HFocus_Unique_Generic_001": 2647162,
+        "1HSword_Unique_Generic_103": 2647158,
+        "2HAxe_Unique_Generic_001": 2647156,
+        "2HMace_Unique_Generic_001": 223465,
+        "2HPolearm_Unique_Generic_002": 2647160,
         "Amulet_Unique_Generic_101": 1561308,
         "Amulet_Unique_Generic_102": 1719158,
         "Boots_Unique_Generic_001": 208264,
         "Boots_Unique_Generic_002": 291669,
         "Chest_Unique_Generic_101": 1560871,
+        "Chest_Unique_Generic_104": 2647150,
         "Gloves_Unique_Generic_002": 186283,
         "Gloves_Unique_Generic_003": 254721,
         "Gloves_Unique_Generic_005": 2538889,
+        "Gloves_Unique_Generic_006": 2647154,
+        "Gloves_Unique_Rogue_101": 2059808,
+        "Helm_Unique_Generic_005": 2647147,
         "Pants_Unique_Generic_101": 1477080,
         "Pants_Unique_Generic_102": 1559419,
         "Ring_Unique_Generic_100": 1215134,
         "Ring_Unique_Generic_103": 2538578,
         "Ring_Unique_Generic_104_x2": 2584899,
+        "Ring_Unique_Generic_108": 2647166,
         "S05_BSK_Amulet_Unique_Generic_001": 1944508,
         "S05_BSK_Boots_Unique_Generic_001": 1944504,
         "S05_BSK_Gloves_Unique_Generic_001": 1944386
@@ -464,6 +474,13 @@
         "Ring_Unique_Rogue_102": 1903128,
         "Ring_Unique_Warlock_007": 2549155,
         "S05_BSK_2HStaff_Unique_Sorcerer_001": 1944513
+      }
+    },
+    {
+      "zhCN": "定向掉落 · 哞菲斯托",
+      "enUS": "Target farm · Moophisto",
+      "Item": {
+        "OPAL_Amulet_Unique_Generic_100": 2677115
       }
     },
     {

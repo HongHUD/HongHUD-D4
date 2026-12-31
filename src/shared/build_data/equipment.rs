@@ -89,6 +89,16 @@ impl BuildVariant {
     pub(crate) fn equipment(&self, target: usize) -> Option<&Item> {
         self.loadout.entry(target).map(|(_, item)| item)
     }
+
+    // The importer projects the two dual-wield layouts into different v1
+    // main-hand keys. A slot number has no meaning outside that projection.
+    pub(crate) fn dual_wield_offhand(&self, class: &str, target: usize) -> Option<bool> {
+        match (class, self.gear_source(target)?.0) {
+            ("Barbarian", "6") | ("Rogue", "12") => Some(false),
+            ("Barbarian" | "Rogue", "13") => Some(true),
+            _ => None,
+        }
+    }
 }
 
 impl Loadout {

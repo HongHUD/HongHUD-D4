@@ -1,5 +1,5 @@
 //! Read the target's static acquisition label, independent of the hovered item.
-use super::{equipment::Item, BuildVariant};
+use super::{equipment::Item, BuildData, BuildVariant};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -46,9 +46,9 @@ fn label(item: &Item, key: &str) -> Option<&'static str> {
         .map(|s| s.label.as_str())
 }
 
-impl BuildVariant {
-    pub(crate) fn acquisition(&self, target: usize) -> Option<&'static str> {
-        let (slot, raw) = self.gear_source(target)?;
+impl BuildData {
+    pub(crate) fn acquisition(&self, variant: &BuildVariant, target: usize) -> Option<String> {
+        let (slot, raw) = variant.gear_source(target)?;
         let key = &raw["key"];
         if (key.as_str() == Some(slot) || key.as_u64().is_some_and(|n| slot.parse() == Ok(n)))
             && matches!(
@@ -56,9 +56,19 @@ impl BuildVariant {
                 Some("legendary" | "rare" | "magic" | "common")
             )
         {
-            return Some("世界掉落");
+            return Some("世界掉落".into());
         }
-        label(self.equipment(target)?, key.as_str()?)
+        let key = key.as_str()?;
+        let source = label(variant.equipment(target)?, key)?;
+        if raw["type"] == "uniqueItem"
+            && raw["mythic"] == true
+            && self
+                .unique_item(key)
+                .is_some_and(|item| item["isMythic"] == false)
+        {
+            return Some(format!("升级前 · {source}"));
+        }
+        Some(source.into())
     }
 }
 
@@ -102,6 +112,6 @@ mod tests {
                 checked[1] += 1;
             }
         }
-        assert_eq!(checked, [363, 363]);
+        assert_eq!(checked, [374, 363]);
     }
 }

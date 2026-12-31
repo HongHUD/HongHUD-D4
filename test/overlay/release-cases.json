@@ -1,5 +1,6 @@
 {
   "logic": [
+    "affix::compare_icon::indistinguishable_or_conflicting_evidence_cannot_select_a_slot",
     "diagnostics_log::tests::one_batch_takes_one_lock_and_empty_flushes_do_no_io",
     "diagnostics_log::tests::repeated_events_are_counted_and_paths_are_removed",
     "build_data::acquisition::tests::item_and_affix_require_the_exact_key_and_sno",

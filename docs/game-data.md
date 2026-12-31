@@ -19,6 +19,7 @@
 
 [生成器](../scripts/assets/build-equipment-sources.py)将导入目录中的 `dropBoss` 与同版客户端 CoreTOC 和简中 StringList 对照。活动名取自战争计划，首领名取自巢穴任务或角色记录。外部掉落表只能说明推荐来源，不能证明服务器概率或独占掉落。
 
+- 补充目录缺项时按[当季非首领池](https://d4guides.gg/en/loot-table)核对 10 件通用或职业装备，[魔牛之铃](https://d4guides.gg/en/database/items/bell-of-the-bovine)单独关联哞菲斯托。8 条缺少有效来源的旧记录或非装备条目不指派地点。
 - `WorldDrop` 单独出现时显示世界掉落，同时有定向来源时优先显示定向地点。通用位置占位符只说明装备种类。目录缺失、标识不符或旧物品无法确认时不编造来源。
 - 74542 的 363 个威能均为 `Legendary`。客户端保留旧地下城奖励记录，但[当前获取规则](https://www.icy-veins.com/d4/news/players-realize-aspects-cant-be-targeted-in-lord-of-hatred/)已取消普通地下城固定解锁。仅在确认当季奖励生效后才可恢复这类提示。
 - [巢穴首领](https://www.icy-veins.com/d4/guides/how-to-farm-uniques-from-bosses/)有机会掉落神话暗金。[母牛之王冠冕](https://www.duskforge.gg/news/diablo-4-season-16-get-the-cow-king-s-crown-at-level-1)单独核对。按[3.3.1 热修](https://us.forums.blizzard.com/en/d4/t/hotfix-1-december-16-2026-331/274527)区分停用的上季符文之语和正常镶嵌。

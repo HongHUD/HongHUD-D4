@@ -18,8 +18,27 @@ function diagnostics(row, previous, at) {
     const [main, off] = choice.rails;
     if (row.input === 'Uncertain' || (main && off) || (choice.lone_worn && !main && !off)) {
       assert.equal(choice.secondary, null, 'Ambiguous slot selected' + at);
+    } else if (Object.hasOwn(choice,'comparison')) {
+      const proof = choice.comparison;
+      const focus = main !== off ? off : null;
+      const key = row.input === 'Xbox' ? row.compare_y : row.alt;
+      let expected;
+      if (choice.lone_worn) {
+        assert.equal(proof,null,'Unexpected comparison during direct inspection' + at);
+        expected = focus;
+      } else if (proof === 'conflict') expected = null;
+      else if (proof === 'unknown') expected = focus;
+      else if (proof === null) expected = focus ?? key ?? null;
+      else {
+        assert(flag(proof.slot),'Invalid visual slot evidence' + at);
+        expected = focus !== null && focus !== proof.slot ? null : proof.slot;
+      }
+      assert.equal(choice.secondary,expected,'Comparison disagrees with visible item' + at);
+      if (expected === null && row.published) {
+        assert(row.published.every(v=>v===null),'Stale marks for unknown slot' + at);
+      }
     } else if (row.input === 'Xbox') {
-      assert.equal(choice.secondary, off, 'Controller slot disagrees with the frame' + at);
+      assert.equal(choice.secondary, off, 'Controller slot disagrees with historical logic' + at);
     } else if (flag(row.alt)) {
       const initial = choice.lone_worn && off;
       assert.equal(choice.secondary, initial !== row.alt, 'Slot disagrees with recorded Alt' + at);
@@ -57,6 +76,7 @@ function recording() {
         (!p.requested || (p.details_before && e.sampled)), 'Invalid slot request' + at);
       const active = p.task === 'equipment' || p.task === 'global';
       assert((active && !masked(e.input)) ? flag(e.alt) : e.alt === null, 'Unexpected Alt state' + at);
+      assert(e.compare_y == null || (active && e.input === 'Xbox' && flag(e.compare_y)), 'Unexpected controller comparison' + at);
       assert(active || e.choice === null, 'Slot choice without a reader' + at);
       assert(pair(e.pointer, Number.isSafeInteger), 'Invalid pointer' + at);
       assert.deepEqual(e.effective, masked(e.input) ? [-1, -1] : e.pointer, 'Unmasked pointer' + at);
@@ -112,6 +132,7 @@ function checkReplay(retained, framesFile, pollsFile) {
     assert.deepEqual(r.submitted, e.submitted, 'Wrong recorded submission' + at);
     assert.deepEqual(r.recorder ?? null, e.probe ?? null, 'Wrong recording evidence' + at);
     assert.equal(r.alt, e.alt ?? null, 'Wrong recorded Alt' + at);
+    assert.equal(r.compare_y ?? null, e.compare_y ?? null, 'Wrong recorded Y' + at);
     assert.deepEqual(r.pointer, masked(r.input) ? [-1, -1] : e.pointer, 'Wrong replay pointer' + at);
     if (first !== segment?.first) {
       assert(e.fresh && ordinal === first, 'Segment must start on a fresh frame' + at);

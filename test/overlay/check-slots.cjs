@@ -1,6 +1,6 @@
 'use strict';
 // node check-slots.cjs --prepare logs cases.json
-// node check-slots.cjs logs cases.json selection.json results.jsonl
+// node check-slots.cjs logs cases.json selection.json results.jsonl [rapid-fresh.jsonl rapid-polls.jsonl]
 // --historical checks the old default-slot implementation. Current expectations
 // come from inspecting the equipped item and sockets, without an input trace.
 const assert = require('node:assert/strict');
@@ -14,7 +14,8 @@ if (historical) args.shift();
 const compared = require('../baselines/phase4-compared.json');
 const prepare = args[0] === '--prepare';
 if (prepare) args.shift();
-assert.equal(args.length, prepare ? 2 : 4, 'See check-slots.cjs for usage');
+assert(prepare ? args.length === 2 : args.length === 4 || (!historical && args.length === 6),
+  'See check-slots.cjs for usage');
 const [logs, cases, selection, output] = args;
 const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const lines = file => fs.readFileSync(file, 'utf8').trimEnd().split(/\r?\n/).map(line => JSON.parse(line));
@@ -78,6 +79,7 @@ for (const [i, r] of rows.entries()) {
   assert.deepEqual(r.targets, [index, worn ? null : index], id);
   if (slot === '剑' || slot === '戒指一' || slot === '戒指二') {
     assert.deepEqual(r.choice, {lone_worn: !!worn, rails: [worn === 'main', worn === 'off'],
+      ...(historical ? {} : {comparison:visual ? {slot:hand === 'off' || slot === '戒指二'} : null}),
       secondary: hand === 'off' || slot === '戒指二'}, id);
   }
   if (direction) assert.equal(r.new, direction, id);
@@ -94,5 +96,28 @@ for (const [i, r] of rows.entries()) {
       r.new === 'right' && x >= left + width), 'Guide overlaps tooltip ' + id);
     report[mode]++;
   }
+}
+if (args.length === 6) {
+  // Verified rapid02 original: the pointer and hovered axe are stationary.
+  // At 625 the equipped sword changes from the socketed main hand to the
+  // empty-socket off hand. No key timestamps were recorded.
+  const [fresh,polls] = args.slice(4);
+  require('node:child_process').execFileSync(process.execPath, [
+    path.join(__dirname,'live-capture/check.cjs'),'--replay',fresh,polls,path.join(logs,'rapid02'),
+  ], {windowsHide:true});
+  const events = [...lines(fresh), ...lines(polls)].filter(e=>e.ordinal >= 624)
+    .sort((a,b)=>a.start_us-b.start_us);
+  const first = events[0];
+  assert.equal(first.ordinal,624);
+  assert.deepEqual(first.published,[6,6], 'main hand should already be visible');
+  const changed = events.filter(e=>e.ordinal>=625);
+  for (const event of changed) {
+    assert.equal(event.segment_start,first.segment_start);
+    assert.deepEqual(event.pointer,first.pointer);
+    assert(event.published.every(index=>index===null||index===11),
+      'old target after comparison changed at '+event.ordinal);
+  }
+  assert(changed.some(e=>e.published.every(index=>index===11)), 'missing off-hand comparison');
+  report.switch = 'main to off hand';
 }
 console.log(JSON.stringify(report));

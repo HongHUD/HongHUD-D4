@@ -83,9 +83,10 @@ diff --git a/src/overlay/src/runtime/live/recognition.rs b/src/overlay/src/runti
 -            let (changed, _) = work.jobs.cards.select_live_slot(
 +            let (changed, choice) = work.jobs.cards.select_live_slot(
                  variant,
-@@ -268,2 +268,4 @@
+@@ -268,2 +268,5 @@
              );
 +            layer.tick.alt = alternate.filter(|_| !input.masks_mouse());
++            layer.tick.compare_y = alternate.filter(|_| input == crate::scene::PanelInput::Xbox);
 +            layer.tick.choice = choice;
              layer.need_redraw |= changed;
 diff --git a/src/overlay/src/runtime/live/presentation.rs b/src/overlay/src/runtime/live/presentation.rs
@@ -137,7 +138,7 @@ diff --git a/src/overlay/src/runtime/live/publication.rs b/src/overlay/src/runti
 +                "guidance":guidance, "show":show,"dirty":dirty,
 +                "scans":work.jobs.cards.scans_started(),"global":cards.global,"submitted":tick.submitted,
 +                "cards":format!("{:?}",feedback.cards),
-+                "alt":tick.alt,"choice":tick.choice,"generations":work.jobs.cards.card_generations(),
++                "alt":tick.alt,"compare_y":tick.compare_y,"choice":tick.choice,"generations":work.jobs.cards.card_generations(),
 +                "cache":work.jobs.cards.cache_diagnostics(),
 +                "views":affix_views.map(|v|v.map(|v|serde_json::json!({"slot":v.slot,
 +                    "index":v.target_index,"rect":[v.card.x,v.card.y,v.card.w,v.card.h],

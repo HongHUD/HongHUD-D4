@@ -18,6 +18,16 @@ LAIRS = {
 }
 
 
+# Independently checked non-boss pool (S16). Do not classify the remaining
+# legacy records by the absence of dropBoss. References are in docs/game-data.md.
+WORLD_ITEMS = {
+    "2HAxe_Unique_Generic_001", "Chest_Unique_Generic_104", "1HFocus_Unique_Generic_001",
+    "Gloves_Unique_Generic_006", "Gloves_Unique_Rogue_101", "Helm_Unique_Generic_005",
+    "2HMace_Unique_Generic_001", "2HPolearm_Unique_Generic_002", "Ring_Unique_Generic_108",
+    "1HSword_Unique_Generic_103",
+}
+
+
 def check(ok, reason):
     if not ok:
         raise ValueError(reason)
@@ -58,11 +68,14 @@ def generate(client):
             names = "、".join(places[key] for key in directed)
             english = " / ".join(directed)
             add(row, 73, "定向掉落 · " + names, "Target farm · " + english)
-        elif row.get("dropBoss") == ["WorldDrop"]:
+        elif row.get("dropBoss") == ["WorldDrop"] or row["key"] in WORLD_ITEMS:
             add(row, 73, "世界掉落", "World drop")
         elif row.get("isRuneword"):
             # The 3.3.1 hotfix disabled the prior season's crafted Runewords.
             add(row, 73, "符文之语 · 本赛季已停用", "Runeword · Disabled this season")
+        elif row["key"] == "OPAL_Amulet_Unique_Generic_100":
+            boss = game.loc("Actor_S15_Opal_Boss")["Name"]
+            add(row, 73, "定向掉落 · " + boss, "Target farm · Moophisto")
         elif row["key"] == "S14_OWCSMP_Crown":
             add(row, 73, "定向掉落 · 母牛之王", "Target farm · The Cow King")
         elif row.get("isMythic"):
@@ -71,7 +84,7 @@ def generate(client):
     for row in catalog["aspect"]:
         # Old TR_ASP_* dungeon records still exist but are not active first-clear rewards.
         check(row["source"] == "Legendary", row["key"])
-        add(row, 104, "世界掉落 · 分解带有该威能的传奇装备",
+        add(row, 104, "世界掉落 · 分解对应传奇装备",
             "World drop · Salvage a Legendary with this Aspect")
     result = [{"zhCN": zh, "enUS": en, group: dict(sorted(keys.items()))}
               for (group, zh, en), keys in sorted(groups.items())]

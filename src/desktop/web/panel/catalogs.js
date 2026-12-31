@@ -22,11 +22,15 @@ const catalogs = (() => {
     if (['legendary','rare','magic','common'].includes(type) && /^\d+$/.test(key) && gear?.[key] === source) {
       return gameText ? 'World drop' : '世界掉落';
     }
-    if (!effect || effect.key !== key || effect.name !== source.name || !Number.isInteger(effect.id)) return '';
+    if (typeof key !== 'string' || !effect || effect.key !== key || effect.name !== source.name || !Number.isInteger(effect.id)) return '';
     const unique = type === 'uniqueItem';
     if (!unique && (type !== 'legendary' || !key.startsWith('Affix_'))) return '';
     const row = sources.find(s => (unique ? s.Item?.[key] : s.Affix?.[key.slice(6)]) === effect.id);
-    return row?.[gameText ? 'enUS' : 'zhCN'] || '';
+    const text=row?.[gameText ? 'enUS' : 'zhCN'] || '';
+    if (text && unique && source.mythic === true && effect.isMythic === false) {
+      return (gameText ? 'Before upgrade · ' : '升级前 · ') + text;
+    }
+    return text;
   }
   function decodePack(encoded) {
     // Newer WebView2 builds can decode directly into the byte buffer.

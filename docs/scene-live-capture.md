@@ -83,7 +83,7 @@ if ($LASTEXITCODE) { throw '本轮未通过校验' }
 ```
 
 - 捕获事件按 `seq` 对照 `client`、`requested`、`enabled`、`wgc`、`capture` 和 `guidance`。`Unchanged` 只表示无新帧。没有实际经历中断或恢复时单列待补。
-- 原帧按 `fresh` 和 `file` 对应原图，保留无新帧的轮询。用 `choice`、`views` 和 `submitted` 分开查选槽、目标和提交。只有 `[true, 时间]` 表示成功提交。`start / grab / detect / end` 是进程内单调时钟微秒数，`pad` 不能证明哪一刻按下 Y。缺失的 Alt 状态留空。实际可见时间另需同步上屏证据。
+- 原帧按 `fresh` 和 `file` 对应原图，保留无新帧的轮询。用 `choice`、`views` 和 `submitted` 分开查选槽、目标和提交。只有 `[true, 时间]` 表示成功提交。`start / grab / detect / end` 是进程内单调时钟微秒数，新版采集用 `compare_y` 记录当轮可确认的手柄比较状态。`pad` 只表示活动。缺失的 Alt 或 Y 留空，不从对照结果补造。实际可见时间另需同步上屏证据。
 
 ## 仅回放已核实的留存片段
 

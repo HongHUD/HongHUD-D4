@@ -33,11 +33,12 @@ impl Pair {
                 _ => None,
             };
         }
-        match (self, variant.gear_source(view.target_index)?.0) {
-            (Self::Barbarian, "6") | (Self::Rogue, "12") => Some(false),
-            (Self::Barbarian | Self::Rogue, "13") => Some(true),
-            _ => None,
-        }
+        let class = match self {
+            Self::Barbarian => "Barbarian",
+            Self::Rogue => "Rogue",
+            Self::Rings => return None,
+        };
+        variant.dual_wield_offhand(class, view.target_index)
     }
 
     fn slots(self) -> [(f32, f32, f32); 2] {
@@ -123,6 +124,7 @@ impl Default for Selection {
 pub(crate) struct SlotChoice {
     rails: [bool; 2],
     lone_worn: bool,
+    comparison: Option<Evidence>,
     secondary: Option<bool>,
 }
 
@@ -153,6 +155,7 @@ impl SlotChoice {
         Self {
             rails,
             lone_worn,
+            comparison,
             secondary,
         }
     }

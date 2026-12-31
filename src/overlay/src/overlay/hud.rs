@@ -136,7 +136,7 @@ impl Direct2DOverlay {
         {
             String::new()
         } else if !feedback.empty() {
-            self.equipment_status(content, summary.hidden_details, guide, &variant.name)
+            self.equipment_status(content, summary.hidden_details, guide, build)
         } else if pose.locked {
             let hint = build.class_hint(self.variant_idx);
             if let Some(summary) = &summary.skill_summary {
@@ -157,15 +157,19 @@ impl Direct2DOverlay {
         content: &Display<'_>,
         hidden_details: usize,
         guide: &str,
-        name: &str,
+        build: &BuildData,
     ) -> String {
+        let variant = &build.variants[self.variant_idx];
+        let name = &variant.name;
         let Display { feedback, affixes, .. } = *content;
         let affix_view = affixes[0].or(affixes[1]);
         let switch = affix_view
             .filter(|v| v.choices.len() > 1)
             .map(|v| {
                 let hint = v.compare_key.map(|key| format!(" · 按住 {key} 切换")).unwrap_or_default();
-                format!("{}{hint}  |  ", single_line(&v.slot, 135))
+                let hand = variant.dual_wield_offhand(&build.class_name, v.target_index)
+                    .map_or("", |off| if off { "副手 · " } else { "主手 · " });
+                format!("{hand}{}{hint}  |  ", single_line(&v.slot, 135))
             })
             .unwrap_or_default();
         // An ordinary card can coexist with the wheel markers. The

@@ -640,8 +640,10 @@ fn demand() {
         );
         let mut accepted = false;
         let alt = row["alt"].as_bool();
+        let compare_y = row["compare_y"].as_bool();
+        let alternate = if input == PanelInput::Xbox { compare_y } else { alt };
         let decision = if active || global {
-            scanner.select_live_slot(v, &build.class_name, &frame, input, alt).1
+            scanner.select_live_slot(v, &build.class_name, &frame, input, alternate).1
         } else {
             None
         };
@@ -710,7 +712,7 @@ fn demand() {
         });
         let target = if fresh { &mut log } else { polls.as_mut().unwrap() };
         writeln!(target,"{}",serde_json::json!({"file":row["file"],"input":input,"revoked":revoked,
-            "fresh":fresh,"alt":alt,"choice":decision,"recorded":recorded,"submitted":row["submitted"],
+            "fresh":fresh,"alt":alt,"compare_y":compare_y,"choice":decision,"recorded":recorded,"submitted":row["submitted"],
             "recorder":probe,
             "cache":scanner.cache_diagnostics(),"generations":scanner.card_generations(),
             "ordinal":ordinal,"segment_start":segment_start,"start_us":at,"policy":format!("{policy:?}"),
