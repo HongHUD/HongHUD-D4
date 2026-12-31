@@ -116,7 +116,7 @@ test('target acquisition follows the selected item and its exact catalog identit
   assert.match(last.textContent,/^定向掉落 · /);
   v.source.gear[9].mythic = true;
   c.equipment.itemCard({slot:'戒指一',name:row.name},false,guide,v,card);
-  assert.equal(card.firstElementChild.children.at(-1).textContent,'升级前 · '+last.textContent);
+  assert.equal(card.firstElementChild.children.at(-1).textContent,'升级前'+last.textContent);
 });
 
 test('item cards match client types and only project verified gem effects', () => {

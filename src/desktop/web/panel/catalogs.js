@@ -28,7 +28,7 @@ const catalogs = (() => {
     const row = sources.find(s => (unique ? s.Item?.[key] : s.Affix?.[key.slice(6)]) === effect.id);
     const text=row?.[gameText ? 'enUS' : 'zhCN'] || '';
     if (text && unique && source.mythic === true && effect.isMythic === false) {
-      return (gameText ? 'Before upgrade · ' : '升级前 · ') + text;
+      return (gameText ? 'Before upgrade · ' : '升级前') + text;
     }
     return text;
   }

@@ -66,7 +66,7 @@ impl BuildData {
                 .unique_item(key)
                 .is_some_and(|item| item["isMythic"] == false)
         {
-            return Some(format!("升级前 · {source}"));
+            return Some(format!("升级前{source}"));
         }
         Some(source.into())
     }
