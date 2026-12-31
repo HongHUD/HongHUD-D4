@@ -149,17 +149,5 @@ foreach ($path in 'HongHUD-D4.exe','bin/HongHUD-Overlay.exe') {
     # One character per byte with ordinal matching, including non-text assets.
     $binary = [Text.Encoding]::Latin1.GetString($bytes)
     if (!$binary.Contains($Version)) { throw 'Missing embedded version' }
-    $inputs = @(
-        Get-ChildItem -LiteralPath "$Source/src/desktop/web" -Recurse -File
-        Get-Item -LiteralPath "$Source/brand/variants-3d-open/app-black.svg","$Source/brand/variants-3d-open/wordmark.svg"
-        foreach ($name in 'panel.pack','panel-index.json','panel-meta.json','skilltree_zhCN.json','skills_zhCN.json',
-            'prisms.json','equipment-sources.json','import-catalog.json.gz','import-enUS.json.gz') { Get-Item -LiteralPath "$Source/data/$name" }
-    )
-    foreach ($inputFile in $inputs) {
-        $content = [IO.File]::ReadAllBytes($inputFile.FullName)
-        if (!$content.Length -or !$binary.Contains([Text.Encoding]::Latin1.GetString($content))) {
-            throw "Embedded input missing or changed: $($inputFile.Name)"
-        }
-    }
-    Write-Host "$($inputs.Count) embedded inputs matched"
+    # Get-PackageMap already compared the embedded panel in each actual ZIP.
 }

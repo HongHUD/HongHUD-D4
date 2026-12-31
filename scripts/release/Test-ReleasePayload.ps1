@@ -53,6 +53,22 @@ function Test-LocalContent([string]$text) {
     }
     return $false
 }
+# Read the packaged executable itself. One character per byte lets the same
+# ordinal check cover WebView sources, binary assets and the local catalogs.
+function Test-EmbeddedInputs([IO.Compression.ZipArchiveEntry]$Program, [IO.FileInfo[]]$Inputs) {
+    $encoding = [Text.Encoding]::GetEncoding(28591)
+    $reader = [IO.StreamReader]::new($Program.Open(), $encoding, $false)
+    try { $binary = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    foreach ($inputFile in $Inputs) {
+        $bytes = [IO.File]::ReadAllBytes($inputFile.FullName)
+        if (!$bytes.Length -or !$binary.Contains($encoding.GetString($bytes))) {
+            throw "Embedded input missing or changed: $($Program.Name) / $($inputFile.Name)"
+        }
+    }
+    Write-Host "$($Inputs.Count) embedded inputs matched in $($Program.Name)"
+}
+
+$programs = @{}
 $archive = [IO.Compression.ZipFile]::OpenRead($Package)
 try {
     foreach ($entry in $archive.Entries) {
@@ -61,6 +77,7 @@ try {
         if ($Offline -and $name.StartsWith('WebView2/') -and
             $name -notmatch '(^|/)(\.{1,2}|User Data|\.local)/|\.(pdb|log|guide|jsonl)$') { continue }
         if (!$required.Remove($name) -or !$entry.Length) { throw "Unexpected or empty release file: $name" }
+        if ($name -in 'HongHUD-D4.exe','bin/HongHUD-Overlay.exe') { $programs[$name] = $entry }
         if ($Msix -and $null -ne $MsixSources -and $name -cnotin $generated) {
             $original = $MsixSources[$name]
             if (!$original) { throw "Unmapped MSIX file: $name" }
@@ -80,6 +97,22 @@ try {
         }
     }
     if ($required.Count) { throw "Missing release files: $($required -join ', ')" }
+    $shared = @(
+        foreach ($asset in 'panel.pack','panel-index.json','equipment-sources.json','game-items.json') {
+            Get-Item -LiteralPath "$root/data/$asset"
+        }
+        Get-ChildItem -LiteralPath "$root/data/prism_icons" -Filter '*.webp' -File
+    )
+    $desktop = @(
+        Get-ChildItem -LiteralPath "$root/$($layout.Desktop)/web" -Recurse -File
+        Get-Item -LiteralPath "$root/brand/variants-3d-open/app-black.svg","$root/brand/variants-3d-open/wordmark.svg"
+        foreach ($asset in 'panel-meta.json','skilltree_zhCN.json','skills_zhCN.json',
+            'prisms.json','import-catalog.json.gz','import-enUS.json.gz') {
+            Get-Item -LiteralPath "$root/data/$asset"
+        }
+    )
+    Test-EmbeddedInputs $programs['HongHUD-D4.exe'] ($desktop + $shared)
+    Test-EmbeddedInputs $programs['bin/HongHUD-Overlay.exe'] $shared
 } finally {
     $archive.Dispose()
 }
