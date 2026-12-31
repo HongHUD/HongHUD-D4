@@ -22,8 +22,8 @@
 - [游戏画面证据规范](scene-detection.md#游戏画面证据规范)（真实截图、客户反馈、[静态原图与连续记录](scene-detection.md#静态原图与连续记录)、回放统计与缺样处理）
 - [实机连续采集与离线分析](scene-live-capture.md)（Windows 游戏客户区原帧、隔离采集版、[只记录捕获事件](scene-live-capture.md#只记录捕获事件)、启停与清单校验）
 - [Phase 7 · 专属与常驻功能（48～52）](scene-activities-review.md)（战争计划、佣兵、八职业、工匠、大小地图、首领提醒和 F7，[缺项](scene-activities-review.md#缺项)与[复跑方法](scene-activities-review.md#复跑方法)）
-- [Phase 6 · 护身符盘、技能与巅峰盘（34～47）](scene-skills-review.md)（七槽核对、实际投入与装备贡献、技能和兵器分配、巅峰盘状态、[缺项](scene-skills-review.md#缺项)与[复跑方法](scene-skills-review.md#复跑方法)）
-- [Phase 4 · 背包与装备验收（17～33）](scene-equipment-review.md)（背包符文、选槽、单双卡、词条与镶嵌、连续回放及待补实机证据）
+- [Phase 6 · 护身符盘、技能与巅峰盘（34～47）](scene-skills-review.md)（七槽核对、实际投入与装备贡献、技能和兵器分配、[局部巅峰盘独立核对](scene-skills-review.md#局部巅峰盘独立核对)、[缺项](scene-skills-review.md#缺项)与[复跑方法](scene-skills-review.md#复跑方法)）
+- [Phase 4 · 背包与装备验收（17～33）](scene-equipment-review.md)（背包符文、选槽、[手柄单卡回退与长柄武器对比](scene-equipment-review.md#手柄单卡回退与长柄武器对比)、词条与镶嵌、连续回放及待补实机证据）
 - [Phase 3 · 捕获与缩放验收（02、03）](scene-capture-review.md)（失效帧、恢复、高清画面下的技能徽章、实机待验范围）
 - [游戏界面识别与定位规范](scene-detection.md#游戏界面识别与定位规范)（识别容错、像素级定位、正式 GPU 对照）
 - [总表 03 · 分辨率与缩放适配验收](scene-scale-review.md)（真实样本、亡者低语判页、装备卡回火图标与同名词条、红宝石插槽定位、装备卡淡入与手柄切槽、技能树底栏、徽章与细框、佣兵页面、超宽屏、窗口切换与捕获异常、本机功能验收与运行开销）
