@@ -179,8 +179,8 @@ void detMean(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         if(lane<4) {
             precise float sequential=0.0;
             uint j=0;
-            [loop] for(;j+128<=n;j+=128) {
-                [unroll] for(uint i=0;i<128;++i) sequential+=feat[start+j+i][lane];
+            [loop] for(;j+192<=n;j+=192) {
+                [unroll] for(uint i=0;i<192;++i) sequential+=feat[start+j+i][lane];
             }
             [loop] for(;j<n;++j) sequential+=feat[start+j][lane];
             rowPartial[lane]=sequential;

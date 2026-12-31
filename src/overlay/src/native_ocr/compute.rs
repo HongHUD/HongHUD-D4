@@ -118,23 +118,23 @@ impl Models {
         reference: Option<&[f32]>,
     ) -> Result<()> {
         let crop = self.crop.ok_or("no uploaded equipment crop")?;
+        self.steps.clear();
+        let layout = recognizer::append(&mut self.steps, group.rows.len(), group.stride, offset)?;
         self.samples.prepare(
             crop,
             group.rows,
             group.stride,
             48,
             Some(pass),
-            recognizer::STEM,
+            layout.samples,
         )?;
-        self.steps.clear();
-        let count = recognizer::append(
-            &mut self.steps,
-            group.rows.len(),
-            group.stride,
-            recognizer::STEM,
-            offset,
-        )?;
-        self.device
-            .submit(&self.text, &self.samples, reference, &self.steps, count)
+        self.device.submit(
+            &self.text,
+            &self.samples,
+            reference,
+            &self.steps,
+            layout.output_end,
+            layout.scratch,
+        )
     }
 }

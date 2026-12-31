@@ -11,6 +11,9 @@ use super::{
 };
 use crate::telemetry;
 
+mod workspace;
+use workspace::Workspace;
+
 const TABLE: [[f32; 4]; 256] = {
     let mut table = [[0.; 4]; 256];
     let mut i = 0;
@@ -40,8 +43,7 @@ pub struct Device {
     axes: ID3D11ShaderResourceView,
     norm: ID3D11ShaderResourceView,
     sampler: [ID3D11ComputeShader; 2],
-    features: ID3D11Buffer,
-    scratch: ID3D11UnorderedAccessView,
+    workspace: Workspace,
     output: ID3D11Buffer,
     result: ID3D11UnorderedAccessView,
     staging: ID3D11Buffer,
@@ -122,7 +124,20 @@ fn prefix(words: usize) -> D3D11_BOX {
     }
 }
 
+fn uav(device: &ID3D11Device, buffer: &ID3D11Buffer) -> Result<ID3D11UnorderedAccessView> {
+    let mut out = None;
+    unsafe {
+        device.CreateUnorderedAccessView(buffer, None, Some(&mut out))?;
+    }
+    out.ok_or_else(|| "missing OCR output view".into())
+}
+
 impl Device {
+    #[cfg(all(test, feature = "ocr-directml"))]
+    pub(in crate::native_ocr) fn mapped_tiles(&self) -> Option<u32> {
+        self.workspace.mapped_tiles()
+    }
+
     pub fn new() -> Result<Self> {
         let mut dev = None;
         let mut ctx = None;
@@ -149,13 +164,6 @@ impl Device {
         }
         let device = dev.ok_or("missing OCR device")?;
         let context = ctx.ok_or("missing OCR context")?;
-        let uav = |b: &ID3D11Buffer| -> Result<_> {
-            let mut out = None;
-            unsafe {
-                device.CreateUnorderedAccessView(b, None, Some(&mut out))?;
-            }
-            out.ok_or_else(|| "missing OCR output view".into())
-        };
         let srv = |b: &ID3D11Buffer| -> Result<_> {
             let mut out = None;
             unsafe {
@@ -222,8 +230,7 @@ impl Device {
             )))?,
             shader(include_bytes!(concat!(env!("OUT_DIR"), "/sampleText.cso")))?,
         ];
-        let features = buffer(&device, SCRATCH, 16, D3D11_BIND_UNORDERED_ACCESS, None)?;
-        let scratch = uav(&features)?;
+        let workspace = Workspace::new(&device, &context)?;
         let output = buffer(
             &device,
             recognizer::OUTPUT * super::super::rows::TOGETHER,
@@ -231,7 +238,7 @@ impl Device {
             D3D11_BIND_UNORDERED_ACCESS,
             None,
         )?;
-        let result = uav(&output)?;
+        let result = uav(&device, &output)?;
         let staging = buffer(&device, detector::OUTPUT, 4, D3D11_BIND_FLAG(0), None)?;
         let parameters = buffer(&device, 16, 4, D3D11_BIND_CONSTANT_BUFFER, None)?;
         Ok(Self {
@@ -243,8 +250,7 @@ impl Device {
             axes,
             norm,
             sampler,
-            features,
-            scratch,
+            workspace,
             output,
             result,
             staging,
@@ -305,6 +311,7 @@ impl Device {
         reference: Option<&[f32]>,
         steps: &[Dispatch],
         output_u32: usize,
+        scratch: usize,
     ) -> Result<()> {
         let detection = samples.args[3] == 0;
         let capacity = if detection {
@@ -324,6 +331,7 @@ impl Device {
         {
             return Err("invalid OCR dispatch".into());
         }
+        self.workspace.ensure(&self.device, scratch)?;
         let ctx = &self.context;
         // One host-side interval per network, never per layer. Strict input
         // verification inserts extra synchronous copies and is not timed here.
@@ -358,7 +366,7 @@ impl Device {
                 ctx.CSSetUnorderedAccessViews(
                     0,
                     2,
-                    Some([Some(self.scratch.clone()), Some(self.result.clone())].as_ptr()),
+                    Some([Some(self.workspace.view.clone()), Some(self.result.clone())].as_ptr()),
                     None,
                 )
             };
@@ -435,8 +443,8 @@ impl Device {
     ) -> Result<R> {
         let (source, capacity, metrics) = match kind {
             Readback::Probabilities => (
-                &self.features,
-                SCRATCH * 4,
+                &self.workspace.features,
+                self.workspace.active_words(),
                 Some(("ocr_gpu_probability_map", "ocr_gpu_probability_bytes")),
             ),
             Readback::Tokens => (
@@ -445,7 +453,11 @@ impl Device {
                 Some(("ocr_gpu_token_map", "ocr_gpu_token_bytes")),
             ),
             #[cfg(all(test, feature = "ocr-directml"))]
-            Readback::Verification => (&self.features, SCRATCH * 4, None),
+            Readback::Verification => (
+                &self.workspace.features,
+                self.workspace.active_words(),
+                None,
+            ),
         };
         if count == 0
             || count > detector::OUTPUT

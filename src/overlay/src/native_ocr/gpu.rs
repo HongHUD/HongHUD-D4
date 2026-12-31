@@ -707,6 +707,7 @@ impl Pipeline {
             let _ = profile;
             let device = self.models.as_ref().map(|m| &m.device);
             return serde_json::json!({"backend":"d3d11","batches":self.runs,"calls":self.calls,"positions":self.positions,
+                "mappedTiles":device.and_then(|d| d.mapped_tiles()),
                 "checkedPositions":self.checked_positions,"detectorRuns":self.detections,"checkedPixels":self.verified_pixels,
                 "failed": self.failed,"ready":self.models.is_some(), "loading":self.pending.is_some(),
                 "bytes":self.positions*4,"probabilityBytes":self.probability_bytes,

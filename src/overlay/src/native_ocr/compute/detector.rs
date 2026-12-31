@@ -11,7 +11,10 @@ const SLOTS: usize = 341;
 const GAINS: u32 = 40;
 const PYRAMID_GAINS: u32 = GAINS + 40;
 const EXTRA: usize = PYRAMID_GAINS as usize + 16;
-pub const SCRATCH: usize = W * H * SLOTS / 256 + EXTRA;
+const fn workspace(w: usize, h: usize) -> usize {
+    w * h / 256 * SLOTS + EXTRA
+}
+pub const SCRATCH: usize = workspace(W, H);
 pub const WEIGHTS: usize = 1_714_912;
 
 macro_rules! entries {
@@ -77,7 +80,7 @@ impl Detector {
             return Err("invalid detector input".into());
         }
         let plan = Plan::new(w as u32, h as u32, steps);
-        dev.submit(&self.network, samples, reference, plan.jobs, w * h)?;
+        dev.submit(&self.network, samples, reference, plan.jobs, w * h, workspace(w, h))?;
         dev.probabilities(w * h, |words| {
             // SAFETY: f32 and u32 have the same layout and alignment. Every
             // u32 bit pattern denotes a float, validated before consumption.
@@ -314,6 +317,7 @@ mod tests {
                 assert!(supported(w, h));
                 let plan = Plan::new(w as u32, h as u32, &mut steps);
                 let end = plan.place(SLOTS as u32);
+                assert_eq!(end as usize + EXTRA, workspace(w, h));
                 assert_eq!(plan.jobs.as_ptr(), allocated);
                 assert_eq!(plan.jobs.len(), STEPS);
                 assert!(end as usize + EXTRA <= SCRATCH);
@@ -336,7 +340,7 @@ mod tests {
                     } else if is(Gate) {
                         assert!(ci <= 40 && co <= 10);
                         assert!(aux + ci <= gain);
-                        assert!(gain as usize + ci as usize <= SCRATCH);
+                        assert!(gain as usize + ci as usize <= workspace(w, h));
                         (0, 0)
                     } else if is(Head) {
                         assert_eq!(iw % 8 + ih % 8, 0);

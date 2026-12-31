@@ -106,6 +106,7 @@ $positions = 0
 $detectorRuns = 0
 $checkedPixels = 0
 $checkedValues = 0
+$maxVectors = 0L
 for ($j = 0; $j -lt $frames.Count; $j++) {
     $frame = $frames[$j]
     if (($frame.size -join ',') -ne ($cases[$j].client[2..3] -join ',')) { throw 'Wrong client size.' }
@@ -128,11 +129,20 @@ for ($j = 0; $j -lt $frames.Count; $j++) {
             if ($w -gt 544 -or $h -gt 1280 -or $w % 32 -or $h % 32) { continue }
             $detectorRuns++
             $checkedPixels += $w * $h
+            if ($Compute) {
+                # 341 pyramid slots and 96 reduction/gain vectors.
+                $maxVectors = [math]::Max($maxVectors, [long]($w * $h / 256 * 341 + 96))
+            }
         }
         foreach ($batch in $trace.model.batches) {
             $n, $w = $batch
             if ($n -lt 1 -or $n -gt 6 -or $w -lt 320) { throw 'Invalid batch dimensions.' }
             if ($w -gt 1280) { continue }
+            if ($Compute) {
+                $plane = [long]($n * [math]::Ceiling($w / 4) * 144)
+                $maxVectors = [math]::Max($maxVectors, [long](2 * $plane + 48 * $n * $w))
+                $maxVectors = [math]::Max($maxVectors, [long](3 * $plane + 480))
+            }
             $i = if ($n -eq 6 -and $w -eq 320) { 0 } elseif ($w -le 768) { 1 } else { 2 }
             $expected[$i]++
             # The widest graph processes at most two rows per physical Run.
@@ -163,6 +173,11 @@ $missing = for ($i = 0; $i -lt $capacities.Count; $i++) {
 }
 if ($missing) { throw "No reviewed input for OCR widths: $($missing -join ', ')." }
 if ($Compute) {
+    if ($null -ne $gpu.mappedTiles) {
+        $tiles = [math]::Ceiling($maxVectors * 16 / 65536)
+        if ($gpu.mappedTiles -ne $tiles) { throw 'Unexpected OCR workspace high-water mark.' }
+        Write-Host "Verified $tiles active workspace tiles plus one inactive backing tile."
+    }
     $checkedValues += 3 * $checkedPixels
     $calls = ($expectedCalls | Measure-Object -Sum).Sum
     # Each hardware invocation starts with one sampling dispatch. Check
