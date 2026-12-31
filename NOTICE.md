@@ -2,9 +2,9 @@
 
 Copyright © 2026 HongHUD (洪哥). All rights reserved.
 
-按[《贡献权利转让协议》](CONTRIBUTION-AGREEMENT.md)完成转让的原创贡献，其可转让著作财产权归项目原作者。贡献者保留署名权等依法不可转让的权利。公众许可和第三方权利不变。
+按[《贡献权利转让协议》](https://github.com/HongHUD/HongHUD-D4/blob/main/CONTRIBUTION-AGREEMENT.md)完成转让的原创贡献，其可转让著作财产权归项目原作者。贡献者保留署名权等依法不可转让的权利。公众许可和第三方权利不变。
 
-For original contributions assigned under the [Contribution Assignment Agreement](CONTRIBUTION-AGREEMENT.md), the original project author holds the transferred economic rights. Contributors retain attribution and other non-transferable rights. The public license and third-party rights remain unchanged.
+For original contributions assigned under the [Contribution Assignment Agreement](https://github.com/HongHUD/HongHUD-D4/blob/main/CONTRIBUTION-AGREEMENT.md), the original project author holds the transferred economic rights. Contributors retain attribution and other non-transferable rights. The public license and third-party rights remain unchanged.
 
 ---
 
@@ -26,7 +26,7 @@ For original contributions assigned under the [Contribution Assignment Agreement
 
 ### 4. 第三方组件与资源
 
-- **调谐棱柱**图标取自《暗黑破坏神 IV》客户端图集 `2DInventory_Tuning_Stone`。配方、词缀与图标来源见[核验说明](docs/prisms.md)，相关权利归各自权利人所有。
+- **调谐棱柱**图标取自《暗黑破坏神 IV》客户端图集 `2DInventory_Tuning_Stone`。配方、词缀与图标来源见[核验说明](https://github.com/HongHUD/HongHUD-D4/blob/main/docs/prisms.md)，相关权利归各自权利人所有。
 - **PaddlePaddle PP-OCRv6 tiny 模型与字典**：位于 `data/assets/ocr/`，遵循 Apache-2.0 协议（见 `data/assets/ocr/LICENSE-APACHE`）。
 - **ONNX Runtime**：发布包内附带其许可证与第三方声明（见 `licenses/`）。
 - **Microsoft WebView2 / Visual C++ 运行库**：版权归 Microsoft Corporation 所有。

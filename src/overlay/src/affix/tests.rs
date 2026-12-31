@@ -753,7 +753,7 @@ fn compressed_weapon_headings_keep_the_slot_and_matching_body() {
 #[test]
 fn wrapped_weapon_damage_class_keeps_the_slot_but_not_a_subtype_match() {
     // Selected OCR spans from the 2560×1440 controller comparison in
-    // docs/scene-equipment-review.md (original PNG SHA-256 50f8fbddb111ae5e…).
+    // b2e568a:docs/scene-equipment-review.md (original PNG SHA-256 50f8fbddb111ae5e…).
     let spans = || [
         ("嚣狂锋利长柄武器", 1120, 131, 288, 37),
         ("赫拉迪姆传奇长柄武器(劈", 1122, 178, 296, 30),

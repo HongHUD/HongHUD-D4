@@ -1,5 +1,6 @@
 data/panel.pack binary
 data/panel-*.json text eol=lf
+data/equipment-sources.json text eol=lf
 data/scene-*.bin binary
 data/scene-art.pack binary
 data/scene-*.json text eol=lf
