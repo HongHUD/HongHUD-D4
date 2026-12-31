@@ -1,6 +1,6 @@
 //! Inspect the actual premultiplied overlay after Direct2D finishes. Keep
 //! the test layer off the desktop and separate from the source capture.
-use super::{BuildData, CharacterClass, Direct2DOverlay, WindowTarget};
+use super::{BuildData, Direct2DOverlay, WindowTarget};
 use crate::{paragon::Frame, runtime::Display};
 use windows::Win32::Graphics::Gdi::{GetObjectW, BITMAP};
 
@@ -23,7 +23,6 @@ impl Direct2DOverlay {
         build: &BuildData,
         frame: &Frame<'_>,
         display: &Display<'_>,
-        class: Option<CharacterClass>,
     ) {
         let target = WindowTarget {
             hwnd: self.hwnd,
@@ -33,7 +32,7 @@ impl Direct2DOverlay {
             height: frame.height,
         };
         assert!(target.supports_guidance());
-        assert!(self.render_if(build, target, Some(frame.pixels), display, class, || true));
+        assert!(self.render_if(build, target, Some(frame.pixels), display, || true));
         assert!(!self.board_target_active);
     }
 
@@ -42,7 +41,6 @@ impl Direct2DOverlay {
         build: &BuildData,
         frame: &Frame<'_>,
         content: &Display<'_>,
-        class: Option<CharacterClass>,
     ) {
         let target = WindowTarget {
             hwnd: self.hwnd,
@@ -54,7 +52,7 @@ impl Direct2DOverlay {
         assert!(target.supports_guidance());
         assert_eq!(frame.pixels.len(), frame.width * frame.height * 4);
         let mut finished = false;
-        let submitted = self.render_if(build, target, Some(frame.pixels), content, class, || {
+        let submitted = self.render_if(build, target, Some(frame.pixels), content, || {
             finished = true;
             false
         });
@@ -92,7 +90,6 @@ impl Direct2DOverlay {
         build: &BuildData,
         frame: &Frame<'_>,
         display: &Display<'_>,
-        class: Option<CharacterClass>,
     ) -> Option<(usize, bool, usize)> {
         if !self.status_only(display) {
             return None;
@@ -123,7 +120,6 @@ impl Direct2DOverlay {
                 target,
                 Some(frame.pixels),
                 display,
-                class,
                 &mut || {
                     finished = true;
                     false

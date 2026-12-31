@@ -1,8 +1,6 @@
 //! Only successful selection writes may replace the guide shown in the panel.
 use super::PanelHost;
-use crate::{
-    atomic, build_cache, engine::Change, hero_guides, message, shelf, show, ui, Level, Result,
-};
+use crate::{atomic, build_cache, engine::Change, message, shelf, show, ui, Level, Result};
 use serde_json::{json, Value};
 
 impl PanelHost {
@@ -28,7 +26,6 @@ impl PanelHost {
         let Some(exit) = self.engine.poll_exit(&self.current)? else {
             return Ok(());
         };
-        self.heroes = hero_guides::Memory::default();
         self.last_text.clear();
         self.diagnostics
             .record(Level::Warn, "desktop_overlay_stopped", exit.status);
@@ -106,30 +103,6 @@ impl PanelHost {
         );
     }
 
-    pub(super) fn link_hero(&mut self, variant: usize, visit: u64) {
-        if self.poll_exit().is_err()
-            || !self.engine.running()
-            || self.engine.saved_variant != Some(variant)
-        {
-            return;
-        }
-        let ok = self
-            .heroes
-            .link(&self.engine.home, visit, &self.current, variant)
-            .is_ok();
-        ui(
-            &self.panel,
-            &format!(
-                "heroNotice({})",
-                json!(if ok {
-                    "已记住攻略和方案"
-                } else {
-                    "未保存，请重新确认角色或攻略"
-                })
-            ),
-        );
-    }
-
     pub(super) fn choose_variant(&mut self, variant: usize) {
         match self.sync_selection(None, Change::Variant(variant)) {
             Ok(()) => {
@@ -157,21 +130,6 @@ impl PanelHost {
         let Some(status) = self.engine.read_status(&self.current) else {
             return;
         };
-        let busy = self.imports.busy() || self.updating;
-        match self
-            .heroes
-            .update(&self.engine.home, &status, &self.current, busy)
-        {
-            Ok(Some((build, variant))) => match self.activate(build, variant, true) {
-                Ok(()) => return,
-                Err(e) => self.error(e),
-            },
-            Err(_) => ui(
-                &self.panel,
-                "heroNotice('角色攻略记录不可用，请选择完整攻略后重新关联。')",
-            ),
-            Ok(None) => {}
-        }
         let js = format!("runtime({status})");
         if js != self.last_text {
             ui(&self.panel, &js);

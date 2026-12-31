@@ -751,6 +751,50 @@ fn compressed_weapon_headings_keep_the_slot_and_matching_body() {
 }
 
 #[test]
+fn wrapped_weapon_damage_class_keeps_the_slot_but_not_a_subtype_match() {
+    // Selected OCR spans from the 2560×1440 controller comparison in
+    // docs/scene-equipment-review.md (original PNG SHA-256 50f8fbddb111ae5e…).
+    let spans = || [
+        ("嚣狂锋利长柄武器", 1120, 131, 288, 37),
+        ("赫拉迪姆传奇长柄武器(劈", 1122, 178, 296, 30),
+        ("砍)", 1123, 210, 37, 27),
+        ("850物品强度", 1122, 242, 153, 30),
+        ("+205武器伤害[187-312](-160)", 1155, 412, 364, 30),
+        ("+280点力量+[250-298](-170)", 1156, 448, 352, 28),
+        ("+3,596生命上限[3,052-3,660](", 1155, 483, 364, 29),
+        ("-1,904)", 1153, 512, 83, 31),
+        ("×20%物理伤害增倍[14- 20]%(", 1152, 548, 367, 28),
+        ("+20%)", 1154, 576, 74, 32),
+        ("装备时损失属性:", 1120, 762, 192, 30),
+        ("×42%暴击伤害增倍", 1152, 796, 227, 27),
+        ("+6.3%暴击几率", 1155, 827, 179, 27),
+    ].map(|(text, x, y, w, h)| Line {
+        text: text.into(), rect: RectI { x, y, w, h },
+        number_x: text.contains(|c: char| c.is_ascii_digit()).then_some(x),
+    });
+    let lines = spans();
+    let labels = ["点力量", "生命上限", "全伤害增倍", "暴击伤害增倍", "暴击几率（回火）"];
+    let targets = [target("剑", "", &[]), target("双手剑", "", &labels), target("双手锤", "", &[])];
+    let view = match_tooltip(&lines, &targets, 1440).unwrap().unwrap();
+    assert_eq!(view.choices, [1]);
+    assert_eq!(view.title, lines[0].text);
+    assert_eq!(view.kind_rect, lines[1].rect);
+    let weapon = view.weapon_type.as_ref().unwrap();
+    assert_eq!((weapon.actual, weapon.expected), ("长柄武器", "双手剑"));
+    assert!(!weapon.matched());
+    assert!(view.rows.is_empty());
+    let view = match_rows(view, &targets[1], &lines, 1440);
+    assert_eq!(view.stats.iter().map(|s| s.1.as_str()).collect::<Vec<_>>(), ["点力量", "生命上限"]);
+    assert_eq!(view.rows.len(), 2);
+    // Neither half of the heading alone supplies the missing evidence.
+    for missing in [1, 2] {
+        let mut partial = Vec::from(spans());
+        partial.remove(missing);
+        assert!(matches!(match_tooltip(&partial, &targets, 1440), Err((AffixIssue::ReadFailed, _))));
+    }
+}
+
+#[test]
 fn plain_equipment_requires_the_full_repeated_header_and_power() {
     // Original OCR spans from the two sides of the rapid02 amulet comparison.
     let row = |s: &str, x, y, w, h| Line {

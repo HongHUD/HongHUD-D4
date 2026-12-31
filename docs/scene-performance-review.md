@@ -6,14 +6,16 @@
 
 | 路径 | 改动与边界 | 本机结果 |
 | --- | --- | --- |
-| [后台快照](../src/overlay/src/capture/client_buffer.rs) | 技能树、职业面板和巅峰盘在派发任务时共享同一份只读 BGRA。写入只用独占缓冲，被占用时换用备用缓冲。空轮询保留当前图，传输成功后再判断纯色。旧任务仍受原有票据、印记和页面授权限制。F7 另取私有副本 | 五张静态原图各三轮，读回加一次后台交接的 P50 中位数从 4.583 ms 降到 2.236 ms，P95 从 4.860 ms 降到 2.407 ms。仅适用于原先需要额外复制整帧的调用 |
+| [后台快照](../src/overlay/src/capture/client_buffer.rs) | 技能树和巅峰盘在派发任务时共享同一份只读 BGRA。写入只用独占缓冲，被占用时换用备用缓冲。空轮询保留当前图，传输成功后再判断纯色。旧任务仍受原有票据、印记和页面授权限制。F7 另取私有副本 | 五张静态原图各三轮，读回加一次后台交接的 P50 中位数从 4.583 ms 降到 2.236 ms，P95 从 4.860 ms 降到 2.407 ms。仅适用于原先需要额外复制整帧的调用 |
 | [装备卡框](../src/overlay/src/affix_card.rs) | 只保存当前行的颜色，保留整张灰度与边缘表。四点整型通道均值和 SSE2 无符号边缘判断保留取整、阈值、尾段与原扫描顺序 | 两轮全局定位 P50 降低 21.64% 和 22.23%，灰度定位降低 12.72% 和 12.83%。[单图异常单列](#装备定位与读卡) |
 | [过期识别](../src/overlay/src/affix/worker.rs) | 已失效的排队任务仍回包，但可跳过模型初始化。采样后、检测或识别模型返回后重新检查代次，失效就停止后处理，不发布半份文字。全局卡不为背包历史克隆 OCR 行 | 单卡协议检查在一次检测、一批六行识别后中止，没有解码、回退或补读。原模型随后完整复读，文字与坐标一致。实际切换时的取消收益待实测 |
 | [待机](../src/overlay/src/capture/game_window.rs)与[重绘](../src/overlay/src/runtime/live/presentation.rs) | 只缓存一个已确认为非游戏且仍存活的前台进程。核对窗口、PID 和句柄，查询失败不缓存，单独监听游戏退出。未锁定技能树时技能栏变化不再单独触发重绘。保留切页、撤标、提醒、地图及失败重试 | 运行验收包内悬浮层，隔离会话、无游戏，12.101 秒共 196 次等待、查询 1 次、复用 195 次，未记录抓屏、OCR 或重绘，正常退出。只覆盖本次无游戏状态 |
 
-[职业面板](../src/overlay/src/character_class/panel.rs)、[技能树](../src/overlay/src/skill_search.rs)和[巅峰](../src/overlay/src/paragon/guide.rs)共享整帧时仍各自校验结果。技能树解算回包持有原图和当时的技能栏位置，当前采样位置不再一致就放弃该次技能栏读数。切换捕获面释放主线程持有的缓冲，离开相应页面释放备用缓冲。仍在运行的读取者可持有旧分配，不能把省去的复制量当作峰值内存下降量。
+[技能树](../src/overlay/src/skill_search.rs)和[巅峰](../src/overlay/src/paragon/guide.rs)共享整帧时仍各自校验结果。技能树解算回包持有原图和当时的技能栏位置，当前采样位置不再一致就放弃该次技能栏读数。切换捕获面释放主线程持有的缓冲，离开相应页面释放备用缓冲。仍在运行的读取者可持有旧分配，不能把省去的复制量当作峰值内存下降量。
 
 ## 回读与职业 GPU 对照
+
+> 以下为 Phase 5 历史记录。当前版本不再派发独立职业面板任务或 GPU 职业图标比对。技能栏保留几何定位，主检测和历史计时范围不同。
 
 Windows x64 GNU、锁定 Release、RTX 5060 Ti。按[原图规范](scene-detection.md#游戏画面证据规范)复核来源、原文件和客户区摘要。计时不改图，不用静态重复调用冒充新帧或状态投票。以下为同设备对照，不能外推到跨显卡、长时间满载或实际显示延迟。
 
@@ -68,7 +70,7 @@ Windows x64 GNU、锁定 Release、RTX 5060 Ti。按[原图规范](scene-detecti
 使用锁定 Release 测试程序，按[原图回放](scene-detection.md#真实原图逐帧回放)、[GPU 计时](scene-detection.md#gpu-回放与计时)和[测试说明](../test/README.md)准备真实输入。每个输出路径须为新的本机文件。一次只启用所需计量，分组保留失败、缺失和无效时间戳。
 
 1. **回读。** `D4_VISION_REPLAY` 仍为人工确认的大地图三元组清单。`D4_PIPELINE_CLIENTS` 指向带 `inputs` 数组的 JSON，每项至少含相同顺序的 `id` 和实测 `client` 四元组。`capture::vision::tests::pipeline::same_frame_copy_order` 写 `D4_PIPELINE_RESULTS`。`D4_PIPELINE_CONTROL=1` 只跑同版，`D4_PIPELINE_GPU_TIMING=1` 加 GPU 时间戳。`share_client_snapshot` 改用 `D4_SNAPSHOT_RESULTS`。用 [check-capture-cost.cjs](../test/performance/check-capture-cost.cjs) 的 `--order` 或 `--snapshot`，后接客户区清单与一份或多份对应输出。
-2. **职业。** 同段原始元数据分别运行 `D4_REAL_SKILL_PROFILE=1` 和 `offsets` 的 `real_frames::replay`。每段重新启动，用 [check-skill-offsets.cjs](../test/performance/check-skill-offsets.cjs) 按每段普通计量文件、条件偏移文件成对传入。`baseline` 保留给转置前布局对照。
+2. **技能栏。** 在原始客户区回放中开启 CPU 对照，检查原点、分隔线和实际槽位几何。旧版职业模板计时工具已随投票路径移除。
 3. **装备。** 沿用 [Phase 4 复跑方法](scene-equipment-review.md#复跑方法)。单帧另开 `D4_REAL_OCR_TRACE=1`，运行 [check-equipment-work.cjs](../test/performance/check-equipment-work.cjs) 加 `--static results.jsonl`。连续 `slot_probe::demand` 另设 `D4_SLOT_WORK`，先用 `check.cjs --replay` 校验原帧和事件，再用 `--replay fresh.jsonl polls.jsonl work.jsonl` 复算实际任务。工作日志不含已失效任务的部分文字。
 4. **后台线程。** 使用 [real_frames::replay](../src/overlay/src/capture/vision/tests/real_frames.rs) 的独立原图检查。对已核实的全屏技能树设置 `check_tree`、`D4_REAL_TREE_GUIDE` 和 `D4_REAL_WORKERS=1`，核对后台与同步求解结果、实际提交的像素分配和同帧技能栏位置。按 [03 徽章检查](../test/README.md)另查标注。巅峰盘用 `check_paragon` 和 `D4_REAL_PARAGON_GUIDE`，核对后台解算与离屏绘制。每张原图只提交一次任务，收取结果不新增场景票。
 5. **计数解释。** `capture_wgc_requested` 计提交的逻辑字节。`capture_wgc_map` 和 `capture_wgc_copy` 同一队列项上报，Map 失败无拷贝。`capture_wgc_bgra.bytes` 只累计成功复制的有效 BGRA。`first/rebuilt/steady` 以暂存纹理分组，第一张复制的画面也可能随后被判无效。`snapshot_*_shared` 是交给各个消费者的逻辑字节，可重复，不与实际复制量相加。`capture::game_window::tests::non_game_identity_cost` 只测真实测试进程的身份查询，不含游戏或窗口枚举。

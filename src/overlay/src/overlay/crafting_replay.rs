@@ -1,6 +1,6 @@
 //! Inspect the actual crafting underlines in the unsubmitted Direct2D layer.
 //! Body ink is measured separately from the corner status text.
-use super::{BuildData, CharacterClass, Direct2DOverlay};
+use super::{BuildData, Direct2DOverlay};
 use crate::{artisan::Ink, paragon::Frame, runtime::Display, ui_layout::Anchor};
 use serde_json::{json, Value};
 use std::time::Instant;
@@ -11,10 +11,9 @@ impl Direct2DOverlay {
         build: &BuildData,
         frame: &Frame<'_>,
         display: &Display<'_>,
-        class: Option<CharacterClass>,
     ) -> Value {
         let started = Instant::now();
-        self.replay_paint(build, frame, display, class);
+        self.replay_paint(build, frame, display);
         let draw_us = started.elapsed().as_micros();
         let pixels = self.replay_pixels();
         let (w, h) = (frame.width as i32, frame.height as i32);

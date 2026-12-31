@@ -6,6 +6,7 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const {checkGuideFields} = require('../overlay/replay-fields.cjs');
 
 const [manifest, sources, output, mode, ...args] = process.argv.slice(2);
 const timing = args.at(-1) === '--measure';
@@ -28,9 +29,14 @@ if (!audit) fs.mkdirSync(dir);
 save(path.join(dir, 'stable.json'), stable);
 if (timing) save(path.join(dir, 'sample.json'), sample);
 const binaries = path.join(dir, 'binaries.json');
-if (!audit) save(binaries, args.map(hash));
-const runners = json(binaries);
-assert.ok(runners.length === 2 && runners.every(v => /^[a-f0-9]{64}$/.test(v)) && runners[0] !== runners[1]);
+// The original two-hash array represents an archived old-vs-old run. Keep
+// its full comparison intact. New runs always require guide-only output.
+if (!audit) save(binaries, {version: 2, sha256: args.map(hash)});
+const record = json(binaries);
+const legacy = audit && Array.isArray(record);
+if (!legacy) assert.equal(record.version, 2);
+const runners = legacy ? record : record.sha256;
+assert.ok(Array.isArray(runners) && runners.length === 2 && runners.every(v => /^[a-f0-9]{64}$/.test(v)) && runners[0] !== runners[1]);
 const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^D4_/i.test(k)));
 function run(label, which, clock = false) {
   const folder = path.join(dir, label);
@@ -77,7 +83,9 @@ for (const [i, { id, client: [, , w, h] }] of stable.entries()) {
   assert.equal(row.id, id);
   assert.equal(probe.id, id);
   assert.deepEqual(row.size, [w, h]);
-  assert.deepEqual(normalize(row), normalize(old.rows[i]), id);
+  const reference = normalize(old.rows[i]);
+  if (!legacy) checkGuideFields(row, reference);
+  assert.deepEqual(normalize(row), reference, id);
   assert.deepEqual(normalize(probe), normalize(old.probes[i]), id);
   assert.equal(typeof probe.global, 'boolean');
   assert.equal(row.global.candidate, probe.global);

@@ -105,6 +105,22 @@ test('item cards match client types and only project verified gem effects', () =
 
 const legacy = {bd:'25BM', class:'Barbarian', variants:[{name:'开荒', nodes:[]}]};
 
+test('a rejected selection cannot undo the manual plan or change what retry sends', () => {
+  const {context, elements, messages} = panel();
+  const variants = [{name:'第一套',nodes:[]},{name:'第二套',nodes:[]}];
+  context.show({...legacy,variants},1,17,true,null);
+  const reply = {variant:0, state:'idle', visible:false, visibility_requested:true};
+  context.runtime({...reply, error:'方案不可用'});
+  assert.equal(elements.engine.textContent,'方案不可用');
+  assert.equal(elements.variants.value,'1');
+  context.stopped('引擎已退出');
+  elements.recover.onclick();
+  assert.deepEqual(messages.shift(),{variant:1,build_key:17});
+  context.runtime({...reply, error:null, visible:true});
+  assert.equal(elements.variants.value,'0');
+  assert.deepEqual(messages,[]);
+});
+
 test('guide affixes use all client prism icons in catalog order, including tempered labels', () => {
   const {context:c}=panel();
   const catalog=require('../../data/prisms.json');
@@ -650,20 +666,15 @@ test('bookmark and cancel never request activation',()=>{
   assert.equal(e.go.disabled,false);
 });
 
-test('hero preview is separate from a confirmed local guide association', () => {
+test('legacy role data cannot select a guide or send a binding command', () => {
   const {context, elements, messages} = panel();
-  Object.assign(context.session, {build:{class:'Barbarian',source:{issues:[]}}, buildKey:5, variantIndex:1});
-  const hero = {name:'A', class:'Barbarian', realm:'SeasonalSoloSelfFound', level:34, visit:3};
-  const badge = elements['selected-hero'], link = elements['link-hero'];
-  context.guidance.renderHero({hero});
-  assert.equal(badge.textContent,'当前选中 A · 野蛮人 · 赛季独狼 · 等级 34');
-  assert.equal(link.hidden,true);
-  context.guidance.renderHero({previous_hero:{...hero,level:null,paragon:40,confirmed:true}});
-  assert.match(badge.textContent,/上次确认.*巅峰 40/);
-  assert.equal(link.hidden,false);
-  link.onclick();
-  assert.deepEqual(messages.pop(),{linkHero:3,build_key:5,variant:1});
-  context.guidance.renderHero({});
-  assert.equal(link.onclick,null);
-  assert.equal(badge.hidden,true);
+  const build = {class:'Barbarian', variants:[{nodes:[],gearAffixes:[]}]};
+  Object.assign(context.session, {build, buildKey:5, variantIndex:0});
+  const hero = {name:'Old preview', class:'Rogue', realm:'Seasonal', confirmed:true, visit:3};
+  context.runtime({variant:0, state:'idle', visible:true, hero, previous_hero:hero, game_class:'Rogue'});
+  assert.equal(context.session.build,build);
+  assert.equal(context.session.variantIndex,0);
+  assert.equal(elements.visibility.textContent,'高亮已开启');
+  assert.equal(context.guidance.renderHero,undefined);
+  assert.equal(messages.length,0);
 });

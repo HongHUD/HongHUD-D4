@@ -2,7 +2,6 @@
 //! This does not run a wall clock, supply mouse events or emulate a display.
 use super::Input;
 use crate::{
-    character_class::ClassTracker,
     runtime::{
         schedule::{CardPolicy, FrameAccess},
         WorkMode,
@@ -34,17 +33,16 @@ pub(super) struct Expected {
     show: Option<bool>,
     card_policy: Option<String>,
     can_craft: Option<bool>,
-    #[serde(default)]
-    trusted: super::identity::Label,
-    suspended: Option<bool>,
+    // Legacy manifests keep their historical labels. No identity is computed.
+    #[serde(rename = "trusted")]
+    _old_trusted: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "suspended")]
+    _old_suspended: Option<serde::de::IgnoredAny>,
 }
 
 pub(super) struct Recording {
     frames: std::vec::IntoIter<Record>,
     tracker: SceneTracker,
-    classes: ClassTracker,
-    hero: crate::hero_select::Reader,
-    text: Option<std::sync::Arc<crate::panel_text::Engine>>,
     origin: Instant,
     last_observation: Option<Instant>,
     start_ms: u64,
@@ -95,47 +93,35 @@ impl Recording {
             start_ms: frames[0].timestamp_ms,
             origin: Instant::now(),
             last_observation: None,
-            classes: ClassTracker::default(),
-            hero: Default::default(),
-            text: std::env::var_os("D4_LOBBY_OCR").map(|dir| {
-                let assets = PathBuf::from(dir);
-                crate::panel_text::Engine::new(assets.parent().unwrap().parent().unwrap())
-            }),
             frames: frames.into_iter(),
             tracker: SceneTracker::default(),
             mode: WorkMode::Idle,
         })
     }
 
-    pub(super) fn class_locked(&self) -> bool {
-        self.classes.trusted().is_some()
+    pub(super) fn demand(&self, evidence: crate::capture::Evidence, scene: Scene) -> crate::capture::Pixels {
+        use crate::capture::{Pixels, Request};
+        let previous = self.tracker.observed();
+        let pixels = Request { previous, ..Default::default() }.pixels(Some(evidence));
+        // Independently check the plan against the full-client classification.
+        // These recordings have no F7 or slot request. First entry needs a
+        // client, consecutive exit pages need only the current GPU result.
+        let expected = match (previous, scene) {
+            (Scene::CharacterSelection | Scene::Disconnected, Scene::CharacterSelection) => Pixels::Selection,
+            (Scene::CharacterSelection | Scene::Disconnected, Scene::Disconnected) => Pixels::EvidenceOnly,
+            _ => Pixels::Client,
+        };
+        assert_eq!(pixels, expected, "readback for {previous:?} -> {scene:?}");
+        pixels
     }
 
-    pub(super) fn demand(&self, evidence: crate::capture::Evidence) -> crate::capture::Pixels {
-        crate::capture::Request { previous: self.tracker.observed(), ..Default::default() }
-            .pixels(Some(evidence))
+    pub(super) fn observation(&self) -> (&SceneTracker, Instant) {
+        (&self.tracker, self.last_observation.expect("no current observation"))
     }
 
-    pub(super) fn observation(&self) -> (&SceneTracker, crate::character_class::ClassStatus, Instant) {
-        (&self.tracker, self.classes.status(), self.last_observation.expect("no current observation"))
-    }
-
-    pub(super) fn class_access(
-        &self,
-    ) -> (FrameAccess<'_>, Option<crate::character_class::CharacterClass>) {
-        (
-            FrameAccess::new(&self.tracker, true, self.classes.suspended()),
-            self.classes.trusted(),
-        )
-    }
-
-    /// The recording holds the original observations, never a replacement
-    /// vote. Apply the same guide/class conflict gate as the live loop.
-    pub(super) fn guide_access(&self, class: &str) -> (FrameAccess<'_>, WorkMode) {
-        let blocked = self.classes.suspended()
-            || self.classes.trusted().is_some_and(|c| c.id() != class);
-        let access = FrameAccess::new(&self.tracker, true, blocked);
-        (access, if blocked { WorkMode::Idle } else { self.mode })
+    pub(super) fn access(&self, enabled: bool) -> (FrameAccess<'_>, WorkMode) {
+        let access = FrameAccess::new(&self.tracker, enabled);
+        (access, if enabled { self.mode } else { WorkMode::Idle })
     }
 
     pub(super) fn interrupt(&mut self, source: (usize, usize)) -> serde_json::Value {
@@ -143,16 +129,14 @@ impl Recording {
         assert_eq!((record.width, record.height), source);
         self.tracker.interrupt();
         self.last_observation = None;
-        self.classes.interrupt_sampling();
-        self.hero.clear();
-        let access = FrameAccess::new(&self.tracker, false, self.classes.suspended());
+        let access = FrameAccess::new(&self.tracker, false);
         self.mode = access.next_mode(self.mode, || false);
         assert!(!access.show && self.mode == WorkMode::Idle && access.card_policy() == CardPolicy::Skip);
         serde_json::json!({
             "frame_id":record.frame_id, "timestamp_ms":record.timestamp_ms,
             "mode":format!("{:?}", self.mode), "show":access.show,
             "card_policy":format!("{:?}", access.card_policy()),
-            "awaiting_game":self.tracker.awaiting_game(), "identity":self.classes.status(),
+            "awaiting_game":self.tracker.awaiting_game(),
         })
     }
 
@@ -162,59 +146,40 @@ impl Recording {
         evidence: crate::capture::Evidence,
         input: &crate::capture::FrameInput<'_>,
         source: (usize, usize),
+        mechanic: Option<crate::character_class::CharacterClass>,
         expected: Option<Expected>,
         errors: &mut Vec<String>,
     ) -> serde_json::Value {
         let record = self.frames.next().unwrap();
         assert_eq!((record.width, record.height), source);
-        let (observed, revoked) = self.tracker.observe_input(input, evidence);
+        let (observed, revoked) = self.tracker.observe_input(input, evidence, mechanic);
         assert_eq!(scene, observed, "capture plan changed the original scene");
         // Consume direct observations at the original WGC spacing. Do not
         // schedule asynchronous work on the replay machine's wall clock.
         let now = self.origin + Duration::from_millis(record.timestamp_ms - self.start_ms);
         self.last_observation = Some(now);
-        if !self.tracker.awaiting_game() || scene.ends_character() {
-            self.classes.observe_input(input, &self.tracker, true, false, now);
-        }
-        let suspended = self.classes.suspended();
-        // Poll only on recorded frames. Completion timing on the replay host
-        // cannot be used as a live latency measurement.
-        let hero = self.text.as_ref().and_then(|text| {
-            self.hero.observe_capture(text, input, scene, now);
-            self.hero.status(self.classes.trusted().filter(|_| !self.tracker.awaiting_game()), suspended)
-        });
-        let access = FrameAccess::new(&self.tracker, true, suspended);
+        let access = FrameAccess::new(&self.tracker, true);
         self.mode = access.next_mode(self.mode, || false);
         let policy = access.card_policy();
         // Eligibility only. This run has no guide, mouse, card or OCR result.
         let can_craft = access.can_craft(self.mode, false);
         if self.tracker.awaiting_game() {
-            assert!(self.classes.trusted().is_none());
             assert!(!access.show && self.mode == WorkMode::Idle);
-            assert_eq!(policy, CardPolicy::Skip);
-            assert!(!can_craft);
-        }
-        if suspended {
-            assert!(self.classes.trusted().is_none());
-            assert_eq!(access.page(), Scene::Idle);
             assert_eq!(policy, CardPolicy::Skip);
             assert!(!can_craft);
         }
         let pending = self.tracker.needs_confirmation();
         let mode = format!("{:?}", self.mode);
         let result = serde_json::json!({
-            "hero":hero, "frame_id":record.frame_id, "timestamp_ms":record.timestamp_ms,
+            "frame_id":record.frame_id, "timestamp_ms":record.timestamp_ms,
             "mode":mode, "input":self.tracker.input, "revoked":revoked, "pending":pending,
             "active":format!("{:?}", self.tracker.actionable()),
             "authorized":format!("{:?}", access.page()), "show":access.show,
             "card_policy":format!("{policy:?}"), "can_craft":can_craft,
             "awaiting_game":self.tracker.awaiting_game(),
-            "identity":self.classes.status(), "suspended":suspended,
         });
         if let Some(want) = expected {
-            want.trusted.check(&record.file, "trusted", self.classes.trusted(), errors);
             if want.mode != mode
-                || want.suspended.is_some_and(|v| v != suspended)
                 || want.pending != pending
                 || want.revoked.is_some_and(|v| v != revoked)
                 || want.show.is_some_and(|v| v != access.show)

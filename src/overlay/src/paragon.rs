@@ -82,7 +82,7 @@ impl Mark {
         }
     }
 
-    fn ink_extent(&self) -> f32 {
+    pub(crate) fn ink_extent(&self) -> f32 {
         // The miter at each corner of the gate extends past the line centre.
         let edge = if self.kind == MarkKind::Gate { std::f32::consts::FRAC_1_SQRT_2 } else { 0.5 };
         self.radius() + edge * self.stroke()
@@ -94,7 +94,6 @@ pub struct ParagonView {
     pub clip: RectI,
     pub marks: Vec<Mark>,
     pub boards: Vec<String>,
-    pub needs_class_confirmation: bool,
     pub instruction: Option<String>,
     pub controls: Vec<RectI>,
     pub orientation_ok: Option<RectI>,
@@ -109,10 +108,6 @@ pub struct ParagonView {
 impl ParagonView {
     #[cfg(test)]
     pub(crate) fn hover_bounds(&self) -> Option<RectI> { self.hover_rect }
-
-    pub(crate) fn waiting_for_class(field: Field) -> Self {
-        Self { clip: field.clip, needs_class_confirmation: true, ..Self::default() }
-    }
 
     // The tooltip is located after the board. Its edge can cover the outer
     // samples even when the smaller route ring remains entirely visible.

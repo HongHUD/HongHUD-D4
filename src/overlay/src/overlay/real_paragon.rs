@@ -21,20 +21,15 @@ pub(crate) fn inspect(
     let index = selection.variant;
     selection.build.validate_selection(index).unwrap();
     let build = Arc::new(selection.build.with_skill_plans());
-    let class = CharacterClass::ALL
-        .into_iter()
-        .find(|c| c.id() == build.class_name)
-        .unwrap();
     let variant = &build.variants[index];
     let (width, height) = (frame.width, frame.height);
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let mut guide = ParagonGuide::new(&data);
     guide.enable_background(build.clone(), index).unwrap();
-    // Condition the static observation on the supplied guide class. No pointer
-    // data or motion. Only finish the worker's reply to the original frame.
+    // Use only the supplied guide and the worker reply to the original frame.
     let cursor = (-1., -1.);
     let now = Instant::now();
-    let initial = guide.update(source, field, &build, variant, true, cursor, false);
+    let initial = guide.update(source, field, &build, variant, cursor, false);
     let mut view = if initial.instruction.is_some() && !initial.controls.is_empty() {
         initial
     } else {
@@ -49,7 +44,7 @@ pub(crate) fn inspect(
             );
             std::thread::yield_now();
         }
-        guide.update(source, field, &build, variant, true, cursor, false)
+        guide.update(source, field, &build, variant, cursor, false)
     };
     // Resolving a controller gate can launch a second job for the title.
     // Drain only that job on the original, without advancing a frame sequence.
@@ -60,7 +55,7 @@ pub(crate) fn inspect(
             if !guide.pending_picker_title() { break; }
             std::thread::sleep(Duration::from_millis(1));
         }
-        view = guide.update(source, field, &build, variant, true, cursor, false);
+        view = guide.update(source, field, &build, variant, cursor, false);
     }
     let solve_us = now.elapsed().as_micros();
     let mut layer = Direct2DOverlay::layer(
@@ -90,7 +85,6 @@ pub(crate) fn inspect(
         target,
         Some(frame.pixels),
         &content,
-        Some(class),
         || {
             finished = true;
             false
@@ -120,6 +114,46 @@ pub(crate) fn inspect(
             serde_json::json!([x, y, mark.pitch, format!("{:?}", mark.kind), mark.active])
         })
         .collect();
+    // The icon and caption are drawn after the rings. Checking the ring
+    // centres alone cannot catch a pill covering a neighbouring outline.
+    let mut glyph_labels = Vec::new();
+    if let Some(summary) = cues.summary {
+        let marks = || view.visible_marks(width as i32, height as i32);
+        for (mark, _) in marks().filter(|(m, _)| m.label.as_deref() == Some(summary)) {
+            assert!(mark.kind == MarkKind::Glyph
+                && marks().filter(|(m, _)| m.kind == MarkKind::Glyph).count() == 1
+                && !cues.placed.iter().any(|(owner, _)| std::ptr::eq(*owner, mark)),
+                "{id}: ambiguous or repeated node caption in HUD");
+        }
+    }
+    for &(owner, r) in &cues.placed {
+        let text = owner.label.as_deref().unwrap();
+        for (mark, (x, y)) in view.visible_marks(width as i32, height as i32) {
+            let edge = mark.ink_extent();
+            assert!(
+                x + edge <= r.x as f32 || x - edge >= (r.x + r.w) as f32
+                    || y + edge <= r.y as f32 || y - edge >= (r.y + r.h) as f32,
+                "{id}: caption {text:?} at {r:?} overlaps {:?} at ({x}, {y})", mark.kind
+            );
+        }
+        // Ignore any glyph art and the border. White, gold and idle captions
+        // all have bright red and green channels over the dark backing.
+        let icon = owner.kind == MarkKind::Glyph && crate::paragon::glyph_art(&build.class_name, text).is_some();
+        let left = r.x + if icon { 32 } else { 0 };
+        let mut ink = 0;
+        for y in r.y + 3..r.y + r.h - 3 {
+            for x in left + 3..r.x + r.w - 3 {
+                let i = (y as usize * width + x as usize) * 4;
+                ink += usize::from(pixels[i + 2] > 150 && pixels[i + 1] > 100);
+            }
+        }
+        assert!(ink > 15, "{id}: missing caption text for {text:?}");
+        if owner.kind == MarkKind::Glyph {
+            glyph_labels.push(serde_json::json!({
+                "name": text, "rect": [r.x, r.y, r.w, r.h], "text_ink": ink
+            }));
+        }
+    }
     let mut labels = Vec::new();
     for (index, &(name, r, hint)) in cues.titles.iter().enumerate() {
         let clip = view.clip;
@@ -207,6 +241,9 @@ pub(crate) fn inspect(
         "solve_us": solve_us, "render_us": render_us,
         "tooltip": view.hover_bounds().map(|r| [r.x, r.y, r.w, r.h])
     });
+    if !glyph_labels.is_empty() {
+        result["glyph_labels"] = serde_json::Value::Array(glyph_labels);
+    }
     if !view.controls.is_empty() {
         assert!(view.located(width as i32, height as i32), "{id}: visible controls reported as waiting");
         result["controls"] = serde_json::json!(view.controls.iter().map(|r| {

@@ -106,8 +106,6 @@ struct SkillSignature {
 }
 
 mod skill_arms;
-mod identity;
-pub(crate) use identity::{identify_class, tree_clip};
 
 struct SkillTemplate {
     arms: Vec<Vec<skill_arms::Tip>>,
@@ -167,8 +165,8 @@ impl AnchorHit {
 pub struct SkillTreeMatcher {
     skills: std::sync::Arc<Vec<SkillTemplate>>,
     tmpls: std::sync::Arc<Vec<HubTemplate>>,
-    require_class_match: bool,
-    class_confirmed: bool,
+    // Standalone matcher only; selected guides cannot lock on shared hubs alone.
+    allow_generic_hubs: bool,
     skill_view: Option<ViewKind>,
     // Measured once on each acquisition frame. Never inherited by another search.
     drawer: Option<crate::skill_progress::drawer::Drawer>,
@@ -418,7 +416,7 @@ impl SkillTreeMatcher {
             HUB_SPECS
                 .into_iter()
                 .map(|(name, x, y)| (assets_dir.join(name), x, y, false, false)),
-            false,
+            true,
         )
     }
 
@@ -442,9 +440,10 @@ impl SkillTreeMatcher {
                     }
                     (path, hub.x, hub.y, hub.distinctive, hub.unique_icon)
                 }),
-                true,
+                false,
             )?
         };
+        matcher.allow_generic_hubs = false;
         let mut signatures: std::collections::HashMap<String, Vec<SkillSignature>> =
             serde_json::from_str(include_str!("../../../data/assets/skill_tree_anchors.json"))?;
         let mut layouts: std::collections::HashMap<String, Vec<skill_arms::Layout>> =
@@ -492,7 +491,7 @@ impl SkillTreeMatcher {
 
     fn from_templates(
         specs: impl IntoIterator<Item = (std::path::PathBuf, f32, f32, bool, bool)>,
-        require_class_match: bool,
+        allow_generic_hubs: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut tmpls = Vec::new();
         for (path, hx, hy, distinctive, unique_icon) in specs {
@@ -545,8 +544,7 @@ impl SkillTreeMatcher {
         Ok(Self {
             tmpls: tmpls.into(),
             skills: Default::default(),
-            require_class_match,
-            class_confirmed: false,
+            allow_generic_hubs,
             skill_view: None,
             drawer: None,
             motion: TreeMotion::default(),
@@ -559,8 +557,7 @@ impl SkillTreeMatcher {
         Self {
             skills: self.skills.clone(),
             tmpls: self.tmpls.clone(),
-            require_class_match: self.require_class_match,
-            class_confirmed: self.class_confirmed,
+            allow_generic_hubs: self.allow_generic_hubs,
             skill_view: self.skill_view,
             drawer: None,
             motion: TreeMotion::default(),
@@ -589,17 +586,12 @@ impl SkillTreeMatcher {
         self.lost_since = None;
     }
 
-    pub fn needs_class_evidence(&self) -> bool {
-        self.require_class_match && !self.class_confirmed
-    }
-
-    pub fn set_skill_view(&mut self, view: Option<ViewKind>, confirmed: bool) -> bool {
-        let changed = self.skill_view != view || (self.class_confirmed && !confirmed);
+    pub fn set_skill_view(&mut self, view: Option<ViewKind>) -> bool {
+        let changed = self.skill_view != view;
         if changed {
             self.reset();
         }
         self.skill_view = view;
-        self.class_confirmed = confirmed;
         changed
     }
 
@@ -1047,13 +1039,35 @@ impl SkillTreeMatcher {
             return None;
         }
         hits.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        let is_class_anchor = |hit: &(f32, usize, f32, f32, f32, f32)| {
-            !self.require_class_match
-                || ((self.class_confirmed || self.tmpls[hit.1].distinctive) && hit.0 >= 0.70)
+        let supports_guide = |hit: &(f32, usize, f32, f32, f32, f32)| {
+            let tmpl = &self.tmpls[hit.1];
+            hit.0 >= 0.70 && (tmpl.distinctive || tmpl.unique_icon)
         };
-        for &h1 in hits.iter().filter(|hit| is_class_anchor(hit)) {
+        let refine_pose = |pose: (f32, f32, f32), shared_only: bool| {
+            if cancelled() {
+                return None;
+            }
+            let zoomed_in = pose.0 * SKILL_ART_WIDTH >= fh as f32 * 0.043;
+            if !shared_only && !zoomed_in {
+                return Some(pose);
+            }
+            // A shared pair fixes geometry but needs corroboration from the guide's art.
+            // At lower zoom keep the hub geometry even when art corroborates it.
+            match self.refine_with_pair(bgra, fw, fh, roi, pose) {
+                Some(refined) if zoomed_in => Some(refined),
+                Some(_) => Some(pose),
+                None if shared_only => None,
+                None => Some(pose),
+            }
+        };
+        // Each template has one hit, in descending score order. Reversing
+        // a pair would repeat the same pose and skill-art verification.
+        for (i, &h1) in hits.iter().enumerate() {
+            if !self.allow_generic_hubs && h1.0 < 0.70 {
+                break;
+            }
             let t1 = &self.tmpls[h1.1];
-            for &h2 in hits.iter().filter(|hit| hit.1 != h1.1) {
+            for &h2 in &hits[i + 1..] {
                 let t2 = &self.tmpls[h2.1];
                 let dx = t2.hx - t1.hx;
                 let dy = t2.hy - t1.hy;
@@ -1067,22 +1081,26 @@ impl SkillTreeMatcher {
                 {
                     let tx = 0.5 * ((h1.2 - t1.hx * scale) + (h2.2 - t2.hx * scale));
                     let ty = 0.5 * ((h1.3 - t1.hy * scale) + (h2.3 - t2.hy * scale));
-                    return Some((scale, tx, ty));
+                    let shared_only = !self.allow_generic_hubs
+                        && !supports_guide(&h1)
+                        && !supports_guide(&h2);
+                    if let Some(pose) = refine_pose((scale, tx, ty), shared_only) {
+                        return Some(pose);
+                    }
                 }
             }
         }
 
-        // A shared hub alone cannot establish the canvas pose. With an active
-        // tab candidate require a unique hub, a geometric pair, or skill art.
+        // Only a unique hub may establish a selected guide's pose on its own.
         let &h1 = hits.iter().find(|hit| {
-            is_class_anchor(hit) && (self.tmpls[hit.1].unique_icon
-                || (!self.require_class_match && self.skill_view.is_none()))
+            (hit.0 >= 0.70 && self.tmpls[hit.1].unique_icon)
+                || (self.allow_generic_hubs && self.skill_view.is_none())
         })?;
         let t1 = &self.tmpls[h1.1];
         let s = h1.5;
         let tx = h1.2 - t1.hx * s;
         let ty = h1.3 - t1.hy * s;
-        Some((s, tx, ty))
+        refine_pose((s, tx, ty), false)
     }
 
     fn inside_skill_canvas(fw: usize, fh: usize, roi: RectI, drawer: Option<crate::skill_progress::drawer::Drawer>, x: f32, y: f32, margin: f32) -> bool {
@@ -1498,14 +1516,7 @@ impl SkillTreeMatcher {
             self.drawer=crate::skill_progress::drawer::bounds(&RimFrame{pixels:bgra,width:fw,height:fh},view);
             if let Some((scale, tx, ty)) =
                 match self.match_hubs_pyramid(bgra, fw, fh, roi, view == ViewKind::Panel, peaks, &cancelled) {
-                    Some(pose)
-                        if self.class_confirmed
-                            && pose.0 * SKILL_ART_WIDTH >= fh as f32 * 0.043 =>
-                    {
-                        self.refine_with_pair(bgra, fw, fh, roi, pose)
-                            .or(Some(pose))
-                    }
-                    None if self.class_confirmed && !self.skills.is_empty() && !cancelled() => {
+                    None if !self.skills.is_empty() && !cancelled() => {
                         self.match_skill_pair(bgra, fw, fh, roi, &cancelled)
                     }
                     hub => hub,
@@ -1548,7 +1559,7 @@ mod tests {
         let assets = data.join("assets");
         let build = BuildData::load(&project.join("../../test/fixtures/build_25BM.json")).unwrap();
         let mut matcher = SkillTreeMatcher::for_build(&assets, &assets, &build).unwrap();
-        matcher.set_skill_view(Some(view), true);
+        matcher.set_skill_view(Some(view));
         let path = project.join(format!("../../test/fixtures/skill-pair-{name}.webp"));
         let crop = image::open(path).unwrap().to_rgba8();
         let mut pixels = vec![0; 2560 * 1440 * 4];
@@ -1569,40 +1580,6 @@ mod tests {
             assert!(((clip.w + 4) as f32 * 1440. / h as f32 - 906.).abs() <= 1.);
             assert!(search.x < clip.x && search.y < clip.y);
         }
-    }
-
-    #[test]
-    fn stationary_tree_waits_for_class_then_resumes_on_the_same_pixels() {
-        use std::time::Duration;
-        let (mut matcher, pixels) = cold_fixture("full", 1600, 0, ViewKind::Fullscreen);
-        // Use the imported guide policy with the existing skill-pair crop.
-        // The legacy fixture itself has no class-specific hub metadata.
-        matcher.require_class_match = true;
-        matcher.set_skill_view(Some(ViewKind::Fullscreen), false);
-        assert!(matcher.needs_class_evidence());
-        let mut search = crate::skill_search::SkillSearch::new().unwrap();
-        let cursor = (800.0, 800.0);
-        let now = Instant::now();
-        search.submit(&matcher, &pixels, 2560, 1440, cursor, false, true, now);
-        assert!(search.pending());
-        while search.pending() {
-            assert!(search.poll(&mut matcher, now).is_none());
-            assert!(now.elapsed() < Duration::from_secs(30));
-            std::thread::sleep(Duration::from_millis(3));
-        }
-        let later = now + Duration::from_secs(60);
-        search.observe(&pixels, 2560, matcher.view_clip(2560, 1440));
-        search.submit(&matcher, &pixels, 2560, 1440, cursor, false, true, later);
-        assert!(!search.pending());
-        matcher.set_skill_view(Some(ViewKind::Fullscreen), true);
-        // The matcher itself must release the class gate even on an unchanged
-        // frame. The main loop additionally resets the backoff on class change.
-        search.submit(&matcher, &pixels, 2560, 1440, cursor, false, true, later);
-        while search.poll(&mut matcher, later).is_none() {
-            assert!(search.pending() && now.elapsed() < Duration::from_secs(60));
-            std::thread::sleep(Duration::from_millis(3));
-        }
-        assert!(matcher.has_reference());
     }
 
     #[test]
@@ -1631,9 +1608,9 @@ mod tests {
             assert_eq!(image.dimensions(), (2560, 1440));
             for pixel in image.pixels_mut() { pixel.0.swap(0, 2); }
             for generic_candidate in [false, true] {
-                matcher.set_skill_view(None, false);
+                matcher.set_skill_view(None);
                 let mut current = MatchResult::idle(0.0);
-                assert!(update_skill_candidate(&mut matcher, &mut current, tab(&tree), true));
+                assert!(update_skill_candidate(&mut matcher, &mut current, tab(&tree)));
                 assert!(!current.locked);
                 current = matcher.acquire_bgra(&tree, 2560, 1440, cursor);
                 assert!(current.locked);
@@ -1646,7 +1623,7 @@ mod tests {
                 } else {
                     tab(image.as_raw())
                 };
-                let changed = update_skill_candidate(&mut matcher, &mut current, menu, true);
+                let changed = update_skill_candidate(&mut matcher, &mut current, menu);
                 if generic_candidate {
                     assert!(!changed);
                     assert!(matcher.track_bgra(&image, 2560, 1440, cursor, false).is_none());

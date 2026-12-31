@@ -1,7 +1,7 @@
 //! Synchronous panel readers. No window access or decisions about painting.
 use super::{Page, Plans, WorkMode};
 use crate::{
-    character_class::CharacterClass, expertise, paragon::Frame, telemetry, warplan, BuildData,
+    expertise, paragon::Frame, telemetry, warplan, BuildData,
 };
 
 #[derive(Default)]
@@ -28,12 +28,11 @@ impl Page {
         build: &BuildData,
         index: usize,
         plans: &Plans,
-        class: Option<CharacterClass>,
         scene: crate::scene::Scene,
         gpu: Option<crate::capture::Evidence>,
         branch: &mut super::schedule::BranchChange,
     ) -> Change {
-        self.read_panel_with_gpu(frame, build, index, plans, class, scene, gpu, branch, None)
+        self.read_panel_with_gpu(frame, build, index, plans, scene, gpu, branch, None)
     }
 
     pub(crate) fn read_panel_with_gpu(
@@ -42,7 +41,6 @@ impl Page {
         build: &BuildData,
         index: usize,
         plans: &Plans,
-        class: Option<CharacterClass>,
         scene: crate::scene::Scene,
         gpu: Option<crate::capture::Evidence>,
         branch: &mut super::schedule::BranchChange,
@@ -51,8 +49,9 @@ impl Page {
         match self.mode {
             WorkMode::Expertise => {
                 let _probe = telemetry::span("expertise_probe");
-                let weapon = expertise::read(frame, build, index, class);
-                let other = plans.mechanics.visible(scene, class);
+                let weapon = (scene == crate::scene::Scene::Expertise)
+                    .then(|| expertise::read(frame, build, index)).flatten();
+                let other = plans.visible_mechanic(scene);
                 let redraw = (self.expertise_view, self.panels.mechanic) != (weapon, other);
                 (self.expertise_view, self.panels.mechanic) = (weapon, other);
                 Change {
@@ -89,7 +88,7 @@ impl Page {
             WorkMode::Assignment => {
                 let _probe = telemetry::span("assignment_probe");
                 let views = self.assignment_reader.views(
-                    frame, build, index, class.map(|c| c.id()), gpu.and_then(|g| g.bar_pose),
+                    frame, build, index, gpu.and_then(|g| g.bar_pose),
                 );
                 let redraw = (self.panels.assignment, self.panels.arsenal) != views;
                 (self.panels.assignment, self.panels.arsenal) = views;
@@ -110,7 +109,7 @@ impl Page {
                 let _probe = telemetry::span("soul_shards_probe");
                 Change::update(
                     &mut self.panels.shards,
-                    plans.shards.and_then(|p| p.read(frame, class)),
+                    plans.shards.and_then(|p| p.read(frame)),
                     true,
                 )
             }

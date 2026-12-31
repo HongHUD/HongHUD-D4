@@ -40,7 +40,6 @@ impl Direct2DOverlay {
         target: WindowTarget,
         frame: Option<&[u8]>,
         content: &Display<'a>,
-        game_class: Option<CharacterClass>,
     ) -> GuidanceSummary<'a> {
         if !self.visibility.enabled() {
             return GuidanceSummary::default();
@@ -88,10 +87,10 @@ impl Direct2DOverlay {
             }
         } else if affixes[0].or(affixes[1]).is_some_and(|v| v.talisman_slot.is_none()) {
             summary.hidden_details = self.draw_equipment(build, variant, affixes, *feedback);
-        } else if content.pose.locked && variant.unmatched == 0 {
-            summary.skill_summary = self.draw_skill_tree(build, target, frame, content, game_class);
+        } else if content.pose.locked && build.has_skill_targets(variant) {
+            summary.skill_summary = self.draw_skill_tree(build, target, frame, content);
         }
-        self.draw_class_mechanic(content, game_class);
+        self.draw_class_mechanic(content);
         summary
     }
 
@@ -275,18 +274,16 @@ impl Direct2DOverlay {
         0
     }
 
-    unsafe fn draw_class_mechanic(&self, content: &Display<'_>, game_class: Option<CharacterClass>) {
+    unsafe fn draw_class_mechanic(&self, content: &Display<'_>) {
         let Display { ref feedback, plans, .. } = *content;
-        if game_class == Some(CharacterClass::Sorcerer) {
-            if let Some(centered) = feedback.enchant_slots {
-                self.with_panel(if centered { Anchor::Center } else { Anchor::Right }, || {
-                    for mark in feedback.mechanic_marks.marks.into_iter().flatten().filter(|m| m.matched()) {
-                        let r = mark.rect;
-                        let (rx, ry) = (r.w as f32 * 0.5, r.h as f32 * 0.5);
-                        self.draw_enchant(r.x as f32 + rx, r.y as f32 + ry, rx, ry, true);
-                    }
-                });
-            }
+        if let Some(centered) = feedback.enchant_slots {
+            self.with_panel(if centered { Anchor::Center } else { Anchor::Right }, || {
+                for mark in feedback.mechanic_marks.marks.into_iter().flatten().filter(|m| m.matched()) {
+                    let r = mark.rect;
+                    let (rx, ry) = (r.w as f32 * 0.5, r.h as f32 * 0.5);
+                    self.draw_enchant(r.x as f32 + rx, r.y as f32 + ry, rx, ry, true);
+                }
+            });
         } else if feedback.mechanic.is_some() {
             if let Some(plan) = plans {
                 let evidence = feedback.mechanic_marks;

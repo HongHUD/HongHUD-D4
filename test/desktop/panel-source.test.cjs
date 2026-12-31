@@ -39,7 +39,7 @@ test('all host callbacks exist when the panel announces readiness', () => {
   const callbacks = [
     'loadCatalogs', 'loadLanguagePack', 'setShelf', 'historyList', 'removedGuide', 'updateBadge',
     'articleLinks', 'dismissOffer', 'feedback', 'importDone', 'offerError', 'pasteGuide', 'previewGuide',
-    'show', 'selected', 'connecting', 'heroNotice', 'runtime', 'stopped', 'coreUpdated', 'cacheTargetCards',
+    'show', 'selected', 'connecting', 'runtime', 'stopped', 'coreUpdated', 'cacheTargetCards',
     'diagnosticsSettings', 'updateStatus', 'bossSettings', 'bossTick',
   ];
   const scope = {

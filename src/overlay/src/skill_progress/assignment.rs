@@ -87,25 +87,23 @@ impl Reader {
         f: &Frame<'_>,
         build: &BuildData,
         index: usize,
-        class: Option<&str>,
         pose: Option<BarPose>,
     ) -> (Option<View>, Option<crate::arsenal::View>) {
-        let focus = crate::arsenal::focus(f, build, index, class);
-        if matches!(focus, crate::arsenal::Focus::Weapon(_)) || pose.is_none() || class.is_none() {
+        let focus = crate::arsenal::focus(f, build, index);
+        if matches!(focus, crate::arsenal::Focus::Weapon(_)) || pose.is_none() {
             self.pose = None;
         }
-        exclusive(focus, || self.read(f, build.variants.get(index)?, class, pose))
+        exclusive(focus, || self.read(f, build.variants.get(index)?, pose))
     }
 
     pub(crate) fn read(
         &mut self,
         f: &Frame<'_>,
         variant: &BuildVariant,
-        class: Option<&str>,
         pose: Option<BarPose>,
     ) -> Option<View> {
         let plan = variant.skill_plan.as_deref()?;
-        if class != Some(plan.class.as_str()) || !available(variant) || !page(f) {
+        if !available(variant) || !page(f) {
             self.pose = None;
             return None;
         }
@@ -171,16 +169,14 @@ impl Reader {
         f: &Frame<'_>,
         build: &BuildData,
         index: usize,
-        class: Option<&str>,
         pose: Option<BarPose>,
     ) -> serde_json::Value {
         use serde_json::json;
         let variant = &build.variants[index];
         let detected = page(f) || crate::arsenal::page(f);
-        let (assignment, weapon) = self.views(f, build, index, class, pose);
+        let (assignment, weapon) = self.views(f, build, index, pose);
         assert!(detected || (assignment.is_none() && weapon.is_none()));
-        let owner = class.filter(|&name| name == build.class_name);
-        let raw = assignment.or_else(|| self.observe_slots(f, owner?, pose));
+        let raw = assignment.or_else(|| self.observe_slots(f, &build.class_name, pose));
         let encode = |(r, target): (RectI, usize)| json!({"target":target, "bounds":[r.x,r.y,r.w,r.h]});
         // Expose the component calculation separately from the page-gated
         // publication. This is not an assertion that a popup was visible.
@@ -189,7 +185,7 @@ impl Reader {
         let bindings: [_; 6] = std::array::from_fn(|i| {
             let plan = variant.skill_plan.as_deref()?;
             let goal = plan.slots[i].as_ref()?;
-            let state = if owner == Some(plan.class.as_str()) && supported(&plan.class, goal.icon) {
+            let state = if build.class_name == plan.class && supported(&plan.class, goal.icon) {
                 bar.binding(goal.icon)
             } else {
                 Binding::Unknown

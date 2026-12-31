@@ -33,7 +33,6 @@ interface OverlayStatus {
   visible: boolean;
   visibility_requested?: boolean;
   state: string;
-  game_class?: string | null;
   last_match?: string | null;
   last_problem?: string | null;
   error?: string | null;
@@ -75,5 +74,5 @@ type PanelCommand =
   | {import: string; online: boolean; articleUrl?: string}
   | {offer_ticket: number; choose_index?: number; save_update?: true; favorite_only?: boolean}
   | {core_affix: string; checked: boolean; bd: string; build_key: number}
-  | {variant: number; build_key: number; linkHero?: number}
+  | {variant: number; build_key: number}
   | ({targetCard: number; variant: number; index: number} & CardPreview);

@@ -117,15 +117,11 @@ impl Live {
             // authorizes a reader, and an incorrect prediction falls back to CPU.
             let matcher = work.jobs.matcher.as_ref();
             let dragging = pressed || work.page.drag_settle.check_at.is_some();
-            let classes = &surface.observations.classes;
-            let hero = classes.trusted();
-            let eligible = controls.visible
-                && !classes.suspended()
-                && hero.is_none_or(|c| c.id() == self.guide.build.class_name);
             let variant = &self.guide.build.variants[layer.overlay.variant_idx];
             let prediction = match surface.observations.scenes.observed() {
                 scene @ Scene::SkillTree(_)
-                    if eligible
+                    if controls.visible
+                        && work.plans.skill_tree
                         && matcher.is_some_and(|m| {
                             work.jobs
                                 .skills
@@ -135,21 +131,20 @@ impl Live {
                     scene
                 }
                 scene @ Scene::Paragon(_)
-                    if eligible
-                        && hero.is_some()
+                    if controls.visible
                         && !variant.paragon.is_empty()
                         && work.jobs.paragon.wants_gpu(now) =>
                 {
                     scene
                 }
-                Scene::Warplan if eligible && work.page.warplan_anchor_search => Scene::Warplan,
+                Scene::Warplan if controls.visible && work.page.warplan_anchor_search => Scene::Warplan,
                 _ => Scene::Unknown,
             };
             let previous = surface.observations.scenes.observed();
             surface.capturer.request(capture::Request {
                 snapshot: active.snapshot,
                 slot: slot_request.is_some(),
-                cards: eligible
+                cards: controls.visible
                     && controls.has_affix_targets
                     && !previous.ends_character()
                     && !matches!(previous, Scene::Equipment | Scene::Talisman)
@@ -159,7 +154,7 @@ impl Live {
                 revision: self.guide.applied_revision,
                 epoch: surface.epoch,
             }, matcher);
-            self.grab(target)
+            self.grab()
         } else {
             let status = if surface.failed {
                 CaptureStatus::Error
@@ -195,10 +190,7 @@ impl Live {
         }
     }
 
-    fn grab(
-        &mut self,
-        target: capture::WindowTarget,
-    ) -> (CaptureStatus, Option<(Instant, Instant)>) {
+    fn grab(&mut self) -> (CaptureStatus, Option<(Instant, Instant)>) {
         let surface = &mut self.surface;
         let layer = &mut self.layer;
         let work = &mut self.work;
@@ -214,7 +206,7 @@ impl Live {
             // A malformed surface cannot retain even a same-size overlay.
             // Revoke once before polling any work scheduled on the old one.
             surface.epoch += 1;
-            work.invalidate(surface, layer, Invalidation::Fault(target));
+            work.invalidate(surface, layer, Invalidation::Fault);
         }
         if status == CaptureStatus::Error && !surface.failed {
             telemetry::event(
@@ -248,13 +240,10 @@ impl Live {
         let surface = &mut self.surface;
         let layer = &mut self.layer;
         let work = &mut self.work;
-        let previous_class = surface.observations.classes.trusted();
-        let was_suspended = surface.observations.classes.suspended();
         let input = surface.capturer.input(&surface.pixels);
         let dimensions_match = dimensions_match && input.is_some();
         let (new_frame, usable) = surface.observations.capture(status, dimensions_match);
         let scene_tracker = &mut surface.observations.scenes;
-        let class_tracker = &mut surface.observations.classes;
         let payload = input.as_ref().filter(|_| usable);
         let mut input_changed = false;
         let previous_bar = scene_tracker.gpu.and_then(|g| g.bar_pose);
@@ -273,7 +262,7 @@ impl Live {
             surface.failed = false;
             let (observed, revoked) = {
                 let _page = telemetry::span("page_probe");
-                scene_tracker.observe_input(payload, surface.capturer.evidence())
+                scene_tracker.observe_input(payload, surface.capturer.evidence(), work.plans.mechanic_tab())
             };
             input_changed = revoked;
             surface.observations.warplan.observe(observed, now);
@@ -296,23 +285,6 @@ impl Live {
             work.end_hover();
             layer.need_redraw = true;
         }
-        if let Some(payload) = payload {
-            if !scene_tracker.awaiting_game() || scene_tracker.observed().ends_character() {
-                class_tracker.observe_input(payload, scene_tracker, new_frame, controls.visible, now);
-            }
-            if new_frame && self.guide.desktop.is_some() {
-                surface.hero.observe_capture(&work.readers.ocr, payload, scene_tracker.observed(), now);
-            }
-        } else {
-            surface.hero.clear();
-        }
-        let game_class = class_tracker.trusted();
-        let class_confirmed =
-            game_class.is_some_and(|class| class.id() == self.guide.build.class_name);
-        let wrong_class = game_class.is_some() && !class_confirmed;
-        let blocked = wrong_class || class_tracker.suspended();
-        let class_changed =
-            game_class != previous_class || was_suspended != class_tracker.suspended();
         Evidence {
             new_frame,
             usable,
@@ -320,11 +292,6 @@ impl Live {
             pointer: (x, y),
             pressed,
             button_changed,
-            game_class,
-            class_confirmed,
-            wrong_class,
-            blocked,
-            class_changed,
         }
     }
 }
@@ -356,7 +323,6 @@ impl Frame<'_> {
                     None
                 },
                 confirm_scene: new_frame && self.scenes.needs_confirmation(),
-                class_delay: self.classes.confirmation_delay(now),
             };
             hints.apply(&mut work.pace, now, status, page.mode);
         }

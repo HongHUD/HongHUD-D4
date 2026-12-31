@@ -134,7 +134,7 @@ diff --git a/src/overlay/src/runtime/live/publication.rs b/src/overlay/src/runti
 +                "size":[target.width,target.height],"scene":format!("{game:?}"),
 +                "pending":scenes.needs_confirmation(),"mode":format!("{:?}",work.page.mode),
 +                "input":scenes.input,"changed":scenes.input!=sample.previous_input,"prompts":scenes.gpu.map(|g|g.prompts),
-+                "blocked":evidence.blocked, "guidance":guidance, "show":show,"dirty":dirty,
++                "guidance":guidance, "show":show,"dirty":dirty,
 +                "scans":work.jobs.cards.scans_started(),"global":cards.global,"submitted":tick.submitted,
 +                "cards":format!("{:?}",feedback.cards),
 +                "alt":tick.alt,"choice":tick.choice,"generations":work.jobs.cards.card_generations(),

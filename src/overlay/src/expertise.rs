@@ -2,7 +2,6 @@
 //! The selected technique requires matching *visible* slot and row glyphs.
 //! A red row, a white hover ring or a completed progress bar alone proves nothing.
 use crate::build_data::{class_mechanics::definition, BuildData};
-use crate::character_class::CharacterClass;
 use crate::paragon::Frame;
 
 pub(crate) mod soul_shards;
@@ -380,9 +379,8 @@ pub(crate) fn read(
     f: &Frame<'_>,
     build: &BuildData,
     index: usize,
-    class: Option<CharacterClass>,
 ) -> Option<View> {
-    if class != Some(CharacterClass::Barbarian) || build.class_name != "Barbarian" || !page(f) {
+    if build.class_name != "Barbarian" || !page(f) {
         return None;
     }
     let original = build.variants.get(index)?.source.as_ref()?;
@@ -404,20 +402,6 @@ pub(crate) fn read(
     let badge = mechanics::badge_layout(f.width as i32, f.height as i32, 0, row.title);
     let badge_visible = !badge.into_iter().any(|rect| covers_text(f, rect));
     Some(View { target, selected: selected(f), level, badge_visible })
-}
-
-// A confirmed character always takes precedence. A unique class-specific
-// title can supply a local signal that expires on leaving the panel.
-pub(crate) fn confirmed(
-    tracked: Option<CharacterClass>,
-    scene: crate::scene::Scene,
-) -> Option<CharacterClass> {
-    tracked.or(match scene {
-        crate::scene::Scene::Expertise => Some(CharacterClass::Barbarian),
-        crate::scene::Scene::Mechanic(class) => Some(class),
-        crate::scene::Scene::SoulShards => Some(CharacterClass::Warlock),
-        _ => None,
-    })
 }
 
 #[cfg(test)]
@@ -470,33 +454,26 @@ mod tests {
             let observed = scene::classify(&f, cf);
             assert_eq!(observed, Scene::Expertise, "{name}");
             let mut tracker = SceneTracker::default();
-            let mut classes = crate::character_class::ClassTracker::default();
-            let now = std::time::Instant::now();
             tracker.observe_frame(observed, Some(cf));
-            classes.update(cf, now, false);
-            assert!(confirmed(classes.confirmed(), tracker.actionable()).is_none());
+            assert_eq!(tracker.actionable(), Scene::Idle);
             tracker.observe_frame(observed, Some(cf));
-            classes.update(cf, now + std::time::Duration::from_millis(100), false);
-            let class = confirmed(classes.confirmed(), tracker.actionable());
-            assert_eq!(class, Some(CharacterClass::Barbarian));
+            assert_eq!(tracker.actionable(), Scene::Expertise);
             for (i, expected) in [1, 4, 10, 1, 10, 10, 10].into_iter().enumerate() {
                 let row = &ROWS[i];
                 assert!(row.visible(&f), "{name} {}", row.title);
                 assert_eq!(row.level(&f), Some(expected), "{name} {}", row.title);
             }
-            let actual = read(&f, &b, 4, class).unwrap();
+            let actual = read(&f, &b, 4).unwrap();
             assert_eq!((actual.target, actual.selected, actual.level), (4, Some(4), Some(10)));
             assert!(actual.matched() && actual.summary().contains("技巧槽已选"));
             assert_eq!(actual.line(), (2059, 926, 144));
             // Synthetic author change only. The real 25BM variants all choose polearm.
-            let other = read(&f, &b, 0, class).unwrap();
+            let other = read(&f, &b, 0).unwrap();
             assert_eq!((other.target, other.selected, other.level), (0, Some(4), Some(1)));
             assert_eq!(other.line(), (1960, 278, 120));
             assert!(!other.matched() && other.summary().contains("技巧槽当前为长柄武器专精"));
-            assert!(read(&f, &b, 4, confirmed(Some(CharacterClass::Rogue), observed)).is_none());
             tracker.observe(Scene::Unknown);
-            assert!(confirmed(None, tracker.actionable()).is_none());
-            assert!(read(&f, &b, 4, None).is_none());
+            assert_eq!(tracker.actionable(), Scene::Idle);
         }
     }
 
@@ -509,7 +486,7 @@ mod tests {
             assert!(row.visible(&f), "{}", row.title);
             assert_eq!(row.level(&f), Some(expected), "{}", row.title);
         }
-        let v = read(&f, &build(), 4, Some(CharacterClass::Barbarian)).unwrap();
+        let v = read(&f, &build(), 4).unwrap();
         assert!(v.matched() && v.level == Some(10));
         // The same row was level 1 on the seasonal character. A stale badge
         // must not confirm a new 0/10 counter.
@@ -531,7 +508,7 @@ mod tests {
             for v in y..y + h {
                 p[(v * 2560 + x) * 4..(v * 2560 + x + w) * 4].fill(0);
             }
-            read(&frame(&p), &b, 4, Some(CharacterClass::Barbarian))
+            read(&frame(&p), &b, 4)
         };
         let v = crop(1968, 979, 24, 18).unwrap();
         assert!(v.matched() && v.level.is_none() && v.summary().contains("等级待确认"));
@@ -540,12 +517,11 @@ mod tests {
         assert!(crop(2057, 895, 160, 30).is_none());
         let p = image("side");
         let mut f = frame(&p);
-        let class = Some(CharacterClass::Barbarian);
-        assert!(read(&f, &b, 8, class).is_none());
+        assert!(read(&f, &b, 8).is_none());
         b.variants[4].source.as_mut().unwrap().fields.insert("expertise".into(), json!([]));
-        assert!(read(&f, &b, 4, class).is_none());
+        assert!(read(&f, &b, 4).is_none());
         b.class_catalog = Value::Null;
-        assert!(read(&f, &b, 0, class).is_none());
+        assert!(read(&f, &b, 0).is_none());
         f.width = 2559;
         assert!(!page(&f));
         assert!(!page(&frame(&p[..p.len() - 1])));
@@ -560,10 +536,9 @@ mod tests {
             serde_json::from_slice(&fs::read(root.join("25BM-5.json")).unwrap()).unwrap();
         sel.build.validate_selection(sel.variant).unwrap();
         let b = sel.build.with_class_hints();
-        let class = Some(CharacterClass::Barbarian);
         let rgba = image("axe");
         let f = frame(&rgba);
-        let v = read(&f, &b, sel.variant, class).unwrap();
+        let v = read(&f, &b, sel.variant).unwrap();
         assert_eq!((v.target, v.selected, v.level), (4, Some(4), Some(10)));
         println!("{} {:?}", v.summary(), v.line());
         let root = PathBuf::from(env::var_os("D4_EXPERTISE_WGC").unwrap());
@@ -578,7 +553,7 @@ mod tests {
                 scene::classify(&f, ClassFrame::new(f.pixels, f.width, f.height).unwrap()),
                 Scene::Expertise
             );
-            assert!(read(&f, &b, sel.variant, class).is_none());
+            assert!(read(&f, &b, sel.variant).is_none());
         }
     }
 }

@@ -18,12 +18,11 @@ use crate::{
         WindowTarget,
     },
     card_bench,
-    character_class::{CharacterClass, ClassTracker},
     desktop_session::{BossBadge, DesktopSession, OverlayState, Selection},
     diagnostics_settings::Settings,
     expertise,
     feedback::Feedback,
-    hero_select, load_skill_matcher,
+    load_skill_matcher,
     matcher::MatchResult,
     overlay::Direct2DOverlay,
     panel_text, paragon,
@@ -57,7 +56,7 @@ struct Guide {
     last_state: Option<OverlayState>,
 }
 
-/// Sources are window-scoped. A guide change must not erase a confirmed class.
+/// Capture and page evidence belong to the game surface, independent of guide data.
 #[derive(Default)]
 struct Surface {
     epoch: u64,
@@ -68,13 +67,9 @@ struct Surface {
     pixels: capture::ClientBuffer,
     failed: bool,
     observations: Observations,
-    hero: hero_select::Reader,
-    previous_hero: Option<hero_select::Details>,
-    mismatch_since: Option<Instant>,
 }
 
-/// These three readers share the same invalidation boundaries, but the
-/// character reader using the same OCR engine belongs to the surface.
+/// These readers share the same invalidation boundaries.
 struct Readers {
     ocr: Arc<panel_text::Engine>,
     crafting: artisan::Reader,
@@ -157,11 +152,6 @@ struct Evidence {
     pointer: (i32, i32),
     pressed: bool,
     button_changed: bool,
-    game_class: Option<CharacterClass>,
-    class_confirmed: bool,
-    wrong_class: bool,
-    blocked: bool,
-    class_changed: bool,
 }
 
 impl Evidence {
@@ -176,7 +166,6 @@ struct Frame<'a> {
     evidence: &'a Evidence,
     access: FrameAccess<'a>,
     scenes: &'a SceneTracker,
-    classes: &'a ClassTracker,
     pixels: &'a capture::ClientBuffer,
     capturer: &'a ScreenCapturer,
 }

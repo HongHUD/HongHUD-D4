@@ -440,11 +440,10 @@ impl ParagonGuide {
         field: Field,
         build: &BuildData,
         variant: &BuildVariant,
-        confirmed: bool,
         cursor: (f32, f32),
         left_pressed: bool,
     ) -> ParagonView {
-        self.update_with_gpu(input, field, build, variant, confirmed, cursor, left_pressed, None)
+        self.update_with_gpu(input, field, build, variant, cursor, left_pressed, None)
     }
 
     pub fn update_with_gpu(
@@ -453,17 +452,12 @@ impl ParagonGuide {
         field: Field,
         build: &BuildData,
         variant: &BuildVariant,
-        confirmed: bool,
         cursor: (f32, f32),
         left_pressed: bool,
         evidence: Option<&crate::capture::panels::Evidence>,
     ) -> ParagonView {
         let frame = input.frame();
         let profile = evidence.and_then(|ev| ev.projection((frame.width, frame.height), field));
-        if !confirmed {
-            self.clear();
-            return ParagonView::waiting_for_class(field);
-        }
         if !build.paragon_catalog_complete || !(variant.paragon_topology_complete || variant.paragon_partial) {
             self.clear();
             return ParagonView { clip: field.clip, ..ParagonView::default() };
@@ -541,7 +535,7 @@ impl ParagonGuide {
                 }
             }
             let mut result = self.tracking.view_with_background(
-                input, field, build, variant, confirmed, (cursor, left_pressed), self.search.as_mut(), profile,
+                input, field, build, variant, (cursor, left_pressed), self.search.as_mut(), profile,
             );
             result.mask_tooltip(board_tooltip(frame, field, cursor, &result));
             if let Some(card) = result.hover_rect {

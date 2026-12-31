@@ -308,6 +308,14 @@ impl Direct2DOverlay {
         ).unwrap();
         layer.variant_idx = variant;
         layer.affix_details = true;
+        let composed = native_panel.is_some() && std::env::var_os("D4_SLOT_COMPOSED").is_some();
+        if composed {
+            let selection: crate::desktop_session::Selection = serde_json::from_slice(
+                &fs::read(dir.join(crate::session::SELECTION_FILE)).unwrap(),
+            ).unwrap();
+            assert_eq!((selection.revision, selection.variant), (revision, variant));
+            layer.bind_target_cards(selection.session_id);
+        }
         // A fresh layer with no export exercises the real text layout on the
         // same recognized item. Do not change the guide or touch the image.
         if native_panel.is_some() {
@@ -322,8 +330,49 @@ impl Direct2DOverlay {
         let display = crate::runtime::Display {
             affixes, feedback, ..Default::default()
         };
+        if composed {
+            // Exercise the actual compositor and current selection's exported
+            // card on a hidden window. No game frame is changed or presented.
+            layer.width = width as i32;
+            layer.height = height as i32;
+            let bounds = layer.composition_bounds(target, &display, true);
+            assert!(bounds == target);
+            layer.select_board_target(true, bounds);
+            assert!(layer.board_target_active);
+            layer.card_plane = true;
+            layer.board_surface.as_ref().unwrap().begin_frame();
+            let mut finished = false;
+            assert!(!layer.draw(build, target, Some(frame.pixels), &display, &mut || {
+                finished = true;
+                false
+            }));
+            assert!(finished && !layer.window_shown);
+            assert_eq!(layer.detail_panel, native_panel);
+            let surface = layer.board_surface.as_ref().unwrap();
+            let pixels = surface.inspect_draw().unwrap();
+            let rows = affixes.map(|view| view.map(|v| {
+                for (index, _, _) in &v.stats {
+                    let r = v.rows[*index];
+                    assert!(r.x >= 0 && r.y >= 0 && (r.x + r.w) <= width as i32 && (r.y + r.h) <= height as i32);
+                    // Adjacent washes can share a boundary row. Require this
+                    // stat's solid left stripe through the middle of its box.
+                    let inset = (r.h / 4).max(2);
+                    assert!(r.h > 2 * inset && r.w >= 2);
+                    for y in r.y + inset..r.y + r.h - inset {
+                        let at = 4 * (y as usize * width + (r.x + 1) as usize);
+                        assert!(pixels[at + 3] > 200, "missing stat stripe at {r:?}, y={y}");
+                    }
+                }
+                v.stats.len()
+            }));
+            surface.present().expect("offscreen composition failed");
+            assert!(surface.card_active() && !layer.window_shown);
+            eprintln!("composed gear target={index} painted stat rows={rows:?}");
+            layer.select_board_target(false, target);
+            layer.card_plane = false;
+        }
         let mut finished = false;
-        assert!(!layer.render_if(build, target, Some(frame.pixels), &display, None, || {
+        assert!(!layer.render_if(build, target, Some(frame.pixels), &display, || {
             finished = true;
             false
         }));

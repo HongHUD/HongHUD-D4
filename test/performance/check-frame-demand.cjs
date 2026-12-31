@@ -62,8 +62,7 @@ for (const {id, client: [, , w, h]} of selection) {
         assert.ok(Number.isSafeInteger(row.host_ns) && row.host_ns > 0);
         const optimized = arm && !isControl;
         if (optimized && terminal) {
-          if (row.scene === 'Disconnected') assert.equal(row.bytes, 0);
-          else assert.ok(row.bytes > 0 && row.bytes < w * h * 4);
+          assert.equal(row.bytes, 0, id);
         } else assert.equal(row.bytes, w * h * 4);
         if (optimized && !terminal) {
           assert.ok(['possible', 'absent'].includes(row.probe));

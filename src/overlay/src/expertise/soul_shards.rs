@@ -1,6 +1,6 @@
 //! zhCN, right anchored. The four main crystals are stable across the five hover
 //! states. A white ring is only pointer focus. Fragment icons change by group.
-use super::{distance, mask, pixel, BuildData, CharacterClass, Frame, Mask};
+use super::{distance, mask, pixel, BuildData, Frame, Mask};
 use crate::{
     scene_symbols::{self, Symbol},
     ui_layout::Anchor,
@@ -190,8 +190,8 @@ impl Plan {
         Some(Self { target, fragment })
     }
 
-    pub(crate) fn read(self, f: &Frame<'_>, class: Option<CharacterClass>) -> Option<View> {
-        if class != Some(CharacterClass::Warlock) || !page(f) || !SHARDS[self.target].visible(f) {
+    pub(crate) fn read(self, f: &Frame<'_>) -> Option<View> {
+        if !page(f) || !SHARDS[self.target].visible(f) {
             return None;
         }
         let path = selection_path(f);
@@ -246,7 +246,7 @@ impl View {
 
     pub(crate) fn summary(self, build: &BuildData, index: usize) -> String {
         let target = build
-            .class_hint(index, Some("Warlock"))
+            .class_hint(index)
             .unwrap_or(SHARDS[self.plan.target].name);
         let current = match self.selected {
             Some(_) if self.matched() => "主碎片已选".to_owned(),

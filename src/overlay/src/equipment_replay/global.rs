@@ -256,7 +256,6 @@ fn external_scene_candidates() {
     .unwrap();
     assert!(!cases.is_empty());
     let mut locator = CardLocator::default();
-    let mut reader = crate::skill_progress::identity::Reader::default();
     for (i, path) in cases {
         let mut image = image::load_from_memory(&std::fs::read(path).unwrap())
             .unwrap()
@@ -282,34 +281,18 @@ fn external_scene_candidates() {
         let micros = t.elapsed().as_micros();
         let rect = |r: crate::matcher::RectI| [r.x, r.y, r.w, r.h];
         let pair = found.map(|c| (rect(c.hovered), c.equipped.map(rect)));
-        let vote = reader.read(pixels, width, height);
         let pad = crate::ui_layout::shoulder_tabs(&frame);
-        let emblem = class.class_tab().map(|owner| owner.id());
         let wheel = crate::talisman::tab(&frame);
         let focus = (pad && wheel)
             .then(|| crate::talisman::controller_focus(&frame))
             .flatten();
         let merc = crate::mercenary_panel::tab(&frame);
-        let t = Instant::now();
-        let panel_class = if std::env::var_os("D4_REPLAY_PANEL_CLASS").is_some()
-            && emblem.is_none()
-            && vote == crate::skill_progress::identity::Vote::NoIcon
-        {
-            match page {
-                scene::Scene::SkillTree(view) => {
-                    crate::matcher::identify_class(&frame, view, || false)
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let panel_us = t.elapsed().as_micros();
         println!(
             "REPLAY {}",
             serde_json::json!({"id":i,"scene":format!("{page:?}"),"card_pair":pair,
-            "panel_class":panel_class.map(|answer|answer.hero.id()),"panel_us":panel_us,"page_us":page_us,
-            "pad":pad,"emblem":emblem,"wheel":wheel,"focus":focus,"merc":merc,"worn":locator.lone_equipped_banner(),"bar":format!("{vote:?}"),"us":micros})
+            "page_us":page_us,
+            "pad":pad,"wheel":wheel,"focus":focus,"merc":merc,
+            "worn":found.is_some_and(|cards| cards.lone_equipped_banner()),"us":micros})
         );
     }
 }

@@ -90,12 +90,12 @@ impl Selection {
     }
 }
 
-pub type DesktopStatus = session::Status<OverlayState, crate::hero_select::Details, &'static str>;
-type Snapshot = session::Snapshot<OverlayState, crate::hero_select::Details, &'static str>;
+pub type DesktopStatus = session::Status<OverlayState, &'static str>;
+type Snapshot = session::Snapshot<OverlayState, &'static str>;
 
 impl Snapshot {
     fn next(current: DesktopStatus, previous: Option<&Self>) -> Self {
-        if current.reset_character {
+        if current.clear_history {
             return Self { current, last_match: None, last_problem: None };
         }
         if current.state == OverlayState::ResolutionTooLow {
@@ -103,11 +103,9 @@ impl Snapshot {
             let reason = current.state.label().to_owned();
             return Self { current, last_match: None, last_problem: Some(reason) };
         }
-        // A background status may show where the player left off. On
-        // return the same HWND need not belong to the same character.
+        // Show the last match while away. On return wait for a new observation.
         let previous = previous.filter(|old| current.state == OverlayState::WaitingGame
-            || (old.current.state != OverlayState::WaitingGame
-                && old.current.game_class == current.game_class));
+            || old.current.state != OverlayState::WaitingGame);
         let previous = previous.filter(|old| old.current.revision == current.revision
             && old.current.variant == current.variant && old.current.bd == current.bd);
         let recognized = current.visible && current.error.is_none()
@@ -128,19 +126,15 @@ impl Snapshot {
             current.error.as_deref().or(current.affix_issue).or(match current.state {
                 OverlayState::CaptureError | OverlayState::VisionUnavailable => Some(current.state.label()),
                 OverlayState::RenderError => Some("高亮提交失败，已隐藏旧标记"),
-                OverlayState::ClassMismatch => Some("游戏职业与配装不符，请切换角色或配装"),
-                OverlayState::WaitingParagonClass => Some(current.state.label()),
                 OverlayState::WaitingParagon => Some("巅峰盘定位中，可缩小视野露出盘边或接门"),
-                OverlayState::WaitingTree if current.game_class.is_none() =>
-                    Some("尚未确认职业，打开角色面板后再回到技能树"),
                 OverlayState::WaitingTree => Some("技能树正在定位"),
                 OverlayState::TreeUnavailable => Some("技能定位模板不可用"),
                 OverlayState::WaitingEquipment => Some("装备页等待悬停装备"),
-                OverlayState::WaitingAssignment => Some("技能分配 · 请确认职业、攻略目标及底栏或兵器选择栏"),
+                OverlayState::WaitingAssignment => Some("技能分配 · 请确认攻略目标及底栏或兵器选择栏"),
                 OverlayState::WaitingTalisman => Some("护身符 · 当前方案无可确认的封印或神符"),
                 OverlayState::WaitingMercenary => Some("雇佣兵 · 未确认可见状态或攻略目标"),
                 OverlayState::WaitingSoulShards => Some("灵魂碎片 · 请检查方案和碎片遮挡"),
-                OverlayState::WaitingExpertise => Some("武器专精 · 未确认攻略行，请检查方案和遮挡"),
+                OverlayState::WaitingExpertise => Some(current.state.label()),
                 OverlayState::WaitingWarplan => Some("请露出战争计划分支标题和节点"),
                 OverlayState::MissingWarplan => Some("当前方案无可确认的分支目标"),
                 _ => None,
@@ -301,11 +295,13 @@ mod tests {
             let raw = &b.variants[i].source.as_ref().unwrap().fields;
             let plan = b.class_plan(i).unwrap();
             assert!(!plan.incomplete, "{} #{}", b.bd, i + 1);
-            assert!(b.class_hint(i, None).is_none());
-            let text = b.class_hint(i, Some(&b.class_name));
+            let text = b.class_hint(i);
             assert_eq!(text, plan.summary().as_deref());
             if text.is_none() {
                 assert_eq!((b.bd.as_str(), i), ("25xz", 5));
+                let targets = crate::runtime::Plans::new(&b, i);
+                assert!(targets.has_targets && !b.variants[i].paragon.is_empty());
+                assert!(!targets.skill_tree && !b.hubs.is_empty());
                 empty += 1;
             }
             for choice in &plan.choices {
@@ -386,7 +382,7 @@ mod tests {
 
     fn status(state: OverlayState) -> DesktopStatus {
         DesktopStatus { session_id: None, revision: 1, bd: "25BM".into(), variant: 1, visible: true, visibility_requested: true,
-            state, hero: None, previous_hero: None, game_class: None, reset_character: false, error: None, affix_issue: None }
+            state, clear_history: false, error: None, affix_issue: None }
     }
 
     #[test]
@@ -434,7 +430,8 @@ mod tests {
             ]}
         });
         fs::write(&path, plan.to_string()).unwrap();
-        let first = session.poll().unwrap();
+        let mut first = session.poll().unwrap();
+        first.build = first.build.with_item_power().with_class_hints().with_skill_plans();
         assert_eq!(first.build_key, "a");
         assert_eq!(first.visible, Some(true));
         let mut visibility = crate::runtime::Visibility::new(first.visible.unwrap());
@@ -453,6 +450,7 @@ mod tests {
         assert!(!session.read_failed);
         // The overlay selected the second variant without rewriting selection.json.
         assert!(!recovered.prepare_update(&first.build, &first.build_key, first.revision, 1).unwrap());
+        assert!(first.build.guide_class().is_none());
         assert_eq!(recovered.variant, 1);
         visibility.apply_selection(recovered.visible);
         visibility.update(true, true);
@@ -696,8 +694,8 @@ mod tests {
                 assert_eq!(away.last_problem.as_deref(), Some(state.label()));
                 assert_eq!(away.last_match, history);
 
-                // Recover without losing focus first, so the same revision and
-                // unknown class cannot conceal a stale reason on the next Alt-Tab.
+                // Recover without losing focus first, so the same revision
+                // cannot conceal a stale reason on the next Alt-Tab.
                 let resumed = Snapshot::next(configured(Idle, switch), Some(&paused));
                 assert_eq!(resumed.current.visibility_requested, start != toggle);
                 assert_eq!(resumed.current.visible, start != toggle);
@@ -712,6 +710,9 @@ mod tests {
     fn protocol_serializes_the_shared_state_ids() {
         for &(state, id) in STATE_IDS {
             let snapshot = Snapshot::next(status(state), None);
+            if state == OverlayState::WaitingExpertise {
+                assert_eq!(snapshot.last_problem.as_deref(), Some(state.label()));
+            }
             let json = serde_json::to_value(snapshot).unwrap();
             assert_eq!(json["state"], id);
             assert_eq!(json["last_match"].as_str(), match state {
@@ -725,50 +726,46 @@ mod tests {
 
     #[test]
     fn same_plan_cannot_carry_history_across_characters_or_a_return_to_game() {
-        let game = |state, class| DesktopStatus { game_class: class, ..status(state) };
-        let matched = Snapshot::next(game(OverlayState::Affixes, Some("Barbarian")), None);
-        let idle = Snapshot::next(game(OverlayState::Idle, Some("Barbarian")), Some(&matched));
-        assert_eq!(idle.last_match, Some(OverlayState::Affixes));
-        let other = Snapshot::next(game(OverlayState::ClassMismatch, Some("Paladin")), Some(&idle));
-        assert!(other.last_match.is_none() && other.last_problem.is_some());
-        let background = Snapshot::next(status(OverlayState::WaitingGame), Some(&idle));
-        assert_eq!(background.last_match, Some(OverlayState::Affixes));
-        let back = Snapshot::next(game(OverlayState::Idle, Some("Barbarian")), Some(&background));
-        assert!(back.last_match.is_none());
-
-        // The previous character may have matched an item before their
-        // class could be read. None -> None is still a character boundary.
         let matched = Snapshot::next(status(OverlayState::Affixes), None);
         let idle = Snapshot::next(status(OverlayState::Idle), Some(&matched));
+        assert_eq!(idle.last_match, Some(OverlayState::Affixes));
+        let background = Snapshot::next(status(OverlayState::WaitingGame), Some(&idle));
+        assert_eq!(background.last_match, Some(OverlayState::Affixes));
+        let back = Snapshot::next(status(OverlayState::Idle), Some(&background));
+        assert!(back.last_match.is_none());
+
+        // An idle-to-idle transition can still mark a session exit.
         let lobby = Snapshot::next(DesktopStatus {
-            reset_character: true, ..status(OverlayState::Idle)
+            clear_history: true, ..status(OverlayState::Idle)
         }, Some(&idle));
         assert!(idle.current != lobby.current);
         assert!(lobby.last_match.is_none() && lobby.last_problem.is_none());
         let json = serde_json::to_value(&lobby).unwrap();
-        assert!(json.get("reset_character").is_none());
+        assert!(json.get("clear_history").is_none());
         let next = Snapshot::next(status(OverlayState::Idle), Some(&lobby));
         assert!(next.last_match.is_none());
     }
 
     #[test]
     fn disconnect_clears_board_history_and_problems_before_reconnecting() {
-        let game = |state| DesktopStatus { game_class: Some("Barbarian"), ..status(state) };
-        let board = Snapshot::next(game(OverlayState::ParagonLocked), None);
-        let problem = Snapshot::next(game(OverlayState::WaitingParagon), Some(&board));
+        let board = Snapshot::next(status(OverlayState::ParagonLocked), None);
+        let problem = Snapshot::next(status(OverlayState::WaitingParagon), Some(&board));
         assert_eq!(problem.last_match, Some(OverlayState::ParagonLocked));
         assert!(problem.last_problem.is_some());
         let dialog = Snapshot::next(DesktopStatus {
-            reset_character: crate::scene::Scene::Disconnected.ends_character(),
+            clear_history: crate::scene::Scene::Disconnected.ends_character(),
             ..status(OverlayState::Idle)
         }, Some(&problem));
         let json = serde_json::to_value(&dialog).unwrap();
         assert_eq!(json["state"], "idle");
-        assert!(json.get("reset_character").is_none());
-        for field in ["game_class", "last_match", "last_problem"] {
+        assert!(json.get("clear_history").is_none());
+        for field in ["hero", "previous_hero", "game_class"] {
+            assert!(json.get(field).is_none(), "{field}");
+        }
+        for field in ["last_match", "last_problem"] {
             assert_eq!(json.get(field), Some(&serde_json::Value::Null), "{field}");
         }
-        let reconnected = Snapshot::next(game(OverlayState::Idle), Some(&dialog));
+        let reconnected = Snapshot::next(status(OverlayState::Idle), Some(&dialog));
         assert!(reconnected.last_match.is_none() && reconnected.last_problem.is_none());
     }
 

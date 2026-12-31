@@ -1,13 +1,14 @@
 // One client-space input. Each entry consumes only earlier dispatches.
 // result: red area bits, selection bits, coarse crest, refined crest,
-// modal mask, HUD candidate, then six rail flags and six icon winners.
+// modal mask, HUD candidate, then six rail flags. Keep the following
+// word offsets in sync with the readback layout in vision.rs.
+static const uint selectionHints=12, selectionArgs=16;
+static const uint poses=19, bottomScores=21, edgeScores=31, confirmedHud=35;
+static const uint dividerScores=36, barOriginWord=41, dividerCount=43, promptScores=44;
 Texture2D<float4> frame : register(t0);
 StructuredBuffer<uint> art : register(t1);
-StructuredBuffer<uint> icons : register(t2);
 RWStructuredBuffer<uint> result : register(u0);
-// Each (slot, sampling phase) owns its 256 samples and eight class winners.
-RWStructuredBuffer<uint> previous : register(u1);
-cbuffer Layout : register(b0) { int2 size; int2 origin; uint iconCount; uint promptOffset; uint iconStride; uint4 hints; };
+cbuffer Layout : register(b0) { int2 size; int2 origin; uint promptOffset; uint4 hints; };
 int px(int x) { return (size.y*x+720)/1440; }
 int2 unpackXY(uint xy) { return int2(xy&65535, xy>>16); }
 int3 rgb(int2 p) { return int3(round(frame[origin+p].rgb*255)); }
@@ -64,7 +65,7 @@ void xboxPrompts(uint3 id:SV_DispatchThreadID) {
             if(row==7) best=max(best,ncc(128,a,b,aa,bb,ab,128*64));
         }
     }
-    if(best>=(light>=2 ? .72 : .85)) InterlockedMax(result[140+zone],
+    if(best>=(light>=2 ? .72 : .85)) InterlockedMax(result[promptScores+zone],
         (uint(round(saturate(best)*1000))<<18)|(id.y<<10)|id.x);
 }
 
@@ -170,7 +171,7 @@ void selection(uint3 id:SV_DispatchThreadID){
         ok=selectedRow(p);
     }
     if(ok){
-        InterlockedMax(result[108+id.z],(uint(p.y)<<16)|uint(p.x));
+        InterlockedMax(result[selectionHints+id.z],(uint(p.y)<<16)|uint(p.x));
         InterlockedOr(result[1],1u<<id.z);
     }
 }
@@ -317,7 +318,6 @@ void modal(uint3 gid:SV_GroupID,uint lane:SV_GroupIndex){
 float scale(){return size.y/1152.;}
 int nearest(float x){return int(floor(x+.5));}
 int2 signedXY(uint xy){return int2(int(xy<<16)>>16,int(xy)>>16);}
-static const uint poses=115, bottomScores=117, edgeScores=127, confirmedHud=131;
 int2 anchor(uint layout){
     // PlayerLeft inherits the 390-unit SkillBarContainer inset. The two
     // ActionBar variants differ by 2 layout units in their bottom anchor.
@@ -479,7 +479,7 @@ void dividers(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
     float score=densePart(lane,k,base);
     if(lane==0 && score>=.72){
         uint key=(uint(round(score*65535))<<16)|rankPos(shift);
-        InterlockedMax(result[132+group.y],key);
+        InterlockedMax(result[dividerScores+group.y],key);
     }
 }
 // Choose the most strongly supported common translation. A tooltip can
@@ -491,11 +491,11 @@ void alignBar(){
     int2 seed=anchor(layoutRank!=0 ? 2-(layoutRank&255) : 0);
     uint support=0;
     [unroll] for(uint i=0;i<5;i++){
-        uint candidate=result[132+i];
+        uint candidate=result[dividerScores+i];
         int2 d=offsetOf(candidate&65535);
         uint count=0,exact=0;
         [unroll] for(uint j=0;j<5;j++){
-            uint other=result[132+j];
+            uint other=result[dividerScores+j];
             int2 distance=abs(d-offsetOf(other&65535));
             if(other!=0 && all(distance<=1)) count++;
             if(other!=0 && all(distance==0)) exact++;
@@ -508,11 +508,11 @@ void alignBar(){
         uint rank=(count<<28)|(exact<<24)|proximity;
         if(candidate!=0 && count>=3 && rank>support){support=rank;best=d;}
     }
-    result[137]=base.x+best.x;
-    result[138]=base.y+best.y;
-    result[139]=support>>28;
+    result[barOriginWord]=base.x+best.x;
+    result[barOriginWord+1]=base.y+best.y;
+    result[dividerCount]=support>>28;
 }
-int2 skillOrigin(){return int2(result[137],result[138]);}
+int2 skillOrigin(){return int2(result[barOriginWord],result[barOriginWord+1]);}
 float slotX(uint slot){
     // SkillStack: six 65-unit controls separated by 5 layout units.
     precise float x=skillOrigin().x+(float(slot)-2.5)*70.*size.y/1200.;
@@ -531,111 +531,13 @@ void rails(uint3 group:SV_GroupID,uint lane:SV_GroupIndex){
     float score=densePart(lane,k,base);
     // Keep the winning actual rectangle for diagnostics in the same word:
     // confidence tier, normalized correlation, size variant and translation.
-    // Three aligned separators can corroborate dim borders. These slots
-    // still require two distinct powers before they can identify a hero.
-    float minimum=result[139]>=3 ? .70 : .72;
+    // Three aligned separators can corroborate dim borders.
+    float minimum=result[dividerCount]>=3 ? .70 : .72;
     if(lane==0 && score>=minimum && x>=52*scale() && x+52*scale()<=size.x){
         uint tier=score>=.88 ? 2u : 1u;
         uint key=(tier<<30)|(uint(round(score*65535))<<14)|(group.z<<12)|(4095-group.x);
         InterlockedMax(result[6+slot],key);
     }
-}
-float gray(int2 p){return dot(rgb(p),float3(.299,.587,.114));}
-groupshared uint visible,changed,winners[8];
-groupshared float samples[256],squares[256],sums[256];
-// Profile/layout switches are compile-time constants at each entry point.
-// The shipping shader has neither counters nor a fallback table.
-void matchSkills(uint3 gid,uint i,bool profile,bool baseline){
-    uint slot=gid.x,variant=gid.y;
-    if(i==0) visible=result[6+slot];
-    GroupMemoryBarrierWithGroupSync();
-    if(visible==0) return;
-    precise float side=52*scale();
-    int2 shift=variant==0 ? int2(0,0) : int2((variant-1)%3,(variant-1)/3)-1;
-    precise float2 p=float2(slotX(slot),skillOrigin().y-79.5*scale())+shift*(side/52.)+
-                     (float2(i%16,i/16)-7.5)*side/16.;
-    int2 xy=int2(p);
-    float v=gray(xy);
-    if(variant==0){
-        v=0;
-        for(int j=-1;j<=1;j++) for(int k=-1;k<=1;k++) v+=gray(xy+int2(k,j));
-        v/=9;
-    }
-    uint cache=264*(slot*10+variant);
-    uint outputBase=12+slot*16+(variant==0?0:8);
-    if(i==0) changed=0;
-    if(i<8) winners[i]=0;
-    GroupMemoryBarrierWithGroupSync();
-    if(previous[cache+i]!=asuint(v)) InterlockedOr(changed,1);
-    GroupMemoryBarrierWithGroupSync();
-    if(!changed){
-        if(profile && i==0) InterlockedAdd(result[148],1);
-        if(i<8) InterlockedMax(result[outputBase+i],previous[cache+256+i]);
-        return;
-    }
-    previous[cache+i]=asuint(v);
-    if(i<8) previous[cache+256+i]=0;
-    sums[i]=v;squares[i]=v*v;
-    GroupMemoryBarrierWithGroupSync();
-    [unroll] for(uint n=128;n>0;n>>=1){
-        if(i<n){sums[i]+=sums[i+n];squares[i]+=squares[i+n];}
-        GroupMemoryBarrierWithGroupSync();
-    }
-    float mean=sums[0]/256,variance=squares[0]-sums[0]*mean;
-    samples[i]=v-mean;
-    GroupMemoryBarrierWithGroupSync();
-    if(profile && i==0) InterlockedAdd(result[variance<16384 ? 149 : 150],1);
-    if(variance<16384) return;
-    // Each profession retains its best icon for area and point sampling.
-    // Ten low bits carry the icon index. Equal scores prefer the first one.
-    for(uint icon=i;icon<iconCount;icon+=256){
-        // Adjacent lanes read adjacent icons for the same sample. Preserve
-        // both the order of the dot product and the icon-index tie-break.
-        uint start=baseline ? icon*258 : icon;
-        uint offset=start+(baseline ? 2 : iconStride);
-        uint stride=baseline ? 1 : iconStride;
-        float score=0;
-        [loop] for(uint u=0;u<256;u++) score+=samples[u]*asfloat(icons[offset+u*stride]);
-        score*=rsqrt(variance);
-        if(score>.5){
-            uint word=(uint(round(min(1.,score)*4194303))<<10)|(1023-icon);
-            InterlockedMax(winners[icons[start]],word);
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if(i<8){
-        previous[cache+256+i]=winners[i];
-        InterlockedMax(result[outputBase+i],winners[i]);
-    }
-}
-[numthreads(256,1,1)]
-void skills(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){matchSkills(gid,i,false,false);}
-[numthreads(256,1,1)]
-void skillProfile(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){matchSkills(gid,i,true,false);}
-[numthreads(256,1,1)]
-void skillBaseline(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){matchSkills(gid,i,true,true);}
-
-// Test-only second dispatch. Its first dispatch evaluated variant zero for
-// every slot and every class. The dispatch boundary, not a group barrier,
-// makes those winners visible to all nine independent offset groups.
-[numthreads(256,1,1)]
-void skillOffsetProfile(uint3 gid:SV_GroupID,uint i:SV_GroupIndex){
-    if(i==0){
-        uint best=0,other=0;
-        [unroll] for(uint hero=0;hero<8;hero++){
-            uint score=result[12+gid.x*16+hero]>>10;
-            other=max(other,min(best,score));
-            best=max(best,score);
-        }
-        // Preserve Detector::vote's 0.85 and 0.16 tests. Require one extra
-        // quantization unit so f32 rounding at either boundary always falls
-        // back to the full search. No CPU decision or readback in between.
-        const uint unit=4194303u;
-        gate=(best*100u>=85u*unit+100u && (best-other)*100u>=16u*unit+100u);
-        if(gate!=0 && gid.y==0) InterlockedOr(result[151],1u<<gid.x);
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if(gate==0) matchSkills(gid+uint3(0,1,0),i,true,false);
 }
 // Evaluate cached coordinates with one group per possible right trim.
 // The hint never carries an acceptance or a score across frames.
@@ -693,9 +595,9 @@ void recheck(uint3 id:SV_GroupID,uint lane:SV_GroupIndex){
     if(areas!=3) return;
     // Launch the large selection grid only when both red regions exist.
     if(all(id==0) && lane==0){
-        result[112]=(px(500)+17)/16;
-        result[113]=(px(560)+9)/8;
-        result[114]=4;
+        result[selectionArgs]=(px(500)+17)/16;
+        result[selectionArgs+1]=(px(560)+9)/8;
+        result[selectionArgs+2]=4;
     }
     if(!hints[id.z]) return;
     int2 p=unpackXY(hints[id.z]);
@@ -740,7 +642,7 @@ void recheck(uint3 id:SV_GroupID,uint lane:SV_GroupIndex){
             && best.x>=(strong?.32:.48) && best.x>=best.y+.07;
     }
     if(ok && lane==0){
-        InterlockedMax(result[108+id.z],hints[id.z]);
+        InterlockedMax(result[selectionHints+id.z],hints[id.z]);
         InterlockedOr(result[1],1u<<id.z);
     }
 }

@@ -11,8 +11,7 @@ mod window_replay;
 use crate::desktop_session::BossBadge;
 use crate::affix::{AffixStyle, AffixView};
 use crate::feedback::{single_line, Feedback};
-use crate::build_data::{class_label, BuildData};
-use crate::character_class::CharacterClass;
+use crate::build_data::BuildData;
 use crate::capture::WindowTarget;
 use crate::icon_rim::{IconRim, RimFrame, RimShape};
 use crate::matcher::MatchResult;
@@ -241,7 +240,6 @@ pub struct Direct2DOverlay {
     snapshot_retry: Option<(u8, std::time::Instant)>,
     pub snapshot_requested: Option<u8>,
     pub report_notice: Option<&'static str>,
-    pub mismatch_notice: bool,
     pub boss_notice: Option<BossBadge>,
     pub detail_panel: Option<crate::matcher::RectI>,
     listening_for_zoom: bool,
@@ -877,7 +875,6 @@ impl Direct2DOverlay {
                 snapshot_retry: None,
                 snapshot_requested: None,
                 report_notice: None,
-                mismatch_notice: false,
                 boss_notice: None,
                 detail_panel: None,
                 listening_for_zoom: false,
@@ -1251,7 +1248,6 @@ impl Direct2DOverlay {
         &mut self, build: &BuildData, m: &MatchResult, target: WindowTarget, frame: Option<&[u8]>,
         paragon: Option<&crate::paragon::ParagonView>, warplan: Option<&crate::warplan::WarplanView>,
         expertise: Option<crate::expertise::View>, affixes: [Option<&AffixView>; 2], feedback: Feedback,
-        game_class: Option<CharacterClass>,
     ) -> bool {
         let plans = crate::runtime::Plans::new(build, self.variant_idx);
         let content = crate::runtime::Display {
@@ -1259,13 +1255,12 @@ impl Direct2DOverlay {
                 &RimFrame { pixels, width: target.width, height: target.height }, m.view)),
             pose: *m, skill_cursor: None, paragon, warplan, expertise, affixes, feedback, plans: Some(&plans),
         };
-        self.render_if(build, target, frame, &content, game_class, || true)
+        self.render_if(build, target, frame, &content, || true)
     }
 
     pub fn render_if(
         &mut self, build: &BuildData, target: WindowTarget, frame: Option<&[u8]>,
         content: &crate::runtime::Display<'_>,
-        game_class: Option<CharacterClass>,
         mut authorize: impl FnMut() -> bool,
     ) -> bool {
         self.width = target.width as i32;
@@ -1285,7 +1280,7 @@ impl Direct2DOverlay {
                 return false;
             }
             self.retry_card = false;
-            if self.draw(build, target, frame, content, game_class, &mut authorize) {
+            if self.draw(build, target, frame, content, &mut authorize) {
                 return true;
             }
             if self.board_target_active && self.board_unavailable {
@@ -1300,7 +1295,6 @@ impl Direct2DOverlay {
     fn draw(
         &mut self, build: &BuildData, target: WindowTarget, frame: Option<&[u8]>,
         content: &crate::runtime::Display<'_>,
-        game_class: Option<CharacterClass>,
         authorize: &mut impl FnMut() -> bool,
     ) -> bool {
         // Rebuild all pass-local output, including a fallback after a failed presentation.
@@ -1320,8 +1314,8 @@ impl Direct2DOverlay {
 
             // Never leave an active draw on the render target, even on a revoked frame.
             self.detail_panel = None;
-            let summary = self.draw_guidance(build, target, frame, content, game_class);
-            self.draw_hud(build, content, game_class, summary);
+            let summary = self.draw_guidance(build, target, frame, content);
+            self.draw_hud(build, content, summary);
             if !self.end_draw() || !authorize() {
                 return false;
             }
@@ -1367,7 +1361,7 @@ impl Direct2DOverlay {
             ..Default::default()
         };
         let mut finished = false;
-        assert!(!layer.render_if(build, target, Some(frame.pixels), &display, None, || {
+        assert!(!layer.render_if(build, target, Some(frame.pixels), &display, || {
             finished = true;
             false
         }));

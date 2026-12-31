@@ -171,7 +171,7 @@ fn refund_press_and_release_discard_the_old_pose_and_in_flight_grid() {
     }));
     let update = |guide: &mut ParagonGuide, pressed| {
         let cursor = (center as f32, size as f32 * 0.972);
-        guide.update(&frame, field, &build, &build.variants[0], true, cursor, pressed)
+        guide.update(&frame, field, &build, &build.variants[0], cursor, pressed)
     };
     // A partial build may mark its own visible nodes, never a guessed
     // attachment. Changing the requested rotation invalidates the match.
@@ -183,11 +183,11 @@ fn refund_press_and_release_discard_the_old_pose_and_in_flight_grid() {
     let search = single.search.as_mut().unwrap();
     search.observe(&frame, field, None);
     search.result = Some(solved());
-    let view = single.update(&frame, field, &build, &partial, true, (0., 0.), false);
+    let view = single.update(&frame, field, &build, &partial, (0., 0.), false);
     assert_eq!(view.marks.len(), 1);
     assert!(view.portals.is_empty());
     partial.paragon[0].rotation = 1;
-    assert!(single.update(&frame, field, &build, &partial, true, (0., 0.), false).marks.is_empty());
+    assert!(single.update(&frame, field, &build, &partial, (0., 0.), false).marks.is_empty());
     let (mut guide, _, _) = delayed_picker();
     guide.enable_background(build.clone(), 0).unwrap();
     let search = guide.search.as_mut().unwrap();
@@ -254,7 +254,7 @@ fn controller_picker_cannot_reuse_a_mouse_gate_without_a_visible_board() {
         let class = crate::ClassFrame::new(pixels, w, h).unwrap();
         let crate::scene::Scene::Paragon(field) = crate::scene::classify(&frame, class)
             else { panic!("expected a board or picker"); };
-        guide.update(&frame, field, build, variant, true, cursor, false)
+        guide.update(&frame, field, build, variant, cursor, false)
     };
     let board = update(&mut guide, image.as_raw());
     assert_eq!(board.portals.len(), 1);
@@ -373,7 +373,7 @@ fn replay_controller_picker_and_preview() {
         let class = crate::character_class::ClassFrame::new(frame.pixels, frame.width, frame.height).unwrap();
         let crate::scene::Scene::Paragon(field) = crate::scene::classify(&frame, class)
             else { panic!("expected paragon tab in {capture}"); };
-        let update = |g: &mut ParagonGuide, v: &BuildVariant| g.update(&frame, field, build, v, true, (0.0, 0.0), false);
+        let update = |g: &mut ParagonGuide, v: &BuildVariant| g.update(&frame, field, build, v, (0.0, 0.0), false);
         let mut view = update(&mut guide, variant);
         match modal(&frame, field).unwrap() {
             Modal::Picker { name, preview, controller } => {

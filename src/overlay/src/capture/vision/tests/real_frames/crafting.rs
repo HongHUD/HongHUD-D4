@@ -68,10 +68,10 @@ impl Replay {
         let enabled = self.plans.has_targets && self.selection.visible != Some(false);
         let mut cold = SceneTracker::default();
         let (access, mode) = if let Some(recording) = sequence.filter(|_| enabled) {
-            recording.guide_access(&build.class_name)
+            recording.access(enabled)
         } else {
             cold.observe_frame(scene, Some(class));
-            let access = FrameAccess::new(&cold, enabled, false);
+            let access = FrameAccess::new(&cold, enabled);
             (access, access.next_mode(WorkMode::Idle, || false))
         };
 
@@ -131,7 +131,6 @@ impl Replay {
                     build,
                     frame,
                     display,
-                    sequence.and_then(|s| s.class_access().1),
                 )
         });
 

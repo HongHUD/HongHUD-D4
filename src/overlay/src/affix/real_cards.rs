@@ -143,7 +143,7 @@ pub(crate) fn measure(
     let mut focus = Vec::new();
     let mut locator = CardLocator::default();
     let cards = if guide.is_some() {
-        locator.find::<false>(pixels, (width, height), -1)
+        locator.find_equipment(pixels, (width, height), -1)
     } else {
         locator.unordered(pixels, (width, height))
     };

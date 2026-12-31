@@ -26,9 +26,7 @@ fn offscreen_hellwyrm_rings() {
             None,
             None,
             [None, None],
-            Feedback::default(),
-            None
-        ));
+            Feedback::default()));
     };
     for (mini, x, y, radius) in [(false, 624, 360, 7), (true, 1170, 109, 4)] {
         layer.hellwyrm.marks = crate::hellwyrm::Marks {
@@ -97,9 +95,7 @@ impl Direct2DOverlay {
                 None,
                 None,
                 [None, None],
-                Feedback::default(),
-                None
-            ));
+                Feedback::default()));
         };
         draw(&mut hud);
         let marks = &hud.hellwyrm.marks;

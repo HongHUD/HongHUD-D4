@@ -1,6 +1,6 @@
 # 装备预筛与局部回读验证
 
-[产品计划](../../src/overlay/src/capture/plan.rs)只预测本次采样要做的工作。[原图回放](../../src/overlay/src/capture/vision/tests/real_frames.rs)用完整客户区核对页面和候选，另在连续记录中用真实前一帧决定当前回读范围，并逐字节对照角色详情。独立图之间不传递页面。只有[计时测试](../../src/overlay/src/capture/vision/tests/pipeline/demand.rs)会独立测量每条可选路径的代价。
+[产品计划](../../src/overlay/src/capture/plan.rs)只预测本次采样要做的工作。[原图回放](../../src/overlay/src/capture/vision/tests/real_frames.rs)用完整客户区核对页面和候选，另在连续记录中用真实前一帧决定当前回读范围，并核对选角和断线只取结构化结果时的零像素载荷。独立图之间不传递页面。只有[计时测试](../../src/overlay/src/capture/vision/tests/pipeline/demand.rs)会独立测量每条可选路径的代价。
 
 ## 输入与执行
 
@@ -39,12 +39,29 @@ node $check --compare $manifest $sources "$out/probes.jsonl" "$out/trial.jsonl" 
 
 ## 怎样解释结果
 
-- 全量预筛对照以既有 CPU 全局查找为参照，未提供指针。任何 CPU 阳性被 GPU 排除、缺失完成标记、改变主检测结果或不一致的局部像素都会令相应测试失败。GPU 只排除不满足彩色梯度、跨度、间距、密度和暗区必要条件的原图。保留的候选仍由原逻辑检查卡头、文字、物品强度和精确边界。候选数不能作为真实有卡率、OCR 准确率或选槽正确率。
+- 全量预筛对照以既有 CPU 全局查找为参照，未提供指针。任何 CPU 阳性被 GPU 排除、缺失完成标记、改变主检测结果或不符合预期的回读字节数都会令相应测试失败。GPU 只排除不满足彩色梯度、跨度、间距、密度和暗区必要条件的原图。保留的候选仍由原逻辑检查卡头、文字、物品强度和精确边界。候选数不能作为真实有卡率、OCR 准确率或选槽正确率。
 - 计时组按原清单从第 1 张起每 37 张取一张，另纳入检测为选角、断线的图，以及装备和护符页之外的 CPU 阳性。按原件去重。检测结果只用于覆盖不同运算分支。这里独立测量全局查找，即使实际调度可能不需要这次查找。比例不代表玩家的时间分布。
-- 每件原图分别走可直接绑定和需先做 GPU 内部复制的路径，每种路径每组预热 2 次、计入 12 次，按 ABBA、BAAB 循环。标准组完整回读，按需组对选角读取角色详情、断线只取检测结果，其他图用 GPU 预筛决定是否仍运行 CPU 全局搜索。控制组的两臂都走标准流程。输入纹理常驻，不计文件解码、上传和结果核对。
+- 每件原图分别走可直接绑定和需先做 GPU 内部复制的路径，每种路径每组预热 2 次、计入 12 次，按 ABBA、BAAB 循环。标准组完整回读，按需组对选角和断线均只取检测结果，其他图用 GPU 预筛决定是否仍运行 CPU 全局搜索。控制组的两臂都走标准流程。输入纹理常驻，不计文件解码、上传和结果核对。
 - `host_ns` 为检测提交、等待、复制与证据整理耗时，加上独立计时的必要全局搜索。每张图分别取两臂中位数，再按分组报告各自中位数和逐图差值中位数。控制组差值用于观察同路径波动。不含游戏负载、后台 OCR、绘制和实际呈现。首次创建设备与资源的成本需另测。
 
-## 本次对照记录
+## 手动选攻略后的主检测开销
+
+本轮 Windows x64、D3D11 Compute 锁定 Release 对照使用[原来的 15 张计时原图](../../docs/phase8-replay.md#同版-gpu-计时)。A 为同分支保留职业判断的试用版，B 为[手动选攻略版](../../docs/scene-detection.md#手动选择攻略)。两个回放程序 SHA-256 的前 16 位分别为 `4A9B06A6161649BF`、`6DCB95481B63E8DC`。主检测结构化结果从 154 个 32 位字减至 54 个，即 616 字节减至 216 字节。这个数字不含整幅 BGRA 画面、地图和面板探针。
+
+按 [GPU 回放入口](../../src/overlay/src/capture/vision/tests/real_frames.rs)设置 `D4_REAL_INPUT_TIMING=1` 和 `D4_REAL_COMPARE_CPU=1`，不指定额外攻略。按 ABBA、BAAB 顺序运行 8 个独立进程，每图每轮预热 20 次、有效采样 200 次。先取每张图在同版本 4 轮中的分位数中位数，再逐图算 B 减 A，表中为 15 张图配对差值的中位数，单位微秒。各阶段计时有重叠。
+
+| 阶段 | P50 差值 | P95 差值 | P50 降低的原图数 |
+| --- | ---: | ---: | ---: |
+| 主检测 GPU 时间戳 | −2.62 | −2.75 | 12 / 15 |
+| 主机提交、等待及读取主结果 | +2.15 | +3,133.20 | 7 / 15 |
+| 同帧细化 | +0.45 | −1.25 | 2 / 15 |
+| CPU 判页和输入判断 | −11.10 | −17.60 | 15 / 15 |
+
+计时期间游戏也在运行，未控制其负载。主机段每轮的逐图 P95 中位数从 458.2 到 13,467 微秒，四组相邻配对中三组上升、一组下降。当前结果能确认职业任务和回读字段已移除，主机等待耗时没有稳定改善。测量使用常驻纹理，不含 WGC 采集、整帧回读、OCR 或实际显示，无法换算成游戏帧率。
+
+## 历史对照记录
+
+旧版测量时选角仍读取角色详情。当前版本不再读取该区域或执行角色 OCR，不沿用下表的选角计时。
 
 2026-12-30，产品代码 `873a8a4`，Windows x64 GNU，默认锁定 Release 测试配置，D3D11 硬件。测试程序 SHA-256 为 `4d8de80e88f5c33449e301403033c9bba62d8dbd1dc5976806014e1173278a2c`。以下各组使用同一程序。
 
@@ -65,17 +82,16 @@ node $check --compare $manifest $sources "$out/probes.jsonl" "$out/trial.jsonl" 
 
 [独立入口](check-card-probe.cjs)逐份核对新旧版本的 D3D11 预筛判决、CPU 全局候选框和其余非计时结果。候选版本还会从 GPU 读回两位掩码和跨度表，逐点比对现有 CPU 彩色搜索。回读检查只编译到测试目标，不计入 GPU 分段耗时。输入使用与上文相同的 `$manifest` 和 `$sources`，来自 Phase 8 的完整登记组。排除方向回放中标记的 12 张过渡和透明度未核实的 #107，保留 1,783 份已登记原件。每轮创建新的本地目录，不复制或修改原图。
 
-在 Windows x64 PowerShell 7 中，先在隔离副本中给旧提交加上[相同的测试时间戳](card-probe-baseline.patch)。当前分支原生包含测试入口。下面的默认特性测试不会加载 OCR 模型，无需 DirectML 运行库。两边使用相同的锁定 Release 设置。
+在 Windows x64 PowerShell 7 中，先在隔离副本中给旧提交加上[相同的测试时间戳](card-probe-baseline.patch)。当前分支原生包含测试入口。下面的默认特性测试不会加载 OCR 模型，无需 DirectML 运行库。两边使用相同的锁定 Release 设置。旧版 Git 归档含中文文件名，按 UTF-8 解压。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path .).Path
 $lab = (New-Item -ItemType Directory -Path ".local/card-check-$([guid]::NewGuid().ToString('N'))").FullName
-$old = (New-Item -ItemType Directory -Path "$lab/old").FullName
-git archive --format=tar --output="$lab/old.tar" 223a0a1
+$old = Join-Path $lab 'old'
+git archive --format=zip --output="$lab/old.zip" 223a0a1
 if ($LASTEXITCODE) { throw 'Missing reference commit' }
-tar -xf "$lab/old.tar" -C $old
-if ($LASTEXITCODE) { throw 'Cannot export reference' }
+[IO.Compression.ZipFile]::ExtractToDirectory("$lab/old.zip", $old, [Text.Encoding]::UTF8)
 # Apply only to the new source copy, without changing the current working tree.
 $prefix = [IO.Path]::GetRelativePath($root, $old).Replace('\','/')
 $diff = [IO.File]::ReadAllText("$root/test/performance/card-probe-baseline.patch")
@@ -102,7 +118,9 @@ node $check $manifest $sources "$lab/out" --audit --measure
 if ($LASTEXITCODE) { throw 'Archived outputs differ' }
 ```
 
-若只做一致性复核，两处同时省略 `--measure`。`--audit` 只读原件、清单、日志和输出，不载入程序。计时使用 D3D11 设备时间戳。在主清单中从首份起每 37 份取一份，再加 Phase 4 装备稳定组，合并去重后 76 张。每份分别测直接绑定原图和先在设备复制的路径。按旧、新、新、旧交错运行独立进程，各图各路径预热 2 次、记录 20 次，不推进场景跟踪器。先对单图单路径取每轮中位数，再对两轮取中位数，按 152 对汇总中位和最近秩 P95。时间戳从预筛采样前到配对结束，含中间的资源解绑、重绑，不含上传、主检测、CPU 全局搜索、OCR、绘制和实际显示。统计仅代表装备预筛。
+若只做一致性复核，两处同时省略 `--measure`。`--audit` 只读原件、清单、日志和输出，不载入程序。新记录在 `binaries.json` 写入版本 2 和两个程序的 SHA-256。[字段检查](../overlay/replay-fields.cjs)只从历史对照副本去除已停用的身份字段，新结果出现这些字段即失败。历史双摘要数组仍按原字段完整对照。
+
+计时使用 D3D11 设备时间戳。在主清单中从首份起每 37 份取一份，再加 Phase 4 装备稳定组，合并去重后 76 张。每份分别测直接绑定原图和先在设备复制的路径。按旧、新、新、旧交错运行独立进程，各图各路径预热 2 次、记录 20 次，不推进场景跟踪器。先对单图单路径取每轮中位数，再对两轮取中位数，按 152 对汇总中位和最近秩 P95。时间戳从预筛采样前到配对结束，含中间的资源解绑、重绑，不含上传、主检测、CPU 全局搜索、OCR、绘制和实际显示。统计仅代表装备预筛。
 
 ## 装备预筛对照结果
 

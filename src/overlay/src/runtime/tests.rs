@@ -1,6 +1,80 @@
 use super::*;
 
 #[test]
+fn mechanic_reader_follows_only_the_selected_guide_and_variant() {
+    use crate::{character_class::CharacterClass, scene::Scene, BuildData};
+    use serde_json::{json, Value};
+
+    let catalog: Value =
+        serde_json::from_str(include_str!("../../../../test/fixtures/class-mechanics.json")).unwrap();
+    let mut classes = std::collections::HashSet::new();
+    let mut empty = 0;
+    for entry in catalog["plans"].as_array().unwrap() {
+        let variants = entry["variants"].as_array().unwrap().iter().map(|source| {
+            json!({"name":"方案","nodes":[],"totalPoints":0,"source":source})
+        }).collect::<Vec<_>>();
+        let mut build: BuildData = serde_json::from_value(json!({
+            "bd":entry["bd"],"class":entry["char"],"title":"实测",
+            "source":{"version":1,"revision":entry["revision"],"catalogs":catalog["catalogs"],"issues":[]},
+            "classCatalog":{"char":entry["char"],"expertise":catalog["expertise"],"skills":catalog["skills"]},
+            "variants":variants,
+        })).unwrap();
+        build = build.with_class_hints();
+        let class = build.guide_class().unwrap();
+        assert_eq!(class.id(), entry["char"].as_str().unwrap());
+        classes.insert(class.id());
+        for index in 0..build.variants.len() {
+            let plans = Plans::new(&build, index);
+            assert_eq!(plans.guide_class, Some(class));
+            let dedicated = matches!(class, CharacterClass::Barbarian | CharacterClass::Sorcerer | CharacterClass::Warlock);
+            if build.class_hint(index).is_none() {
+                empty += 1;
+            }
+            let tab = (!dedicated && build.class_hint(index).is_some()).then_some(class);
+            assert_eq!(plans.mechanic_tab(), tab);
+            assert_eq!(plans.needs_page_reader(Scene::Expertise),
+                class == CharacterClass::Barbarian && !plans.mechanics.goals.is_empty());
+            for cached in CharacterClass::ALL {
+                assert_eq!(plans.visible_mechanic(Scene::Mechanic(cached)), tab.filter(|&c| c == cached));
+                assert_eq!(plans.needs_page_reader(Scene::Mechanic(cached)), tab == Some(cached));
+            }
+            assert_eq!(plans.visible_mechanic(Scene::Equipment), None);
+        }
+        for unknown in ["", "Unknown"] {
+            build.class_name = unknown.into();
+            let plans = Plans::new(&build, 0);
+            assert!(plans.guide_class.is_none() && plans.mechanic_tab().is_none());
+        }
+    }
+    assert_eq!(classes.len(), CharacterClass::ALL.len());
+    assert_eq!(empty, 1);
+}
+
+#[test]
+fn skill_tree_search_requires_resolved_targets_in_this_variant() {
+    use crate::{matcher::ViewKind, scene::Scene, BuildData};
+    let mut build = BuildData::load(std::path::Path::new("../../test/fixtures/build_25BM.json")).unwrap();
+    let view = Scene::SkillTree(ViewKind::Panel);
+    assert!(Plans::new(&build, 0).needs_page_reader(view));
+    build.variants[0].unmatched = 1;
+    assert!(!Plans::new(&build, 0).needs_page_reader(view));
+    build.variants[0].unmatched = 0;
+    build.variants[0].nodes.clear();
+    let plans = Plans::new(&build, 0);
+    assert!(!plans.skill_tree && !plans.needs_page_reader(view));
+    assert!(plans.needs_page_reader(Scene::Assignment));
+    assert!(Plans::new(&build, 1).needs_page_reader(view));
+    // This legacy snapshot has only skills. An unknown class cannot make
+    // the highlighter appear available when it cannot read those targets.
+    for missing in ["", "Unknown"] {
+        build.class_name = missing.into();
+        let plans = Plans::new(&build, 1);
+        assert!(!plans.needs_page_reader(view));
+        assert!(!plans.has_targets);
+    }
+}
+
+#[test]
 fn visibility_requires_all_three_inputs() {
     for bits in 0..8 {
         let mut visibility = Visibility::new(bits & 1 != 0);
@@ -53,7 +127,7 @@ fn legal_empty_variant_suspends_guidance_without_erasing_the_choice() {
             {"slot":"护符","name":"测试","labels":[],"unresolved":0}]}]
     }))
     .unwrap();
-    let build = build
+    let mut build = build
         .with_item_power()
         .with_class_hints()
         .with_skill_plans();
@@ -62,6 +136,8 @@ fn legal_empty_variant_suspends_guidance_without_erasing_the_choice() {
         Plans::new(&build, i).has_targets
     });
     assert_eq!(targets, [false, true]);
+    build.class_name.clear();
+    assert!(Plans::new(&build, 1).has_targets, "generic equipment remains available");
     let mut v = Visibility::new(true);
     for idx in [1, 0, 1] {
         v.update(true, targets[idx]);

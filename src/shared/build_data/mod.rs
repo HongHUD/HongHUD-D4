@@ -344,28 +344,12 @@ pub struct SkillNode {
     pub y: f32,
 }
 
-pub(crate) fn class_label(class: &str) -> &str {
-    match class {
-        "Barbarian" => "野蛮人",
-        "Druid" => "德鲁伊",
-        "Necromancer" => "死灵法师",
-        "Rogue" => "游侠",
-        "Sorcerer" => "巫师",
-        "Spiritborn" => "魂灵师",
-        "Paladin" => "圣骑士",
-        "Warlock" => "术士",
-        other => other,
-    }
-}
-
 impl BuildData {
     // Resolve once per import, including old v1 caches with no power
     // projection. Keep the raw slot keys, values and mods unchanged.
     pub(crate) fn with_item_power(mut self) -> Self {
-        // Only the original bundled, unversioned format omitted its class.
-        if self.source.is_none() && self.class_name.is_empty() {
-            self.class_name = "Barbarian".to_owned();
-        }
+        // Keep missing class IDs unknown, including when a legacy snapshot
+        // is reread after a tray selection. Gear never supplies a class.
         if self.source.as_ref().map(|source| source.version) != Some(1) {
             return self;
         }
@@ -390,8 +374,14 @@ impl BuildData {
         self.warplan_catalog.iter().find(|b| b.key == key)
     }
 
+    pub(crate) fn has_skill_targets(&self, variant: &BuildVariant) -> bool {
+        self.guide_class().is_some()
+            && variant.unmatched == 0
+            && variant.nodes.iter().any(|node| node.points > 0)
+    }
+
     pub fn has_guidance(&self, variant: &BuildVariant) -> bool {
-        (variant.unmatched == 0 && !variant.nodes.is_empty())
+        self.has_skill_targets(variant)
             || !variant.paragon.is_empty()
             || !variant.gear_affixes.is_empty()
             || (self.class_name == "Barbarian" && variant.class_hint.is_some())
@@ -402,7 +392,18 @@ impl BuildData {
     }
 
     pub fn class_label(&self) -> &str {
-        class_label(&self.class_name)
+        use class_mechanics::CharacterClass;
+        match self.guide_class() {
+            Some(CharacterClass::Barbarian) => "野蛮人",
+            Some(CharacterClass::Druid) => "德鲁伊",
+            Some(CharacterClass::Necromancer) => "死灵法师",
+            Some(CharacterClass::Rogue) => "游侠",
+            Some(CharacterClass::Sorcerer) => "巫师",
+            Some(CharacterClass::Spiritborn) => "魂灵师",
+            Some(CharacterClass::Paladin) => "圣骑士",
+            Some(CharacterClass::Warlock) => "术士",
+            None => &self.class_name,
+        }
     }
 
     pub fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {

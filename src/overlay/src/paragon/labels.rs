@@ -224,10 +224,20 @@ pub(crate) struct Captions<'a> {
     pub titles: Vec<(&'a str, RectI, Option<&'a str>)>,
 }
 
+// A gate cue must stay on its exit. A detached glyph name is useful only
+// for a single visible socket and never takes priority over a board title.
+fn summary_label<'a>(board: Option<&'a str>, glyph: Option<&'a str>, visible_glyphs: usize) -> Option<&'a str> {
+    if visible_glyphs == 1 { board.or(glyph) } else { board }
+}
+
 impl ParagonView {
     pub(crate) fn captions(&self, width: i32, height: i32) -> Captions<'_> {
         let mut result = Captions::default();
+        let mut visible_glyphs = 0;
+        let mut unplaced_glyph = None;
         for (mark, (x, y)) in self.visible_marks(width, height) {
+            let glyph = mark.kind == MarkKind::Glyph;
+            visible_glyphs += usize::from(glyph);
             let Some(text) = mark.label.as_deref() else {
                 continue;
             };
@@ -239,11 +249,10 @@ impl ParagonView {
                 + 14.)
                 .ceil()
                 .max(56.) as i32;
-            let glyph = mark.kind == MarkKind::Glyph;
             let (w, h) = if glyph { (w + 32, 30) } else { (w, 21) };
             let (cx, cy) = (x.round() as i32, y.round() as i32);
-            // Both the icon and the name sit outside the socket. Prefer free
-            // grid space, then an adjacent position clear of other captions.
+            // Search the four sides before the diagonals. Only unselected
+            // cells may be used when there is no completely empty space.
             let gap = (mark.pitch * 0.5).ceil() as i32 + 5;
             let rect = |x, y| RectI { x, y, w, h };
             let mut positions = [
@@ -251,40 +260,55 @@ impl ParagonView {
                 rect(cx - w / 2, cy + gap),
                 rect(cx + gap, cy - h / 2),
                 rect(cx - gap - w, cy - h / 2),
+                rect(cx + gap, cy - gap - h),
+                rect(cx + gap, cy + gap),
+                rect(cx - gap - w, cy - gap - h),
+                rect(cx - gap - w, cy + gap),
             ];
             if glyph {
-                positions.rotate_left(2);
+                positions[..4].rotate_left(2);
             }
-            let free = |r: &RectI, lenient: bool| {
+            let free = |r: &RectI, allow_unselected: bool| {
                 let (left, top, right, bottom) = (r.x - 3, r.y - 3, r.x + w + 3, r.y + h + 3);
-                if !self.clear_for_caption(*r, width, height, &result) {
+                if !self.clear_for_caption(*r, width, height, &result)
+                    || (!allow_unselected && self.label_boards.iter()
+                        .any(|board| board.occupied(*r, self.display_offset)))
+                {
                     return false;
                 }
-                if lenient {
-                    return true;
-                }
-                !self
-                    .label_boards
-                    .iter()
-                    .any(|board| board.occupied(*r, self.display_offset))
-                    && !self.marks.iter().any(|m| {
-                        let (x, y) = (m.x + self.display_offset.0, m.y + self.display_offset.1);
-                        let radius = m.pitch * 0.5;
-                        x + radius >= left as f32
-                            && x - radius <= right as f32
-                            && y + radius >= top as f32
-                            && y - radius <= bottom as f32
-                    })
+                self.visible_marks(width, height).all(|(m, (x, y))| {
+                    let radius = m.ink_extent();
+                    x + radius < left as f32 || x - radius > right as f32
+                        || y + radius < top as f32 || y - radius > bottom as f32
+                })
             };
-            if let Some(rect) = positions
-                .iter()
-                .find(|r| free(r, false))
-                .or_else(|| positions.iter().find(|r| free(r, true)))
-            {
-                result.placed.push((mark, *rect));
+            // At a smaller zoom the text can span several cells. Search
+            // at most two more grid steps and choose the closest clear box.
+            let nearby = || {
+                let offset = |n: i32, span: i32| match n {
+                    0 => -span / 2,
+                    _ => {
+                        let d = gap + ((n.abs() - 1) as f32 * mark.pitch).round() as i32;
+                        if n > 0 { d } else { -d - span }
+                    }
+                };
+                (-3i32..=3).flat_map(|dy| (-3i32..=3).map(move |dx| (dx, dy)))
+                    .filter(|(dx, dy)| dx.abs() > 1 || dy.abs() > 1)
+                    .map(|(dx, dy)| rect(cx + offset(dx, w), cy + offset(dy, h)))
+                    .filter(|r| free(r, true))
+                    .min_by_key(|r| (r.x + w / 2 - cx).pow(2) + (r.y + h / 2 - cy).pow(2))
+            };
+            let position = positions.iter().find(|r| free(r, false))
+                .or_else(|| positions.iter().find(|r| free(r, true))).copied()
+                .or_else(nearby);
+            if let Some(rect) = position {
+                result.placed.push((mark, rect));
+            } else if glyph {
+                unplaced_glyph = Some(text);
             }
         }
         self.place_board_titles(&mut result, width, height);
+        result.summary = summary_label(result.summary, unplaced_glyph, visible_glyphs);
         result
     }
 }
@@ -292,6 +316,19 @@ impl ParagonView {
 #[cfg(test)]
 mod title_tests {
     use super::*;
+
+    #[test]
+    fn only_one_unplaced_glyph_can_use_an_empty_summary() {
+        let (board, glyph) = (Some("血怒"), Some("旋风"));
+        assert_eq!(summary_label(None, glyph, 1), glyph);
+        assert_eq!(summary_label(None, None, 1), None);
+        for count in [0, 2, 3] {
+            assert_eq!(summary_label(None, glyph, count), None);
+        }
+        for count in 0..=3 {
+            assert_eq!(summary_label(board, glyph, count), board);
+        }
+    }
 
     #[test]
     fn board_name_and_absolute_turns_do_not_follow_the_guide() {
@@ -423,7 +460,6 @@ mod tests {
             field,
             &selected.build,
             &selected.build.variants[selected.variant],
-            true,
             cursor,
             false,
         )
@@ -461,9 +497,8 @@ mod tests {
                 "{file} {count} marks {:?} HUD {:?}",
                 cues.placed, cues.summary
             );
-            // Captions may now sit over unselected cells/rings when the strict
-            // pass had no clear slot; hard boundaries are still enforced by
-            // captions() itself (clip, hover card, controls, other captions).
+            // Fallback captions may use unselected cells but must stay clear
+            // of visible rings, controls and the hover card.
             for (text, rect) in &cues.placed {
                 assert!(rect.x >= 0 && rect.y >= 0, "offscreen caption: {text:?} {rect:?}");
                 assert!(rect.x + rect.w <= width && rect.y + rect.h <= height,

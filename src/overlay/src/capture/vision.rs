@@ -1,8 +1,7 @@
 //! GPU probes for character selection, disconnect and the gameplay HUD.
 //! A dispatch sequence writes one compact result for this exact WGC frame.
 use super::wgc::ClientView;
-use crate::character_class::{CharacterClass, ClassFrame};
-use crate::skill_progress::identity::{gpu_icons, Vote};
+use crate::character_class::ClassFrame;
 use windows::core::Result;
 use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM};
 
@@ -45,7 +44,7 @@ impl BarPose {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Evidence {
     // A failed main pass can still prove a session exit from the full client.
-    // Its empty action bar, input and class fields must never grant work.
+    // Its empty action bar and input fields must never grant work.
     pub exit_check_only: bool,
     pub global_card: CardEvidence,
     pub prompts: super::prompts::Prompts,
@@ -55,7 +54,6 @@ pub(crate) struct Evidence {
     pub hud: Option<f32>,
     pub bar_pose: Option<BarPose>,
     pub hud_scores: [f32; 4],
-    pub vote: Vote,
     pub world_map: bool,
     pub whispers: Option<super::whispers::Bounds>,
 }
@@ -112,32 +110,24 @@ impl Default for Evidence {
             hud: None,
             bar_pose: None,
             hud_scores: [0.; 4],
-            vote: Vote::NoIcon,
             world_map: false,
             whispers: None,
         }
     }
 }
 
-// Only the instrumented shaders use the three counters and the skipped-slot mask.
+// Packed result offsets in 32-bit words. The first twelve contain the
+// page flags, HUD candidate and six rails. See the constants in vision.hlsl.
+const SELECTION_HINTS: usize = 12;
+const SELECTION_ARGS: usize = SELECTION_HINTS + 4;
+const BOTTOM_SCORES: usize = SELECTION_ARGS + 3 + 2; // dispatch arguments and two HUD poses
+const EDGE_SCORES: usize = BOTTOM_SCORES + 2 * 5;
+const CONFIRMED_HUD: usize = EDGE_SCORES + 4;
+const BAR_ORIGIN: usize = CONFIRMED_HUD + 1 + 5; // five divider scores
+const DIVIDER_COUNT: usize = BAR_ORIGIN + 2;
+const PROMPT_SCORES: usize = DIVIDER_COUNT + 1;
 const WORDS: usize = card_probe::OFFSET + 2;
-const ICON_WORDS: usize = 258;
 const EMPTY: [u32; WORDS] = [0; WORDS];
-
-// One row of class indices, then one aligned row for each of the 256
-// samples. The CPU keeps Power IDs. Preserve the original icon order.
-fn icon_columns(data: &[u32]) -> (Vec<u32>, usize) {
-    assert_eq!(data.len() % ICON_WORDS, 0);
-    let stride = (data.len() / ICON_WORDS).next_multiple_of(32);
-    let mut table = vec![0; stride * (ICON_WORDS - 1)];
-    for (index, icon) in data.chunks_exact(ICON_WORDS).enumerate() {
-        table[index] = icon[0];
-        for (u, &bits) in icon[2..].iter().enumerate() {
-            table[(u + 1) * stride + index] = bits;
-        }
-    }
-    (table, stride)
-}
 
 fn buffer(dev: &ID3D11Device, data: &[u32], bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer> {
     let mut desc = D3D11_BUFFER_DESC {
@@ -188,15 +178,9 @@ pub(super) struct Detector {
     pub(super) request_slot: bool,
     pub(super) slot: SlotObservation,
     shaders: Vec<ID3D11ComputeShader>,
-    icons: ID3D11ShaderResourceView,
-    icon_stride: u32,
-    #[cfg(test)]
-    skill_profile: Option<tests::skill_profile::Probe>,
-    owners: Vec<(CharacterClass, u32)>,
     layout: Option<Layout>,
     constants: ID3D11Buffer,
     indirect: ID3D11Buffer,
-    cache: ID3D11UnorderedAccessView,
     output: ID3D11Buffer,
     view: ID3D11UnorderedAccessView,
     staging: ID3D11Buffer,
@@ -225,7 +209,6 @@ impl Detector {
             shader!("dividers"),
             shader!("alignBar"),
             shader!("rails"),
-            shader!("skills"),
             shader!("xboxPrompts"),
         ] {
             let mut cs = None;
@@ -234,23 +217,13 @@ impl Detector {
             }
             shaders.push(cs.unwrap());
         }
-        let data = gpu_icons();
-        let owners: Vec<_> = data
-            .chunks_exact(ICON_WORDS)
-            .map(|v| (CharacterClass::ALL[v[0] as usize], v[1]))
-            .collect();
-        assert!(owners.len() <= 1024);
-        let (columns, stride) = icon_columns(&data);
         let output = buffer(dev, &EMPTY, D3D11_BIND_UNORDERED_ACCESS)?;
         let mut view = None;
         unsafe {
             dev.CreateUnorderedAccessView(&output, None, Some(&mut view))?;
         }
-        let history = buffer(dev, &vec![0; 6 * 10 * 264], D3D11_BIND_UNORDERED_ACCESS)?;
-        let mut cache = None;
         let mut indirect = None;
         unsafe {
-            dev.CreateUnorderedAccessView(&history, None, Some(&mut cache))?;
             dev.CreateBuffer(
                 &D3D11_BUFFER_DESC {
                     ByteWidth: 12,
@@ -270,13 +243,7 @@ impl Detector {
             request_slot: false,
             slot: SlotObservation::Uncertain,
             indirect: indirect.unwrap(),
-            cache: cache.unwrap(),
             shaders,
-            owners,
-            icons: table(dev, &columns)?,
-            icon_stride: stride as u32,
-            #[cfg(test)]
-            skill_profile: None,
             layout: None,
             constants: buffer(dev, &[0; 12], D3D11_BIND_CONSTANT_BUFFER)?,
             output,
@@ -367,9 +334,9 @@ impl Detector {
                 h as u32,
                 left as u32,
                 top as u32,
-                self.owners.len() as u32,
                 layout.prompt_offset,
-                self.icon_stride,
+                0,
+                0,
                 0,
                 0,
                 0,
@@ -379,11 +346,11 @@ impl Detector {
             constants[8..].copy_from_slice(&layout.hints);
             ctx.UpdateSubresource(&self.constants, 0, None, constants.as_ptr().cast(), 0, 0);
             ctx.CSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
-            let resources = [Some(input), Some(layout.art.clone()), Some(self.icons.clone())];
+            let resources = [Some(input), Some(layout.art.clone())];
             ctx.CSSetShaderResources(0, Some(&resources));
             ctx.ClearUnorderedAccessViewUint(&self.view, &[0; 4]);
-            let views = [Some(self.view.clone()), Some(self.cache.clone())];
-            ctx.CSSetUnorderedAccessViews(0, 2, Some(views.as_ptr()), None);
+            let views = [Some(self.view.clone())];
+            ctx.CSSetUnorderedAccessViews(0, 1, Some(views.as_ptr()), None);
             let px = |n: u32| (n * h as u32 + 720) / 1440;
             let dims = [
                 (2, 1, 1),
@@ -403,20 +370,14 @@ impl Detector {
                 (63, 5, 4),
                 (1, 1, 1),
                 (25, 6, 4),
-                (6, 10, 1),
                 super::prompts::groups(h),
             ];
-            for (_index, (cs, (a, b, c))) in self.shaders.iter().zip(dims).enumerate() {
-                #[cfg(test)]
-                if let Some(probe) = self.skill_profile.as_ref().filter(|_| _index == 13) {
-                    probe.dispatch(ctx, (a, b, c));
-                    continue;
-                }
+            for (cs, (a, b, c)) in self.shaders.iter().zip(dims) {
                 ctx.CSSetShader(cs, None);
                 if a == 0 {
                     let args = D3D11_BOX {
-                        left: 112 * 4,
-                        right: 115 * 4,
+                        left: SELECTION_ARGS as u32 * 4,
+                        right: (SELECTION_ARGS + 3) as u32 * 4,
                         top: 0,
                         bottom: 1,
                         front: 0,
@@ -463,57 +424,12 @@ impl Detector {
                 }
             }
             self.panels.dispatch(dev, ctx, size);
-            ctx.CSSetShaderResources(0, Some(&[None, None, None]));
-            ctx.CSSetUnorderedAccessViews(0, 2, Some([None, None].as_ptr()), None);
+            ctx.CSSetShaderResources(0, Some(&[None, None]));
+            ctx.CSSetUnorderedAccessViews(0, 1, Some([None].as_ptr()), None);
             ctx.CopyResource(&self.staging, &self.output);
-            let [input, _, _] = resources;
+            let [input, _] = resources;
             Ok(Some(ClientView { input: input.unwrap(), origin: (left, top), size }))
         }
-    }
-
-    // Class aggregation is shared across the six slots. Different art for a
-    // single Power cannot supply the second vote on a softened bar.
-    fn vote(&self, words: &[u32; WORDS]) -> Vote {
-        let mut matches = [None; 6];
-        for (i, slot) in words[12..108].chunks_exact(16).enumerate() {
-            let rail = words[6 + i] >> 30;
-            if rail == 0 {
-                continue;
-            }
-            let score = |v: u32| (v >> 10) as f32 / 4194303.;
-            let mut best = 0;
-            let mut other = 0;
-            for hero in 0..8 {
-                let word = slot[hero];
-                if word > best {
-                    other = best;
-                    best = word;
-                } else {
-                    other = other.max(word);
-                }
-            }
-            if score(best) < 0.85 || score(best) - score(other) < 0.16 {
-                best = 0;
-                other = 0;
-                for hero in 0..8 {
-                    let word = slot[hero].max(slot[8 + hero]);
-                    if word > best {
-                        other = best;
-                        best = word;
-                    } else {
-                        other = other.max(word);
-                    }
-                }
-            }
-            if score(best) < 0.72 || score(best) - score(other) < 0.10 {
-                continue;
-            }
-            let Some(&(class, power)) = self.owners.get(1023 - (best & 1023) as usize) else {
-                return Vote::NoIcon;
-            };
-            matches[i] = Some((class, power, rail == 2));
-        }
-        Vote::resolve(matches.into_iter().flatten())
     }
 
     pub(super) fn read(&mut self, ctx: &ID3D11DeviceContext) -> Result<Evidence> {
@@ -532,27 +448,23 @@ impl Detector {
             }
         }
         let layout = self.layout.as_mut().unwrap();
-        layout.hints.copy_from_slice(&words[108..112]);
+        layout.hints.copy_from_slice(&words[SELECTION_HINTS..SELECTION_ARGS]);
         let (w, h) = layout.size;
-        let rank = if words[131] != 0 {
-            words[131]
+        let rank = if words[CONFIRMED_HUD] != 0 {
+            words[CONFIRMED_HUD]
         } else {
             words[5]
         };
         let layout = usize::from(rank & 255 == 1);
         let rails = std::array::from_fn(|i| (words[6 + i] >> 30) as u8);
-        #[cfg(test)]
-        if let Some(probe) = &mut self.skill_profile {
-            probe.result = Some(words);
-        }
         // Decorations can be visible while every slot is occluded.
         let bar_pose = rails.iter().any(|&r| r != 0).then(|| {
             let mut pose = BarPose {
-                x: words[137] as i32,
-                y: words[138] as i32,
+                x: words[BAR_ORIGIN] as i32,
+                y: words[BAR_ORIGIN + 1] as i32,
                 rails,
                 slot_bounds: [None; 6],
-                dividers: words[139] as u8,
+                dividers: words[DIVIDER_COUNT] as u8,
                 client: [w, h],
             };
             pose.slot_bounds = std::array::from_fn(|i| {
@@ -566,10 +478,10 @@ impl Detector {
             });
             pose
         });
-        let hud = (words[131] != 0 && (layout == 0 || words[139] >= 3))
-            .then(|| words[137] as f32 * 1152. / h as f32);
-        let k = 117 + 5 * layout;
-        let mut edges: [f32; 4] = std::array::from_fn(|i| f32::from_bits(words[127 + i]));
+        let hud = (words[CONFIRMED_HUD] != 0 && (layout == 0 || words[DIVIDER_COUNT] >= 3))
+            .then(|| words[BAR_ORIGIN] as f32 * 1152. / h as f32);
+        let k = BOTTOM_SCORES + 5 * layout;
+        let mut edges: [f32; 4] = std::array::from_fn(|i| f32::from_bits(words[EDGE_SCORES + i]));
         edges.sort_by(f32::total_cmp);
         let hud_scores = [
             f32::from_bits(words[k]).max(f32::from_bits(words[k + 4])),
@@ -584,14 +496,13 @@ impl Detector {
         Ok(Evidence {
             exit_check_only: false,
             global_card: CardEvidence::decode(&words[card_probe::OFFSET..], self.request_cards),
-            prompts: super::prompts::decode(&words[140..148], (w, h)),
+            prompts: super::prompts::decode(&words[PROMPT_SCORES..card_probe::OFFSET], (w, h)),
             bag: None,
             selection: words[1] & 3 == 3 && words[1] & 12 != 0,
             disconnect: words[4] == 1022,
             hud,
             bar_pose,
             hud_scores,
-            vote: self.vote(&words),
             world_map: false,
             whispers: None,
         })

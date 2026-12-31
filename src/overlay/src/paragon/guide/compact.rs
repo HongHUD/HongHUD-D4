@@ -98,6 +98,51 @@ pub(super) fn board_card(frame: &Frame<'_>, clip: RectI) -> Option<RectI> {
     None
 }
 
+// The controller centres the selected socket in the sidebar. Its short
+// action card has no long, uninterrupted grooves like a normal node card.
+// Find both outer bevels next to the selection, then measure their shared
+// header and footer. The search window itself must never hide a node.
+pub(super) fn sidebar_socket(frame: &Frame<'_>, clip: RectI) -> Option<RectI> {
+    let (w, h) = (frame.width as i32, frame.height as i32);
+    let (cx, cy) = (clip.x + clip.w / 2, h / 2);
+    let d = ((h + 135) / 270).max(2);
+    let green = |x: i32, y: i32| frame.rgb(x as usize, y as usize).1;
+    let bevel = |x: i32, inward: i32| {
+        if x < d || x >= w - d { return None; }
+        let mut hits = 0;
+        let mut rows = 0;
+        for y in (cy - h * 13 / 100..=cy - h / 20).step_by((h / 120).max(1) as usize) {
+            let lip = green(x + inward * (d / 2), y);
+            if lip >= 44. && lip - green(x, y) > 18. && lip - green(x + inward * d, y) > 13. {
+                hits += 1;
+            }
+            rows += 1;
+        }
+        (hits * 3 >= rows * 2).then_some((hits, x))
+    };
+    for dir in [-1, 1] {
+        // Only the strongest pair can trigger the horizontal edge search.
+        let Some((_, near)) = (h / 60..h / 14)
+            .filter_map(|n| bevel(cx + dir * n, dir)).max() else { continue };
+        let Some((_, far)) = (h * 37 / 100..=h * 41 / 100)
+            .filter_map(|n| bevel(near + dir * n, -dir)).max() else { continue };
+        let (left, span) = (near.min(far), (near - far).abs());
+        let edge = |y, delta| (1..=20).filter(|i| {
+            let x = left + span * i / 21;
+            let lip = green(x, y);
+            lip >= 44. && lip - green(x, y + delta) > 18.
+        }).count() >= 16;
+        let top = (cy - h / 5..=cy - h / 8).find(|&y| edge(y, d));
+        let bottom = (cy - h / 14..=cy - h / 50).rev().find(|&y| edge(y, 1));
+        if let (Some(t), Some(b)) = (top, bottom) {
+            if (h * 8 / 100..=h * 14 / 100).contains(&(b - t)) {
+                return Some(RectI { x: left, y: t, w: span + 1, h: b - t + 1 });
+            }
+        }
+    }
+    None
+}
+
 // A compact socket tooltip has a warm inner bevel and a separate footer.
 // The normal cool rails can each be interrupted for most of its height.
 // Check a narrow band next to the cursor for a *pair* of warm rails,

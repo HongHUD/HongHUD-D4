@@ -19,12 +19,12 @@ macro_rules! overlay_states {
             MercenaryTargets => "mercenary_targets", "active", "雇佣兵 · 已对照可见状态和攻略目标";
             WaitingSoulShards => "waiting_soul_shards", "idle", "灵魂碎片 · 请检查方案和碎片遮挡";
             SoulShardTarget => "soul_shard_target", "active", "灵魂碎片 · 已标出攻略主碎片";
-            WaitingExpertise => "waiting_expertise", "idle", "武器专精 · 未确认攻略行，请检查方案和遮挡";
-            ExpertiseTarget => "expertise_target", "active", "武器专精 · 已标出攻略目标";
+            WaitingExpertise => "waiting_expertise", "idle", "职业机制 · 请检查当前方案和遮挡";
+            ExpertiseTarget => "expertise_target", "active", "职业机制 · 已标出攻略目标";
             WaitingWarplan => "waiting_warplan", "idle", "战争计划 · 正在定位分支或节点";
             WarplanTargets => "warplan_targets", "active", "战争计划 · 已标出可见攻略目标";
             MissingWarplan => "missing_warplan", "neutral", "战争计划 · 未确认本分支的攻略目标";
-            WaitingAssignment => "waiting_assignment", "idle", "技能分配 · 请确认职业、攻略目标及底栏或兵器选择栏";
+            WaitingAssignment => "waiting_assignment", "idle", "技能分配 · 请确认攻略目标及底栏或兵器选择栏";
             ArsenalTarget => "arsenal_target", "active", "技能分配 · 已对照当前兵器选择和攻略目标";
             AssignmentTargets => "assignment_targets", "active", "技能分配 · 已对照技能栏与攻略位置";
             WaitingTree => "waiting_tree", "idle", "技能树 · 正在定位";
@@ -32,11 +32,9 @@ macro_rules! overlay_states {
             Locked => "locked", "active", "技能树 · 已定位";
             WaitingParagon => "waiting_paragon", "idle", "巅峰盘 · 正在定位";
             ParagonLocked => "paragon_locked", "active", "巅峰盘 · 已定位";
-            WaitingParagonClass => "waiting_paragon_class", "idle", "请切到技能页确认职业，再返回巅峰盘";
             CaptureError => "capture_error", "error", "画面捕获失败，请检查游戏显示模式";
             VisionUnavailable => "vision_unavailable", "neutral", "画面检测暂不可用，正在尝试恢复";
             RenderError => "render_error", "error", "高亮提交失败，已隐藏旧标记，正在重试";
-            ClassMismatch => "class_mismatch", "error", "游戏职业与配装不符，请切换角色或配装";
         }
     };
 }

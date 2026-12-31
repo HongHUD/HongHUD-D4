@@ -17,6 +17,8 @@
 
 ## 判页、职业和任务授权
 
+> 以下为 Phase 8 历史结果。手动选攻略版本已取消身份判断。新回放不输出职业票、全职业图案分数、角色信息或等待职业的巅峰盘状态。比对脚本只在已固定摘要的历史参考侧删除退役字段，并要求新输出中不含这些字段。场景、输入、页面授权和其他原有业务字段继续逐帧对照。
+
 - **主清单。** 已有的 211 项场景、87 项局部输入、22 项职业票断言均通过。其余位置按原输出做回归。与 Phase 7 的 `r7-suite/all.jsonl` 逐行比对，除计时外无差异。158 张产生全局装备卡候选，候选数不代表成功读卡数。
 - **选角。** 在主清单原有的 33 张选角图上单独启用 [OCR](scene-class-review.md#选角回放与待补证据)。均读到同一名赛季独狼野蛮人，普通等级 34 有 28 张，巅峰 40 有 3 张、115 有 2 张。选角原录次 28 帧前 2 帧等待、后 26 帧有角色信息。离线原录次 21 帧没有角色信息。两段均未确认游戏内职业或显示指引。未验证同职业换角、其他领域和进游戏后的实际恢复。
 - **连续记录。** 每段独立进程回放。逐项核对 Phase 5 最终登记的清单和元数据摘要、原文件、编号、客户区、窗口代次、连续帧号、原始顺序和递增时戳。8 段 953 帧，70 个已有时序检查点通过。启用全局候选后与 Phase 5 同开关结果对照。下表变化均为 `can_craft` 从真变假，全部满足 `card_policy=Skip`，符合 [#50 的授权条件](../src/overlay/src/runtime/schedule.rs)。跳过卡框检查时不能据此推断前景为空。其余共同非计时字段无变化。
@@ -78,7 +80,7 @@
 
 从根目录按[原图逐帧回放](scene-detection.md#真实原图逐帧回放)准备已核实的原图、对应选择、OCR 资源与运行库。以下变量代表本机登记的文件和新输出路径。未提供原始资料时跳过相应组，不能用其他图片代替。每次只在独立进程中设置该组变量。
 
-1. 在 `src/overlay` 执行 `cargo test --release --locked --no-run`，记录本次输出的测试程序。主清单设置 `D4_REAL_FRAMES`、`D4_REAL_RESULTS`、`D4_REAL_COMPARE_CPU=1`、`D4_REAL_GLOBAL=1`。每段另加对应原始 `D4_REAL_SEQUENCE`。计时只对已核实的 15 图清单加 `D4_REAL_INPUT_TIMING=1`。选角仅在专组开启 `D4_LOBBY_OCR`。
+1. 在 `src/overlay` 执行 `cargo test --release --locked --no-run`，记录本次输出的测试程序。主清单设置 `D4_REAL_FRAMES`、`D4_REAL_RESULTS`、`D4_REAL_COMPARE_CPU=1`、`D4_REAL_GLOBAL=1`。每段另加对应原始 `D4_REAL_SEQUENCE`。计时只对已核实的 15 图清单加 `D4_REAL_INPUT_TIMING=1`。选角记录只验证页面、撤标与读卡权限。
 2. 在该目录执行 `& $runner --ignored --exact capture::vision::tests::real_frames::replay --test-threads=1 --nocapture`。每组核对测试通过、返回码及完整输出。回到仓库根目录，运行下方[只读比对](../test/overlay/check-phase8-replay.cjs)。第一行用 Phase 7 的主清单历史输出，第二行每段分别用 Phase 5 相应 `ref-*.jsonl`。比较结果仅在输入与既有人工断言均已核验时使用。
 
 ~~~powershell

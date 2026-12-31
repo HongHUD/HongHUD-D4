@@ -1,12 +1,11 @@
-//! Inspect options on the production GPU observation, separate from the
-//! character/session verdict. An isolated frame cannot vote a second time.
+//! Inspect the selected guide’s options on a real page observation.
 use super::sequence::Recording;
 use crate::{
     affix::AffixScanner,
     capture::{CapturePace, Evidence},
-    character_class::{CharacterClass, ClassFrame, PanelMatch},
+    character_class::ClassFrame,
     desktop_session::Selection,
-    expertise::{self, mechanics::Reader},
+    expertise::mechanics::Reader,
     overlay::Direct2DOverlay,
     paragon::Frame,
     runtime::{
@@ -14,14 +13,13 @@ use crate::{
         Display, Page, Plans, Publication, WorkMode,
     },
     scene::{PanelInput, Scene, SceneTracker},
-    skill_progress::identity::Vote,
 };
 use serde_json::{json, Value};
 use std::{path::Path, time::Instant};
 
 pub(super) struct Guide {
     selection: Selection,
-    plans: Plans,
+    pub(super) plans: Plans,
     page: Page,
     reader: Reader,
     cards: AffixScanner,
@@ -56,31 +54,6 @@ pub(super) fn load_guide() -> Option<Guide> {
     })
 }
 
-// A standalone preview can be conditioned on independent, consistent page
-// evidence. Never use the selected guide itself to identify the character.
-fn candidate(
-    frame: &Frame<'_>,
-    scene: Scene,
-    class: ClassFrame<'_>,
-    vote: Vote,
-) -> Option<CharacterClass> {
-    let page = expertise::confirmed(None, scene);
-    let tree = matches!(scene, Scene::SkillTree(_))
-        .then(|| PanelMatch::cold_start(frame, scene))
-        .flatten()
-        .map(|p| p.hero);
-    let from_bar = match vote {
-        Vote::Skill(hero) => Some(hero),
-        Vote::Conflict => return None,
-        Vote::NoIcon => None,
-    };
-    let mut signals = [page, tree, class.class_tab(), from_bar]
-        .into_iter()
-        .flatten();
-    let hero = signals.next()?;
-    signals.all(|c| c == hero).then_some(hero)
-}
-
 impl Guide {
     pub(super) fn inspect(
         &mut self,
@@ -104,25 +77,14 @@ impl Guide {
             _ => WorkMode::Idle,
         };
         let mut cold = SceneTracker::default();
-        let (access, hero, allowed) = if let Some(run) = sequence.filter(|_| enabled) {
-            let (access, granted) = run.guide_access(&build.class_name);
-            (
-                access,
-                run.class_access().1,
-                granted == observed && access.page() == scene,
-            )
+        let (access, allowed) = if let Some(run) = sequence {
+            let (access, granted) = run.access(enabled);
+            (access, granted == observed && access.page() == scene)
         } else {
             cold.observe_frame(scene, Some(class));
-            let hero = (observed != WorkMode::Idle)
-                .then(|| candidate(frame, scene, class, gpu.vote))
-                .flatten();
-            let mismatch = hero.is_some_and(|c| c.id() != build.class_name);
-            (FrameAccess::new(&cold, enabled, mismatch), hero, true)
+            (FrameAccess::new(&cold, enabled), true)
         };
-        let relevant = enabled
-            && allowed
-            && !goals.is_empty()
-            && hero.is_some_and(|c| c.id() == build.class_name);
+        let relevant = enabled && allowed && !goals.is_empty() && self.plans.guide_class.is_some();
         let mode = if relevant { observed } else { WorkMode::Idle };
         let page = &mut self.page;
         if sequence.is_none() || page.mode != mode {
@@ -138,7 +100,6 @@ impl Guide {
                 build,
                 selection.variant,
                 &self.plans,
-                hero,
                 scene,
                 Some(gpu),
                 &mut BranchChange::default(),
@@ -220,7 +181,7 @@ impl Guide {
             display.feedback.enchant_slots = Some(scene == Scene::Assignment);
         }
         let owner =
-            hero.filter(|_| can_read_options && (slots || display.feedback.mechanic.is_some()));
+            self.plans.guide_class.filter(|_| can_read_options && (slots || display.feedback.mechanic.is_some()));
         // Preserve the reader across a real recording. Poll only on the
         // original observations; completion on this host is not game latency.
         display.feedback.mechanic_marks = match (sequence, owner) {
@@ -230,7 +191,7 @@ impl Guide {
                 owner,
                 (access.page(), input),
                 true,
-                run.observation().2,
+                run.observation().1,
             ),
             (None, Some(owner)) => {
                 Reader::inspect_once(frame, &self.plans.mechanics, owner, (scene, input))
@@ -258,7 +219,7 @@ impl Guide {
             }
         }
         let paint =
-            Direct2DOverlay::inspect_class_paint(&mut self.layer, selection, frame, &display, hero);
+            Direct2DOverlay::inspect_class_paint(&mut self.layer, selection, frame, &display);
         let choices: Vec<_> = goals
             .iter()
             .enumerate()
@@ -279,7 +240,7 @@ impl Guide {
                 "channel":s.channel, "id":build.bd, "revision":s.revision,
             })),
             "raw": build.variants[selection.variant].source.as_ref().and_then(|s| s.fields.get("expertise")),
-            "goals": choices, "owner": hero, "input": input,
+            "goals": choices, "input": input,
             "preview": sequence.is_none(), "authorized": format!("{:?}", access.page()),
             "guidance": !card_present && (published.guidance || (sequence.is_some() && slots)),
             "card_task": task_name, "card_present":card_present,

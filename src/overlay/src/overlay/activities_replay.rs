@@ -28,7 +28,7 @@ impl Canvas {
         let layer = &mut self.0;
         layer.variant_idx = selection.variant;
         let start = Instant::now();
-        layer.replay_paint(&selection.build, frame, content, None);
+        layer.replay_paint(&selection.build, frame, content);
         let draw_us = start.elapsed().as_micros();
         let pixels = layer.replay_pixels();
         let (w, h) = (frame.width as i32, frame.height as i32);

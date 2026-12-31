@@ -1,6 +1,7 @@
 //! Inspect the real Direct2D target after EndDraw and before presentation.
 //! The input is the original client. No guide or screenshots are embedded.
 use super::*;
+use crate::character_class::CharacterClass;
 use crate::matcher::SkillTreeMatcher;
 use crate::skill_progress::drawer;
 use std::path::Path;
@@ -23,7 +24,7 @@ pub(crate) fn check_worker(
     let build = selection.build.with_skill_plans();
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/assets");
     let mut matcher = SkillTreeMatcher::for_build(&assets, &assets, &build).unwrap();
-    matcher.set_skill_view(Some(view), true);
+    matcher.set_skill_view(Some(view));
     let mut search = SkillSearch::new().unwrap();
     let start = Instant::now();
     search.submit_frame(&matcher, source, bar, (-1., -1.), false, true, start);
@@ -40,6 +41,16 @@ pub(crate) fn check_worker(
     if let Some((pose, image)) = reply {
         assert!(image.is_current(source.frame(), bar));
         assert_eq!(serde_json::json!([pose.scale, pose.tx, pose.ty]), direct["pose"]);
+    } else {
+        // No new capture. Once the backoff expires we may prepare the next
+        // GPU pass, but polling the held image must not repeat the CPU job.
+        let limit = Instant::now() + Duration::from_secs(2);
+        while !search.wants_gpu(&matcher, true, false, Instant::now()) {
+            assert!(Instant::now() < limit, "new capture remained blocked after a miss");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        search.submit_frame(&matcher, source, bar, (-1., -1.), false, true, Instant::now());
+        assert!(!search.pending(), "repeated CPU search on the held frame");
     }
 }
 
@@ -54,16 +65,12 @@ pub(crate) fn inspect(
         .validate_selection(selection.variant)
         .unwrap();
     let build = selection.build.with_skill_plans();
-    let class = CharacterClass::ALL
-        .into_iter()
-        .find(|c| c.id() == build.class_name)
-        .unwrap();
     let (width, height) = (frame.width, frame.height);
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/assets");
     let mut matcher = SkillTreeMatcher::for_build(&assets, &assets, &build).unwrap();
     // Only request this on manually checked class + tree pairs. No
     // assumed pose or history. Even an unlocked result goes through drawing.
-    matcher.set_skill_view(Some(view), true);
+    matcher.set_skill_view(Some(view));
     let pose = matcher.acquire_bgra(frame.pixels, width, height, (-1., -1.));
     let mut layer = Direct2DOverlay::layer(
         width as i32,
@@ -92,7 +99,7 @@ pub(crate) fn inspect(
         feedback: Feedback {
             bar_pose: bar,
             investment: detail.as_ref().and_then(|(bound, _)| *bound),
-            enchant_slots: (class == CharacterClass::Sorcerer && !plans.mechanics.goals.is_empty())
+            enchant_slots: (plans.guide_class == Some(CharacterClass::Sorcerer) && !plans.mechanics.goals.is_empty())
                 .then_some(false),
             ..Default::default()
         },
@@ -105,7 +112,6 @@ pub(crate) fn inspect(
         target,
         Some(frame.pixels),
         &content,
-        Some(class),
         || {
             finished = true;
             false
@@ -177,7 +183,7 @@ pub(crate) fn inspect(
     if let Some((_, report)) = detail {
         result["detail"] = report;
     }
-    if class == CharacterClass::Sorcerer {
+    if plans.guide_class == Some(CharacterClass::Sorcerer) {
         // Read actual cyan pixels on the overlay, independently of the plan.
         let mut lit = Vec::new();
         for (id, [x, y, rx, ry], _) in nodes {

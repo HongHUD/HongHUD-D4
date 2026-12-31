@@ -25,7 +25,7 @@ use windows::{
     },
 };
 
-type Snapshot = session::Snapshot<String, Value, String>;
+type Snapshot = session::Snapshot<String, String>;
 pub(super) type Startup = std::result::Result<Option<Value>, String>;
 
 pub(super) enum Change {
@@ -233,7 +233,7 @@ impl Engine {
             return Ok(None);
         };
         // A tray selection can be the very last status before F10. Validate it
-        // while still bound, but never expose an exited character or page.
+        // while still bound, without forwarding the exited overlay's page.
         let selected = self
             .reply(current)
             .and_then(|reply| self.adopt_variant(current, &reply));

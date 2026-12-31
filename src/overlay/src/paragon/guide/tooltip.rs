@@ -6,7 +6,10 @@ pub(super) fn board_tooltip(frame: &Frame<'_>, field: Field, cursor: (f32, f32),
         return None;
     }
     if cursor.0 < 0. || cursor.1 < 0. {
-        compact::board_card(frame, field.clip)
+        compact::board_card(frame, field.clip).or_else(|| {
+            if field.full { return None; }
+            compact::sidebar_socket(frame, field.clip)
+        })
     } else {
         hover_card(frame, cursor)
     }

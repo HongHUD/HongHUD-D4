@@ -76,6 +76,9 @@ impl Process {
 #[derive(Default)]
 pub(crate) struct GameWindows {
     game: Option<Process>,
+    // A submit-time foreground check can discover a different live client
+    // before the next capture tick. Report that boundary exactly once.
+    replaced: bool,
     other: Option<(HWND, Process)>,
     wake: ForegroundWake,
 }
@@ -156,7 +159,7 @@ impl GameWindows {
         result
     }
 
-    pub(crate) fn take_exit(&mut self) -> bool {
+    fn take_exit(&mut self) -> bool {
         if self
             .game
             .as_ref()
@@ -169,8 +172,27 @@ impl GameWindows {
     }
 
     pub(crate) fn foreground(&mut self) -> Option<WindowTarget> {
-        let hwnd = unsafe { GetForegroundWindow() };
-        self.target(hwnd)
+        let target = self.target(unsafe { GetForegroundWindow() });
+        // Reject a pending submission or snapshot even if a replacement
+        // client reused the same HWND, origin and dimensions.
+        target.filter(|_| !self.replaced)
+    }
+
+    /// Check the old process handle before resolving a possibly reused PID.
+    /// A new HWND owned by the same process changes only the capture target.
+    pub(crate) fn poll_foreground(&mut self) -> (Option<WindowTarget>, bool) {
+        self.poll_target(unsafe { GetForegroundWindow() })
+    }
+
+    fn poll_target(&mut self, hwnd: HWND) -> (Option<WindowTarget>, bool) {
+        let exited = self.take_exit();
+        let target = self.target(hwnd);
+        let replaced = std::mem::take(&mut self.replaced);
+        (target, exited || replaced)
+    }
+
+    fn bind_game(&mut self, process: Process) {
+        self.replaced |= self.game.replace(process).is_some();
     }
 
     // A non-game foreground window can remain active for many polls. Keep one
@@ -195,7 +217,7 @@ impl GameWindows {
                 self.other = Some((hwnd, process));
                 return None;
             }
-            self.game = Some(process);
+            self.bind_game(process);
         }
         self.game.as_ref()
     }
@@ -382,5 +404,28 @@ mod tests {
             assert!(!windows.take_exit());
             assert!(windows.other.as_ref().unwrap().1.alive());
         }
+    }
+
+    #[test]
+    fn replacement_is_reported_once_even_if_the_previous_client_was_alive() {
+        use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+        let process = |id| Process {
+            id,
+            handle: unsafe { CreateEventW(None, true, false, None) }.unwrap(),
+        };
+        let mut windows = GameWindows::default();
+        let away = HWND::default();
+        windows.bind_game(process(1));
+        assert_eq!(windows.poll_target(away), (None, false));
+        assert_eq!(windows.poll_target(away), (None, false));
+        windows.bind_game(process(2));
+        assert_eq!(windows.poll_target(away), (None, true));
+        assert_eq!(windows.poll_target(away), (None, false));
+        let current = windows.game.as_ref().unwrap();
+        assert_eq!(current.id, 2);
+        unsafe { SetEvent(current.handle) }.unwrap();
+        assert_eq!(windows.poll_target(away), (None, true));
+        assert!(windows.game.is_none());
+        assert_eq!(windows.poll_target(away), (None, false));
     }
 }

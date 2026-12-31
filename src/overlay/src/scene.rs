@@ -8,6 +8,7 @@ use crate::paragon::{CharacterTab, Field, Frame, ParagonGuide};
 pub(crate) enum Scene {
     Equipment,
     Expertise,
+    // The requested guide tab, verified on this frame. Never a player identity.
     Mechanic(crate::character_class::CharacterClass),
     SoulShards,
     Mercenary,
@@ -92,7 +93,7 @@ const RULES: &[&[Rule]] = &[
     }, Rule {
         any: &[],
         exclude: &[],
-        detect: |_, class| crate::expertise::mechanics::page(class).map(Scene::Mechanic),
+        detect: |_, panel| panel.mechanic_tab().map(Scene::Mechanic),
     }, Rule {
         // The active tab and the red background on the shards page can
         // also satisfy the weaker bag-category probe.
@@ -254,6 +255,7 @@ impl SceneTracker {
         &mut self,
         input: &crate::capture::FrameInput<'_>,
         evidence: crate::capture::Evidence,
+        mechanic: Option<crate::character_class::CharacterClass>,
     ) -> (Scene, bool) {
         use crate::capture::FrameInput;
         match input {
@@ -261,11 +263,12 @@ impl SceneTracker {
                 let mut class = ClassFrame::new(frame.pixels, frame.width, frame.height);
                 if let Some(class) = &mut class {
                     class.gpu = Some(evidence);
+                    class.mechanic = mechanic;
                 }
                 let scene = class.map_or(Scene::Unknown, |c| classify(frame, c));
                 (scene, self.observe_frame(scene, class))
             }
-            FrameInput::Details { .. } => (Scene::CharacterSelection,
+            FrameInput::Selection => (Scene::CharacterSelection,
                 self.observe_exit(Scene::CharacterSelection, evidence)),
             FrameInput::Disconnected => (Scene::Disconnected,
                 self.observe_exit(Scene::Disconnected, evidence)),
@@ -294,8 +297,8 @@ impl SceneTracker {
         revoked
     }
 
-    // Return the revocation decision before any old job is polled. These
-    // remembered observations can invalidate an identity, never supply one.
+    // Revoke old jobs before polling their results. Only the visible panel
+    // and input controls can authorize a new read.
     pub(crate) fn observe_frame(&mut self, scene: Scene, class: Option<ClassFrame<'_>>) -> bool {
         let previous = self.input;
         if !self.exit_check_only() && class.and_then(|c| c.gpu).is_some_and(|e| e.exit_check_only) {
@@ -425,48 +428,11 @@ mod tests {
     }
 
     #[test]
-    fn returning_to_a_board_without_class_cues_remembers_but_cannot_authorize() {
-        use crate::character_class::{CharacterClass, ClassTracker};
-        use std::time::{Duration, Instant};
-        let mut pixels = image::open("../../test/fixtures/class/window-board.png")
-            .unwrap().into_rgba8().into_raw();
-        for pixel in pixels.chunks_exact_mut(4) { pixel.swap(0, 2); }
-        let mut tracker = ClassTracker::default();
-        let now = Instant::now();
-        let frame = ClassFrame::new(&pixels, 2560, 1351).unwrap();
-        for ms in [0, 120] {
-            tracker.update(frame, now + Duration::from_millis(ms), false);
-        }
-        assert_eq!(tracker.confirmed(), Some(CharacterClass::Barbarian));
-        tracker.interrupt_sampling();
-        // Keep the actual Paragon tab but cover the class emblem and action bar.
-        pixels[..2560 * 64 * 4].fill(0);
-        pixels[2560 * 1200 * 4..].fill(0);
-        let scene = classify_pixels(&pixels, 2560, 1351);
-        assert!(matches!(scene, Scene::Paragon(_)));
-        let frame = ClassFrame::new(&pixels, 2560, 1351).unwrap();
-        let mut cold = ClassTracker::default();
-        for ms in [60000, 60120] {
-            for t in [&mut tracker, &mut cold] {
-                t.observe_scene(frame, now + Duration::from_millis(ms), scene);
-            }
-        }
-        assert_eq!(cold.confirmed(), None);
-        assert_eq!(tracker.confirmed(), Some(CharacterClass::Barbarian));
-        assert_eq!(tracker.trusted(), None);
-        assert!(tracker.suspended());
-        assert!(!cold.suspended());
-    }
-
-    #[test]
     fn maximized_client_identifies_panels_on_cold_start() {
-        use crate::character_class::{CharacterClass, ClassTracker};
-        use std::time::{Duration, Instant};
         for name in ["gear", "tree", "board"] {
             let mut pixels = image::open(format!("../../test/fixtures/class/window-{name}.png"))
                 .unwrap().into_rgba8().into_raw();
             for pixel in pixels.chunks_exact_mut(4) { pixel.swap(0, 2); }
-            let frame = ClassFrame::new(&pixels, 2560, 1351).unwrap();
             let scene = classify_pixels(&pixels, 2560, 1351);
             if name == "gear" {
                 let cards = crate::affix_card::CardLocator::default()
@@ -479,25 +445,6 @@ mod tests {
                 ("tree", Scene::SkillTree(ViewKind::Panel)) |
                 ("board", Scene::Paragon(_))
             ), "{name}: {scene:?}");
-            let mut tracker = ClassTracker::default();
-            let now = Instant::now();
-            if name == "board" {
-                let mut scenes = SceneTracker::default();
-                scenes.observe_frame(scene, Some(frame));
-                let board = Frame { pixels: &pixels, width: 2560, height: 1351 };
-                tracker.observe(&board, &scenes, true, true, now);
-                assert_eq!(tracker.trusted(), None);
-                assert_eq!(tracker.confirmation_delay(now), None);
-                continue;
-            }
-            tracker.update(frame, now, false);
-            tracker.update(frame, now + Duration::from_millis(110), false);
-            assert_eq!(tracker.confirmed(), Some(CharacterClass::Barbarian), "{name}");
-            if name == "tree" {
-                use crate::skill_progress::identity::{Reader, Vote};
-                assert_eq!(Reader::default().read(&pixels, 2560, 1351),
-                    Vote::Skill(CharacterClass::Barbarian));
-            }
         }
     }
 
@@ -621,8 +568,6 @@ mod tests {
 
     #[test]
     fn disconnect_is_a_character_boundary_even_with_equipment_visible() {
-        use crate::character_class::{CharacterClass, ClassTracker};
-        use std::time::{Duration, Instant};
 
         let load = |file: &str| {
             let mut image = image::open(std::path::Path::new("../../test/fixtures/realms").join(file))
@@ -640,24 +585,7 @@ mod tests {
             covered[row.clone()].copy_from_slice(&dialog[row]);
         }
         assert!(ClassFrame::new(&covered, 2560, 1440).unwrap().equipment_visible());
-        let mut class = ClassTracker::default();
-        let mut scenes = SceneTracker::default();
-        let start = Instant::now();
-        let barbarian = Some(CharacterClass::Barbarian);
-        for (ms, pixels, scene, expected) in [
-            (0, &gear, Scene::Idle, barbarian),
-            (150, &gear, Scene::Equipment, barbarian),
-            (160, &covered, Scene::Disconnected, None),
-            (170, &covered, Scene::Disconnected, None),
-            (180, &gear, Scene::Idle, None),
-            (190, &gear, Scene::Equipment, barbarian),
-        ] {
-            let frame = ClassFrame::new(pixels, 2560, 1440).unwrap();
-            scenes.observe_frame(classify_pixels(pixels, 2560, 1440), Some(frame));
-            class.update(frame, start + Duration::from_millis(ms), scenes.stable().ends_character());
-            assert_eq!(scenes.actionable(), scene);
-            assert_eq!(class.confirmed(), expected);
-        }
+        assert_eq!(classify_pixels(&covered, 2560, 1440), Scene::Disconnected);
         // Keep the exact modal frame but obscure one independent region.
         // A similar button, another title or different body must not log out.
         for (x, y, w, h) in [

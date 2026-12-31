@@ -56,10 +56,23 @@ pub(crate) struct CardLocator {
     candidates: Vec<Candidate>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LocatedCards {
     pub hovered: RectI,
     pub equipped: Option<RectI>,
+    // Snapshot this candidate's banner before another pass reuses the
+    // locator's sample grid. Filtering a peer must not transfer its banner.
+    hovered_banner: bool,
+}
+
+impl LocatedCards {
+    pub(crate) fn lone_equipped_banner(self) -> bool {
+        self.equipped.is_none() && self.hovered_banner
+    }
+
+    fn prefer_color_pair(gray: Option<Self>, color: Option<Self>) -> Option<Self> {
+        color.filter(|cards| cards.equipped.is_some()).or(gray)
+    }
 }
 
 // Measure the green-black metal rail above the rarity trim. The pale title
@@ -240,6 +253,28 @@ pub(crate) fn body_edges(
 }
 
 impl CardLocator {
+    fn retry_equipment_in_color(cursor_x: i32, candidates: usize, has_comparison: bool) -> bool {
+        cursor_x < 0 && candidates >= 2 && !has_comparison
+    }
+
+    /// A merchant list can have stronger luminance rails than the actual
+    /// comparison. Only retry an ambiguous pair, never a blank panel. With
+    /// no cursor, the colour pass needs a unique equipped banner and both
+    /// power labels. Do not use the vendor strip to invent a focus side.
+    pub(crate) fn find_equipment(
+        &mut self,
+        frame: &[u8],
+        size: (usize, usize),
+        cursor_x: i32,
+    ) -> Option<LocatedCards> {
+        let cards = self.find::<false>(frame, size, cursor_x);
+        let has_comparison = cards.is_some_and(|pair| pair.equipped.is_some());
+        if !Self::retry_equipment_in_color(cursor_x, self.candidates.len(), has_comparison) {
+            return cards;
+        }
+        LocatedCards::prefer_color_pair(cards, self.find_global(frame, size, -1))
+    }
+
     /// Global card searches include menu, map and combat frames. A dark
     /// rectangle alone should never start the OCR worker on those pages.
     /// The label only admits candidates. OCR still has to resolve the type,
@@ -416,6 +451,7 @@ impl CardLocator {
             return Some(LocatedCards {
                 hovered: self.crop(strongest, (width, height)),
                 equipped: None,
+                hovered_banner: self.equipped_banner(strongest, strongest.top),
             });
         };
         // A controller can move focus without moving the Windows pointer.
@@ -437,12 +473,12 @@ impl CardLocator {
                 None => true,
             },
         };
-        let (hovered, equipped) = if focus_left {
-            (left, right)
+        let (hovered, equipped, hovered_banner) = if focus_left {
+            (left, right, banners.0)
         } else {
-            (right, left)
+            (right, left, banners.1)
         };
-        Some(LocatedCards { hovered, equipped: Some(equipped) })
+        Some(LocatedCards { hovered, equipped: Some(equipped), hovered_banner })
     }
 
     fn comparison(&self, item: Candidate) -> Option<(Candidate, Candidate)> {
@@ -466,11 +502,6 @@ impl CardLocator {
             && power_label::present(frame, self.size, self.crop(left, self.size))
             && power_label::present(frame, self.size, self.crop(right, self.size)))
             .then_some((left, right))
-    }
-
-    pub(crate) fn lone_equipped_banner(&self) -> bool {
-        self.candidates.iter().max_by_key(|card| card.score)
-            .is_some_and(|card| self.equipped_banner(*card, card.top))
     }
 
     // A short non-set charm and its tall equipped comparison share a
@@ -505,6 +536,7 @@ impl CardLocator {
                 return Some(LocatedCards {
                     hovered: self.crop(right, size),
                     equipped: Some(self.crop(left, size)),
+                    hovered_banner: false,
                 });
             }
         }
@@ -919,6 +951,45 @@ mod tests {
         let cards = locator.find_inventory(&frame, SIZE, 785).unwrap();
         assert!((449..=471).contains(&cards.hovered.x));
         assert!(cards.equipped.unwrap().x < cards.hovered.x);
+    }
+
+    #[test]
+    fn color_retry_requires_ambiguous_candidates_without_a_cursor_or_pair() {
+        let retry = CardLocator::retry_equipment_in_color;
+        assert!(!retry(-1, 0, false));
+        assert!(!retry(-1, 1, false));
+        for candidates in [2, 3] {
+            // No result and a lone focus card both lack a comparison.
+            assert!(retry(-1, candidates, false));
+            assert!(!retry(-1, candidates, true));
+            assert!(!retry(0, candidates, false));
+            assert!(!retry(1, candidates, false));
+        }
+    }
+
+    #[test]
+    fn color_retry_keeps_the_selected_pass_banner() {
+        // Only exercise ownership of a decision. No pixels or screen geometry.
+        let single = |hovered_banner| LocatedCards {
+            hovered: RectI::default(),
+            equipped: None,
+            hovered_banner,
+        };
+        for worn in [false, true] {
+            let gray = single(worn);
+            let other = single(!worn);
+            for retry in [None, Some(other)] {
+                let kept = LocatedCards::prefer_color_pair(Some(gray), retry).unwrap();
+                assert_eq!(kept, gray);
+                assert_eq!(kept.lone_equipped_banner(), worn);
+                assert_eq!(LocatedCards::prefer_color_pair(None, retry), None);
+            }
+            let pair = LocatedCards { equipped: Some(RectI::default()), ..other };
+            assert!(!pair.lone_equipped_banner());
+            for initial in [None, Some(gray)] {
+                assert_eq!(LocatedCards::prefer_color_pair(initial, Some(pair)), Some(pair));
+            }
+        }
     }
 
     #[test]

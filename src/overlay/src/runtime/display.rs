@@ -43,7 +43,7 @@ impl<'a> Publication<'a> {
         affixes: [Option<&'a AffixView>; 2],
     ) -> Self {
         let show = access.show;
-        // A persistent class warning is allowed; stale business marks are not.
+        // Retained results on a pending page must never become visible.
         let authorized = access.page();
         let guidance = page.mode != WorkMode::Idle
             && WorkMode::select(authorized, true, false) == page.mode
@@ -51,7 +51,7 @@ impl<'a> Publication<'a> {
             && (page.mode != WorkMode::Expertise
                 || page.expertise_view.is_some()
                 || page.panels.mechanic.is_some())
-            && feedback.visible_in(authorized, show, false);
+            && feedback.visible_in(authorized, show);
         let content = if guidance {
             Display {
                 pose: page.current,
@@ -139,7 +139,6 @@ impl<'a> Publication<'a> {
         &self,
         page: &Page,
         retrying: bool,
-        wrong_class: bool,
         scanning_affixes: bool,
         status: CaptureStatus,
         matcher_available: bool,
@@ -147,12 +146,8 @@ impl<'a> Publication<'a> {
     ) -> OverlayState {
         if retrying {
             OverlayState::RenderError
-        } else if wrong_class && self.show {
-            OverlayState::ClassMismatch
         } else if let Some(view) = self.content.paragon {
-            if view.needs_class_confirmation {
-                OverlayState::WaitingParagonClass
-            } else if view.located(size.0 as i32, size.1 as i32) {
+            if view.located(size.0 as i32, size.1 as i32) {
                 OverlayState::ParagonLocked
             } else {
                 OverlayState::WaitingParagon
@@ -232,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn a_status_warning_or_a_pending_scene_must_not_publish_card_content() {
+    fn a_hidden_or_pending_scene_must_not_publish_card_content() {
         let plans = plans();
         let mut tracker = SceneTracker::default();
         let page = Page {
@@ -243,21 +238,20 @@ mod tests {
             cards: [CardStatus::Reading, CardStatus::Absent],
             ..Default::default()
         };
-        for (scene, enabled, wrong, show, marks) in [
-            (Scene::Equipment, true, false, true, false),
-            (Scene::Equipment, true, false, true, true),
-            (Scene::Equipment, true, true, true, false),
-            (Scene::Equipment, false, false, false, false),
-            (Scene::Equipment, true, false, true, true),
-            (Scene::Warplan, true, false, true, false),
-            (Scene::Warplan, true, false, true, false),
-            (Scene::Disconnected, true, false, false, false),
+        for (scene, enabled, show, marks) in [
+            (Scene::Equipment, true, true, false),
+            (Scene::Equipment, true, true, true),
+            (Scene::Equipment, false, false, false),
+            (Scene::Equipment, true, true, true),
+            (Scene::Warplan, true, true, false),
+            (Scene::Warplan, true, true, false),
+            (Scene::Disconnected, true, false, false),
         ] {
             tracker.observe(scene);
             let result = Publication::compose(
                 &page,
                 &plans,
-                FrameAccess::new(&tracker, enabled, wrong),
+                FrameAccess::new(&tracker, enabled),
                 None,
                 feedback,
                 [None, None],
@@ -267,25 +261,10 @@ mod tests {
                 result.content.feedback,
                 if marks { feedback } else { Feedback::default() }
             );
-            if wrong {
-                assert_eq!(
-                    result.status(
-                        &page,
-                        false,
-                        wrong,
-                        true,
-                        CaptureStatus::NewFrame,
-                        false,
-                        (800, 600)
-                    ),
-                    OverlayState::ClassMismatch
-                );
-            }
             assert_eq!(
                 result.status(
                     &page,
                     true,
-                    wrong,
                     true,
                     CaptureStatus::NewFrame,
                     false,
@@ -310,7 +289,7 @@ mod tests {
         let result = Publication::compose(
             &page,
             &plans,
-            FrameAccess::new(&tracker, true, false),
+            FrameAccess::new(&tracker, true),
             None,
             Feedback::default(),
             [None, None],
@@ -320,7 +299,6 @@ mod tests {
         assert_eq!(
             result.status(
                 &page,
-                false,
                 false,
                 false,
                 CaptureStatus::Unchanged,
@@ -353,7 +331,7 @@ mod tests {
             let publication = Publication::compose(
                 &page,
                 &plans,
-                FrameAccess::new(&tracker, true, false),
+                FrameAccess::new(&tracker, true),
                 None,
                 Feedback::default(),
                 [None; 2],
@@ -365,7 +343,6 @@ mod tests {
             assert_eq!(
                 publication.status(
                     &page,
-                    false,
                     false,
                     false,
                     CaptureStatus::NewFrame,
@@ -407,7 +384,7 @@ mod tests {
             let result = Publication::compose(
                 &page,
                 &plans,
-                FrameAccess::new(&tracker, true, false),
+                FrameAccess::new(&tracker, true),
                 None,
                 feedback,
                 [Some(&card), None],
@@ -415,7 +392,6 @@ mod tests {
             assert_eq!(
                 result.status(
                     &page,
-                    false,
                     false,
                     false,
                     CaptureStatus::NewFrame,
@@ -440,7 +416,7 @@ mod tests {
         let mut result = Publication::compose(
             &page,
             &plans,
-            FrameAccess::new(&tracker, true, false),
+            FrameAccess::new(&tracker, true),
             None,
             Feedback::default(),
             [None; 2],
@@ -448,7 +424,6 @@ mod tests {
         let status = |p: &Publication<'_>| {
             p.status(
                 &page,
-                false,
                 false,
                 false,
                 CaptureStatus::Unchanged,
@@ -485,7 +460,7 @@ mod tests {
             Publication::compose(
                 &page,
                 &plans,
-                FrameAccess::new(&tracker, true, false),
+                FrameAccess::new(&tracker, true),
                 Some((5, 8)),
                 Feedback::default(),
                 [None; 2],
@@ -499,7 +474,6 @@ mod tests {
         assert_eq!(
             publication.status(
                 &page,
-                false,
                 false,
                 false,
                 CaptureStatus::NewFrame,

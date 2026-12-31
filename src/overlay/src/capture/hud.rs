@@ -230,9 +230,10 @@ pub(super) fn append(height: usize, words: &mut Vec<u32>) {
     }
 }
 
-// CPU fallback for non-WGC callers and diagnostics. Compile each mask
+// CPU reference for GPU replay checks. Compile each mask
 // to byte offsets once per client size. Checked half-open bounds apply to
 // every pixel in the mask, not just its centre. Never cache a frame verdict.
+#[cfg(test)]
 struct Pattern {
     limits: [i32; 4],
     points: Vec<(isize, i32)>,
@@ -242,6 +243,7 @@ struct Pattern {
     variance: i64,
     variant: usize,
 }
+#[cfg(test)]
 impl Pattern {
     fn compile(words: &[u32], width: usize, base: usize, variant: usize) -> Option<Self> {
         let k = base + 2 * variant;
@@ -337,6 +339,7 @@ impl Pattern {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn locate_bar(pixels: &[u8], width: usize, height: usize) -> Option<super::BarPose> {
     use std::cell::RefCell;
     #[derive(Default)]
@@ -486,6 +489,25 @@ pub(crate) fn locate_bar(pixels: &[u8], width: usize, height: usize) -> Option<s
             )
         })
     })
+}
+
+#[test]
+fn original_cards_preserve_visible_slot_geometry_and_reject_covered_slots() {
+    for (file, rails) in [
+        ("25cq-helm.png", [2, 2, 2, 2, 2, 1]),
+        ("25cq-pants.png", [2, 2, 2, 0, 0, 0]),
+    ] {
+        let mut image = image::open(std::path::Path::new("../../test/fixtures").join(file))
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(image.dimensions(), (2560, 1600));
+        for pixel in image.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        let bar = locate_bar(image.as_raw(), 2560, 1600).unwrap();
+        assert_eq!(bar.rails, rails, "{file}");
+        assert_eq!(bar.slot_bounds.map(|r| r.is_some()), rails.map(|r| r != 0), "{file}");
+    }
 }
 
 #[test]

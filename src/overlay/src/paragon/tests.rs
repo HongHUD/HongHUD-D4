@@ -9,7 +9,7 @@ fn an_unobserved_gate_is_not_an_inactive_gate() {
 }
 
 #[test]
-fn eternal_zoom_shows_a_planner_glyph_only_after_class_confirmation() {
+fn eternal_zoom_shows_the_selected_plan_glyph() {
     let selection: crate::desktop_session::Selection =
         serde_json::from_str(include_str!("../../../../test/fixtures/paragon/25bm-v5.json")).unwrap();
     let build = &selection.build;
@@ -23,11 +23,7 @@ fn eternal_zoom_shows_a_planner_glyph_only_after_class_confirmation() {
         panic!("expected the Eternal side panel");
     };
     let mut guide = ParagonGuide::new(std::path::Path::new("../../data"));
-    let mut solve = |confirmed| guide.update(&f, field, build, variant, confirmed, (2094.,636.), false);
-    let waiting = solve(false);
-    assert!(waiting.needs_class_confirmation && waiting.marks.is_empty());
-    let view = solve(true);
-    assert!(!view.needs_class_confirmation);
+    let view = guide.update(&f, field, build, variant, (2094.,636.), false);
     let shown: Vec<_> = view.visible_marks(2560, 1440).collect();
     let glyphs: Vec<_> = shown.iter().filter(|(m, _)| m.kind == MarkKind::Glyph).collect();
     assert_eq!(glyphs.len(), 1);
@@ -35,11 +31,10 @@ fn eternal_zoom_shows_a_planner_glyph_only_after_class_confirmation() {
     assert_eq!(glyph.label.as_deref(), Some("利用"));
     assert!((x - 2276.).hypot(y - 434.) <= 3., "glyph ({x}, {y})");
     println!("visible={} glyph=({x},{y})", shown.len());
-    assert!(solve(false).marks.is_empty());
 }
 
 #[test]
-fn isolated_board_replay_only_marks_visible_nodes_after_confirmation() {
+fn isolated_board_replay_only_marks_visible_nodes() {
     let selection: crate::desktop_session::Selection =
         serde_json::from_str(include_str!("../../../../test/fixtures/paragon/25bm-v5.json")).unwrap();
     let mut build = selection.build;
@@ -57,21 +52,16 @@ fn isolated_board_replay_only_marks_visible_nodes_after_confirmation() {
     let crate::scene::Scene::Paragon(field) = crate::scene::classify(&frame, class) else { panic!() };
     let mut guide = ParagonGuide::new(std::path::Path::new("../../data"));
     guide.enable_background(build.clone(), selection.variant).unwrap();
-    let mut solve = |confirmed| {
-        guide.poll_background();
-        guide.update(&frame, field, &build, &build.variants[selection.variant], confirmed, (2094.,636.), false)
-    };
-    assert!(solve(false).marks.is_empty());
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let view = solve(true);
+        guide.poll_background();
+        let view = guide.update(&frame, field, &build, &build.variants[selection.variant], (2094.,636.), false);
         assert!(view.portals.is_empty() && view.marks.iter().all(|m| m.kind != MarkKind::Gate));
         if view.visible_marks(2560,1440).any(|(m,(x,y))|
             m.label.as_deref()==Some("利用") && (x-2276.).hypot(y-434.)<=3.) { break; }
         assert!(Instant::now() < deadline, "isolated glyph was not recognized");
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(solve(false).marks.is_empty());
 }
 
 #[test]
@@ -88,7 +78,7 @@ fn wrong_attached_board_only_suppresses_its_own_marks() {
     for p in pixels.pixels_mut() { p.0.swap(0,2); }
     let frame = Frame { pixels: pixels.as_raw(), width:2048, height:1152 };
     let Some(CharacterTab::Paragon(field)) = frame.character_tab() else {panic!()};
-    let view = ParagonTracking::default().view(&frame,field,build,&variant,true,((0.,0.),false));
+    let view = ParagonTracking::default().view(&frame,field,build,&variant,((0.,0.),false));
     assert_eq!(view.instruction.as_deref(),Some("攻略要求：出血"));
     assert_eq!(view.boards, ["开始", "血怒"]);
     assert_eq!(view.visible_marks(2048,1152).count(),96);
@@ -495,7 +485,7 @@ fn replay_atlas_and_stationary_camera() {
         let frame = Frame { pixels: &pixels, width, height };
         let Some(CharacterTab::Paragon(field)) = frame.character_tab() else { panic!("tab") };
         let button_down = index > 0 && index < files.len() - 1;
-        let view = tracker.view(&frame,field,&build,variant,true,((0.0,0.0), button_down));
+        let view = tracker.view(&frame,field,&build,variant,((0.0,0.0), button_down));
         let p = tracker.pose.expect("pose");
         let reference = *first.get_or_insert((p.tx,p.ty));
         max_shift = max_shift.max((p.tx-reference.0).hypot(p.ty-reference.1));
@@ -695,7 +685,7 @@ fn isolated_red_patches_are_not_tabs() {
 }
 
 #[test]
-fn a_loaded_plan_needs_class_confirmation_before_positioning() {
+fn a_plan_without_board_models_does_not_position() {
     let build: BuildData = serde_json::from_value(serde_json::json!({
         "bd": "test",
         "title": "test",
@@ -706,12 +696,8 @@ fn a_loaded_plan_needs_class_confirmation_before_positioning() {
             "paragon": [{"id": "board", "rotation": 0, "selected": [[10, 10]], "glyphs": []}],
         }],
     })).unwrap();
-    let field = Field { clip: RectI { x: 0, y: 0, w: 1, h: 1 }, full: false };
-    let frame = Frame { pixels: &[0; 4], width: 1, height: 1 };
-    let mut tracking = ParagonTracking::default();
-    let pointer = ((0.0, 0.0), false);
-    let waiting = tracking.view(&frame, field, &build, &build.variants[0], false, pointer);
-    assert!(waiting.needs_class_confirmation);
-    assert!(waiting.marks.is_empty());
-    assert!(!tracking.view(&frame, field, &build, &build.variants[0], true, pointer).needs_class_confirmation);
+    // Exercise the missing-model guard without constructing game pixels.
+    let models = models_for(&build);
+    assert!(models.is_empty());
+    assert!(boards::planned_boards(&build.variants[0], &models).is_none());
 }

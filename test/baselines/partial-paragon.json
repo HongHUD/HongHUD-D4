@@ -1,0 +1,73 @@
+{
+  "referenceRevision": "f363026950ea042398b8556106ec71dca62199b1",
+  "runs": [
+    {
+      "guideSha256": "47b71ad8c155c710bc0f6023580ed4f65c8f5ec21ad9c2d6efb4b59093bde314",
+      "referenceSha256": "d041948287998ef8878f1cdf8398f659abb40cc7df62e272e66a69587cf02675"
+    },
+    {
+      "guideSha256": "4e2361927cf440a396b59513b3941daebc062994ed17aba857dd671c85964003",
+      "referenceSha256": "9baac4386512bc158eaf711f2e387b69c93114feb5d74abaa9b2d7c92e3d001b"
+    },
+    {
+      "guideSha256": "d382c730208a4ae4164de843b5d811bcb0d4921ffbb637bc6bc296779e1d3d10",
+      "referenceSha256": "a2bcf391dcfaa6d57f84d726a6c406037336c39e441ab8aa710ec1016e5b5477"
+    },
+    {
+      "guideSha256": "d26c7d66459592c813aa5038398a8b06d6da826b600bdebc8bce3287ec50f071",
+      "referenceSha256": "61ef849ba08552cd8f32ca6d3ce3f6d1bf3a11611a0b0cdd683850ef342890d2"
+    }
+  ],
+  "frames": {
+    "kbm_b10": {
+      "board": "Paragon_Barb_02", "rotation": 0, "origin": [1171.168, -278.164], "pitch": 79.395,
+      "inliers": 56, "rms": 1.316,
+      "redRims": [[12,12], [13,12], [14,12], [15,12], [16,10], [16,11], [16,12]]
+    },
+    "kbm_c86": {
+      "board": "Paragon_Barb_02", "rotation": 0, "origin": [1171.012, -278.08], "pitch": 79.403,
+      "inliers": 59, "rms": 1.232,
+      "redRims": [[12,12], [13,12], [14,12], [15,12], [16,10], [16,11], [16,12]]
+    },
+    "con_a182": {
+      "board": "Paragon_Barb_02", "rotation": 0, "origin": [1171.288, -277.955], "pitch": 79.389,
+      "inliers": 57, "rms": 1.276,
+      "redRims": [[12,12], [13,12], [14,12], [15,12], [16,10], [16,11], [16,12]]
+    },
+    "con_a184": {
+      "board": "Paragon_Barb_02", "rotation": 0, "origin": [1171.398, -330.077], "pitch": 79.391,
+      "inliers": 60, "rms": 1.039,
+      "redRims": [[12,12], [13,12], [14,12], [15,12], [16,10], [16,11], [16,12], [17,10]]
+    },
+    "con_a186": {
+      "board": "Paragon_Barb_02", "rotation": 0, "origin": [1172.159, -356.509], "pitch": 79.338,
+      "inliers": 51, "rms": 1.196,
+      "redRims": [[12,12], [13,12], [14,12], [15,12], [16,10], [16,11], [16,12], [17,10]]
+    },
+    "con_a190": {
+      "board": "Paragon_Barb_02", "rotation": 0, "origin": [1253.69, -433.362], "pitch": 79.168,
+      "inliers": 46, "rms": 1.272,
+      "redRims": [[12,12], [13,12], [14,12], [15,12], [16,10], [16,11], [16,12], [17,10], [18,10]]
+    },
+    "con_a193": {
+      "board": "Paragon_Barb_02", "rotation": 0, "origin": [1253.983, -512.205], "pitch": 79.117,
+      "inliers": 45, "rms": 1.364,
+      "redRims": [[12,12], [13,12], [14,12], [15,12], [16,10], [16,11], [16,12], [17,10], [18,10], [19,10]]
+    },
+    "con_a194": {
+      "board": "Paragon_Barb_02", "rotation": 0, "origin": [1389.946, -326.293], "pitch": 66.734,
+      "inliers": 48, "rms": 1.01,
+      "redRims": [[12,12], [13,12], [14,12], [15,12], [16,10], [16,11], [16,12], [17,10], [18,10], [19,10]]
+    },
+    "con_b100": {
+      "board": "Paragon_Barb_02", "rotation": 0, "origin": [1171.625, -277.51], "pitch": 79.366,
+      "inliers": 55, "rms": 1.368, "socketTooltip": [1537, 466, 535, 154],
+      "redRims": [[12,12], [13,12], [14,12], [15,12], [16,10], [16,11], [16,12]]
+    },
+    "live10": {
+      "board": "Paragon_Barb_06", "rotation": 3, "origin": [1163.898, -634.516], "pitch": 84.639,
+      "inliers": 40, "rms": 1.212,
+      "redRims": [[10,1], [10,2], [10,3], [11,3], [11,4]]
+    }
+  }
+}

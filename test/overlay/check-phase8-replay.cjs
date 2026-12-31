@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
 const pins = require('../baselines/phase8-replay.json');
+const {checkGuideFields} = require('./replay-fields.cjs');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const args = process.argv.slice(2);
 assert(args.length === 4 || args.length === 5, 'Provide manifest, sources, reference, replay and optional WGC metadata');
@@ -60,6 +61,7 @@ for (const [n, item] of inputs.entries()) {
   assert(x >= 0 && y >= 0 && w > 0 && h >= 1080 && x + w <= source.shape[0] && y + h <= source.shape[1], id);
   assert.equal(sha256(fs.readFileSync(item.path)), source.raw, id);
   const old = withoutTiming(before[n]), current = withoutTiming(after[n]);
+  checkGuideFields(current, old);
   assert.equal(old.id, id);
   assert.equal(current.id, id);
   assert.deepEqual(current.size, [w, h], id);

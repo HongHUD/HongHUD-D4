@@ -18,6 +18,9 @@ pub(super) struct ParagonTracking {
     unplaced: Option<(Alignment, NodeReference)>,
     atlas: Option<Arc<Atlas>>,
     pub(super) atlas_verified: bool,
+    // One visible board and the independent atlas fit can agree even when
+    // none of its gates are in view. This evidence applies to that tile only.
+    cropped_tile: Option<[i32; 2]>,
     pub(super) node_reference: Option<NodeReference>,
     previous_cursor: Option<(f32, f32)>,
     drag_display: Option<DragDisplay>,
@@ -41,6 +44,7 @@ impl ParagonTracking {
         self.unplaced = None;
         self.atlas = None;
         self.atlas_verified = false;
+        self.cropped_tile = None;
         self.node_reference = None;
         self.previous_cursor = None;
         self.drag_display = None;
@@ -61,10 +65,9 @@ impl ParagonTracking {
         field: Field,
         build: &BuildData,
         variant: &BuildVariant,
-        confirmed: bool,
         pointer: ((f32, f32), bool),
     ) -> ParagonView {
-        self.view_with_background(frame, field, build, variant, confirmed, pointer, None, None)
+        self.view_with_background(frame, field, build, variant, pointer, None, None)
     }
 
     pub(super) fn view_with_background(
@@ -73,7 +76,6 @@ impl ParagonTracking {
         field: Field,
         build: &BuildData,
         variant: &BuildVariant,
-        confirmed: bool,
         pointer: ((f32, f32), bool),
         search: Option<&mut guide::ParagonSearch>,
         profile: Option<&Arc<crate::capture::panels::Projection>>,
@@ -81,7 +83,7 @@ impl ParagonTracking {
         let now = Instant::now();
         let (cursor, down) = pointer;
         let just_pressed = down && !self.left_was_down;
-        let mut view = self.measured_view(input, field, build, variant, confirmed, pointer, search, profile);
+        let mut view = self.measured_view(input, field, build, variant, pointer, search, profile);
         let frame = input.frame();
         self.left_was_down = down;
         view.full_board = field.full;
@@ -160,7 +162,6 @@ impl ParagonTracking {
         field: Field,
         build: &BuildData,
         variant: &BuildVariant,
-        confirmed: bool,
         pointer: ((f32, f32), bool),
         mut search: Option<&mut guide::ParagonSearch>,
         profile: Option<&Arc<crate::capture::panels::Projection>>,
@@ -168,10 +169,9 @@ impl ParagonTracking {
         let frame = input.frame();
         let mut result = ParagonView {
             clip: field.clip,
-            needs_class_confirmation: !confirmed,
             ..ParagonView::default()
         };
-        if !confirmed || !build.paragon_catalog_complete || !variant.paragon_topology_complete {
+        if !build.paragon_catalog_complete || !variant.paragon_topology_complete {
             self.clear();
             return result;
         }
@@ -195,6 +195,7 @@ impl ParagonTracking {
             self.node_reference = None;
             // Opening or closing fullscreen changes the camera discontinuously.
             self.atlas_verified = false;
+            self.cropped_tile = None;
             self.motion.reset();
             self.pose = None;
             self.next_scan = None;
@@ -321,6 +322,7 @@ impl ParagonTracking {
                     let local = Alignment { x, y, ..alignment };
                     self.pose = None;
                     self.atlas_verified = false;
+                    self.cropped_tile = None;
                     self.node_reference = None;
                     self.motion.reset();
                     self.unplaced = Some((local, NodeReference::at(frame, field, &alignment)));
@@ -367,9 +369,16 @@ impl ParagonTracking {
                     plans.iter().any(|p| same_board(m, p) && p.position.map(|v| v * SIDE as i32)
                         == [m.x + col, m.y + row])
                 }).collect::<Vec<_>>();
+                let same_origin = origin == Some((-col, -row));
+                self.cropped_tile = match matches.as_slice() {
+                    [single] if same_origin && corroborated.len() == 1 => {
+                        Some([single.x + col, single.y + row])
+                    }
+                    _ => None,
+                };
                 // A single identifiable board can retain a prior lock when
                 // the same atlas origin is independently recovered in a crop.
-                self.atlas_verified = origin == Some((-col, -row))
+                self.atlas_verified = same_origin
                     && (corroborated.len() >= 2 || corroborated.iter()
                         .any(|m| self.identities.contains(m.board.id)));
                 let matches: Vec<_> = matches.into_iter().map(|m| Match {
@@ -394,6 +403,7 @@ impl ParagonTracking {
         if !image_locked {
             self.node_reference = None;
             self.atlas_verified = false;
+            self.cropped_tile = None;
         }
         self.pose = Some(pose);
         let pitch = pose.scale * unit;
@@ -426,8 +436,13 @@ impl ParagonTracking {
         for m in matches {
             if let Some(plan) = plans.iter().find(|p| p.position.map(|i| i * SIDE as i32) == [m.x, m.y]) {
                 if same_board(m, plan) {
-                    self.identities.insert(plan.board.id.clone());
+                    // A local match must not promote itself into a verified
+                    // atlas or establish a neighbour for another board.
+                    if self.cropped_tile != Some([m.x, m.y]) || self.atlas_verified {
+                        self.identities.insert(plan.board.id.clone());
+                    }
                 } else {
+                    if self.cropped_tile == Some([m.x, m.y]) { self.cropped_tile = None; }
                     self.identities.remove(&plan.board.id);
                     self.connections.remove(&plan.board.id);
                 }
@@ -477,12 +492,31 @@ impl ParagonTracking {
                 if sensed.is_some() {
                     self.connections.remove(&plan.board.id);
                 }
+                if self.cropped_tile == Some([x, y]) { self.cropped_tile = None; }
                 continue;
             }
             let states = complete_connections(observed, cached);
             self.connections.insert(plan.board.id.clone(), states);
             let verified = connections_verified(&states) || (sensed.is_some()
                 && (self.atlas_verified || observed.contains(&ConnectionState::Aligned)));
+            // A close-up may show no gates at all. Project only this directly
+            // identified board, with matching guide rotation and origin. Do
+            // not infer a neighbour, a connection or a gate action.
+            if !verified && sensed.is_some() && self.cropped_tile == Some([x, y])
+                && observed.iter().all(|s| matches!(s, ConnectionState::Unknown | ConnectionState::Empty))
+                && plan.board.incoming().next().is_some()
+            {
+                let before = result.marks.len();
+                let pitch = alignment.pitch();
+                super::draw_selected(frame, field, plan.board, &m, alignment, &mut result.marks,
+                    super::Placement::Attached,
+                    |x, y, kind| kind != super::MarkKind::Gate && frame.shows_rim(x, y, pitch, false, field),
+                    |_, _, _, _| None);
+                if result.marks.len() > before {
+                    result.boards.push(build.paragon_boards[&plan.board.id].name.clone());
+                }
+                continue;
+            }
             // The starting board can be identified even with its exit offscreen.
             if !verified && !(plan.board.incoming().next().is_none() && sensed.is_some()) {
                 continue;

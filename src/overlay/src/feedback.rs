@@ -14,7 +14,7 @@ fn status_survives_empty_pages_without_enabling_marks() {
     for scene in [Scene::Idle, Scene::Unknown, Scene::Equipment, Scene::Mercenary] {
         assert!(status_visible(scene, true));
         assert!(!status_visible(scene, false));
-        assert!(!Feedback::default().visible_in(scene, true, false));
+        assert!(!Feedback::default().visible_in(scene, true));
     }
     for scene in [Scene::Disconnected, Scene::CharacterSelection] {
         assert!(!status_visible(scene, true));
@@ -45,23 +45,23 @@ pub(crate) struct Feedback {
 }
 
 impl Feedback {
-    pub fn visible_in(self, scene: Scene, enabled: bool, wrong_class: bool) -> bool {
+    pub fn visible_in(self, scene: Scene, enabled: bool) -> bool {
         enabled
-            && self.mechanic.is_none_or(|c| !wrong_class && scene == Scene::Mechanic(c))
-            && (self.runes.is_none() || (scene == Scene::Equipment && !wrong_class))
-            && (self.shards.is_none() || (scene == Scene::SoulShards && !wrong_class))
-            && (self.mercenary.is_none() || (scene == Scene::Mercenary && !wrong_class))
-            && (self.talisman.is_none() || (scene == Scene::Talisman && !wrong_class))
-            && (self.assignment.is_none() || (scene == Scene::Assignment && !wrong_class))
-            && (self.arsenal.is_none() || (scene == Scene::Assignment && !wrong_class && self.assignment.is_none()))
+            && self.mechanic.is_none_or(|guide| scene == Scene::Mechanic(guide))
+            && (self.runes.is_none() || scene == Scene::Equipment)
+            && (self.shards.is_none() || scene == Scene::SoulShards)
+            && (self.mercenary.is_none() || scene == Scene::Mercenary)
+            && (self.talisman.is_none() || scene == Scene::Talisman)
+            && (self.assignment.is_none() || scene == Scene::Assignment)
+            && (self.arsenal.is_none() || (scene == Scene::Assignment && self.assignment.is_none()))
             && match scene {
-                Scene::Assignment => wrong_class || self.assignment.is_some() || self.arsenal.is_some(),
-                Scene::Talisman => wrong_class || self.talisman.is_some(),
-                Scene::SoulShards => wrong_class || self.shards.is_some(),
-                Scene::Mercenary => wrong_class || self.mercenary.is_some(),
-                Scene::Temper => wrong_class || self.temper.is_some(),
-                Scene::Equipment => wrong_class || (self.temper.is_none() && !self.empty()),
-                Scene::Mechanic(class) => self.mechanic == Some(class),
+                Scene::Assignment => self.assignment.is_some() || self.arsenal.is_some(),
+                Scene::Talisman => self.talisman.is_some(),
+                Scene::SoulShards => self.shards.is_some(),
+                Scene::Mercenary => self.mercenary.is_some(),
+                Scene::Temper => self.temper.is_some(),
+                Scene::Equipment => self.temper.is_none() && !self.empty(),
+                Scene::Mechanic(guide) => self.mechanic == Some(guide),
                 Scene::SkillTree(_) | Scene::Paragon(_) | Scene::Warplan | Scene::Expertise => true,
                 Scene::GameplayHud | Scene::WorldMap | Scene::Idle | Scene::Unknown | Scene::CharacterSelection | Scene::Disconnected => false,
             }
@@ -349,14 +349,11 @@ mod tests {
             cards: [Reading, Absent],
             ..Default::default()
         };
-        assert!(!Feedback::default().visible_in(Scene::Equipment, true, false));
-        assert!(Feedback::default().visible_in(Scene::Equipment, true, true));
-        assert!(!Feedback::default().visible_in(Scene::Equipment, false, true));
-        assert!(reading.visible_in(Scene::Equipment, true, false));
-        assert!(!reading.visible_in(Scene::Equipment, false, false));
+        assert!(!Feedback::default().visible_in(Scene::Equipment, true));
+        assert!(reading.visible_in(Scene::Equipment, true));
+        assert!(!reading.visible_in(Scene::Equipment, false));
         for scene in [Scene::Idle, Scene::Unknown, Scene::CharacterSelection, Scene::Disconnected] {
-            assert!(!reading.visible_in(scene, true, false));
-            assert!(!reading.visible_in(scene, true, true));
+            assert!(!reading.visible_in(scene, true));
         }
     }
 

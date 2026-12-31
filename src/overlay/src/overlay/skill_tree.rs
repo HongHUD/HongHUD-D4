@@ -9,7 +9,6 @@ impl Direct2DOverlay {
         target: WindowTarget,
         pixels: Option<&[u8]>,
         content: &Display<'_>,
-        game_class: Option<CharacterClass>,
     ) -> Option<String> {
         let m = &content.pose;
         if let Some(clip) = m.clip_rect {
@@ -25,7 +24,7 @@ impl Direct2DOverlay {
         let summary =
             pixels.filter(|pixels| pixels.len() == target.width * target.height * 4).and_then(|pixels| {
                 let frame = RimFrame { pixels, width: target.width, height: target.height };
-                self.draw_skill_nodes(build, target, &frame, content, game_class, &controls)
+                self.draw_skill_nodes(build, target, &frame, content, &controls)
             });
         if m.clip_rect.is_some() {
             self.d2d_rt.PopAxisAlignedClip();
@@ -46,7 +45,6 @@ impl Direct2DOverlay {
         target: WindowTarget,
         frame: &RimFrame<'_>,
         content: &Display<'_>,
-        game_class: Option<CharacterClass>,
         controls: &[RectI],
     ) -> Option<String> {
         let Display { pose: ref m, skill_cursor, ref feedback, plans, .. } = *content;
@@ -54,7 +52,6 @@ impl Direct2DOverlay {
         let mut progress = crate::skill_progress::SkillFeedback::read(
             build,
             self.variant_idx,
-            game_class.map(|class| class.id()),
             frame,
             m.view,
             feedback.bar_pose,
@@ -68,7 +65,7 @@ impl Direct2DOverlay {
         }
         let clear = |rim| !controls.iter().any(|&rect| skill_captions::covered(rim, rect));
         let enchants = plans.filter(|_| {
-            feedback.enchant_slots == Some(false) && game_class == Some(CharacterClass::Sorcerer)
+            feedback.enchant_slots == Some(false) && build.class_name == "Sorcerer"
         });
         for node in variant.nodes.iter().filter(|n| n.points > 0) {
             let shape = RimShape::for_node(node);

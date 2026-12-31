@@ -1,4 +1,6 @@
-// 04 (default) and 05 (--feedback) inventory routes. With a local trace directory,
+// Historical 04 (default) and 05 (--feedback) inventory routes only. The
+// original class_mismatch event is not a requirement for guide-only builds.
+// With a local trace directory,
 // emit only game coordinates, row centers, state names and relative durations.
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');

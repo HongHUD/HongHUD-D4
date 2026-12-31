@@ -133,16 +133,15 @@ fn real_home_keeps_both_roles_separate_when_switching_plans() {
     assert_eq!(feedback.summary(), view.summary());
     let mut tracker = SceneTracker::default();
     tracker.observe(Scene::Mercenary);
-    assert!(!feedback.visible_in(tracker.actionable(), true, false));
+    assert!(!feedback.visible_in(tracker.actionable(), true));
     tracker.observe(Scene::Mercenary);
-    assert!(feedback.visible_in(tracker.actionable(), true, false));
-    assert!(!feedback.visible_in(tracker.actionable(), false, false));
-    assert!(!feedback.visible_in(tracker.actionable(), true, true));
+    assert!(feedback.visible_in(tracker.actionable(), true));
+    assert!(!feedback.visible_in(tracker.actionable(), false));
     tracker.observe(Scene::Equipment);
-    assert!(!feedback.visible_in(tracker.actionable(), true, false));
+    assert!(!feedback.visible_in(tracker.actionable(), true));
     tracker.observe(Scene::Equipment);
-    assert!(!feedback.visible_in(tracker.actionable(), true, false));
-    assert!(!Feedback::default().visible_in(Scene::Mercenary, true, false));
+    assert!(!feedback.visible_in(tracker.actionable(), true));
+    assert!(!Feedback::default().visible_in(Scene::Mercenary, true));
 }
 
 fn erase(img: &mut image::RgbaImage, x: u32, y: u32, w: u32, h: u32) {

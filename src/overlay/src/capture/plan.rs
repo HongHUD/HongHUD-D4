@@ -2,10 +2,6 @@
 //! have highest priority and can be resolved from the current GPU result.
 use super::{CardEvidence, Evidence};
 use crate::scene::{PanelInput, Scene};
-use windows::Win32::Graphics::{
-    Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_FLAG},
-    Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
-};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Request {
@@ -23,7 +19,7 @@ pub(crate) struct Request {
 pub(crate) enum Pixels {
     #[default]
     Client,
-    Details,
+    Selection,
     EvidenceOnly,
 }
 
@@ -31,7 +27,7 @@ impl Pixels {
     pub(crate) fn reduced_scene(self) -> Option<Scene> {
         match self {
             Self::Client => None,
-            Self::Details => Some(Scene::CharacterSelection),
+            Self::Selection => Some(Scene::CharacterSelection),
             Self::EvidenceOnly => Some(Scene::Disconnected),
         }
     }
@@ -42,7 +38,6 @@ impl Pixels {
         self,
         client: &'a super::ClientBuffer,
         (width, height): (usize, usize),
-        details: &'a [u8],
     ) -> Option<FrameInput<'a>> {
         match self {
             Self::Client => {
@@ -50,11 +45,7 @@ impl Pixels {
                 (len != 0 && client.len() == len)
                     .then(|| FrameInput::Client(client.view(width, height)))
             }
-            Self::Details => {
-                let rect = crate::hero_select::client_region((width, height))?;
-                (details.len() == rect.w as usize * rect.h as usize * 4)
-                    .then_some(FrameInput::Details { height, rect, pixels: details })
-            }
+            Self::Selection => Some(FrameInput::Selection),
             Self::EvidenceOnly => Some(FrameInput::Disconnected),
         }
     }
@@ -62,7 +53,7 @@ impl Pixels {
 
 pub(crate) enum FrameInput<'a> {
     Client(super::client_buffer::ClientFrame<'a>),
-    Details { height: usize, rect: crate::matcher::RectI, pixels: &'a [u8] },
+    Selection,
     Disconnected,
 }
 
@@ -95,7 +86,7 @@ impl Request {
         }
         match gpu {
             Some(e) if e.disconnect => Pixels::EvidenceOnly,
-            Some(e) if e.selection => Pixels::Details,
+            Some(e) if e.selection => Pixels::Selection,
             _ => Pixels::Client,
         }
     }
@@ -113,7 +104,7 @@ impl Request {
     ) -> Receipt {
         let source = match (pixels, scene) {
             (Pixels::EvidenceOnly, _) => "disconnect",
-            (Pixels::Details, _) => "hero_details",
+            (Pixels::Selection, _) => "selection",
             _ if self.snapshot => "snapshot",
             _ if self.slot => "slot_confirmation",
             (_, Scene::CharacterSelection | Scene::Disconnected) => "transition_or_fallback",
@@ -146,77 +137,22 @@ impl Request {
     }
 }
 
-// Kept with the capture device. Neither the allocation nor the pixels are
-// shared with the full-client buffer used for worker snapshots.
-#[derive(Default)]
-pub(super) struct Details {
-    staging: Option<((usize, usize), ID3D11Texture2D)>,
-    pub(super) bytes: Vec<u8>,
-}
-
-impl Details {
-    pub(super) fn read(
-        &mut self,
-        dev: &ID3D11Device,
-        ctx: &ID3D11DeviceContext,
-        source: &ID3D11Texture2D,
-        origin: (usize, usize),
-        client: (usize, usize),
-    ) -> bool {
-        let Some(r) = crate::hero_select::client_region(client) else {
-            return false;
-        };
-        let size = (r.w as usize, r.h as usize);
-        let offset = (origin.0 + r.x as usize, origin.1 + r.y as usize);
-        if self.staging.as_ref().is_none_or(|s| s.0 != size) {
-            let Ok(staging) = super::whispers::texture(
-                dev,
-                size.0 as _,
-                size.1 as _,
-                DXGI_FORMAT_B8G8R8A8_UNORM,
-                D3D11_BIND_FLAG(0),
-                None,
-            ) else {
-                return false;
-            };
-            self.staging = Some((size, staging));
-        }
-        let staging = &self.staging.as_ref().unwrap().1;
-        crate::telemetry::bytes("capture_wgc_requested", size.0 * size.1 * 4);
-        let _read = crate::telemetry::span("capture_details_readback");
-        // The caller validated the client on this source texture. The region
-        // lies wholly inside it. Include WGC decoration offsets exactly once.
-        let result = unsafe {
-            let mut desc = Default::default();
-            source.GetDesc(&mut desc);
-            let extent = (desc.Width as usize, desc.Height as usize);
-            super::readback::copy_client(ctx, source, staging, extent, offset, size);
-            super::readback::receive_timed(ctx, staging, size, &mut self.bytes, None, None)
-        };
-        result == super::CaptureStatus::NewFrame
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn incomplete_inputs_do_not_expose_a_client_or_detail_view() {
+    fn reduced_exits_need_no_pixels_and_never_expose_a_client() {
         let empty = crate::capture::ClientBuffer::default();
-        assert!(Pixels::Client.input(&empty, (1920, 1080), &[]).is_none());
-        assert!(Pixels::Client.input(&empty, (usize::MAX, 1080), &[]).is_none());
-        assert!(Pixels::Details.input(&empty, (1920, 1080), &[]).is_none());
-        assert!(matches!(Pixels::EvidenceOnly.input(&empty, (1920, 1080), &[]),
+        assert!(Pixels::Client.input(&empty, (1920, 1080)).is_none());
+        assert!(Pixels::Client.input(&empty, (usize::MAX, 1080)).is_none());
+        assert!(matches!(Pixels::Selection.input(&empty, (1920, 1080)), Some(FrameInput::Selection)));
+        assert!(matches!(Pixels::EvidenceOnly.input(&empty, (1920, 1080)),
             Some(FrameInput::Disconnected)));
     }
 
     #[test]
     fn exit_requires_current_evidence_and_yields_to_pixel_consumers() {
-        let request = Request {
-            previous: Scene::CharacterSelection,
-            ..Default::default()
-        };
         let selection = Some(Evidence {
             selection: true,
             ..Default::default()
@@ -226,26 +162,19 @@ mod tests {
             selection: true,
             ..Default::default()
         });
-        assert_eq!(request.pixels(None), Pixels::Client);
-        assert_eq!(request.pixels(Some(Evidence::default())), Pixels::Client);
-        assert_eq!(request.pixels(selection), Pixels::Details);
-        assert_eq!(request.pixels(disconnected), Pixels::EvidenceOnly);
-        for forced in [
-            Request {
-                slot: true,
-                ..request
-            },
-            Request {
-                snapshot: true,
-                ..request
-            },
-            Request {
-                previous: Scene::Equipment,
-                ..request
-            },
-        ] {
-            assert_eq!(forced.pixels(disconnected), Pixels::Client);
-            assert_eq!(forced.pixels(selection), Pixels::Client);
+        for previous in [Scene::CharacterSelection, Scene::Disconnected, Scene::Unknown, Scene::Equipment] {
+            let request = Request { previous, ..Default::default() };
+            assert_eq!(request.pixels(None), Pixels::Client);
+            assert_eq!(request.pixels(Some(Evidence::default())), Pixels::Client);
+            for (evidence, reduced) in [(selection, Pixels::Selection), (disconnected, Pixels::EvidenceOnly)] {
+                let expected = match previous {
+                    Scene::CharacterSelection | Scene::Disconnected => reduced,
+                    _ => Pixels::Client,
+                };
+                assert_eq!(request.pixels(evidence), expected);
+                assert_eq!(Request { slot: true, ..request }.pixels(evidence), Pixels::Client);
+                assert_eq!(Request { snapshot: true, ..request }.pixels(evidence), Pixels::Client);
+            }
         }
     }
 }

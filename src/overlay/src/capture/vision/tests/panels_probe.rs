@@ -65,7 +65,6 @@ fn board(
         field,
         &build,
         &build.variants[guide.variant],
-        true,
         (-1., -1.),
         false,
         evidence,
@@ -87,7 +86,6 @@ fn board(
             field,
             &build,
             &build.variants[guide.variant],
-            true,
             (-1., -1.),
             false,
             None,
@@ -223,7 +221,7 @@ fn compare() {
         let matcher = if let Scene::SkillTree(view) = scene {
             assert_eq!(case.check_tree, Some(true));
             let mut matcher = SkillTreeMatcher::for_build(assets, assets, &plans[0].build).unwrap();
-            matcher.set_skill_view(Some(view), true);
+            matcher.set_skill_view(Some(view));
             Some(matcher)
         } else {
             None

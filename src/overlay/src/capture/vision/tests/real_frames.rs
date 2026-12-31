@@ -7,7 +7,6 @@ use std::{fs, io::Write, path::PathBuf, time::Duration};
 mod activities;
 mod class_options;
 mod crafting;
-mod identity;
 mod maps;
 mod sequence;
 mod talisman;
@@ -20,8 +19,12 @@ struct Input {
     // Left, top, width and height measured in the source capture.
     client: [usize; 4],
     scene: Option<String>,
-    vote: Option<String>,
-    identity: Option<identity::Expected>,
+    // Older pinned manifests contain these retired assertions. They are
+    // accepted for file compatibility only and never counted as checks.
+    #[serde(rename = "vote")]
+    _old_vote: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "identity")]
+    _old_identity: Option<serde::de::IgnoredAny>,
     // Independent single-frame test of the global rail + power-label gate.
     // No inferred pointer, page confirmation, target or OCR completion.
     global_candidate: Option<bool>,
@@ -69,8 +72,14 @@ enum StripLabel {
 }
 
 pub(super) fn classify(p: &[u8], (w, h): (usize, usize), evidence: Evidence) -> crate::scene::Scene {
+    classify_for_guide(p, (w, h), evidence, None)
+}
+
+fn classify_for_guide(p: &[u8], (w, h): (usize, usize), evidence: Evidence,
+    mechanic: Option<crate::character_class::CharacterClass>) -> crate::scene::Scene {
     let mut class = ClassFrame::new(p, w, h).unwrap();
     class.gpu = Some(evidence);
+    class.mechanic = mechanic;
     let frame = crate::paragon::Frame {
         pixels: p,
         width: w,
@@ -252,17 +261,15 @@ fn replay() {
     }
     let mut log = fs::File::create_new(std::env::var_os("D4_REAL_RESULTS").unwrap()).unwrap();
     let mut gpu = Hardware::new();
-    gpu.enable_skill_profile();
     let mut surfaces = None;
     // The regular result schema stays unchanged for the pinned replay checker.
     let mut card_probe = std::env::var_os("D4_REAL_CARD_PROBE")
         .map(|path| fs::File::create_new(path).unwrap());
     gpu.detector.request_cards = card_probe.is_some();
-    let mut details = crate::capture::plan::Details::default();
     let mut world = whispers::Detector::new(&gpu.dev).unwrap();
     let mut pixels = crate::capture::ClientBuffer::default();
     let mut errors = Vec::new();
-    let mut reference = std::env::var_os("D4_REAL_COMPARE_CPU").map(|_| Reader::default());
+    let compare_cpu = std::env::var_os("D4_REAL_COMPARE_CPU").is_some();
     let verify_exit_check = std::env::var_os("D4_REAL_EXIT_CHECK").is_some();
     let mut checked_exits = [0_usize; 4];
     let mut cards = std::env::var_os("D4_REAL_OCR")
@@ -274,9 +281,6 @@ fn replay() {
     let mut activities = activities::Replay::load();
     let mut class_guide = class_options::load_guide();
     let mut maps = maps::Replay::open();
-    let mut hero_reader = std::env::var_os("D4_LOBBY_OCR").map(|assets| {
-        crate::native_ocr::OcrWorker::start_paragon(std::path::Path::new(&assets)).unwrap()
-    });
     let rune_plan = std::env::var_os("D4_REAL_RUNE_GUIDE").map(|path| {
         let selection: crate::desktop_session::Selection =
             serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -304,8 +308,8 @@ fn replay() {
         path,
         client: [x, y, w, h],
         scene,
-        vote,
-        identity,
+        _old_vote: _,
+        _old_identity: _,
         global_candidate,
         tabs,
         step,
@@ -333,7 +337,6 @@ fn replay() {
         );
         let size = (w, h);
         let (src, staging) = ReplayTextures::upload(&mut surfaces, &mut gpu, &p, source, size);
-        gpu.skill_previous_lock(sequence.as_ref().is_some_and(|s| s.class_locked()));
         let t = Instant::now();
         let view = gpu
             .detector
@@ -375,7 +378,7 @@ fn replay() {
             writeln!(log, "{}", serde_json::json!({
                 "id":id, "size":size, "capture":"InvalidFrame", "sequence":trace
             })).unwrap();
-            if scene.is_some() || vote.is_some() || identity.is_some() || global_candidate.is_some()
+            if scene.is_some() || global_candidate.is_some()
                 || tabs.is_some() || step.is_some() || check_tree || check_paragon || tree_lock.is_some()
                 || !bullet_rows.is_empty() || !marker_rows.is_empty()
             {
@@ -388,7 +391,6 @@ fn replay() {
         let bounds = map.then(|| world.bounds(&gpu.ctx, size).unwrap()).flatten();
         let found = Evidence::from_client(primary, &pixels, size, bounds).unwrap();
         let wall = t.elapsed().as_micros();
-        let skill_profile = gpu.skill_profile();
         let inside = |[x, y, width, height]: [i32; 4]| {
             x >= 0
                 && y >= 0
@@ -425,7 +427,8 @@ fn replay() {
         if std::env::var_os("D4_REAL_INPUT_TIMING").is_some() {
             input_cost(&mut gpu, &src, (x, y), &pixels, size, &id);
         }
-        let detected = classify(&pixels, size, found);
+        let mechanic = class_guide.as_ref().and_then(|g| g.plans.mechanic_tab());
+        let detected = classify_for_guide(&pixels, size, found, mechanic);
         if verify_exit_check {
             // Only withdraw the primary result. Use the complete, byte-checked
             // same-frame client and the independently observed map result.
@@ -441,9 +444,9 @@ fn replay() {
             };
             assert_eq!(exit, wanted, "{id}: degraded session exit or map");
             let mut one = SceneTracker::default();
-            let input = crate::capture::Pixels::Client.input(&pixels, size, &[]).unwrap();
-            assert_eq!(one.observe_input(&input, degraded).0, exit);
-            let access = FrameAccess::new(&one, true, false);
+            let input = crate::capture::Pixels::Client.input(&pixels, size).unwrap();
+            assert_eq!(one.observe_input(&input, degraded, mechanic).0, exit);
+            let access = FrameAccess::new(&one, true);
             assert_eq!(one.awaiting_game(), exit.ends_character(), "{id}");
             assert_eq!(access.card_policy(), CardPolicy::Skip, "{id}");
             assert_eq!(access.show, exit == Scene::WorldMap, "{id}");
@@ -456,16 +459,9 @@ fn replay() {
             }] += 1;
         }
         // Only a recording provides a predecessor. Keep the full read above
-        // as the byte and classification reference, never as a second vote.
+        // as the byte and classification reference, never as a second observation.
         use crate::capture::Pixels;
-        let demand = sequence.as_ref().map_or(Pixels::Client, |s| s.demand(found));
-        let region = (demand == Pixels::Details).then(|| {
-            assert!(details.read(&gpu.dev, &gpu.ctx, &src, (x, y), size));
-            let page = pixels.view(w, h);
-            let rect = crate::hero_select::region(&page).unwrap();
-            assert_eq!(crate::panel_text::copy(&page, rect), details.bytes, "{id}: region");
-            details.bytes.as_slice()
-        });
+        let demand = sequence.as_ref().map_or(Pixels::Client, |s| s.demand(found, detected));
         let mut global_bounds = [None; 2];
         let global = (global_candidate.is_some() || card_probe.is_some() || std::env::var_os("D4_REAL_GLOBAL").is_some()).then(|| {
             let evidence = found.global_card;
@@ -483,8 +479,8 @@ fn replay() {
                 writeln!(sidecar, "{}", serde_json::json!({"id":id, "probe":evidence,
                     "global":found.is_some(), "observed":format!("{detected:?}"), "cpu_us":elapsed,
                     "pixels":demand, "bgra":match demand {
-                        Pixels::Client => pixels.len(), Pixels::Details => region.unwrap().len(),
-                        Pixels::EvidenceOnly => 0,
+                        Pixels::Client => pixels.len(),
+                        Pixels::Selection | Pixels::EvidenceOnly => 0,
                     }})).unwrap();
             }
             if let Some(card) = &found {
@@ -571,22 +567,12 @@ fn replay() {
         let wheel = matches!(detected, crate::scene::Scene::Talisman)
             .then(|| talisman::inspect(&page, found, panel_input, wheel_guide.as_ref()));
         // Each static observation is independent. The supplied guide fixes
-        // the previously verified class, never the scene or the actual slots.
+        // the target skill templates, never the scene or the actual slots.
         let assignment = assignment_guide.as_ref().map(|(build, index)| {
             crate::skill_progress::assignment::Reader::default().inspect(
-                &page, build, *index, Some(&build.class_name), found.bar_pose,
+                &page, build, *index, found.bar_pose,
             )
         });
-        let hero = if found.selection {
-            hero_reader.as_mut().and_then(|reader| {
-                let rect = crate::hero_select::region(&page)?;
-                let pixels = crate::panel_text::copy(&page, rect);
-                let response = reader.read_crop(rect, h, &pixels, false).unwrap()?;
-                crate::hero_select::parse(&response.lines, rect)
-            })
-        } else { None };
-        // A single-frame inspection of the same reader used by the equipment
-        // page. No invented scene confirmation, cursor or display submission.
         if let Some((plan, build, variant)) = &rune_plan {
             let panel = (detected == crate::scene::Scene::Equipment)
                 .then(|| crate::scene::EquipmentPanel::detect(f));
@@ -607,17 +593,12 @@ fn replay() {
             }).unwrap_or_default());
         }
         let trace = sequence.as_mut().map(|s| {
-            let input = demand.input(&pixels, size, region.unwrap_or_default()).unwrap();
-            s.observe(detected, found, &input, source, step, &mut errors)
+            let input = demand.input(&pixels, size).unwrap();
+            s.observe(detected, found, &input, source, mechanic, step, &mut errors)
         });
         let map_detail = maps.as_mut().map(|replay| {
             replay.inspect(&id, &page, f, detected, sequence.as_ref(), global_bounds)
         });
-        let identity = identity::inspect(&id, &page, detected, f, identity, &mut errors);
-        if check_workers && check_tree {
-            let class = crate::character_class::PanelMatch::worker_once(&page, detected);
-            assert_eq!(serde_json::json!(class), identity["tree"], "{id}: asynchronous class");
-        }
         let controller_source_left = match (detected, panel_input) {
             (crate::scene::Scene::Equipment | crate::scene::Scene::Talisman, crate::scene::PanelInput::Xbox) =>
                 f.controller_card_source_left(),
@@ -627,8 +608,6 @@ fn replay() {
             "panel_input": panel_input,
             "controller_source_left": controller_source_left,
             "equipment_tab":page.equipment_tab(found.prompts.nav).is_some(),
-            "class_tab":f.class_tab().map(|c| c.id()),
-            "selected_mechanic":f.selected_mechanic().map(|c| c.id()),
             "bag_shift":found.bag.map(|t| t.shift),"bag_scores":f.bag_scores(),
             "bag_selected":found.bag.and_then(|t| t.selected),
             "bag_confirmed":f.has_bag_art(),
@@ -677,21 +656,6 @@ fn replay() {
                 }
             }
         }
-        // One actual input, one new tracker. No invented second capture or
-        // assumption about which character owns this board.
-        let board_start = if matches!(detected, crate::scene::Scene::Paragon(_)) {
-            let mut scenes = crate::scene::SceneTracker::default();
-            scenes.observe_frame(detected, Some(f));
-            let mut tracker = crate::character_class::ClassTracker::default();
-            tracker.observe(&page, &scenes, true, true, Instant::now());
-            assert_eq!(tracker.trusted(), None, "{id}: cold board locked a class");
-            let status = serde_json::to_value(tracker.status()).unwrap();
-            assert!(status["candidate"].is_null(), "{id}: cold board voted");
-            assert_eq!(status["event"], "waiting_paragon_class", "{id}");
-            Some(status)
-        } else {
-            None
-        };
         let board_draw = check_paragon.then(|| {
             let crate::scene::Scene::Paragon(field) = detected else {
                 panic!("{id}: expected a board")
@@ -732,23 +696,16 @@ fn replay() {
         }) {
             errors.push(format!("{id}: expected {scene:?}, got {observed}"));
         }
-        if vote.is_some_and(|v| v != format!("{:?}", found.vote)) {
-            errors.push(format!("{id}: unexpected class evidence {:?}", found.vote));
-        }
-        let cpu_bar = reference
-            .as_ref()
-            .and_then(|_| crate::capture::locate_bar(&pixels, w, h));
-        if let Some(ref mut reader) = reference {
-            let expected = cpu(reader, &pixels, size);
+        let cpu_bar = compare_cpu.then(|| crate::capture::locate_bar(&pixels, w, h)).flatten();
+        if compare_cpu {
+            let expected = cpu(&pixels, size);
             if (
                 expected.selection,
                 expected.disconnect,
-                expected.vote,
                 cpu_bar,
             ) != (
                 found.selection,
                 found.disconnect,
-                found.vote,
                 found.bar_pose,
             ) {
                 errors.push(format!(
@@ -758,12 +715,12 @@ fn replay() {
         }
         writeln!(log, "{}", serde_json::json!({
             "wheel":wheel, "assignment":assignment, "detail_candidate":detail_candidate,
-            "global":global, "identity":identity, "skill_profile":skill_profile,
-            "hero":hero,"sequence":trace,"prompt_seeds":seeds, "prompts":found.prompts, "input_tabs":input_tabs, "id":id, "size":size,"board_start":board_start,"board_draw":board_draw,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
+            "global":global,
+            "sequence":trace,"prompt_seeds":seeds, "prompts":found.prompts, "input_tabs":input_tabs, "id":id, "size":size,"board_draw":board_draw,"drawn":drawn,"inventory":inventory,"cpu_bar":cpu_bar, "selection":found.selection, "disconnect":found.disconnect,
             "world_map":found.world_map,"whispers":found.whispers, "hud":found.hud, "scores":found.hud_scores,
             "activity":activity, "class_options":class_options, "craft_detail":craft_detail,
             "map_detail":map_detail,
-            "equipment":equipment,"war":war,"crafting":crafting,"craft_labels":labels,"expertise":expertise,"controls":controls,"bar":found.bar_pose, "vote":format!("{:?}",found.vote), "scene":observed, "wall_us":wall
+            "equipment":equipment,"war":war,"crafting":crafting,"craft_labels":labels,"expertise":expertise,"controls":controls,"bar":found.bar_pose, "scene":observed, "wall_us":wall
         })).unwrap();
     }
     if verify_exit_check {
@@ -798,7 +755,9 @@ fn foreground_client() {
             "no new foreground game frame"
         );
         std::thread::sleep(Duration::from_millis(30));
-        let Some(target) = game.foreground() else {
+        let (target, process_changed) = game.poll_foreground();
+        if process_changed { grab.detach(); }
+        let Some(target) = target else {
             continue;
         };
         assert!(target.supports_guidance(), "game client below 1080p");

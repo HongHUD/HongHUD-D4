@@ -15,26 +15,18 @@ use crate::{
     skill_search::SkillSearch,
     telemetry, update_skill_candidate,
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 impl Frame<'_> {
     pub(super) fn update_context(
         &self,
         controls: &Controls,
         guide: &Guide,
-        work: &mut Work,
         layer: &mut Layer,
-        mismatch_since: &mut Option<Instant>,
     ) {
         let target = self.sample.active.target;
         let now = self.sample.now;
-        let Evidence {
-            new_frame,
-            usable,
-            blocked,
-            wrong_class,
-            ..
-        } = *self.evidence;
+        let new_frame = self.evidence.new_frame;
         // WGC may deliver no more pixels while the map stays stationary.
         // Recheck once when a same-window guide reset cleared the worker.
         let map_task = self.access.map_task(
@@ -59,28 +51,6 @@ impl Frame<'_> {
         if notice != layer.overlay.boss_notice {
             layer.overlay.boss_notice = notice;
             layer.need_redraw = true;
-        }
-        if !blocked {
-            *mismatch_since = None;
-        }
-        let mismatch = wrong_class
-            && controls.visible
-            && usable
-            && now.saturating_duration_since(*mismatch_since.get_or_insert(now))
-                < Duration::from_secs(4);
-        if mismatch != layer.overlay.mismatch_notice {
-            layer.overlay.mismatch_notice = mismatch;
-            layer.need_redraw = true;
-        }
-        if self.evidence.class_changed {
-            work.jobs.skills.reset();
-            layer.need_redraw = true;
-        }
-        if blocked && work.page.current.locked {
-            if let Some(matcher) = &mut work.jobs.matcher {
-                matcher.reset();
-            }
-            work.page.current = MatchResult::idle(0.0);
         }
     }
 
@@ -113,20 +83,22 @@ impl Frame<'_> {
             || work.page.drag_settle.ready(Instant::now())
         {
             let scene = self.access.page();
+            let (scene, next_mode) = if work.plans.needs_page_reader(scene) {
+                (scene, self.access.next_mode(work.page.mode, || work.jobs.paragon.fading(cursor)))
+            } else {
+                // Other readers still use the actual page through FrameAccess.
+                (Scene::Idle, WorkMode::Idle)
+            };
             if work.jobs.matcher.as_mut().is_some_and(|m| {
                 update_skill_candidate(
                     m,
                     &mut work.page.current,
                     scene,
-                    self.evidence.class_confirmed,
                 )
             }) {
                 work.jobs.skills.reset();
                 layer.need_redraw = true;
             }
-            let next_mode = self
-                .access
-                .next_mode(work.page.mode, || work.jobs.paragon.fading(cursor));
             if work.page.mode != next_mode {
                 work.page.reset(
                     runtime::Boundary::Mode(next_mode, now),
@@ -159,7 +131,6 @@ impl Frame<'_> {
                 &guide.build,
                 layer.overlay.variant_idx,
                 &work.plans,
-                self.evidence.game_class,
                 scene,
                 self.scenes.gpu,
                 branch,
@@ -184,7 +155,6 @@ impl Frame<'_> {
                             field,
                             &guide.build,
                             variant,
-                            self.evidence.class_confirmed,
                             cursor,
                             pressed,
                             probes,
@@ -226,7 +196,6 @@ impl Frame<'_> {
         if self.evidence.new_frame {
             layer.reports.observe(
                 self.scenes,
-                self.classes.status(),
                 self.sample.now,
                 self.access,
                 work.page.mode,

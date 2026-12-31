@@ -9,8 +9,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-pub(crate) mod identity;
-
 pub(crate) mod assignment;
 pub(crate) mod contribution;
 pub(crate) mod drawer;
@@ -945,14 +943,10 @@ impl<'a> SkillFeedback<'a> {
     pub(crate) fn read(
         build: &'a BuildData,
         index: usize,
-        class: Option<&str>,
         frame: &RimFrame<'_>,
         view: ViewKind,
         bar_pose: Option<crate::capture::BarPose>,
     ) -> Option<Self> {
-        if class != Some(build.class_name.as_str()) {
-            return None;
-        }
         let plan = build.variants.get(index)?.skill_plan.as_deref()?;
         let bar = if plan.slots.iter().any(Option::is_some) {
             observe_bar(frame, &plan.class, view, bar_pose)
@@ -1161,7 +1155,7 @@ mod tests {
         };
         let read = |b: &BuildData| {
             let feedback =
-                SkillFeedback::read(b, 0, Some("Barbarian"), &f, ViewKind::Fullscreen, None).unwrap();
+                SkillFeedback::read(b, 0, &f, ViewKind::Fullscreen, None).unwrap();
             assert!(std::ptr::eq(
                 feedback.plan,
                 b.variants[0].skill_plan.as_deref().unwrap()
@@ -1170,11 +1164,10 @@ mod tests {
         };
         read(&b);
         read(&b);
-        assert!(SkillFeedback::read(&b, 1, Some("Barbarian"), &f, ViewKind::Fullscreen, None).is_none());
-        assert!(SkillFeedback::read(&b, 0, None, &f, ViewKind::Fullscreen, None).is_none());
+        assert!(SkillFeedback::read(&b, 1, &f, ViewKind::Fullscreen, None).is_none());
         b.variants[0].source = None;
         let b = b.with_skill_plans();
-        assert!(SkillFeedback::read(&b, 0, Some("Barbarian"), &f, ViewKind::Fullscreen, None).is_none());
+        assert!(SkillFeedback::read(&b, 0, &f, ViewKind::Fullscreen, None).is_none());
     }
 
     #[test]
@@ -1348,7 +1341,7 @@ mod tests {
             let img = read_image(name);
             let f = frame(&img);
             let result =
-                SkillFeedback::read(&b, 4, Some("Barbarian"), &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
+                SkillFeedback::read(&b, 4, &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
             println!("{name} {:?} {:?}", result.bar, result.summary());
             assert_eq!(
                 result.bar.0,
@@ -1359,7 +1352,6 @@ mod tests {
                 "技能栏 4/6 同位 · 战吼 3→2 · 挑战怒吼 2→3"
             );
             assert_eq!(result.bar.binding(2306423942), Binding::Absent);
-            assert!(SkillFeedback::read(&b, 4, Some("Rogue"), &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).is_none());
             if name.starts_with("tree-") {
                 let rim = RimShape::Square.nominal_rim(2342., 626., 0.89);
                 println!("rally {name} {:?}", badge(&f, rim));
@@ -1421,8 +1413,8 @@ mod tests {
         let img = read_image("tree-side");
         let f = frame(&img);
         let mut progress =
-            SkillFeedback::read(&b, 4, Some("Barbarian"), &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
-        let changed = SkillFeedback::read(&b, 0, Some("Barbarian"), &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
+            SkillFeedback::read(&b, 4, &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
+        let changed = SkillFeedback::read(&b, 0, &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
         assert!(changed.summary().unwrap().contains("钢铁之肤 未装"));
         assert_eq!(progress.bar.binding(3502666833), Binding::Absent);
         for (id, x, y, why) in [
@@ -1500,7 +1492,7 @@ mod tests {
             &b,
         )
         .unwrap();
-        matcher.set_skill_view(Some(ViewKind::Panel), true);
+        matcher.set_skill_view(Some(ViewKind::Panel));
         let pose = matcher.acquire_bgra(f.pixels, f.width, f.height, (800., 800.));
         println!("Warlock pose {pose:?}");
         assert!(pose.locked);
@@ -1511,7 +1503,7 @@ mod tests {
                 (0, "魔指利爪")
             };
             let mut feedback =
-                SkillFeedback::read(&b, variant, Some("Warlock"), &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
+                SkillFeedback::read(&b, variant, &f, ViewKind::Panel, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
             let node = b.variants[variant]
                 .nodes
                 .iter()
@@ -1689,11 +1681,11 @@ mod tests {
         for name in ["eternal-tree-start", "eternal-tree-pan"] {
             let img = read_image(name);
             let f = frame(&img);
-            matcher.set_skill_view(Some(ViewKind::Panel), true);
+            matcher.set_skill_view(Some(ViewKind::Panel));
             let m = matcher.acquire_bgra(f.pixels, f.width, f.height, (800., 800.));
             println!("{name}: {m:?}");
             assert!(m.locked);
-            let mut feedback = SkillFeedback::read(&b, 4, Some("Barbarian"), &f, m.view, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
+            let mut feedback = SkillFeedback::read(&b, 4, &f, m.view, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
             println!("bar {:?} {:?}", feedback.bar, feedback.summary());
             assert_eq!(
                 feedback.summary().unwrap(),
@@ -1820,11 +1812,11 @@ mod tests {
                 continue;
             };
             assert_eq!(scene, Scene::SkillTree(view));
-            matcher.set_skill_view(Some(view), true);
+            matcher.set_skill_view(Some(view));
             let m = matcher.acquire_bgra(f.pixels, f.width, f.height, (800., 800.));
             println!("matched {name} {m:?}");
             assert!(m.locked);
-            let mut progress = SkillFeedback::read(&b, 4, Some("Barbarian"), &f, m.view, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
+            let mut progress = SkillFeedback::read(&b, 4, &f, m.view, crate::capture::locate_bar(f.pixels,f.width,f.height)).unwrap();
             for (id, rank) in [(484, "15"), (482, "10")] {
                 let n = b.variants[4].nodes.iter().find(|n| n.id == id).unwrap();
                 let (x, y) = m.canvas_to_screen(n.x, n.y);
@@ -1878,7 +1870,6 @@ mod tests {
             let r = SkillFeedback::read(
                 black_box(b),
                 black_box(i),
-                Some(black_box(b.class_name.as_str())),
                 black_box(f),
                 black_box(v),
                 None,

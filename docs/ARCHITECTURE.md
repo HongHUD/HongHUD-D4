@@ -21,7 +21,7 @@ Direct2D / DirectComposition
 | 任务 | 从这里开始 | 改完先验证 |
 | --- | --- | --- |
 | 导入新攻略来源 | [来源和链接](../src/desktop/src/platform.rs) → [导入适配器](../src/desktop/web/import/) → [导入投影](../src/desktop/web/read_build.js) | `-Scope Node`，再做[五平台回放](import-platforms.md) |
-| 修改攻略库、版本恢复或人物关联 | [本地版本和完整性](../src/desktop/src/build_cache.rs)、[攻略库](../src/desktop/src/shelf.rs)、[人物关联](../src/desktop/src/hero_guides.rs) | `-Scope Desktop`，核对同名、标识大小写、切来源、无完整版本和重启 |
+| 修改攻略库、版本恢复或手动切换 | [本地版本和完整性](../src/desktop/src/build_cache.rs)、[攻略库](../src/desktop/src/shelf.rs)、[攻略与方案选择](../src/desktop/src/panel_host/selection.rs) | `-Scope Desktop`，核对同名、标识大小写、切来源、无完整版本和重启 |
 | 面板交互、组件或目标卡 | [面板模块](../src/desktop/web/panel/)、[宿主回调](../src/desktop/web/panel.js)、[命令分派](../src/desktop/src/panel_host.rs)、[目标卡](../src/desktop/web/target_card.js) | `-Scope Panel`、`-Scope Node` 和[浏览器预览](panel-preview.md) |
 | 改变两端传递的状态 | [文件协议](../src/shared/session.rs)、[桌面引擎](../src/desktop/src/engine.rs)、[悬浮层会话](../src/overlay/src/desktop_session.rs) | 双端构建和统一检查，隔离启动后核对回报修订 |
 | 修改高亮开关或页面任务 | [用户意愿](../src/overlay/src/runtime.rs)、[页面授权](../src/overlay/src/runtime/schedule.rs)、[失效](../src/overlay/src/runtime/page.rs) | `-Scope Overlay`，再做[页面与时序核对](scene-page-review.md) |
@@ -48,7 +48,7 @@ Direct2D / DirectComposition
 | --- | --- |
 | [窗口检查](../src/overlay/src/runtime/live/surface.rs) | 前台且游戏客户区实际高度 ≥ 1080 才能到采样步骤。失焦、窗口变化和选择失效时撤销对应输出。恢复识别时保留玩家意愿 |
 | [采样](../src/overlay/src/runtime/live/sampling.rs) | 处理一次输入和捕获机会。有效静止缓存与捕获错误分开处理 |
-| [识别](../src/overlay/src/runtime/live/recognition.rs) | 对照新帧、职业、输入模式和页面证据决定允许的任务。缓存帧不推进确认次数 |
+| [识别](../src/overlay/src/runtime/live/recognition.rs) | 对照新帧、输入模式和页面证据决定允许的任务。职业来自当前攻略，切换攻略后撤销上次的指引 |
 | [组织绘制](../src/overlay/src/runtime/live/publication.rs) | 将本轮允许的结果组合成可绘制内容。旧页面或旧选择的任务不能重新发布 |
 | [提交与等待](../src/overlay/src/runtime/live/presentation.rs) | 提交前再查前台窗口。窗口变化取消本轮，绘制失败隐藏旧标记并退避。重试复用同一份内容 |
 

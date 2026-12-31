@@ -15,6 +15,7 @@ mod wgc;
 mod whispers;
 mod hud;
 pub(crate) mod prompts;
+#[cfg(test)]
 pub(crate) use hud::locate_bar;
 mod vision;
 pub(crate) use vision::panels;
@@ -711,7 +712,6 @@ pub struct ScreenCapturer {
     request: Request,
     sequence: u64,
     pixels: Pixels,
-    details: plan::Details,
     recovery: Recovery,
     target: Option<WindowTarget>,
     pub width: usize,
@@ -829,14 +829,13 @@ impl ScreenCapturer {
     }
 
     pub(crate) fn input<'a>(&'a self, client: &'a ClientBuffer) -> Option<FrameInput<'a>> {
-        self.pixels.input(client, (self.width, self.height), &self.details.bytes)
+        self.pixels.input(client, (self.width, self.height))
     }
 
     pub(crate) fn receipt(&self, scene: crate::scene::Scene, input: crate::scene::PanelInput) -> Receipt {
         let payload = match self.pixels {
             Pixels::Client => self.width * self.height * 4,
-            Pixels::Details => self.details.bytes.len(),
-            Pixels::EvidenceOnly => 0,
+            Pixels::Selection | Pixels::EvidenceOnly => 0,
         };
         self.request.receipt(self.sequence, (self.width, self.height), self.pixels, input,
                              scene, self.panel_evidence().is_some(), self.evidence, payload)
@@ -887,10 +886,6 @@ impl ScreenCapturer {
                     let evidence = read(detector, ctx);
                     early = Some(evidence);
                     pixels = self.request.pixels(evidence);
-                    if pixels == Pixels::Details && !self.details.read(dev, ctx, tex, offset, size) {
-                        telemetry::count("capture_details_fallback");
-                        pixels = Pixels::Client;
-                    }
                 }
             }
             if pixels == Pixels::Client { wgc::Readback::Client(view) } else { wgc::Readback::Reduced }
@@ -928,12 +923,8 @@ impl ScreenCapturer {
                 }
                 telemetry::count(match pixels {
                     Pixels::Client => "capture_client",
-                    Pixels::Details => "capture_hero_details",
-                    Pixels::EvidenceOnly => "capture_gpu_only",
+                    Pixels::Selection | Pixels::EvidenceOnly => "capture_gpu_only",
                 });
-                if pixels == Pixels::Details {
-                    telemetry::bytes("capture_details_bytes", self.details.bytes.len());
-                }
                 let resolved = match pixels {
                     Pixels::Client => {
                         let _refine = telemetry::span(if evidence.is_some() {
@@ -943,7 +934,7 @@ impl ScreenCapturer {
                         });
                         Evidence::from_client(evidence, out_bgra, size, w.whispers)
                     }
-                    Pixels::Details | Pixels::EvidenceOnly => evidence,
+                    Pixels::Selection | Pixels::EvidenceOnly => evidence,
                 };
                 let Some(resolved) = resolved else {
                     self.invalidate();
@@ -951,8 +942,7 @@ impl ScreenCapturer {
                 };
                 self.evidence = resolved;
                 telemetry::elapsed(match (evidence.is_some(), w.group) {
-                    _ if pixels == Pixels::Details => "capture_pipeline_details",
-                    _ if pixels == Pixels::EvidenceOnly => "capture_pipeline_gpu_only",
+                    _ if pixels != Pixels::Client => "capture_pipeline_gpu_only",
                     (false, _) if !pending => "capture_pipeline_vision_skipped",
                     (false, _) => "capture_pipeline_vision_failed",
                     (true, ReadbackGroup::First) => "capture_pipeline_first",
@@ -966,7 +956,6 @@ impl ScreenCapturer {
             CaptureStatus::Error => {
                 self.wgc = None;
                 self.vision = None;
-                self.details = Default::default();
                 self.invalidate();
             }
         }
