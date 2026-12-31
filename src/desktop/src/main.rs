@@ -25,6 +25,7 @@ mod build_data;
 #[cfg(test)]
 mod selection_tests;
 mod diagnostics;
+mod quality;
 #[path = "../../shared/diagnostics/log.rs"]
 mod diagnostics_log;
 #[path = "../../shared/diagnostics/settings.rs"]

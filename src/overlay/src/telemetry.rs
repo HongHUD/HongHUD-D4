@@ -200,6 +200,9 @@ fn run(
                 .and_then(|m| Some((m.modified().ok()?, m.len())));
             if let Some(settings) = (last_file != Some(stamp)).then(|| config.read().ok()).flatten() {
                 *current_settings.lock().unwrap() = settings;
+                if !config.standalone {
+                    crate::quality::set_sharing(settings.sharing);
+                }
                 let enabled = config.enabled(settings);
                 if enabled != (generation & 1 != 0) {
                     generation = generation.wrapping_add(1);

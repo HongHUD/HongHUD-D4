@@ -44,6 +44,7 @@ pub(super) struct PanelHost {
     removed: Vec<(String, Instant)>,
     boss: world_boss::Timer,
     diagnostics: Diagnostics,
+    quality: crate::quality::Reporter,
     updating: bool,
     startup_import: Option<String>,
     restoring: Option<Startup>,
@@ -57,12 +58,14 @@ impl PanelHost {
         boss: world_boss::Timer,
         restored: Startup,
     ) -> Self {
+        let quality = crate::quality::Reporter::new(&engine.home, diagnostics.sharing());
         Self {
             panel: views.panel,
             context: views.context,
             verification: views.verification,
             proxy: views.proxy,
             diagnostics,
+            quality,
             boss,
             engine,
             imports: Imports::default(),
@@ -80,9 +83,11 @@ impl PanelHost {
     }
 
     pub(super) fn shutdown(&mut self, reason: &str) {
+        self.quality.submit();
         self.engine.stop();
         self.diagnostics.record(Level::Info, "desktop_exit", reason);
         let _ = self.diagnostics.flush();
+        self.quality.finish();
     }
 
     pub(super) fn dispatch(&mut self, raw: &str) {
@@ -121,8 +126,22 @@ impl PanelHost {
                     self.settings(Some("无法更新或打开日志目录，请检查路径和写入权限。".into()));
                 }
             }
+            Command::Privacy { open_privacy: true } => {
+                if let Some(notice) = crate::quality::notice() {
+                    if !open_url(&notice.privacy) {
+                        self.settings(Some("无法打开隐私说明".into()));
+                    }
+                }
+            }
             Command::Preference(change) => {
+                let withdrawing = matches!(change, command::Preference::QualitySharing(false));
+                if withdrawing {
+                    self.quality.configure(diagnostics_settings::Sharing::Declined);
+                }
                 let error = self.diagnostics.update(&json!(change));
+                if error.is_none() {
+                    self.quality.configure(self.diagnostics.sharing());
+                }
                 self.settings(error);
             }
             Command::Restore { restore: true, .. } => self.restore(),
@@ -154,6 +173,7 @@ impl PanelHost {
             Command::Ready { .. }
             | Command::OpenReports { .. }
             | Command::OpenLog { .. }
+            | Command::Privacy { .. }
             | Command::Restore { .. }
             | Command::Paste { .. }
             | Command::Cancel { .. }
@@ -245,6 +265,7 @@ impl PanelHost {
     /// The event loop may exit only after the updater has its approval file.
     pub(super) fn update_status(&mut self, status: Value) -> bool {
         let state = status["state"].as_str().unwrap_or("error");
+        self.quality.update(state);
         if matches!(state, "current" | "available" | "error" | "restart") {
             let level = if state == "error" { Level::Warn } else { Level::Info };
             self.diagnostics.record(level, "desktop_update", state);
@@ -280,6 +301,7 @@ impl PanelHost {
         self.purge_removed();
         self.boss.tick(&self.panel);
         if let Some(e) = self.engine.start_error.take() {
+            self.quality.overlay_error();
             self.diagnostics
                 .record(Level::Error, "desktop_overlay_start_failed", &e);
             ui(
@@ -298,6 +320,7 @@ impl PanelHost {
         }
         self.check_import_timeout();
         self.poll_selection();
+        self.quality.poll();
     }
 
     fn error(&mut self, error: impl std::fmt::Display) {

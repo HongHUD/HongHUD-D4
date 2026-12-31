@@ -111,3 +111,41 @@ test('diagnostics settings expose the four limits and send independent changes t
   assert.equal(check.checked, true);
   assert.equal(element('settings-feedback').hidden, true);
 });
+
+test('quality sharing requires a separate choice, never infers it from local logging', () => {
+  const controls = new Map(), sent = [];
+  const byId = id => {
+    if (!controls.has(id)) controls.set(id, { open:false, showModal(){this.open=true;}, close(){this.open=false;} });
+    return controls.get(id);
+  };
+  const app = mountPanel({
+    document: {getElementById:byId,querySelectorAll:()=>[],createElement:()=>({})},
+    window: {ipc:{postMessage:raw=>sent.push(JSON.parse(raw))},matchMedia:()=>({addEventListener(){}})},
+  });
+  const dialog=byId('quality-dialog');
+  assert.deepEqual(sent.shift(),{ready:true});
+  const log = {enabled:true,maxMb:5,path:'diagnostics.jsonl'};
+  app.diagnosticsSettings(log);
+  assert.equal(dialog.open,false);
+  assert.equal(byId('quality-review').hidden,true);
+  const configured = {...log,qualityNotice:{recipient:'receiver',host:'example.invalid',region:'region'}};
+  app.diagnosticsSettings(configured);
+  assert.equal(dialog.open,true);
+  assert.match(byId('quality-destination').textContent,/receiver.*example.invalid.*region/);
+  assert.deepEqual(sent,[]);
+  byId('quality-decline').onclick();
+  assert.deepEqual(sent.shift(),{quality_sharing:false});
+  app.diagnosticsSettings({...configured,qualityChoice:false});
+  assert.equal(dialog.open,false);
+  assert.equal(byId('diagnostics-enabled').checked,true);
+  byId('quality-review').onclick();
+  byId('quality-privacy').onclick();
+  assert.deepEqual(sent.shift(),{open_privacy:true});
+  byId('quality-agree').onclick();
+  assert.deepEqual(sent.shift(),{quality_sharing:true});
+  app.diagnosticsSettings({...configured,enabled:false,qualityChoice:true});
+  assert.equal(byId('quality-stop').hidden,false);
+  assert.equal(byId('diagnostics-enabled').checked,false);
+  byId('quality-stop').onclick();
+  assert.deepEqual(sent,[{quality_sharing:false}]);
+});

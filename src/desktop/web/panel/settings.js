@@ -35,9 +35,24 @@ function createSettings(updateGearHint) {
   gameplayOnly.onchange = () => saveSettings({boss_gameplay_only:gameplayOnly.checked});
   $('open-scene-reports').onclick = () => send({open_scene_reports:true});
   $('open-log-directory').onclick = () => send({open_log_directory:true});
+  const dialog = $('quality-dialog');
+  let offered = false;
+  /** @param {boolean} accepted */
+  function chooseQuality(accepted) {
+    if (dialog.open) dialog.close();
+    saveSettings({quality_sharing:accepted});
+  }
+  $('quality-review').onclick = () => dialog.showModal();
+  $('quality-privacy').onclick = () => send({open_privacy:true});
+  $('quality-stop').onclick = $('quality-decline').onclick = () => chooseQuality(false);
+  $('quality-agree').onclick = () => chooseQuality(true);
+  dialog.oncancel = event => {
+    event.preventDefault();
+    chooseQuality(false);
+  };
   const settingsInputs = [snapshotHotkey, gameplayOnly, detailsCheck, miniMapCheck, worldMapCheck, diagnosticsCheck, diagnosticsLimit];
   /** @param {PanelSettings} settings */
-  function diagnosticsSettings({enabled, maxMb, path, error, snapshotKey = 7, bossGameplayOnly = false, alwaysShowDetails = true, hellwyrmAvailable = false, hellwyrmMinimap = true, hellwyrmWorld = true}) {
+  function diagnosticsSettings({enabled, maxMb, path, error, qualityNotice, qualityChoice, snapshotKey = 7, bossGameplayOnly = false, alwaysShowDetails = true, hellwyrmAvailable = false, hellwyrmMinimap = true, hellwyrmWorld = true}) {
     $('hellwyrm-options').disabled = !hellwyrmAvailable;
     $('hellwyrm-unavailable').hidden = hellwyrmAvailable;
     $('hellwyrm-help').hidden = !hellwyrmAvailable;
@@ -51,6 +66,19 @@ function createSettings(updateGearHint) {
     diagnosticsCheck.checked = enabled;
     diagnosticsLimit.value = String(maxMb);
     for (const input of settingsInputs) input.disabled = false;
+    $('quality-review').hidden = !qualityNotice;
+    $('quality-stop').hidden = !qualityNotice || qualityChoice !== true;
+    $('quality-state').textContent = !qualityNotice ? '此版本未接入统计服务，不会发送数据。' :
+      qualityChoice === true ? '已参与，可随时停止。' : '未参与。此选择与本地日志相互独立。';
+    if (qualityNotice) {
+      const {recipient, host, region} = qualityNotice;
+      $('quality-destination').textContent =
+        '接收方为' + recipient + '（' + host + '）。数据经 Cloudflare 网络传输，涉及跨境处理。处理地区为' + region + '。';
+      if (qualityChoice == null && !offered) {
+        offered = true;
+        dialog.showModal();
+      }
+    }
     $('diagnostics-log-path').textContent = path;
     feedback.textContent = error || '';
     feedback.hidden = !error;

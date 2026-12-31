@@ -1,0 +1,95 @@
+use super::*;
+use crate::diagnostics_settings::QUALITY_KEY;
+use serde_json::json;
+
+#[test]
+fn logging_is_not_network_consent_and_a_changed_notice_invalidates_a_grant() {
+    for doc in [
+        json!({}),
+        json!({"perf_telemetry":true}),
+        json!({(QUALITY_KEY):true}),
+    ] {
+        assert_eq!(Sharing::read(&doc, Some("one")), Sharing::Unanswered);
+    }
+    let doc = json!({(QUALITY_KEY):{"notice":"one","enabled":true,"epoch":42}});
+    assert_eq!(Sharing::read(&doc, Some("one")), Sharing::Accepted(42));
+    assert_eq!(Sharing::read(&doc, Some("two")), Sharing::Unanswered);
+    assert_eq!(Sharing::read(&doc, None), Sharing::Unanswered);
+    assert_eq!(
+        Sharing::read(&json!({(QUALITY_KEY):{"enabled":false}}), Some("two")),
+        Sharing::Declined
+    );
+    assert!(notice().is_none());
+}
+
+#[test]
+fn report_contains_only_known_counts_and_resets_on_withdrawal() {
+    let mut reporter = Reporter::new(Path::new("."), Sharing::Unanswered);
+    let before = Instant::now();
+    reporter.import("暗黑核", before, true);
+    reporter.overlay_error();
+    assert!(reporter.counts.0.is_empty());
+    reporter.switch(5);
+    reporter.import("暗黑核", before - Duration::from_secs(1), true);
+    reporter.import("unknown", Instant::now(), true);
+    reporter.import("Maxroll", Instant::now(), false);
+    let row = Quality {
+        epoch: 5,
+        fresh: 120,
+        ocr_fast: 3,
+        ..Default::default()
+    };
+    reporter.observe(InstanceId(7), row);
+    reporter.observe(InstanceId(7), row);
+    reporter.observe(InstanceId(7), Quality { fresh: 150, ..row });
+    reporter.observe(
+        InstanceId(7),
+        Quality {
+            epoch: 4,
+            fresh: 400,
+            ..row
+        },
+    );
+    reporter.observe(InstanceId(7), Quality { fresh: 110, ..row });
+    reporter.observe(InstanceId(8), Quality { fresh: 12, ..row });
+    let body = reporter.counts.encode("v1.2.3", "portable").unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        json!({
+            "schema":1,"version":"v1.2.3","channel":"portable","counts":{
+                "sessions":1,"maxroll_failed":1,"fresh":162,"ocr_fast":6
+            }
+        })
+    );
+    reporter.configure(Sharing::Declined);
+    assert!(reporter.counts.encode("v1.2.3", "portable").is_none());
+    reporter.switch(6);
+    reporter.observe(InstanceId(8), row);
+    assert_eq!(reporter.counts.0.len(), 1);
+    assert_eq!(reporter.counts.0.get("sessions"), Some(&1));
+}
+
+#[test]
+fn fixed_https_destination_requires_a_complete_notice_and_stable_version() {
+    let mut data = json!({"host":"metrics.example.invalid","recipient":"example",
+        "region":"test", "privacy":"https://example.invalid/privacy","revision":"1","channel":"portable"});
+    let service = parse_notice(&data.to_string(), "v1.2.3").unwrap();
+    assert_eq!(transport::send(&service, b"{}", || false), None);
+    for v in ["", "dev", "v01.2.3", "v1.2.3-rc.1", "v1.2.3.4"] {
+        assert!(parse_notice(&data.to_string(), v).is_none());
+    }
+    for host in [
+        "",
+        "127.0.0.1",
+        "example.com/path",
+        "example.com:443",
+        "a@example.com",
+        "localhost",
+    ] {
+        data["host"] = json!(host);
+        assert!(parse_notice(&data.to_string(), "v1.2.3").is_none());
+    }
+    data["host"] = json!("metrics.example.invalid");
+    data["privacy"] = json!("file:///invalid");
+    assert!(parse_notice(&data.to_string(), "v1.2.3").is_none());
+}

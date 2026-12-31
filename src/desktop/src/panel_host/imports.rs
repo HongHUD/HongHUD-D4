@@ -135,6 +135,9 @@ impl PanelHost {
             50
         };
         if pending.started.elapsed() > Duration::from_secs(limit) {
+            if !pending.site.article {
+                self.quality.import(pending.site.label, pending.started, false);
+            }
             self.cancel_import();
             self.diagnostics.record(
                 Level::Warn,
@@ -180,6 +183,7 @@ impl PanelHost {
                 return;
             }
         }
+        let started = Instant::now();
         match source_view(
             &mut self.context,
             &self.verification,
@@ -196,11 +200,12 @@ impl PanelHost {
                 self.imports.step = Some(Step::Loading(Box::new(Pending {
                     site,
                     request,
-                    started: Instant::now(),
+                    started,
                     _view: view,
                 })));
             }
             Err(e) => {
+                if !site.article { self.quality.import(site.label, started, false); }
                 self.diagnostics.record(Level::Error, "desktop_import_view_failed", site.label);
                 self.error(e);
             }
@@ -215,6 +220,7 @@ impl PanelHost {
     }
 
     pub(crate) fn imported(&mut self, ticket: u64, raw: &str) {
+        let Some(started) = self.imports.loading(ticket).map(|p| p.started) else { return };
         let Some((site, request)) = self.imports.response(ticket) else {
             return;
         };
@@ -226,6 +232,7 @@ impl PanelHost {
         } else {
             self.preview_import(ticket, site, request, raw)
         };
+        if !article { self.quality.import(label, started, result.is_ok()); }
         if let Err(e) = result {
             self.diagnostics.record(Level::Warn, if article { "desktop_article_failed" } else { "desktop_import_failed" }, label);
             self.error(e);

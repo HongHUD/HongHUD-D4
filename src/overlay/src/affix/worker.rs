@@ -123,10 +123,16 @@ impl Worker {
                             ScanTarget::Global => "card_global_read",
                             ScanTarget::Talisman(..) => "card_talisman_read",
                         });
+                        let measurement = crate::quality::begin_ocr();
                         let read = worker.read_cancellable(
                             job.crop, job.height, &job.pixels, !matches!(target, ScanTarget::Talisman(..)),
                             job.timing.is_some(), &cancelled,
                         );
+                        if let Some(measurement) = measurement {
+                            if !cancelled() && !matches!(read, Ok(None)) {
+                                measurement.finish(read.is_ok());
+                            }
+                        }
                         if job.timing.is_some() && !matches!(&read, Ok(Some(_))) {
                             worker_timing = worker.take_partial_timing();
                         }

@@ -203,6 +203,7 @@ impl Live {
             "capture_grab_active"
         });
         let status = surface.capturer.grab(&mut surface.pixels);
+        crate::quality::capture(status);
         if status.invalidates() && surface.observations.has_frame() {
             // A malformed surface cannot retain even a same-size overlay.
             // Revoke once before polling any work scheduled on the old one.

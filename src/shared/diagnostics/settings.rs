@@ -24,6 +24,41 @@ pub const ENABLED_KEY: &str = "perf_telemetry";
 pub const MAX_MB_KEY: &str = "diagnostics_max_mb";
 pub const DEFAULT_MAX_MB: usize = 5;
 
+// This is a public release notice, never a user-provided URL or a secret.
+// A changed recipient, jurisdiction or policy invalidates a prior grant.
+pub const QUALITY_NOTICE: Option<&str> = if cfg!(any(test, debug_assertions)) {
+    None
+} else {
+    match option_env!("HONGHUD_QUALITY_NOTICE") {
+        Some(text) if !text.is_empty() => Some(text),
+        _ => None,
+    }
+};
+pub const QUALITY_KEY: &str = "quality_sharing";
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Sharing {
+    #[default]
+    Unanswered,
+    Declined,
+    // Local-only epoch. Never included in the report.
+    Accepted(u64),
+}
+
+impl Sharing {
+    pub fn read(document: &Value, notice: Option<&str>) -> Self {
+        let saved = &document[QUALITY_KEY];
+        match saved["enabled"].as_bool() {
+            Some(false) => Self::Declined,
+            Some(true) if notice.is_some() && saved["notice"].as_str() == notice => {
+                saved["epoch"].as_u64().filter(|&n| n > 0)
+                    .map(Self::Accepted).unwrap_or_default()
+            }
+            _ => Self::Unanswered,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HellwyrmSettings {
     pub minimap: bool,
@@ -43,6 +78,7 @@ pub struct Settings {
     pub always_show_details: bool,
     pub hellwyrm: HellwyrmSettings,
     pub preference: Option<bool>,
+    pub sharing: Sharing,
     pub max_mb: usize,
 }
 
@@ -54,6 +90,7 @@ impl Default for Settings {
             always_show_details: true,
             hellwyrm: HellwyrmSettings::default(),
             preference: None,
+            sharing: Sharing::Unanswered,
             max_mb: DEFAULT_MAX_MB,
         }
     }
@@ -70,6 +107,7 @@ impl Settings {
                 world: document[WORLD_KEY].as_bool().unwrap_or(true),
             },
             preference: document[ENABLED_KEY].as_bool(),
+            sharing: Sharing::read(document, QUALITY_NOTICE),
             max_mb: valid_max_mb(&document[MAX_MB_KEY]).unwrap_or(DEFAULT_MAX_MB),
         }
     }

@@ -51,6 +51,7 @@ mod diagnostics_settings;
 #[path = "../../shared/hellwyrm_data.rs"]
 mod hellwyrm_data;
 mod telemetry;
+mod quality;
 mod expertise;
 mod mercenary_panel;
 mod talisman;

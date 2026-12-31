@@ -7,6 +7,8 @@ declare const overlayStates: Record<string, [id: string, tone: string, label: st
 interface PanelSettings {
   enabled: boolean;
   maxMb: number;
+  qualityNotice?: {host:string; recipient:string; region:string} | null;
+  qualityChoice?: boolean | null;
   path: string;
   error?: string | null;
   snapshotKey?: number;
@@ -23,6 +25,7 @@ type SettingChange =
   | {hellwyrm_world: boolean}
   | {always_show_affix_details: boolean}
   | {perf_telemetry: boolean}
+  | {quality_sharing: boolean}
   | {diagnostics_max_mb: number};
 interface UpdateStatus {
   state: 'available' | 'current' | 'progress' | 'restart' | 'error' | 'disabled';
@@ -64,6 +67,7 @@ type PanelCommand =
   | {gameLanguage: 'zhCN' | 'enUS'}
   | {open_scene_reports: true}
   | {open_log_directory: true}
+  | {open_privacy: true}
   | {update: 'check' | 'install'}
   | {boss: 'preview' | {lead:number; sound:boolean; pinned:boolean}}
   | SettingChange

@@ -105,4 +105,22 @@ pub struct Snapshot<State, Text> {
     pub current: Status<State, Text>,
     pub last_match: Option<State>,
     pub last_problem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<Quality>,
+}
+
+/// Cumulative, process-local counters. The desktop accepts only the current
+/// instance and consent epoch. The surrounding status never goes to the network.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quality {
+    pub epoch: u64,
+    pub fresh: u32,
+    pub unchanged: u32,
+    pub invalid: u32,
+    pub capture_error: u32,
+    pub ocr_fast: u32,
+    pub ocr_medium: u32,
+    pub ocr_slow: u32,
+    pub ocr_error: u32,
 }

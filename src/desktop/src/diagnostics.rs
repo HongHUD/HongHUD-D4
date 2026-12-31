@@ -58,8 +58,19 @@ impl Diagnostics {
         self.log_path.parent()
     }
 
+    pub fn sharing(&self) -> diagnostics_settings::Sharing {
+        self.settings.sharing
+    }
+
     pub fn panel_state(&self, error: Option<String>) -> Value {
+        use diagnostics_settings::Sharing;
+        let choice = match self.sharing() {
+            Sharing::Unanswered => None,
+            Sharing::Declined => Some(false),
+            Sharing::Accepted(_) => Some(true),
+        };
         json!({"snapshotKey": self.settings.snapshot_key, "bossGameplayOnly": self.settings.boss_gameplay_only,
+            "qualityNotice":crate::quality::notice(), "qualityChoice":choice,
             "alwaysShowDetails":self.settings.always_show_details, "enabled":self.enabled(), "maxMb":self.settings.max_mb,
             "hellwyrmAvailable":self.hellwyrm_available,
             "hellwyrmMinimap":self.settings.hellwyrm.minimap, "hellwyrmWorld":self.settings.hellwyrm.world,
@@ -123,6 +134,18 @@ impl Diagnostics {
             Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
             Err(error) => return Err(error),
         };
+        if let Some(value) = command.get(diagnostics_settings::QUALITY_KEY) {
+            let accepted = value.as_bool().ok_or(io::ErrorKind::InvalidInput)?;
+            document[diagnostics_settings::QUALITY_KEY] = if accepted {
+                if crate::quality::notice().is_none() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "此版本未配置统计接收服务"));
+                }
+                json!({"enabled":true, "notice":diagnostics_settings::QUALITY_NOTICE,
+                    "epoch":diagnostics_settings::unix_ms()})
+            } else {
+                json!({"enabled":false})
+            };
+        }
         if let Some(value) = command.get(diagnostics_settings::SNAPSHOT_KEY) {
             let key = diagnostics_settings::snapshot_key(value).ok_or_else(||
                 io::Error::new(io::ErrorKind::InvalidInput, "无效的诊断快捷键"))?;
@@ -167,6 +190,11 @@ mod tests {
             let mut state = Diagnostics::new(&dir, &dir, None);
             assert_eq!(state.panel_state(None)["enabled"], true);
             assert_eq!(state.panel_state(None)["maxMb"], 5);
+            assert!(state.panel_state(None)["qualityChoice"].is_null());
+            assert!(state.update(&json!({"quality_sharing":true})).is_some());
+            assert!(state.update(&json!({"quality_sharing":false})).is_none());
+            assert_eq!(state.panel_state(None)["qualityChoice"], false);
+            assert!(state.enabled());
             state.record(Level::Info, "desktop_start", "started");
             state.record(Level::Error, "failure", "no connection");
             for _ in 0..100 {
