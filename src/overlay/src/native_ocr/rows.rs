@@ -30,7 +30,7 @@ impl Batch<'_> {
         pitch: usize,
         pass: RowPass,
         dst: &mut [f32],
-        xs: &mut Vec<(usize, usize, f32)>,
+        xs: &mut Vec<super::SampleBlock>,
     ) {
         for (rect, line) in self
             .rows

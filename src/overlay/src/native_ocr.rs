@@ -130,7 +130,7 @@ pub(crate) struct OcrWorker {
     gpu: gpu::Pipeline,
     alphabet: Vec<String>,
     tensor: Vec<f32>,
-    sample_x: Vec<(usize, usize, f32)>,
+    sample_x: Vec<SampleBlock>,
     regions: regions::Regions,
     #[cfg(feature = "ocr-compute")]
     gpu_tokens: Vec<i32>,
@@ -1186,6 +1186,30 @@ fn argmax_avx2(row: &[f32]) -> usize {
 const DETECTOR_NORMALIZATION: [[f32; 256]; 3] = normalization(true);
 const RECOGNIZER_NORMALIZATION: [[f32; 256]; 3] = normalization(false);
 
+// Cache the eight horizontal indices and fractions once for all rows.
+// A contiguous run can use two overlapping loads per source row instead
+// of gathers. Edge replication and arbitrary resampling still use indices.
+struct SampleBlock {
+    left: [i32; 8],
+    fraction: [f32; 8],
+    contiguous: bool,
+}
+
+impl SampleBlock {
+    fn new(size: i32, width: usize, start: usize) -> Self {
+        let mut left = [0; 8];
+        let mut fraction = [0.; 8];
+        for lane in 0..(width - start).min(8) {
+            let (l, _, f) = sample_axis(size, width, start + lane);
+            left[lane] = l as i32;
+            fraction[lane] = f;
+        }
+        let contiguous = width - start >= 8 && left[0] < size - 8
+            && left.iter().enumerate().all(|(i, &x)| x == left[0] + i as i32);
+        Self { left, fraction, contiguous }
+    }
+}
+
 // Gather eight BGRA samples into planar channels. Preserve the scalar mix
 // order (no FMA) and exactly the same half-up rounding as the SSE2 path.
 #[target_feature(enable = "avx2")]
@@ -1193,7 +1217,7 @@ unsafe fn sample_row_avx2(
     a: &[u8],
     b: &[u8],
     fy: f32,
-    xs: &[(usize, usize, f32)],
+    xs: &[SampleBlock],
     blue: &mut [f32],
     green: &mut [f32],
     red: &mut [f32],
@@ -1203,30 +1227,32 @@ unsafe fn sample_row_avx2(
     let fy = _mm256_set1_ps(fy);
     let half = _mm256_set1_ps(0.5);
     let mask = _mm256_set1_epi32(255);
-    for (block, group) in xs.chunks_exact(8).enumerate() {
-        // Offsets are pixel aligned within the source row. The rightmost
-        // pixel is clamped to the last four bytes by axis().
-        let left = _mm256_setr_epi32(
-            group[0].0 as i32,
-            group[1].0 as i32,
-            group[2].0 as i32,
-            group[3].0 as i32,
-            group[4].0 as i32,
-            group[5].0 as i32,
-            group[6].0 as i32,
-            group[7].0 as i32,
-        );
-        let right = _mm256_min_epi32(
-            _mm256_add_epi32(left, _mm256_set1_epi32(4)),
-            _mm256_set1_epi32(a.len() as i32 - 4),
-        );
-        let fx = _mm256_setr_ps(
-            group[0].2, group[1].2, group[2].2, group[3].2, group[4].2, group[5].2, group[6].2, group[7].2,
-        );
-        let tl = _mm256_i32gather_epi32::<1>(a.as_ptr().cast(), left);
-        let tr = _mm256_i32gather_epi32::<1>(a.as_ptr().cast(), right);
-        let bl = _mm256_i32gather_epi32::<1>(b.as_ptr().cast(), left);
-        let br = _mm256_i32gather_epi32::<1>(b.as_ptr().cast(), right);
+    for (block, group) in xs.iter().enumerate() {
+        let fx = _mm256_loadu_ps(group.fraction.as_ptr());
+        let (tl, tr, bl, br) = if group.contiguous {
+            // The last neighbour is pixel left[0]+8, strictly inside both
+            // equally wide rows. An unaligned load consumes eight pixels.
+            let x = group.left[0] as usize * 4;
+            let pair = |row: &[u8]| {
+                let p = row.as_ptr().add(x);
+                (_mm256_loadu_si256(p.cast()), _mm256_loadu_si256(p.add(4).cast()))
+            };
+            let (tl, tr) = pair(a);
+            let (bl, br) = pair(b);
+            (tl, tr, bl, br)
+        } else {
+            let left = _mm256_loadu_si256(group.left.as_ptr().cast());
+            let right = _mm256_min_epi32(
+                _mm256_add_epi32(left, _mm256_set1_epi32(1)),
+                _mm256_set1_epi32((a.len() / 4 - 1) as i32),
+            );
+            (
+                _mm256_i32gather_epi32::<4>(a.as_ptr().cast(), left),
+                _mm256_i32gather_epi32::<4>(a.as_ptr().cast(), right),
+                _mm256_i32gather_epi32::<4>(b.as_ptr().cast(), left),
+                _mm256_i32gather_epi32::<4>(b.as_ptr().cast(), right),
+            )
+        };
         let mix = |u, v, f| _mm256_add_ps(u, _mm256_mul_ps(_mm256_sub_ps(v, u), f));
         macro_rules! channel {
             ($bits:literal,$dst:ident,$i:literal) => {{
@@ -1287,23 +1313,20 @@ fn sample(
     height: usize,
     stride: usize,
     dst: &mut [f32],
-    xs: &mut Vec<(usize, usize, f32)>,
+    xs: &mut Vec<SampleBlock>,
     normalization: &[[f32; 256]; 3],
 ) {
     use std::arch::x86_64::*;
     let axis = sample_axis;
     xs.clear();
-    xs.extend((0..width).map(|x| {
-        let (l, r, fx) = axis(rect.w, width, x);
-        (l * 4, r * 4, fx)
-    }));
+    xs.extend((0..width).step_by(8).map(|x| SampleBlock::new(rect.w, width, x)));
     let (blue, rest) = dst.split_at_mut(stride * height);
     let (green, red) = rest.split_at_mut(stride * height);
-    // AVX2 uses signed byte offsets. Check the horizontal gather bounds
+    // AVX2 uses signed indices scaled by four. Check the gather bounds
     // once per tensor rather than on each row.
     let vectorized = if std::is_x86_feature_detected!("avx2")
         && width <= stride && rect.w <= i32::MAX / 4
-        && xs.iter().all(|&(left, _, _)| left / 4 < rect.w as usize)
+        && xs.iter().all(|group| group.left.iter().all(|&x| (0..rect.w).contains(&x)))
     {
         width / 8 * 8
     } else {
@@ -1321,7 +1344,7 @@ fn sample(
         // SSE2 processes BGRA together. Alpha is discarded, as before.
         unsafe {
             if vectorized != 0 {
-                sample_row_avx2(a, b, fy, &xs[..vectorized], blue, green, red, normalization);
+                sample_row_avx2(a, b, fy, &xs[..vectorized / 8], blue, green, red, normalization);
             }
             let zero = _mm_setzero_si128();
             let half = _mm_set1_ps(0.5);
@@ -1331,7 +1354,11 @@ fn sample(
                 _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(bgra, zero), zero))
             };
             let mix = |a, b, f| _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(b, a), f));
-            for (x, &(l, r, fx)) in xs.iter().enumerate().skip(vectorized) {
+            for x in vectorized..width {
+                let group = &xs[x / 8];
+                let left = group.left[x % 8] as usize;
+                let (l, r) = (left * 4, (left + 1).min(rect.w as usize - 1) * 4);
+                let fx = group.fraction[x % 8];
                 let fx = _mm_set1_ps(fx);
                 let top = mix(pixel(a, l), pixel(a, r), fx);
                 let bottom = mix(pixel(b, l), pixel(b, r), fx);
@@ -1495,6 +1522,29 @@ fn text_box(map:&[f32],pitch:usize,(w,h):(usize,usize),(ow,oh):(usize,usize),[l,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_blocks_preserve_axis_and_never_load_past_the_last_neighbour() {
+        // Index arithmetic only. Include partial blocks, replicated edge
+        // pixels and non-integral ratios without constructing any images.
+        for size in (1..=32).chain([319, 320, 544, 1280, 3200, 65535]) {
+            for width in (1..=32).chain([319, 320, 321, 544, 1280, 3200]) {
+                for start in (0..width).step_by(8) {
+                    let group = SampleBlock::new(size, width, start);
+                    let mut direct = width - start >= 8;
+                    for lane in 0..(width - start).min(8) {
+                        let (l, r, f) = sample_axis(size, width, start + lane);
+                        assert_eq!(group.left[lane] as usize, l);
+                        assert_eq!((l + 1).min(size as usize - 1), r);
+                        assert_eq!(group.fraction[lane].to_bits(), f.to_bits());
+                        direct &= l == group.left[0] as usize + lane && r == l + 1;
+                    }
+                    assert_eq!(group.contiguous, direct);
+                    if direct { assert!(group.left[0] + 8 < size); }
+                }
+            }
+        }
+    }
 
     #[test]
     fn model_accounting_separates_full_fallback_and_targeted_retries() {

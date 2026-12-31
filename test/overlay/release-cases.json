@@ -205,6 +205,7 @@
     "native_ocr::tests::metadata_needs_an_exact_level_below_a_unique_header",
     "native_ocr::tests::model_accounting_separates_full_fallback_and_targeted_retries",
     "native_ocr::tests::ocr_leaves_compute_headroom_on_small_hosts",
+    "native_ocr::tests::sample_blocks_preserve_axis_and_never_load_past_the_last_neighbour",
     "native_ocr::tests::sampled_pixels_keep_scalar_bilinear_rounding_and_clear_padding",
     "overlay::a_short_equipment_frame_clears_lower_marks_before_reusing_the_top",
     "overlay::boss_badge::glow_repeats_every_two_seconds",
