@@ -1,20 +1,84 @@
 //! Own the child process and the two atomic desktop ↔ overlay files.
 use super::{atomic_bytes, build_cache, session, Result};
+#[cfg(test)]
+#[path = "../../shared/session_job.rs"]
+mod session_job;
+#[cfg(test)]
+mod tests;
 use serde_json::Value;
 use std::{
     fs, io,
+    os::windows::io::{FromRawHandle, OwnedHandle},
     path::PathBuf,
     process::{Child, Command},
     time::{Duration, Instant},
 };
+use windows::{
+    core::{GUID, HSTRING},
+    Win32::{
+        Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+        System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        },
+    },
+};
 
 type Snapshot = session::Snapshot<String, Value, String>;
+pub(super) type Startup = std::result::Result<Option<Value>, String>;
+
+pub(super) enum Change {
+    Guide(usize),
+    Variant(usize),
+    Preferences,
+}
+
+struct Overlay {
+    child: Child,
+    // Only the desktop keeps a handle. Windows also closes it on a crash.
+    _job: OwnedHandle,
+}
+
+pub(super) struct OverlayExit {
+    pub status: std::process::ExitStatus,
+    pub selected: Option<usize>,
+}
+
+fn create_job(id: session::InstanceId) -> io::Result<OwnedHandle> {
+    let name = HSTRING::from(id.job_name());
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // The desktop is the owner, never a member. A second copy of the launch
+    // command cannot become another writer of the same session's status.
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    // SAFETY: the new job handle is owned exactly once and is not inherited.
+    // The information class, pointer and byte count refer to the same type.
+    unsafe {
+        let job = CreateJobObjectW(None, &name)?;
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        let owner = OwnedHandle::from_raw_handle(job.0);
+        if exists {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_ref(&limits).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        )?;
+        Ok(owner)
+    }
+}
 
 pub(super) struct Engine {
     pub(super) root: PathBuf,
     pub(super) home: PathBuf,
     pub(super) session: PathBuf,
-    child: Option<Child>,
+    overlay: Option<Overlay>,
+    instance: Option<session::InstanceId>,
+    variant_revision: u64,
     pub(super) revision: u64,
     pub(super) key: u64,
     pub(super) saved_variant: Option<usize>,
@@ -22,12 +86,47 @@ pub(super) struct Engine {
     pub(super) start_error: Option<io::Error>,
 }
 impl Engine {
+    /// Only the selection worker crosses the thread boundary. The UI closure
+    /// and its result stay on the event-loop thread. Always join before
+    /// returning a UI error so Drop can stop a child launched in parallel.
+    pub(super) fn restore_during<T>(
+        &mut self,
+        create_ui: impl FnOnce() -> Result<T>,
+    ) -> Result<(T, Startup)> {
+        let (ui, restored) = std::thread::scope(|scope| -> Result<_> {
+            let worker = std::thread::Builder::new()
+                .name("restore-guide".into())
+                .spawn_scoped(scope, || self.restore_startup());
+            let ui = create_ui()?;
+            let restored = match worker {
+                Ok(task) => Some(task.join().map_err(|_| "恢复攻略线程异常退出")?),
+                Err(_) => None,
+            };
+            Ok((ui, restored))
+        })?;
+        Ok((ui, restored.unwrap_or_else(|| self.restore_startup())))
+    }
+
+    // Restore exactly once, independently of WebView2's own initialization.
+    // The launch and atomic selection still use the same path as a manual
+    // selection. Only the UI thread can display the resulting snapshot.
+    fn restore_startup(&mut self) -> Startup {
+        let Some((build, variant)) = build_cache::startup(&self.home) else {
+            return Ok(None);
+        };
+        self.select(&build, Change::Guide(variant))
+            .map_err(|e| e.to_string())?;
+        Ok(Some(build))
+    }
+
     pub(super) fn new(root: PathBuf, home: PathBuf, session: PathBuf) -> Self {
         Self {
             root,
             home,
             session,
-            child: None,
+            overlay: None,
+            instance: None,
+            variant_revision: 0,
             revision: 0,
             key: 0,
             saved_variant: None,
@@ -36,14 +135,34 @@ impl Engine {
         }
     }
 
-    pub(super) fn publish(&mut self, b: &Value, i: usize, new: bool) -> Result<()> {
+    pub(super) fn publish(&mut self, b: &Value, change: Change) -> Result<usize> {
+        let revision = self.revision.checked_add(1).ok_or("会话修订已用尽")?;
+        let (i, key, variant_revision) = match change {
+            Change::Guide(i) => (i, revision, revision),
+            Change::Variant(i) => (i, self.key, revision),
+            Change::Preferences => {
+                // A tray change may already be on disk but not yet polled by
+                // the panel. Preserve it in the restart snapshot as well.
+                let i = self
+                    .reply(b)
+                    .filter(|s| s.current.error.is_none())
+                    .map(|s| s.current.variant)
+                    .or(self.saved_variant)
+                    .ok_or("尚未选择方案")?;
+                (i, self.key, self.variant_revision)
+            }
+        };
         if i >= b["variants"].as_array().ok_or("配装缺少变体")?.len() {
             return Err("变体不存在".into());
         }
-        let revision = self.revision + 1;
-        let key = if new { revision } else { self.key };
+        let instance = match self.instance {
+            Some(id) => id,
+            None => session::InstanceId(GUID::new()?.to_u128()),
+        };
         let selection = session::Selection {
+            session_id: Some(instance),
             revision,
+            variant_revision: Some(variant_revision),
             build_key: key.to_string(),
             build: b,
             variant: i,
@@ -54,60 +173,99 @@ impl Engine {
             &self.session.join(session::SELECTION_FILE),
             &serde_json::to_vec(&selection)?,
         )?;
+        self.instance = Some(instance);
         self.revision = revision;
+        self.variant_revision = variant_revision;
         self.key = key;
-        Ok(())
+        Ok(i)
     }
-    pub(super) fn select(&mut self, b: &Value, i: usize, new: bool) -> Result<()> {
-        self.publish(b, i, new)?;
+    pub(super) fn select(&mut self, b: &Value, change: Change) -> Result<()> {
+        let start = !matches!(change, Change::Preferences);
+        let i = self.publish(b, change)?;
+        // The child reads only the atomic selection. Let it initialize while
+        // the desktop persists the full snapshot and updates the shelf.
+        if start {
+            self.start_error = self.ensure_running().err();
+        }
+        // Keep plans browsable and restartable even if the engine is absent.
         self.remember(b, i);
-        // Keep the imported plans browsable and restartable even if the engine is absent.
-        self.start_error = self.ensure_running().err();
+        if self.overlay.is_none() {
+            self.instance = None;
+        }
         Ok(())
     }
-    /// Reject old replies before persisting a tray choice or notifying the panel.
-    pub(super) fn read_status(&mut self, current: &Value) -> Option<Value> {
+    fn reply(&self, current: &Value) -> Option<Snapshot> {
+        let instance = self.instance?;
         let bytes = fs::read(self.session.join(session::STATUS_FILE)).ok()?;
         let snapshot: Snapshot = serde_json::from_slice(&bytes).ok()?;
         let reply = &snapshot.current;
-        if reply.revision != self.revision || reply.bd != current["bd"].as_str()? {
+        if reply.session_id != Some(instance)
+            || reply.revision != self.revision
+            || reply.bd != current["bd"].as_str()?
+            || (reply.error.is_none() && current["variants"].get(reply.variant).is_none())
+        {
             return None;
         }
-        let variant = reply.variant;
-        if reply.error.is_none()
-            && current["variants"].get(variant).is_some()
-            && self.saved_variant != Some(variant)
-        {
-            self.remember(current, variant);
-        }
+        Some(snapshot)
+    }
+    /// Reject old replies before persisting a tray choice or notifying the panel.
+    pub(super) fn read_status(&mut self, current: &Value) -> Option<Value> {
+        let snapshot = self.reply(current)?;
+        self.adopt_variant(current, &snapshot);
         serde_json::to_value(snapshot).ok()
     }
-    pub(super) fn poll_exit(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
-        let exit = self.child.as_mut().map_or(Ok(None), Child::try_wait)?;
-        if exit.is_some() {
-            self.child = None;
+
+    fn adopt_variant(&mut self, current: &Value, snapshot: &Snapshot) -> Option<usize> {
+        let variant = snapshot.current.variant;
+        if snapshot.current.error.is_none() && self.saved_variant != Some(variant) {
+            self.remember(current, variant);
+            return Some(variant);
         }
-        Ok(exit)
+        None
+    }
+
+    pub(super) fn poll_exit(&mut self, current: &Value) -> io::Result<Option<OverlayExit>> {
+        let Some(status) = self
+            .overlay
+            .as_mut()
+            .map_or(Ok(None), |o| o.child.try_wait())?
+        else {
+            return Ok(None);
+        };
+        // A tray selection can be the very last status before F10. Validate it
+        // while still bound, but never expose an exited character or page.
+        let selected = self
+            .reply(current)
+            .and_then(|reply| self.adopt_variant(current, &reply));
+        self.overlay = None;
+        self.instance = None;
+        Ok(Some(OverlayExit { status, selected }))
     }
 
     pub(super) fn running(&self) -> bool {
-        self.child.is_some()
+        self.overlay.is_some()
+    }
+
+    pub(super) fn selection_instance(&self) -> Option<session::InstanceId> {
+        self.instance
     }
 
     fn ensure_running(&mut self) -> io::Result<()> {
-        self.poll_exit()?;
-        if self.child.is_none() {
+        if self.overlay.is_none() {
+            let id = self.instance.ok_or(io::ErrorKind::InvalidData)?;
+            let job = create_job(id)?;
             let stop = self.session.join(session::STOP_FILE);
             if stop.exists() {
                 fs::remove_file(stop)?;
             }
-            self.child = Some(
-                Command::new(self.root.join("bin/HongHUD-Overlay.exe"))
-                    .arg("--desktop")
-                    .arg(&self.session)
-                    .current_dir(&self.root)
-                    .spawn()?,
-            );
+            let child = Command::new(self.root.join("bin/HongHUD-Overlay.exe"))
+                .arg("--desktop")
+                .arg(&self.session)
+                .arg(session::INSTANCE_ARG)
+                .arg(String::from(id))
+                .current_dir(&self.root)
+                .spawn()?;
+            self.overlay = Some(Overlay { child, _job: job });
         }
         Ok(())
     }
@@ -117,8 +275,11 @@ impl Engine {
         self.cache_error = build_cache::remember(&self.home, build, variant).err();
     }
     pub(super) fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = fs::write(self.session.join(session::STOP_FILE), []);
+        if let Some(mut overlay) = self.overlay.take() {
+            if let Some(id) = self.instance.take() {
+                let _ = fs::write(self.session.join(session::STOP_FILE), String::from(id));
+            }
+            let child = &mut overlay.child;
             let deadline = Instant::now() + Duration::from_millis(800);
             while Instant::now() < deadline {
                 if matches!(child.try_wait(), Ok(Some(_))) {

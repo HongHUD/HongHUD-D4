@@ -184,6 +184,11 @@ pub(crate) fn classify(frame: &Frame<'_>, class: ClassFrame<'_>) -> Scene {
     if class.character_selection() {
         return Scene::CharacterSelection;
     }
+    if let Some(e) = class.gpu.filter(|e| e.exit_check_only) {
+        // A missing main pass has no panel, cursor or HUD evidence. The
+        // independent map detector still used this exact client texture.
+        return if e.world_map { Scene::WorldMap } else { Scene::Unknown };
+    }
     for tier in RULES {
         let mut matches = tier.iter().filter_map(|rule| rule.evaluate(frame, class));
         if let Some(scene) = matches.next() {
@@ -245,6 +250,32 @@ pub(crate) struct SceneTracker {
 }
 
 impl SceneTracker {
+    pub(crate) fn observe_input(
+        &mut self,
+        input: &crate::capture::FrameInput<'_>,
+        evidence: crate::capture::Evidence,
+    ) -> (Scene, bool) {
+        use crate::capture::FrameInput;
+        match input {
+            FrameInput::Client(frame) => {
+                let mut class = ClassFrame::new(frame.pixels, frame.width, frame.height);
+                if let Some(class) = &mut class {
+                    class.gpu = Some(evidence);
+                }
+                let scene = class.map_or(Scene::Unknown, |c| classify(frame, c));
+                (scene, self.observe_frame(scene, class))
+            }
+            FrameInput::Details { .. } => (Scene::CharacterSelection,
+                self.observe_exit(Scene::CharacterSelection, evidence)),
+            FrameInput::Disconnected => (Scene::Disconnected,
+                self.observe_exit(Scene::Disconnected, evidence)),
+        }
+    }
+
+    pub(crate) fn exit_check_only(&self) -> bool {
+        self.gpu.is_some_and(|e| e.exit_check_only)
+    }
+
     pub(crate) fn awaiting_game(&self) -> bool {
         self.awaiting_game
     }
@@ -267,6 +298,11 @@ impl SceneTracker {
     // remembered observations can invalidate an identity, never supply one.
     pub(crate) fn observe_frame(&mut self, scene: Scene, class: Option<ClassFrame<'_>>) -> bool {
         let previous = self.input;
+        if !self.exit_check_only() && class.and_then(|c| c.gpu).is_some_and(|e| e.exit_check_only) {
+            // No prior page or pending vote may reappear on recovery. Keep
+            // a known character exit until a real game page is observed.
+            self.interrupt();
+        }
         self.input = if scene == Scene::Unknown && self.input.masks_mouse() {
             // An obscured controller panel cannot revive the desktop cursor.
             PanelInput::Uncertain

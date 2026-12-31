@@ -137,12 +137,14 @@ impl<'a> FrameAccess<'a> {
     pub(crate) fn new(tracker: &'a SceneTracker, enabled: bool, blocked: bool) -> Self {
         // Returning from selection/disconnect must not start a hidden global
         // job while the first new page is still waiting for confirmation.
-        let show =
-            crate::feedback::status_visible(tracker.stable(), enabled) && !tracker.awaiting_game();
+        let restricted = tracker.exit_check_only();
+        let show = crate::feedback::status_visible(tracker.stable(), enabled)
+            && !tracker.awaiting_game()
+            && (!restricted || tracker.observed() == Scene::WorldMap);
         Self {
             tracker,
             show,
-            active: show && !blocked,
+            active: show && !blocked && !restricted,
         }
     }
 
@@ -174,7 +176,8 @@ impl<'a> FrameAccess<'a> {
     /// The clock uses the same observed frame and session gate as terrain.
     /// A pending panel must hide a gameplay-only reminder on the first frame.
     pub(crate) fn show_boss(self, gameplay_only: bool) -> bool {
-        self.show && (!gameplay_only || self.tracker.observed() == Scene::GameplayHud)
+        self.show && !self.tracker.exit_check_only()
+            && (!gameplay_only || self.tracker.observed() == Scene::GameplayHud)
     }
 
     pub(crate) fn card_policy(self) -> CardPolicy {
@@ -451,6 +454,24 @@ pub(crate) fn wait(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_main_probe_never_authorizes_a_global_reader() {
+        let mut tracker = SceneTracker::default();
+        tracker.gpu = Some(crate::capture::Evidence {
+            exit_check_only: true,
+            ..Default::default()
+        });
+        let access = FrameAccess::new(&tracker, true, false);
+        assert!(!access.show && !access.show_boss(false));
+        assert_eq!(access.card_policy(), CardPolicy::Skip);
+        assert!(!access.can_craft(WorkMode::Idle, false));
+        assert_eq!(access.next_mode(WorkMode::Paragon, || true), WorkMode::Idle);
+        assert_eq!(access.map_task(true, true, false), MapTask::Clear);
+        // A valid negative on a fresh primary pass retains normal chat-card policy.
+        tracker.gpu = Some(crate::capture::Evidence::default());
+        assert_eq!(FrameAccess::new(&tracker, true, false).card_policy(), CardPolicy::AllowGlobal);
+    }
 
     #[test]
     fn map_uses_current_evidence_and_rechecks_only_after_a_reset() {

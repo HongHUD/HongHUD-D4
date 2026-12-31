@@ -108,8 +108,8 @@ diff --git a/src/overlay/src/runtime/live/presentation.rs b/src/overlay/src/runt
 diff --git a/src/overlay/src/runtime/live/publication.rs b/src/overlay/src/runtime/live/publication.rs
 --- a/src/overlay/src/runtime/live/publication.rs
 +++ b/src/overlay/src/runtime/live/publication.rs
-@@ -153,2 +153,4 @@
-         );
+@@ -158,2 +158,4 @@
+         }
 +        let (show,guidance) = (publication.show,publication.guidance);
 +        let runtime::Display { pose:display, affixes:affix_views, feedback, .. } = publication.content;
          guide.publish(

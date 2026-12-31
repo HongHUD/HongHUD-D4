@@ -169,36 +169,38 @@ void excite(uint3 gp:SV_GroupID, uint3 lane:SV_GroupThreadID, uint tid:SV_GroupI
     }
 }
 
-void storeProjection(uint row, uint ch, uint image, float4 v) {
+void storeProjection(uint row, uint ch, uint image, float4 v, uint act) {
     if (row < pixels) {
         uint index = (image * pixels + row) * out4 + ch;
-        if (mode == 1) v = gelu(v);
-        if (mode == 2) {
+        if (act == 1) v = gelu(v);
+        if (act == 2) {
             float4 r = scratch[residual + index];
             if (gates != 0) r *= scratch[gates + image * out4 + ch];
             v += r;
         }
-        if (mode == 3) v = hardSwish(v);
+        if (act == 3) v = hardSwish(v);
         scratch[dst + index] = v;
     }
 }
 
-[numthreads(16,8,1)]
-void project(uint3 gp:SV_GroupID, uint3 lane:SV_GroupThreadID) {
-    uint ch = gp.x * 16 + lane.x;
-    uint p = gp.y * 32 + lane.y;
+// A uniform activation per dispatch lets the compiler remove unused
+// gate and residual work from the inner loop. One group writes 8 channel
+// vectors across 64 pixels, four original positions per thread.
+void projectRows(uint3 gp, uint3 lane, uint act) {
+    uint ch = gp.x * 8 + lane.x;
+    uint p = gp.y * 64 + lane.y;
     if (ch >= out4 || p >= pixels) return;
     uint base = src + gp.z * pixels * in4;
     uint i0 = base + p * in4;
-    uint i1 = base + min(p + 8, pixels-1) * in4;
-    uint i2 = base + min(p + 16, pixels-1) * in4;
-    uint i3 = base + min(p + 24, pixels-1) * in4;
+    uint i1 = base + min(p + 16, pixels-1) * in4;
+    uint i2 = base + min(p + 32, pixels-1) * in4;
+    uint i3 = base + min(p + 48, pixels-1) * in4;
     uint w = coeff + out4 + ch;
     float4 v0 = weights[coeff + ch], v1 = v0, v2 = v0, v3 = v0;
     for (uint k = 0; k < in4; k++, w += 4 * out4) {
         float4 a = weights[w], b = weights[w+out4], c = weights[w+2*out4], d = weights[w+3*out4];
         float4 x0 = scratch[i0 + k], x1 = scratch[i1 + k], x2 = scratch[i2 + k], x3 = scratch[i3 + k];
-        if (gates != 0 && mode == 1) {
+        if (gates != 0 && act == 1) {
             float4 gain = scratch[gates + gp.z * in4 + k];
             x0 *= gain; x1 *= gain; x2 *= gain; x3 *= gain;
         }
@@ -207,10 +209,17 @@ void project(uint3 gp:SV_GroupID, uint3 lane:SV_GroupThreadID) {
         accumulate4(x2, a,b,c,d, v2);
         accumulate4(x3, a,b,c,d, v3);
     }
-    storeProjection(p, ch, gp.z, v0);
-    storeProjection(p+8, ch, gp.z, v1);
-    storeProjection(p+16, ch, gp.z, v2);
-    storeProjection(p+24, ch, gp.z, v3);
+    storeProjection(p, ch, gp.z, v0, act);
+    storeProjection(p+16, ch, gp.z, v1, act);
+    storeProjection(p+32, ch, gp.z, v2, act);
+    storeProjection(p+48, ch, gp.z, v3, act);
+}
+
+[numthreads(8,16,1)]
+void project(uint3 gp:SV_GroupID, uint3 lane:SV_GroupThreadID) {
+    if (mode == 0) projectRows(gp, lane, 0);
+    else if (mode == 1) projectRows(gp, lane, 1);
+    else projectRows(gp, lane, 2);
 }
 
 // Average commutes with the final linear projection and its residual.
@@ -348,6 +357,6 @@ void partialProject(uint3 gp:SV_GroupID, uint3 lane:SV_GroupThreadID, uint tid:S
         uint ix = lane.z * 256 + tid % 32;
         float4 result = weights[coeff + ch];
         [unroll] for (uint i = 0; i < 8; i++) result += fragments[ix + i*32];
-        storeProjection(row, ch, gp.z, result);
+        storeProjection(row, ch, gp.z, result, mode);
     }
 }

@@ -59,7 +59,7 @@ pub(crate) struct Transfer {
 }
 
 #[cfg(test)]
-pub(super) unsafe fn receive(
+pub(crate) unsafe fn receive(
     ctx: &ID3D11DeviceContext,
     staging: &ID3D11Texture2D,
     size: (usize, usize),

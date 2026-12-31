@@ -70,11 +70,16 @@ impl Detector {
             "scale",
             &*TensorRef::from_array_view(([1, 1, 1, 1], &t.scale[..]))?,
         )?;
-        let result = self.session.run_binding(b)?;
+        let result = {
+            let _run = telemetry::span("ocr_gpu_dml_detector_run");
+            self.session.run_binding(b)?
+        };
         let (shape, map) = result[0].try_extract_tensor::<f32>()?;
         if shape.as_ref() != [1, 1, H as i64, W as i64] || map.len() != H * W {
             return Err("invalid detector probability plane".into());
         }
+        // DirectML binds a fixed-size CPU output, including inactive columns.
+        telemetry::bytes("ocr_gpu_probability_bytes", std::mem::size_of_val(map));
         if map
             .chunks_exact(W)
             .take(h)

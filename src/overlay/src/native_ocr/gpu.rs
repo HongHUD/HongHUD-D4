@@ -20,7 +20,11 @@ use std::{
         mpsc::{self, Receiver, TryRecvError},
         Arc, Mutex,
     },
+    time::Instant,
 };
+
+mod recovery;
+use recovery::{Failure, Recovery};
 
 #[cfg(not(feature = "ocr-compute"))]
 mod detector;
@@ -128,27 +132,32 @@ impl Bucket {
         classes: usize,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<Tokens>> {
-        if n <= self.rows {
-            let storage = &tensor[..self.rows * 144 * self.capacity];
-            return self.read(storage, n, width, classes).map(Some);
-        }
         let steps = width.div_ceil(4) / 2;
         let mut values = Vec::with_capacity(n * steps);
         for first in (0..n).step_by(self.rows) {
             if cancelled() {
+                if first != 0 {
+                    telemetry::count("ocr_gpu_batch_cancelled");
+                }
                 return Ok(None);
             }
             let count = self.rows.min(n - first);
             let start = first * 144 * width;
             // rows divides six, so first <= 6-rows and width <= capacity.
             let storage = &tensor[start..start + self.rows * 144 * self.capacity];
-            let part = self.read(storage, count, width, classes)?;
-            values.extend_from_slice(&part.values);
+            self.read(storage, count, width, classes, &mut values)?;
         }
         Ok(Some(Tokens { values, steps }))
     }
 
-    fn read(&mut self, tensor: &[f32], n: usize, width: usize, classes: usize) -> Result<Tokens> {
+    fn read(
+        &mut self,
+        tensor: &[f32],
+        n: usize,
+        width: usize,
+        classes: usize,
+        values: &mut Vec<i32>,
+    ) -> Result<()> {
         let cap = self.capacity;
         let w4 = width.div_ceil(4);
         let steps = w4 / 2;
@@ -205,7 +214,14 @@ impl Bucket {
                 &*TensorRef::from_array_view(([1, 1, 1, 1], &scale[..]))?,
             )?;
         }
-        let result = self.session.run_binding(b)?;
+        if values.is_empty() {
+            // A wide logical batch can require several physical ORT runs.
+            telemetry::count("ocr_gpu_batch_submitted");
+        }
+        let result = {
+            let _run = telemetry::span("ocr_gpu_dml_recognizer_run");
+            self.session.run_binding(b)?
+        };
         #[cfg(test)]
         {
             self.completed_calls += 1;
@@ -214,7 +230,7 @@ impl Bucket {
         if shape.as_ref() != [self.rows as i64, (cap / 8) as i64] {
             return Err("invalid OCR token dimensions".into());
         }
-        let mut values = Vec::with_capacity(n * steps);
+        telemetry::bytes("ocr_gpu_token_bytes", std::mem::size_of_val(ids));
         for row in ids.chunks_exact(cap / 8).take(n) {
             if row[..steps]
                 .iter()
@@ -226,7 +242,7 @@ impl Bucket {
         }
         drop(result);
         b.clear_inputs();
-        Ok(Tokens { values, steps })
+        Ok(())
     }
 }
 
@@ -242,7 +258,7 @@ struct Models {
 // Releasing an in-flight load prevents publication even if its driver call
 // cannot be interrupted. A subsequent request gets a fresh channel.
 struct Pending {
-    rx: Receiver<std::result::Result<Models, String>>,
+    rx: Receiver<std::result::Result<Models, (Failure, String)>>,
     _permit: Arc<()>,
 }
 
@@ -279,6 +295,8 @@ pub(super) struct Pipeline {
     pending: Option<Pending>,
     load_lock: Arc<Mutex<()>>,
     models: Option<Models>,
+    recovery: Recovery,
+    card_used_gpu: bool,
     #[cfg(test)]
     strict: bool,
     #[cfg(test)]
@@ -296,6 +314,8 @@ pub(super) struct Pipeline {
     #[cfg(test)]
     detections: usize,
     #[cfg(test)]
+    probability_bytes: usize,
+    #[cfg(test)]
     verified_pixels: usize,
     #[cfg(all(test, feature = "ocr-compute"))]
     token_readbacks: usize,
@@ -310,7 +330,7 @@ impl Pipeline {
     }
 
     pub(super) fn prepare(&mut self) {
-        if self.pending.is_some() || self.models.is_some() {
+        if self.pending.is_some() || self.models.is_some() || !self.recovery.ready(Instant::now()) {
             return;
         }
         let Some((env, assets)) = self.source.clone() else {
@@ -331,13 +351,17 @@ impl Pipeline {
                     return;
                 }
                 let _load = telemetry::span("ocr_gpu_prepare");
-                let result = build(&env, &assets, None, true).map_err(|e| e.to_string());
+                let result = build(&env, &assets, None, true)
+                    .map_err(|e| (Failure::classify(e.as_ref(), false), e.to_string()));
                 let _ = tx.send(result);
             });
         if loader.is_err() {
-            self.source = None;
+            self.record_failure(Failure::Transient);
             telemetry::count("ocr_gpu_thread_failed");
             return;
+        }
+        if matches!(self.recovery, Recovery::Retry { .. }) {
+            telemetry::count("ocr_gpu_retry_started");
         }
         self.pending = Some(Pending {
             rx,
@@ -346,6 +370,8 @@ impl Pipeline {
     }
 
     pub(super) fn release(&mut self) {
+        self.recovery.release();
+        self.card_used_gpu = false;
         if self.pending.take().is_some() || self.models.is_some() {
             self.models = None;
             telemetry::count("ocr_gpu_release");
@@ -358,7 +384,7 @@ impl Pipeline {
         // harness may wait and it accounts this interval as startup.
         self.prepare();
         let rx = self.pending.take().ok_or("no GPU loader")?;
-        self.models = Some(rx.rx.recv()??);
+        self.models = Some(rx.rx.recv()?.map_err(|(_, reason)| reason)?);
         self.strict = true;
         Ok(())
     }
@@ -366,13 +392,16 @@ impl Pipeline {
     // Poll once per card. Never wait for compilation, or change the
     // execution path between rows because another thread became ready.
     pub(super) fn begin_card(&mut self) {
+        self.card_used_gpu = false;
         let Some(rx) = self.pending.as_ref() else {
             return;
         };
         let result = match rx.rx.try_recv() {
             Ok(value) => value,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("GPU loader exited".to_owned()),
+            Err(TryRecvError::Disconnected) => {
+                Err((Failure::Permanent, "GPU loader exited".to_owned()))
+            }
         };
         self.pending = None;
         match result {
@@ -380,15 +409,20 @@ impl Pipeline {
                 self.models = Some(models);
                 telemetry::count("ocr_gpu_ready");
             }
-            Err(error) => {
-                #[cfg(test)]
-                {
-                    self.failed = true;
-                }
-                self.source = None;
+            Err((failure, error)) => {
+                self.record_failure(failure);
                 telemetry::event(Level::Warn, "ocr_gpu_load_failed", error);
             }
         }
+    }
+
+    pub(super) fn completed_card(&mut self) {
+        // A CPU-only fallback, an ineligible crop or an expired card cannot
+        // establish that the replacement device is healthy.
+        if self.card_used_gpu && self.models.is_some() && self.recovery.completed_card() {
+            telemetry::count("ocr_gpu_recovered");
+        }
+        self.prepare();
     }
 
     #[cfg(not(feature = "ocr-compute"))]
@@ -401,7 +435,7 @@ impl Pipeline {
     pub(super) fn upload(&mut self, pixels: &[u8], size: (usize, usize)) -> Result<()> {
         if let Some(models) = &mut self.models {
             if let Err(err) = models.upload(pixels, size) {
-                self.disable(err)?;
+                self.fallback(err)?;
             }
         }
         Ok(())
@@ -429,17 +463,26 @@ impl Pipeline {
         }
     }
 
-    fn disable(&mut self, error: Box<dyn std::error::Error>) -> Result<()> {
-        #[cfg(test)]
-        if self.strict {
-            return Err(error);
-        }
+    fn record_failure(&mut self, failure: Failure) {
         self.models = None;
-        self.source = None;
+        self.recovery.failed(failure, Instant::now());
+        match self.recovery {
+            Recovery::Disabled => self.source = None,
+            Recovery::Exhausted => telemetry::count("ocr_gpu_retry_exhausted"),
+            Recovery::Ready | Recovery::Retry { .. } => {}
+        }
         #[cfg(test)]
         {
             self.failed = true;
         }
+    }
+
+    fn fallback(&mut self, error: Box<dyn std::error::Error>) -> Result<()> {
+        #[cfg(test)]
+        if self.strict {
+            return Err(error);
+        }
+        self.record_failure(Failure::classify(error.as_ref(), true));
         telemetry::event(Level::Warn, "ocr_gpu_fallback", error);
         Ok(())
     }
@@ -470,22 +513,41 @@ impl Pipeline {
             .ok_or("no GPU detector")?
             .detect(region, size, reference, read);
         match outcome {
-            Ok(_consumed) => {
+            Ok(consumed) => {
                 #[cfg(test)]
                 {
                     self.detections += 1;
-                    if verify && _consumed {
+                    #[cfg(feature = "ocr-compute")]
+                    let pixels = size.0 * size.1;
+                    #[cfg(not(feature = "ocr-compute"))]
+                    let pixels = super::detector_layout::W * super::detector_layout::H;
+                    self.probability_bytes += pixels * size_of::<f32>();
+                    if verify && consumed {
                         self.verified_pixels += size.0 * size.1;
                     }
+                }
+                self.card_used_gpu |= consumed;
+                if !consumed {
+                    telemetry::count("ocr_gpu_detect_cancelled");
                 }
                 telemetry::count("ocr_gpu_detect");
                 Ok(true)
             }
             Err(error) => {
-                self.disable(error)?;
+                self.fallback(error)?;
                 Ok(false)
             }
         }
+    }
+
+    fn completed_batch(&mut self, _index: usize, _positions: usize) {
+        self.card_used_gpu = true;
+        #[cfg(test)]
+        {
+            self.runs[_index] += 1;
+            self.positions += _positions;
+        }
+        telemetry::count("ocr_gpu_batch");
     }
 
     #[cfg(not(feature = "ocr-compute"))]
@@ -510,24 +572,21 @@ impl Pipeline {
         let Some(models) = self.models.as_mut() else {
             return Ok(None);
         };
+        #[cfg(test)]
+        let previous = models.text[idx].completed_calls;
         let outcome = models.text[idx].batch(tensor, n, width, classes, cancelled);
         #[cfg(test)]
         {
-            self.calls[idx] = models.text[idx].completed_calls;
+            self.calls[idx] += models.text[idx].completed_calls - previous;
         }
         match outcome {
             Ok(None) => Ok(None),
             Ok(Some(tokens)) => {
-                #[cfg(test)]
-                {
-                    self.runs[idx] += 1;
-                    self.positions += tokens.values.len();
-                }
-                telemetry::count("ocr_gpu_batch");
+                self.completed_batch(idx, tokens.values.len());
                 Ok(Some(tokens))
             }
             Err(error) => {
-                self.disable(error)?;
+                self.fallback(error)?;
                 Ok(None)
             }
         }
@@ -543,36 +602,48 @@ impl Pipeline {
     ) -> Result<bool> {
         let models = self.models.as_mut().ok_or("no GPU recognizer")?;
         if let Err(error) = models.submit(group, pass, offset, reference) {
-            self.disable(error)?;
+            self.fallback(error)?;
             return Ok(false);
         }
         #[cfg(test)]
         {
             let idx = bucket(group.rows.len(), group.stride).ok_or("invalid GPU batch")?;
             self.calls[idx] += 1;
-            self.runs[idx] += 1;
-            self.positions += group.positions();
         }
-        telemetry::count("ocr_gpu_batch");
+        telemetry::count("ocr_gpu_batch_submitted");
         Ok(true)
     }
 
     #[cfg(feature = "ocr-compute")]
-    pub(super) fn collect(&mut self, count: usize, classes: usize) -> Result<Option<Vec<i32>>> {
+    pub(super) fn collect(
+        &mut self,
+        groups: &[Batch<'_>],
+        classes: usize,
+        values: &mut Vec<i32>,
+    ) -> Result<bool> {
+        let count = groups.iter().map(|g| g.positions()).sum();
         let models = self.models.as_ref().ok_or("no GPU recognizer")?;
-        match models.device.tokens(count, classes) {
-            Ok(ids) => {
-                #[cfg(test)]
-                {
-                    self.token_readbacks += 1;
-                }
-                Ok(Some(ids))
-            }
-            Err(err) => {
-                self.disable(err)?;
-                Ok(None)
-            }
+        let result = models.device.tokens(count, classes, values);
+        self.finish_readback(groups, result)
+    }
+
+    #[cfg(feature = "ocr-compute")]
+    fn finish_readback(&mut self, groups: &[Batch<'_>], result: Result<()>) -> Result<bool> {
+        // All batches in this prefix depend on the same readback.
+        // A failed Map or invalid token completes none of them.
+        if let Err(error) = result {
+            self.fallback(error)?;
+            return Ok(false);
         }
+        #[cfg(test)]
+        {
+            self.token_readbacks += 1;
+        }
+        for &group in groups {
+            let idx = bucket(group.rows.len(), group.stride).ok_or("invalid GPU batch")?;
+            self.completed_batch(idx, group.positions());
+        }
+        Ok(true)
     }
 
     #[cfg(all(test, feature = "ocr-directml"))]
@@ -636,16 +707,109 @@ impl Pipeline {
             let _ = profile;
             let device = self.models.as_ref().map(|m| &m.device);
             return serde_json::json!({"backend":"d3d11","batches":self.runs,"calls":self.calls,"positions":self.positions,
+                "mappedTiles":device.and_then(|d| d.mapped_tiles()),
                 "checkedPositions":self.checked_positions,"detectorRuns":self.detections,"checkedPixels":self.verified_pixels,
                 "failed": self.failed,"ready":self.models.is_some(), "loading":self.pending.is_some(),
-                "bytes":self.positions*4,"tokenReadbacks":self.token_readbacks,"dispatches":device.map_or(0, |d| d.dispatches),
+                "bytes":self.positions*4,"probabilityBytes":self.probability_bytes,
+                "tokenReadbacks":self.token_readbacks,"dispatches":device.map_or(0, |d| d.dispatches),
                 "checkedValues":device.map_or(0,|d| d.verified_values)});
         }
         #[cfg(not(feature = "ocr-compute"))]
         serde_json::json!({"batches":self.runs,"calls":self.calls,"positions":self.positions,
             "checkedPositions":self.checked_positions,"detectorRuns":self.detections,"checkedPixels":self.verified_pixels,
             "failed":self.failed, "ready":self.models.is_some(), "loading":self.pending.is_some(),
+            "probabilityBytes":self.probability_bytes,
             "bytes":self.calls.iter().zip(CAPACITIES).map(|(n,c)|n*batch_size(c)*(c/8)*4).sum::<usize>()})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retired_loader_cannot_override_a_later_request() {
+        let mut pipeline = Pipeline::default();
+        let (old, rx) = mpsc::sync_channel(1);
+        let permit = Arc::new(());
+        let requested = Arc::downgrade(&permit);
+        pipeline.pending = Some(Pending {
+            rx,
+            _permit: permit,
+        });
+        pipeline.release();
+        assert!(requested.upgrade().is_none());
+        let (new, rx) = mpsc::sync_channel(1);
+        pipeline.pending = Some(Pending {
+            rx,
+            _permit: Arc::new(()),
+        });
+        assert!(old
+            .send(Err((Failure::Permanent, "released".into())))
+            .is_err());
+        assert!(new
+            .send(Err((Failure::Transient, "unavailable".into())))
+            .is_ok());
+        pipeline.begin_card();
+        assert!(pipeline.pending.is_none());
+        assert!(matches!(
+            pipeline.recovery,
+            Recovery::Retry { failures: 1, .. }
+        ));
+        // Finishing the CPU fallback must not erase the retry count.
+        pipeline.completed_card();
+        assert!(matches!(
+            pipeline.recovery,
+            Recovery::Retry { failures: 1, .. }
+        ));
+        pipeline.release();
+        assert_eq!(pipeline.recovery, Recovery::Ready);
+    }
+
+    #[cfg(feature = "ocr-compute")]
+    #[test]
+    fn only_validated_readbacks_complete_submitted_batches() {
+        // Only slice lengths and tensor strides enter the accounting. No
+        // image data or coordinates are consumed and no device is created.
+        let rows = [RectI::default(); 6];
+        let groups = [
+            Batch {
+                rows: &rows,
+                stride: 320,
+            },
+            Batch {
+                rows: &rows[..2],
+                stride: 641,
+            },
+            Batch {
+                rows: &rows[..1],
+                stride: 1280,
+            },
+        ];
+        let mut pipeline = Pipeline::default();
+        let failed = windows::core::Error::from_hresult(
+            windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED,
+        );
+        assert!(!pipeline
+            .finish_readback(&groups, Err(failed.into()))
+            .unwrap());
+        assert_eq!(pipeline.runs, [0; 3]);
+        assert_eq!((pipeline.positions, pipeline.token_readbacks), (0, 0));
+        assert!(!pipeline.card_used_gpu);
+        assert!(matches!(pipeline.recovery, Recovery::Retry { .. }));
+
+        pipeline.release();
+        // A cancellation can leave only the submitted prefix to drain.
+        assert!(pipeline.finish_readback(&groups[..2], Ok(())).unwrap());
+        assert_eq!(pipeline.runs, [1, 1, 0]);
+        assert_eq!((pipeline.positions, pipeline.token_readbacks), (400, 1));
+        assert!(pipeline.card_used_gpu);
+        pipeline.strict = true;
+        assert!(pipeline
+            .finish_readback(&groups, Err("invalid token".into()))
+            .is_err());
+        assert_eq!(pipeline.runs, [1, 1, 0]);
+        assert_eq!((pipeline.positions, pipeline.token_readbacks), (400, 1));
     }
 }
 

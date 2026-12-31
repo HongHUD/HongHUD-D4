@@ -263,6 +263,8 @@ fn replay() {
     let mut pixels = crate::capture::ClientBuffer::default();
     let mut errors = Vec::new();
     let mut reference = std::env::var_os("D4_REAL_COMPARE_CPU").map(|_| Reader::default());
+    let verify_exit_check = std::env::var_os("D4_REAL_EXIT_CHECK").is_some();
+    let mut checked_exits = [0_usize; 4];
     let mut cards = std::env::var_os("D4_REAL_OCR")
         .map(|assets| crate::native_ocr::OcrWorker::start(std::path::Path::new(&assets)).unwrap());
     let mut panels = std::env::var_os("D4_REAL_OCR").map(|assets| {
@@ -333,13 +335,15 @@ fn replay() {
         let (src, staging) = ReplayTextures::upload(&mut surfaces, &mut gpu, &p, source, size);
         gpu.skill_previous_lock(sequence.as_ref().is_some_and(|s| s.class_locked()));
         let t = Instant::now();
-        let vision = gpu
+        let view = gpu
             .detector
-            .dispatch(&gpu.dev, &gpu.ctx, &src, (x, y), size)
+            .dispatch_client(&gpu.dev, &gpu.ctx, &src, (x, y), size)
             .unwrap();
-        let map = world
-            .dispatch(&gpu.dev, &gpu.ctx, &src, (x, y), size)
-            .unwrap();
+        let vision = view.is_some();
+        let map = match view {
+            Some(view) => world.dispatch_shared(&gpu.ctx, view),
+            None => world.dispatch(&gpu.dev, &gpu.ctx, &src, (x, y), size).unwrap(),
+        };
         let region = D3D11_BOX {
             left: x as _,
             top: y as _,
@@ -379,18 +383,10 @@ fn replay() {
             }
             continue;
         }
-        let mut found = if vision {
-            gpu.detector.read(&gpu.ctx).unwrap()
-        } else {
-            Evidence::default()
-        };
-        let seeds = found.prompts;
-        found.refine(&pixels, size);
-        found.set_whispers(if map {
-            world.bounds(&gpu.ctx, size).unwrap()
-        } else {
-            None
-        });
+        let primary = vision.then(|| gpu.detector.read(&gpu.ctx).unwrap());
+        let seeds = primary.map(|e| e.prompts).unwrap_or_default();
+        let bounds = map.then(|| world.bounds(&gpu.ctx, size).unwrap()).flatten();
+        let found = Evidence::from_client(primary, &pixels, size, bounds).unwrap();
         let wall = t.elapsed().as_micros();
         let skill_profile = gpu.skill_profile();
         let inside = |[x, y, width, height]: [i32; 4]| {
@@ -430,6 +426,35 @@ fn replay() {
             input_cost(&mut gpu, &src, (x, y), &pixels, size, &id);
         }
         let detected = classify(&pixels, size, found);
+        if verify_exit_check {
+            // Only withdraw the primary result. Use the complete, byte-checked
+            // same-frame client and the independently observed map result.
+            use crate::runtime::schedule::{CardPolicy, FrameAccess};
+            use crate::scene::{Scene, SceneTracker};
+            let degraded = Evidence::from_client(None, &pixels, size, found.whispers).unwrap();
+            assert!(degraded.exit_check_only);
+            let exit = classify(&pixels, size, degraded);
+            let wanted = match detected {
+                Scene::Disconnected | Scene::CharacterSelection => detected,
+                _ if found.world_map => Scene::WorldMap,
+                _ => Scene::Unknown,
+            };
+            assert_eq!(exit, wanted, "{id}: degraded session exit or map");
+            let mut one = SceneTracker::default();
+            let input = crate::capture::Pixels::Client.input(&pixels, size, &[]).unwrap();
+            assert_eq!(one.observe_input(&input, degraded).0, exit);
+            let access = FrameAccess::new(&one, true, false);
+            assert_eq!(one.awaiting_game(), exit.ends_character(), "{id}");
+            assert_eq!(access.card_policy(), CardPolicy::Skip, "{id}");
+            assert_eq!(access.show, exit == Scene::WorldMap, "{id}");
+            assert!(!access.can_craft(crate::runtime::WorkMode::Idle, false), "{id}");
+            checked_exits[match exit {
+                Scene::CharacterSelection => 0,
+                Scene::Disconnected => 1,
+                Scene::WorldMap => 2,
+                _ => 3,
+            }] += 1;
+        }
         // Only a recording provides a predecessor. Keep the full read above
         // as the byte and classification reference, never as a second vote.
         use crate::capture::Pixels;
@@ -582,7 +607,8 @@ fn replay() {
             }).unwrap_or_default());
         }
         let trace = sequence.as_mut().map(|s| {
-            s.observe(detected, f, &page, demand, region, source, step, &mut errors)
+            let input = demand.input(&pixels, size, region.unwrap_or_default()).unwrap();
+            s.observe(detected, found, &input, source, step, &mut errors)
         });
         let map_detail = maps.as_mut().map(|replay| {
             replay.inspect(&id, &page, f, detected, sequence.as_ref(), global_bounds)
@@ -739,6 +765,9 @@ fn replay() {
             "map_detail":map_detail,
             "equipment":equipment,"war":war,"crafting":crafting,"craft_labels":labels,"expertise":expertise,"controls":controls,"bar":found.bar_pose, "vote":format!("{:?}",found.vote), "scene":observed, "wall_us":wall
         })).unwrap();
+    }
+    if verify_exit_check {
+        eprintln!("Primary unavailable (selection, disconnect, map, withheld): {checked_exits:?}");
     }
     // A replay may end before the next periodic telemetry window.
     if let Some(replay) = maps { replay.finish(); }

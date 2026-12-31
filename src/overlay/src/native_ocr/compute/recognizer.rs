@@ -14,7 +14,7 @@ pub const OUTPUT: usize = ROWS * (MAX_WIDTH / 8);
 // planes for their expanded activation. Gate vectors follow these planes.
 // Place the first activation immediately before the GPU samples. The
 // second convolution writes to [2*plane, 3*plane) and releases the input.
-pub const STEM: usize = ROWS * 24 * (MAX_WIDTH / 2) * 6;
+const STEM: usize = ROWS * 24 * (MAX_WIDTH / 2) * 6;
 pub const SCRATCH: usize = STEM + INPUT;
 const _: () = assert!(3 * ROWS * (MAX_WIDTH / 4) * 144 + 2 * ROWS * CHANNELS <= SCRATCH);
 pub const WEIGHT_BYTES: usize = 4_413_920;
@@ -162,7 +162,7 @@ impl Plan<'_> {
         } else {
             (
                 Kernel::Project,
-                [out.div_ceil(16), pixels.div_ceil(32), self.n],
+                [out.div_ceil(8), pixels.div_ceil(64), self.n],
             )
         };
         self.push(
@@ -268,24 +268,30 @@ impl Plan<'_> {
     }
 }
 
-/// Append one complete logical batch without resizing its sampled rows.
-/// The caller validates the occupied input and output prefixes on submission.
-/// The returned end offset excludes any inactive lanes and padding.
+/// Input and scratch count float4 vectors. Output counts valid token indices.
+pub struct BatchLayout {
+    pub samples: usize,
+    pub scratch: usize,
+    pub output_end: usize,
+}
+
+/// Keep the sampled input directly after the two stem planes for this batch.
+/// The second convolution can then reuse it, even for an odd row width.
 pub fn append(
     steps: &mut Vec<Dispatch>,
     n: usize,
     width: usize,
-    input_offset: usize,
     output_offset: usize,
-) -> Result<usize> {
+) -> Result<BatchLayout> {
     if !(1..=ROWS).contains(&n) || !(320..=MAX_WIDTH).contains(&width) {
         return Err("unsupported OCR input shape".into());
     }
-    if input_offset > u32::MAX as usize - n * 144 * width
-        || output_offset > u32::MAX as usize - OUTPUT
-    {
-        return Err("invalid OCR input or output offset".into());
+    if output_offset > u32::MAX as usize - OUTPUT {
+        return Err("invalid OCR output offset".into());
     }
+    let plane = n * width.div_ceil(4) * 144;
+    let samples = 2 * plane;
+    let scratch = (samples + n * width * 48).max(3 * plane + 2 * ROWS * CHANNELS);
     let n = n as u32;
     let w = (width as u32).div_ceil(4);
     let mut p = Plan {
@@ -295,10 +301,10 @@ pub fn append(
         h: 12,
         c: 12,
         src: 0,
-        plane: n * w * 144,
+        plane: plane as u32,
         weights: 0,
     };
-    p.stem(width as u32, input_offset as u32);
+    p.stem(width as u32, samples as u32);
     p.block(1, 12, true);
     p.block(1, 12, false);
     p.block(2, 24, false);
@@ -311,7 +317,11 @@ pub fn append(
     if p.weights as usize * 16 != WEIGHT_BYTES {
         return Err("incorrect OCR recognizer layout".into());
     }
-    Ok(output_offset + total as usize)
+    Ok(BatchLayout {
+        samples,
+        scratch,
+        output_end: output_offset + total as usize,
+    })
 }
 
 #[cfg(test)]
@@ -324,7 +334,10 @@ mod tests {
         for n in 1..=ROWS {
             for width in 320..=MAX_WIDTH {
                 steps.clear();
-                let end = append(&mut steps, n, width, STEM, 7).unwrap();
+                let batch = append(&mut steps, n, width, 7).unwrap();
+                let end = batch.output_end;
+                assert!(batch.scratch <= SCRATCH);
+                assert!(batch.samples + n * width * 48 <= batch.scratch);
                 let w4 = width.div_ceil(4);
                 assert_eq!(end, 7 + n * (w4 / 2));
                 assert!(end - 7 <= OUTPUT);
@@ -336,12 +349,21 @@ mod tests {
                 for step in &steps {
                     let a = step.args.map(|v| v as usize);
                     let size = n * a[5] * a[6];
+                    if step.kernel == Kernel::Project as usize {
+                        assert!(a[10] <= Activation::Residual as usize);
+                        assert_eq!(a[13], a[5] * a[6]);
+                        assert_eq!(
+                            step.groups.map(|v| v as usize),
+                            [a[4].div_ceil(8), a[13].div_ceil(64), n]
+                        );
+                    }
                     let check = |src: usize, count: usize, dst: usize, out: usize| {
-                        assert!(src + count <= SCRATCH && dst + out <= SCRATCH);
+                        assert!(src + count <= batch.scratch && dst + out <= batch.scratch);
                         assert!(src + count <= dst || dst + out <= src);
                     };
                     match step.kernel {
                         k if k == Kernel::First as usize => {
+                            assert_eq!(a[0], batch.samples);
                             check(a[0], n * width * 48, a[1], n * 24 * a[8] * 6);
                         }
                         k if k == Kernel::Mean as usize || k == Kernel::Excite as usize => {
@@ -359,12 +381,12 @@ mod tests {
                         }
                         k if k == Kernel::Pick as usize => {
                             assert_eq!(a[1] + a[13], end);
-                            assert!(a[0] + 54 * a[13] <= SCRATCH);
+                            assert!(a[0] + 54 * a[13] <= batch.scratch);
                         }
                         _ => {
                             check(a[0], size * a[3], a[1], n * a[8] * a[9] * a[4]);
                             if a[12] != 0 {
-                                assert!(a[12] + n * CHANNELS <= SCRATCH);
+                                assert!(a[12] + n * CHANNELS <= batch.scratch);
                             }
                         }
                     }
@@ -376,15 +398,14 @@ mod tests {
     #[test]
     fn unsupported_shapes_do_not_enqueue_partial_recognition() {
         let mut steps = vec![];
-        for (n, w, i, o) in [
-            (0, 320, 0, 0),
-            (ROWS + 1, 320, 0, 0),
-            (1, 319, 0, 0),
-            (1, MAX_WIDTH + 1, 0, 0),
-            (1, 320, usize::MAX, 0),
-            (1, 320, 0, usize::MAX),
+        for (n, w, o) in [
+            (0, 320, 0),
+            (ROWS + 1, 320, 0),
+            (1, 319, 0),
+            (1, MAX_WIDTH + 1, 0),
+            (1, 320, usize::MAX),
         ] {
-            assert!(append(&mut steps, n, w, i, o).is_err());
+            assert!(append(&mut steps, n, w, o).is_err());
             assert!(steps.is_empty());
         }
     }

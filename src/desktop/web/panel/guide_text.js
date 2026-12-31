@@ -16,7 +16,7 @@ function parseGuideText(raw){
     if(u.protocol==='https:'&&!u.port&&!u.username&&!u.password&&u.href.length<=2048){
       const host=u.hostname.replace(/^www\./,'');
       const page=host+u.pathname;
-      if(/^(maxroll\.gg\/d4\/(?:planner|build-guides)\/[\w-]+|d4builds\.gg\/builds\/[\w-]+|mobalytics\.gg\/diablo-4\/(?:(?:profile\/[\w-]+\/|planner\/)?builds|guides)\/[\w-]+|infinitybuilds\.gg\/[\w-]{1,5}\/(?:builds|guides)\/[\w-]+)\/?$/.test(page)){
+      if(/^(maxroll\.gg\/d4\/(?:planner|build-guides)\/[\w-]+|d4builds\.gg\/builds\/[\w-]+|mobalytics\.gg\/diablo-4\/(?:(?:profile\/[\w-]+\/|planner\/)?builds|guides|news)\/[\w-]+|infinitybuilds\.gg\/[\w-]{1,5}\/(?:builds|guides|news)\/[\w-]+)\/?$/.test(page)){
         const label=host+' · '+u.pathname.split('/').filter(Boolean).pop();
         const selector=u.searchParams.get('var')??u.searchParams.get('variant')??u.hash;
         found.set(u.href,{id:label+(selector?' · '+selector:''),input:u.href});

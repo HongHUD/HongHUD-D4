@@ -46,26 +46,31 @@ impl Live {
             capturer: &surface.capturer,
         };
         frame.update_context(controls, guide, work, layer, &mut surface.mismatch_since);
-        let paragon_redraw =
-            frame.update_page(guide, work, layer, &mut surface.observations.warplan);
-        let cards = frame.read_cards(guide, work, layer);
+        let target = sample.active.target;
+        let client = evidence.usable && frame.capturer.reduced_scene().is_none();
+        let (paragon_redraw, cards) = if client {
+            let redraw = frame.update_page(guide, work, layer, &mut surface.observations.warplan);
+            (redraw, frame.read_cards(guide, work, layer))
+        } else {
+            // A repeated exit or failed capture has no client to lend to readers.
+            (false, frame.without_client(work, layer))
+        };
         let (readings, feedback, affix_issue) = work.page.feedback(
             &work.jobs.cards,
             cards.panel,
             controls.request_help,
             Instant::now(),
         );
-        frame.track_skills(
-            &mut work.page,
-            &mut work.jobs.matcher,
-            &mut work.jobs.skills,
-            &mut work.pace,
-            layer,
-            surface.failed,
-        );
-
-        let target = sample.active.target;
-        let source = surface.pixels.view(target.width, target.height);
+        if client {
+            frame.track_skills(
+                &mut work.page,
+                &mut work.jobs.matcher,
+                &mut work.jobs.skills,
+                &mut work.pace,
+                layer,
+                surface.failed,
+            );
+        }
         let variant = &guide.build.variants[layer.overlay.variant_idx];
         let refresh = frame.refresh_hud(controls, layer, &mut work.page, &mut work.jobs.paragon);
         let draw_start =
@@ -84,17 +89,18 @@ impl Live {
         // A game card may already cover the page while OCR is in flight or
         // when it has no guide target. Its bounds are independent of a match.
         let card_present = work.jobs.cards.card_bounds().iter().any(Option::is_some);
-        let craft_active = frame.access.can_craft(work.page.mode, card_present);
-        publication.crafting(
-            craft_active,
-            work.readers.crafting.update(
+        let craft_active = client && frame.access.can_craft(work.page.mode, card_present);
+        if client {
+            let source = surface.pixels.view(target.width, target.height);
+            let view = work.readers.crafting.update(
                 &work.plans.artisan,
                 &source,
                 craft_active,
                 evidence.new_frame,
                 sample.now,
-            ),
-        );
+            );
+            publication.crafting(craft_active, view);
+        }
         // A recheck suspends page jobs. Publish the same instruction as a
         // cold start without authorizing a board search or exposing old marks.
         let waiting_board;
@@ -105,13 +111,15 @@ impl Live {
                 publication.guidance = true;
             }
         }
-        frame.add_skill_marks(
-            &mut publication,
-            &mut work.readers,
-            &work.plans,
-            variant,
-            card_present,
-        );
+        if client {
+            frame.add_skill_marks(
+                &mut publication,
+                &mut work.readers,
+                &work.plans,
+                variant,
+                card_present,
+            );
+        }
         let draw = Draw {
             guide,
             page: &work.page,
@@ -142,7 +150,7 @@ impl Live {
         } else {
             sample.status
         };
-        let state = publication.status(
+        let mut state = publication.status(
             &work.page,
             layer.presentation.retry_at.is_some(),
             evidence.wrong_class,
@@ -151,6 +159,11 @@ impl Live {
             work.jobs.matcher.is_some(),
             (target.width, target.height),
         );
+        if evidence.usable && scenes.exit_check_only() && !scenes.observed().ends_character()
+            && layer.presentation.retry_at.is_none()
+        {
+            state = crate::desktop_session::OverlayState::VisionUnavailable;
+        }
         guide.publish(
             layer,
             state,
@@ -185,7 +198,8 @@ impl Draw<'_> {
         if let Some(home) = self
             .guide
             .home()
-            .filter(|_| evidence.usable && windows.foreground() == Some(target))
+            .filter(|_| evidence.usable && frame.capturer.reduced_scene().is_none()
+                && windows.foreground() == Some(target))
         {
             let source = frame.pixels.view(target.width, target.height);
             let state = scene_report::Snapshot {

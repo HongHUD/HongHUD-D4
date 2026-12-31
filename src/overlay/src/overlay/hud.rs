@@ -4,6 +4,45 @@ use super::*;
 use crate::{matcher::RectI, runtime::Display};
 
 impl Direct2DOverlay {
+    /// Only a plain status and optional clock fit the short surface. A bar
+    /// observation alone paints nothing. All other feedback, including
+    /// unrecognized card bounds and independent map marks, stays full-size.
+    pub(super) fn status_only(&self, content: &Display<'_>) -> bool {
+        let mut feedback = content.feedback;
+        feedback.bar_pose = None;
+        content.plans.is_none()
+            && !content.pose.locked
+            && content.skill_drawer.is_none()
+            && content.skill_cursor.is_none()
+            && content.paragon.is_none()
+            && content.warplan.is_none()
+            && content.expertise.is_none()
+            && content.affixes.iter().all(Option::is_none)
+            && feedback == Feedback::default()
+            && !self.hellwyrm.marks.visible()
+    }
+
+    pub(super) fn composition_bounds(
+        &mut self, target: WindowTarget, content: &Display<'_>, live: bool,
+    ) -> WindowTarget {
+        if !live || !target.supports_guidance() || !self.status_only(content) {
+            self.compact_after = None;
+            return target;
+        }
+        // Grow immediately. Wait across short gaps between cards before
+        // shrinking a full-size target. The deadline triggers one redraw
+        // even if the clock is disabled and the HUD is otherwise static.
+        if self.board_surface.as_ref().is_some_and(|s| s.bounds.same_surface(target)) {
+            let now = std::time::Instant::now();
+            if now < *self.compact_after.get_or_insert_with(|| now + std::time::Duration::from_secs(2)) {
+                return target;
+            }
+        }
+        self.compact_after = None;
+        let rows = boss_badge::status_rows(target.width as i32, target.height as i32);
+        WindowTarget { height: rows.min(target.height), ..target }
+    }
+
     pub(super) unsafe fn draw_hud(
         &mut self,
         build: &BuildData,

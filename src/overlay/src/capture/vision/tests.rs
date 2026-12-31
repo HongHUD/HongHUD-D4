@@ -114,6 +114,7 @@ fn cpu(r: &mut Reader, p: &[u8], (w, h): (usize, usize)) -> Evidence {
         return Evidence::default();
     };
     Evidence {
+        exit_check_only: false,
         global_card: CardEvidence::Unavailable,
         selection: f.character_selection(),
         disconnect: f.disconnected(),

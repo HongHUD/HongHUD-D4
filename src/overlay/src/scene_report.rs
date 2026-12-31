@@ -85,6 +85,7 @@ pub(crate) struct Reporter {
     last: Option<Submission>,
     worker: Option<JoinHandle<io::Result<()>>>,
     message: Option<(&'static str, Instant)>,
+    notice_presented: bool,
 }
 
 impl Reporter {
@@ -131,6 +132,7 @@ impl Reporter {
     /// Called after a successful submission, including a redraw on cached
     /// pixels. Hidden, cancelled and failed draws do not receive an ID.
     pub fn submitted(&mut self) {
+        self.notice_presented = true;
         let Some(frame) = self.history.back_mut() else { return };
         self.submission_id += 1;
         frame.last_submission = Some(self.submission_id);
@@ -139,9 +141,17 @@ impl Reporter {
 
     pub fn notify(&mut self, text: &'static str) {
         self.message = Some((text, Instant::now() + Duration::from_secs(3)));
+        self.notice_presented = false;
     }
 
-    pub fn poll(&mut self, now: Instant) -> Option<&'static str> {
+    /// A hidden or failed HUD must not swallow a diagnostic response. Only
+    /// the notification is redirected, never the snapshot or business marks.
+    pub fn poll(
+        &mut self,
+        now: Instant,
+        can_draw: bool,
+        tray: impl FnOnce(&'static str),
+    ) -> Option<&'static str> {
         if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
             let saved = matches!(self.worker.take().unwrap().join(), Ok(Ok(())));
             self.notify(if saved {
@@ -150,9 +160,15 @@ impl Reporter {
                 "诊断包保存失败，请检查可用空间和目录权限"
             });
         }
-        self.message
-            .filter(|(_, until)| now < *until)
-            .map(|(text, _)| text)
+        let (text, until) = self.message?;
+        if can_draw && now < until {
+            return Some(text);
+        }
+        self.message = None;
+        if !self.notice_presented && now < until {
+            tray(text);
+        }
+        None
     }
 
     pub fn request(
@@ -582,6 +598,24 @@ impl Drop for Reporter {
             let _ = worker.join();
         }
     }
+}
+
+#[test]
+fn hidden_diagnostic_results_go_to_the_tray_once() {
+    let mut report = Reporter::default();
+    report.notify("saved");
+    let mut sent = Vec::new();
+    assert_eq!(report.poll(Instant::now(), false, |s| sent.push(s)), None);
+    assert_eq!(report.poll(Instant::now(), false, |s| sent.push(s)), None);
+    assert_eq!(report.poll(Instant::now(), true, |s| sent.push(s)), None);
+    report.notify("shown");
+    assert_eq!(report.poll(Instant::now(), true, |s| sent.push(s)), Some("shown"));
+    report.submitted();
+    report.poll(Instant::now(), false, |s| sent.push(s));
+    report.notify("failed draw");
+    assert_eq!(report.poll(Instant::now(), true, |s| sent.push(s)), Some("failed draw"));
+    report.poll(Instant::now(), false, |s| sent.push(s));
+    assert_eq!(sent, ["saved", "failed draw"]);
 }
 
 #[test]

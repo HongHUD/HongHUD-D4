@@ -187,12 +187,11 @@ fn offline_library_and_variant_commands_round_trip() -> crate::Result<()> {
         .build(&window)?;
     let diagnostics = Diagnostics::new(&home.0, &home.0, None);
     let mut host = PanelHost::new(
-        panel,
-        context,
-        verification,
-        events.create_proxy(),
+        super::Views { panel, context, verification, proxy: events.create_proxy() },
         home.engine(),
         diagnostics,
+        world_boss::Timer::new(&home.0),
+        Ok(None),
     );
     let mut stage = 0;
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -201,6 +200,10 @@ fn offline_library_and_variant_commands_round_trip() -> crate::Result<()> {
             let wire:Value=serde_json::from_str(&raw).unwrap();
             if wire["ready"]==true {
                 // No online updater, live player profile or overlay process.
+                let command = format!(r#"{{"guide":{},"action":"open","build_key":0}}"#,build["bd"]);
+                host.dispatch(&command);
+                assert_eq!(host.engine.revision, 0, "a command overtook startup");
+                assert!(matches!(host.restoring.take(), Some(Ok(None))));
                 ui(&host.panel,panel_art::CATALOGS);
                 ui(&host.panel,&format!("send({{guide:{},action:'open',build_key:0}})",build["bd"]));
             } else {

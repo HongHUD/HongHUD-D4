@@ -159,6 +159,9 @@ impl Guide {
             .visibility
             .update(self.error.is_none(), work.plans.has_targets);
         let visible = overlay.visibility.enabled();
+        if was_visible && !visible {
+            overlay.release_surfaces();
+        }
         // Input events can coalesce (e.g. Alt comparison and F9). A visibility
         // change must still re-evaluate the mode before polling any card reply.
         layer.need_redraw |= visible != was_visible;
@@ -197,6 +200,7 @@ impl Guide {
         if let Some(desktop) = &mut self.desktop {
             let (hero, previous_hero) = details();
             desktop.publish(DesktopStatus {
+                session_id: None,
                 revision: self.revision,
                 bd: self.build.bd.clone(),
                 variant: layer.overlay.variant_idx,

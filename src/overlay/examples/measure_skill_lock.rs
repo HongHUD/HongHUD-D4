@@ -27,6 +27,7 @@ use windows::{
 #[allow(dead_code, reason = "This standalone example disables readback telemetry")]
 #[path = "../src/capture/readback.rs"]
 mod readback;
+#[allow(dead_code, reason = "The measurement only requests complete clients")]
 #[path = "../src/capture/wgc.rs"]
 mod wgc;
 #[path = "../src/capture/whispers.rs"]
@@ -251,7 +252,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (width as usize, height as usize),
                 |_| Some((left as usize, top as usize)),
                 &mut pixels,
-                |_,_,_,_| false,
+                |_,_,_,_| wgc::Readback::Client(None),
             ) {
                 CaptureStatus::NewFrame => return Ok(Some(pixels)),
                 CaptureStatus::Error => return Err("WGC readback failed".into()),

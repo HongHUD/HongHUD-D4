@@ -3,7 +3,6 @@
 use super::{surface::Invalidation, Active, Controls, Evidence, Frame, Live, Sample, Work};
 use crate::{
     capture::{self, get_mouse_state, CaptureScene, CaptureStatus},
-    character_class::ClassFrame,
     runtime::{schedule, WorkMode},
     scene::{self, Scene},
     telemetry::{self, Level},
@@ -236,7 +235,6 @@ impl Live {
 
     pub(super) fn observe(&mut self, sample: &Sample, controls: &Controls) -> Evidence {
         let Sample {
-            active: Active { target, .. },
             now,
             local,
             mouse_down,
@@ -252,10 +250,12 @@ impl Live {
         let work = &mut self.work;
         let previous_class = surface.observations.classes.trusted();
         let was_suspended = surface.observations.classes.suspended();
+        let input = surface.capturer.input(&surface.pixels);
+        let dimensions_match = dimensions_match && input.is_some();
         let (new_frame, usable) = surface.observations.capture(status, dimensions_match);
         let scene_tracker = &mut surface.observations.scenes;
         let class_tracker = &mut surface.observations.classes;
-        let frame = surface.pixels.view(target.width, target.height);
+        let payload = input.as_ref().filter(|_| usable);
         let mut input_changed = false;
         let previous_bar = scene_tracker.gpu.and_then(|g| g.bar_pose);
         if !controls.visible {
@@ -269,23 +269,13 @@ impl Live {
         } else if !new_frame && usable && work.page.mode == WorkMode::Idle {
             telemetry::count("idle_cached_tick");
         }
-        if new_frame {
+        if let Some(payload) = payload.filter(|_| new_frame) {
             surface.failed = false;
-            let mut class_frame = ClassFrame::new(frame.pixels, frame.width, frame.height);
-            if let Some(class) = &mut class_frame {
-                class.gpu = Some(surface.capturer.evidence());
-            }
-            let observed = {
+            let (observed, revoked) = {
                 let _page = telemetry::span("page_probe");
-                surface.capturer.reduced_scene().unwrap_or_else(|| {
-                    class_frame.map_or(Scene::Unknown, |class| scene::classify(&frame, class))
-                })
+                scene_tracker.observe_input(payload, surface.capturer.evidence())
             };
-            input_changed = if surface.capturer.reduced_scene().is_some() {
-                scene_tracker.observe_exit(observed, surface.capturer.evidence())
-            } else {
-                scene_tracker.observe_frame(observed, class_frame)
-            };
+            input_changed = revoked;
             surface.observations.warplan.observe(observed, now);
         }
         let input = scene_tracker.input;
@@ -306,19 +296,15 @@ impl Live {
             work.end_hover();
             layer.need_redraw = true;
         }
-        if usable && (!scene_tracker.awaiting_game() || scene_tracker.observed().ends_character()) {
-            class_tracker.observe(&frame, scene_tracker, new_frame, controls.visible, now);
-        }
-        if !usable {
+        if let Some(payload) = payload {
+            if !scene_tracker.awaiting_game() || scene_tracker.observed().ends_character() {
+                class_tracker.observe_input(payload, scene_tracker, new_frame, controls.visible, now);
+            }
+            if new_frame && self.guide.desktop.is_some() {
+                surface.hero.observe_capture(&work.readers.ocr, payload, scene_tracker.observed(), now);
+            }
+        } else {
             surface.hero.clear();
-        } else if new_frame && self.guide.desktop.is_some() {
-            surface.hero.observe_capture(
-                &work.readers.ocr,
-                &frame,
-                scene_tracker.observed(),
-                now,
-                surface.capturer.hero_details(),
-            );
         }
         let game_class = class_tracker.trusted();
         let class_confirmed =

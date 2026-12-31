@@ -11,8 +11,8 @@ use self::{
     imports::Imports,
 };
 use crate::{
-    atomic_bytes, build_cache, build_error, diagnostics_settings, guide_import, hero_guides,
-    message, open_url, panel_art, show_shelf, target_card, ui, update, world_boss, Action,
+    atomic_bytes, build_error, diagnostics_settings, engine::Startup, guide_import, hero_guides,
+    message, open_url, panel_art, show, show_shelf, target_card, ui, update, world_boss, Action,
     Diagnostics, Engine, Level, GUIDE_SITES, STANDARD,
 };
 use base64::Engine as _;
@@ -23,6 +23,13 @@ use tao::{
     window::{Window, WindowId},
 };
 use wry::{WebContext, WebView};
+
+pub(super) struct Views {
+    pub panel: WebView,
+    pub context: WebContext,
+    pub verification: Window,
+    pub proxy: EventLoopProxy<Action>,
+}
 
 pub(super) struct PanelHost {
     // Drop both webviews before their context and the verification window.
@@ -39,25 +46,25 @@ pub(super) struct PanelHost {
     boss: world_boss::Timer,
     diagnostics: Diagnostics,
     updating: bool,
-    startup: Option<String>,
+    startup_import: Option<String>,
+    restoring: Option<Startup>,
 }
 
 impl PanelHost {
     pub(super) fn new(
-        panel: WebView,
-        context: WebContext,
-        verification: Window,
-        proxy: EventLoopProxy<Action>,
+        views: Views,
         engine: Engine,
         diagnostics: Diagnostics,
+        boss: world_boss::Timer,
+        restored: Startup,
     ) -> Self {
         Self {
-            panel,
-            context,
-            verification,
-            proxy,
+            panel: views.panel,
+            context: views.context,
+            verification: views.verification,
+            proxy: views.proxy,
             diagnostics,
-            boss: world_boss::Timer::new(&engine.home),
+            boss,
             engine,
             imports: Imports::default(),
             current: Value::Null,
@@ -65,7 +72,8 @@ impl PanelHost {
             heroes: hero_guides::Memory::default(),
             removed: Vec::new(),
             updating: false,
-            startup: std::env::args().skip_while(|a| a != "--import").nth(1),
+            startup_import: std::env::args().skip_while(|a| a != "--import").nth(1),
+            restoring: Some(restored),
         }
     }
 
@@ -82,6 +90,11 @@ impl PanelHost {
         let Some(command) = Command::parse(raw, self.engine.key) else {
             return;
         };
+        // The engine can already own a live selection when the panel loads.
+        // No command may replace it before this page has accepted the snapshot.
+        if self.restoring.is_some() && !matches!(command, Command::Ready { ready: true }) {
+            return;
+        }
         match command {
             Command::Card(card) => target_card::save(&self.engine, &self.current, &card),
             Command::Ready { ready: true } => self.ready(),
@@ -168,13 +181,20 @@ impl PanelHost {
         }
         // Restore from disk before handling a command-line import. No online
         // revision lookup is implied by a cached guide or a prior selection.
-        if let Some((build, index)) = build_cache::startup(&self.engine.home) {
-            self.activate_saved(build, index);
+        if let Some(restored) = self.restoring.take() {
+            match restored {
+                Ok(Some(build)) => self.current = build,
+                Ok(None) => {}
+                Err(e) => self.error(e),
+            }
         }
-        if self.current.is_null() {
+        if let Some(index) = self.engine.saved_variant.filter(|_| !self.current.is_null()) {
+            show(&self.panel, &self.engine, &self.current, index, true);
+            self.last_text.clear();
+        } else {
             show_shelf(&self.panel, &self.engine.home, None);
         }
-        if let Some(input) = self.startup.take() {
+        if let Some(input) = self.startup_import.take() {
             let _ = self
                 .proxy
                 .send_event(Action::Panel(json!({"import":input}).to_string()));
@@ -250,6 +270,9 @@ impl PanelHost {
     }
 
     pub(super) fn poll(&mut self) {
+        if self.restoring.is_some() {
+            return;
+        }
         self.purge_removed();
         self.boss.tick(&self.panel);
         if let Some(e) = self.engine.start_error.take() {

@@ -23,6 +23,7 @@ struct RawRow {
 }
 #[derive(serde::Deserialize)]
 struct Spec {
+    session_id: Option<crate::session::InstanceId>,
     revision: u64,
     variant: usize,
     index: usize,
@@ -142,15 +143,25 @@ pub(super) struct Art {
     brushes: HashMap<u32, ID2D1SolidColorBrush>,
 }
 impl Atlas {
-    // Decode only embedded 74542 art, once per live resource. No UI thread I/O.
+    #[cfg(test)]
     pub fn read(&mut self, bytes: &[u8], key: (u64, usize, usize)) -> Option<Item> {
+        self.read_for_session(bytes, key, None)
+    }
+
+    // An isolated replay can read both historical exports and copied managed
+    // cards. A live managed overlay must never accept a missing or old owner.
+    pub(super) fn read_for_session(
+        &mut self, bytes: &[u8], key: (u64, usize, usize), owner: Option<crate::session::InstanceId>,
+    ) -> Option<Item> {
         let spec: Spec = serde_json::from_slice(bytes).ok()?;
-        if (spec.revision, spec.variant, spec.index) != key
+        if (owner.is_some() && spec.session_id != owner)
+            || (spec.revision, spec.variant, spec.index) != key
             || spec.rows.len() > 64
             || !spec.rows.iter().any(|r| r.kind == "title")
         {
             return None;
         }
+        // Decode only embedded 74542 art, once per live resource. No UI thread I/O.
         self.0.retain(|_, v| v.strong_count() > 0);
         let quality = match spec.grade.as_str() {
             "legendary" => 0xffa746,

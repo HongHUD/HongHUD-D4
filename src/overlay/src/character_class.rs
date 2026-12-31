@@ -162,6 +162,21 @@ impl ClassTracker {
         self.last_event = Some("interrupted");
     }
 
+    pub(crate) fn observe_input(
+        &mut self,
+        input: &crate::capture::FrameInput<'_>,
+        scenes: &crate::scene::SceneTracker,
+        fresh: bool,
+        visible: bool,
+        now: Instant,
+    ) {
+        match input {
+            crate::capture::FrameInput::Client(client) => self.observe(client, scenes, fresh, visible, now),
+            _ if fresh => self.end_character(),
+            _ => {}
+        }
+    }
+
     /// Called only for a usable surface. A cached frame may receive an
     /// independently solved skill tree, but cannot advance a two-frame vote.
     pub(crate) fn observe(
@@ -177,6 +192,11 @@ impl ClassTracker {
             let _probe = crate::telemetry::span("class_probe");
             if scenes.observed().ends_character() {
                 self.end_character();
+                return;
+            }
+            if scenes.exit_check_only() {
+                self.paused_canvas = None;
+                self.interrupt_sampling();
                 return;
             }
             if let Some(mut class) = ClassFrame::new(frame.pixels, frame.width, frame.height) {

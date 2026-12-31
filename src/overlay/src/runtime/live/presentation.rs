@@ -14,6 +14,16 @@ use std::{
 };
 
 impl Layer {
+    pub(super) fn poll_reports(&mut self, now: Instant, show: bool) {
+        let message = self.reports.poll(now, show && self.presentation.retry_at.is_none(), |text| {
+            self.overlay.report_in_tray(text);
+        });
+        if self.overlay.report_notice != message {
+            self.overlay.report_notice = message;
+            self.need_redraw = true;
+        }
+    }
+
     fn dirty(&self, frame: &Frame<'_>, draw: &Draw<'_>) -> bool {
         let target = frame.sample.active.target;
         let publication = draw.publication;
@@ -93,11 +103,7 @@ impl Layer {
         // Badge, bezel, pointer and tooltip all refer to this client image.
         let overlay_frame = (frame.evidence.usable && frame.capturer.reduced_scene().is_none())
             .then_some(&frame.pixels[..]);
-        let message = self.reports.poll(now);
-        if self.overlay.report_notice != message {
-            self.overlay.report_notice = message;
-            self.need_redraw = true;
-        }
+        self.poll_reports(now, publication.show);
         let (show, guidance) = (publication.show, publication.guidance);
         let runtime::Display {
             pose: display,
@@ -179,6 +185,11 @@ impl Layer {
             }
             self.presentation.record(submitted, Instant::now());
             if submitted {
+                // A successful Present/UpdateLayeredWindow is observable.
+                // It does not establish scan-out time or a visible match.
+                if let Some((name, start)) = self.first_submit.take() {
+                    telemetry::elapsed(name, Some(start));
+                }
                 self.reports.submitted();
             }
             if submitted && self.overlay.hellwyrm.marks.visible() {

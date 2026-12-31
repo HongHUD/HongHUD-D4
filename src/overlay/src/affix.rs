@@ -390,6 +390,13 @@ impl AffixScanner {
     pub fn clear(&mut self) -> bool {
         self.wheel_slot = None;
         self.bag_hover = BagHover::default();
+        // Live cancellations still owe one reply per ticket. A failed model
+        // load ends the worker without replying, possibly behind a queued result.
+        if self.in_flight.is_some() && self.unavailable.get().is_some() {
+            self.in_flight = None;
+            self.queued_equipped = None;
+            while self.response.try_recv().is_ok() {}
+        }
         self.clear_cards().0
     }
 
@@ -436,10 +443,15 @@ impl AffixScanner {
     pub fn wait_for_reply(&self, timeout: Duration) {
         // Only wake the loop. The next tick still validates the cursor,
         // scene, generation and frame before consuming either response.
-        if self.in_flight.is_none() {
+        if self.in_flight.is_none() || self.unavailable.get().is_some() {
             thread::sleep(timeout);
-        } else {
-            let _ = self.wake.recv_timeout(timeout);
+            return;
+        }
+        let start = Instant::now();
+        if let Err(mpsc::RecvTimeoutError::Disconnected) = self.wake.recv_timeout(timeout) {
+            // A closed signal channel returns immediately on every poll.
+            // Keep the remaining wait without consuming a buffered reply.
+            thread::sleep(timeout.saturating_sub(start.elapsed()));
         }
     }
 
@@ -529,7 +541,8 @@ impl AffixScanner {
 
     // Forecast only. A deadline crossed during capture still uses the CPU.
     pub(crate) fn global_search_due(&self, now: Instant) -> bool {
-        now >= self.next_locate || self.cards.iter().any(|t| t.opening.is_some() || t.cached.is_some())
+        self.unavailable.get().is_none()
+            && (now >= self.next_locate || self.cards.iter().any(|t| t.opening.is_some() || t.cached.is_some()))
     }
 
     pub(crate) fn update_global_at(&mut self, frame: &[u8], size: (usize, usize),
@@ -645,12 +658,13 @@ impl AffixScanner {
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    self.in_flight = None;
-                    self.queued_equipped = None;
                     let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
-                    return self.clear() || changed;
+                    break;
                 }
             }
+        }
+        if self.unavailable.get().is_some() {
+            changed |= self.clear();
         }
         changed
     }

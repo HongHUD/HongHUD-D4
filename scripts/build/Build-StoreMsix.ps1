@@ -48,17 +48,22 @@ try {
         }
     } finally { $icon.Dispose() }
 
+    # Use one mapping for MakeAppx and for byte verification of its output.
+    $sources = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($file in Get-ChildItem -LiteralPath $stagePath -File -Recurse) {
+        $relative = [IO.Path]::GetRelativePath($stagePath, $file.FullName).Replace('\','/')
+        if ($relative -in 'Start-HongHUD.bat','Start-HongHUD-D4.bat','NOTICE.md') { continue }
+        $sources.Add($relative, $file.FullName)
+    }
+    $sources.Add('NOTICE.md', (Join-Path $root 'NOTICE.md'))
+    $sources.Add('AppxManifest.xml', (Join-Path $temp 'AppxManifest.xml'))
+    foreach ($logoName in 'StoreLogo','Square44','Square150') {
+        $sources.Add("StoreAssets/$logoName.png", (Join-Path $temp "$logoName.png"))
+    }
     $mapping = @(
         '[Files]'
-        foreach ($file in Get-ChildItem -LiteralPath $stagePath -File -Recurse) {
-            $relative = [IO.Path]::GetRelativePath($stagePath, $file.FullName)
-            if ($relative -in 'Start-HongHUD.bat','Start-HongHUD-D4.bat','NOTICE.md') { continue }
-            '"{0}" "{1}"' -f $file.FullName, $relative
-        }
-        '"{0}\NOTICE.md" "NOTICE.md"' -f $root
-        '"{0}\AppxManifest.xml" "AppxManifest.xml"' -f $temp
-        foreach ($logoFile in Get-ChildItem -LiteralPath $temp -Filter '*.png') {
-            '"{0}" "StoreAssets\{1}"' -f $logoFile.FullName, $logoFile.Name
+        foreach ($part in $sources.GetEnumerator()) {
+            '"{0}" "{1}"' -f $part.Value, $part.Key.Replace('/','\')
         }
     )
     $mapping | Set-Content -LiteralPath "$temp/mapping.txt" -Encoding utf8BOM
@@ -67,6 +72,7 @@ try {
     & $packer pack /f "$temp/mapping.txt" /p "$temp/product.msix" /o
     if ($LASTEXITCODE) { throw "MakeAppx failed with exit code $LASTEXITCODE." }
     & "$PSScriptRoot/Test-HellwyrmPayload.ps1" -Stage $stagePath -Package "$temp/product.msix"
+    & "$PSScriptRoot/../release/Test-ReleasePayload.ps1" -Package "$temp/product.msix" -Msix -MsixSources $sources
     Move-Item -LiteralPath "$temp/product.msix" -Destination $destination -Force
     Write-Output $destination
 } finally {

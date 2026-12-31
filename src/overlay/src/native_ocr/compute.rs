@@ -5,8 +5,6 @@ mod detector;
 mod device;
 mod parameters;
 mod recognizer;
-mod regions;
-pub(super) use regions::Regions;
 
 use super::{Batch, RectI, Result, RowPass};
 use device::{Device, Dispatch, Network};
@@ -67,7 +65,9 @@ impl Models {
             detector,
             text,
             samples: Samples::default(),
-            steps: Vec::with_capacity(48),
+            // Detection and recognition run serially. Both plans overwrite
+            // this host buffer before submission and retain no references.
+            steps: Vec::with_capacity(detector::STEPS),
             crop: None,
         })
     }
@@ -100,8 +100,14 @@ impl Models {
     ) -> Result<R> {
         let crop = self.crop.ok_or("no uploaded equipment crop")?;
         self.samples.prepare(crop, &[region], w, h, None, w * h)?;
-        self.detector
-            .run(&mut self.device, &self.samples, reference, (w, h), consume)
+        self.detector.run(
+            &mut self.device,
+            &self.samples,
+            reference,
+            (w, h),
+            &mut self.steps,
+            consume,
+        )
     }
 
     pub fn submit(
@@ -112,23 +118,23 @@ impl Models {
         reference: Option<&[f32]>,
     ) -> Result<()> {
         let crop = self.crop.ok_or("no uploaded equipment crop")?;
+        self.steps.clear();
+        let layout = recognizer::append(&mut self.steps, group.rows.len(), group.stride, offset)?;
         self.samples.prepare(
             crop,
             group.rows,
             group.stride,
             48,
             Some(pass),
-            recognizer::STEM,
+            layout.samples,
         )?;
-        self.steps.clear();
-        let count = recognizer::append(
-            &mut self.steps,
-            group.rows.len(),
-            group.stride,
-            recognizer::STEM,
-            offset,
-        )?;
-        self.device
-            .submit(&self.text, &self.samples, reference, &self.steps, count)
+        self.device.submit(
+            &self.text,
+            &self.samples,
+            reference,
+            &self.steps,
+            layout.output_end,
+            layout.scratch,
+        )
     }
 }

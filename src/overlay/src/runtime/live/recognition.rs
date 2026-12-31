@@ -28,7 +28,6 @@ impl Frame<'_> {
     ) {
         let target = self.sample.active.target;
         let now = self.sample.now;
-        let frame = self.pixels.view(target.width, target.height);
         let Evidence {
             new_frame,
             usable,
@@ -47,9 +46,12 @@ impl Frame<'_> {
             MapTask::Clear => layer.overlay.hellwyrm.clear(),
             MapTask::Observe(scene) => {
                 let _maps = telemetry::span("hellwyrm_map");
+                let frame = self.pixels.view(target.width, target.height);
                 layer.overlay.hellwyrm.observe(&frame, scene, now)
             }
-            MapTask::Poll => layer.overlay.hellwyrm.poll(&frame, now),
+            MapTask::Poll => layer.overlay.hellwyrm.poll(
+                &self.pixels.view(target.width, target.height), now,
+            ),
         };
         let notice = guide
             .boss_notice
@@ -203,6 +205,38 @@ impl Frame<'_> {
         paragon_redraw
     }
 
+    pub(super) fn without_client(&self, work: &mut Work, layer: &mut Layer) -> Cards {
+        debug_assert!(!self.access.show);
+        if work.page.mode != WorkMode::Idle {
+            work.page.reset(
+                runtime::Boundary::Session, &mut work.jobs, &mut layer.overlay, &mut work.pace,
+            );
+            work.readers.crafting.clear();
+            work.readers.investment.clear();
+            work.readers.options.clear();
+        }
+        // An idle HUD may still own a global card when the client is lost.
+        work.jobs.cards.clear();
+        work.jobs.cards.retire_cancelled();
+        self.observe_report(work, layer, "skip");
+        Cards { task: "skip", equipment: false, global: false, panel: false, changed: false, due: false }
+    }
+
+    fn observe_report(&self, work: &Work, layer: &mut Layer, task: &'static str) {
+        if self.evidence.new_frame {
+            layer.reports.observe(
+                self.scenes,
+                self.classes.status(),
+                self.sample.now,
+                self.access,
+                work.page.mode,
+                task,
+                self.capturer.source_time_100ns(),
+                Some(self.capturer.receipt(self.scenes.observed(), self.scenes.input)),
+            );
+        }
+    }
+
     pub(super) fn read_cards(&self, guide: &Guide, work: &mut Work, layer: &mut Layer) -> Cards {
         let target = self.sample.active.target;
         let now = self.sample.now;
@@ -231,18 +265,7 @@ impl Frame<'_> {
             // can start the optional reader before the inventory opens.
             work.jobs.cards.prepare_reader();
         }
-        if new_frame {
-            layer.reports.observe(
-                self.scenes,
-                self.classes.status(),
-                now,
-                self.access,
-                work.page.mode,
-                task_name,
-                self.capturer.source_time_100ns(),
-                Some(self.capturer.receipt(self.scenes.observed(), input)),
-            );
-        }
+        self.observe_report(work, layer, task_name);
         let scanning_affixes = matches!(card_task, runtime::schedule::CardTask::Equipment(..));
         let scanning_cards = !matches!(card_task, runtime::schedule::CardTask::Skip);
         let had_affix =

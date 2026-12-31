@@ -41,6 +41,50 @@ fn exit_read(
 
 #[test]
 #[ignore = "requires D3D11 and a verified original manifest with measured client areas"]
+fn shared_client_view() {
+    let cases: Vec<Case> = serde_json::from_slice(
+        &fs::read(env::var_os("D4_REAL_FRAMES").unwrap()).unwrap(),
+    ).unwrap();
+    assert!(!cases.is_empty());
+    let mut log = std::io::BufWriter::new(fs::File::create_new(
+        env::var_os("D4_PIPELINE_RESULTS").unwrap(),
+    ).unwrap());
+    let mut ids = std::collections::HashSet::new();
+    let mut gpu = Hardware::new();
+    // Switching from a copied strip to a shared SRV releases the strip in
+    // production. Keep separate detectors so A never pays for B's cleanup.
+    let mut world = [whispers::Detector::new(&gpu.dev).unwrap(), whispers::Detector::new(&gpu.dev).unwrap()];
+    let clock = enabled("D4_PIPELINE_GPU_TIMING").then(|| Clocks::new(&gpu));
+    let control = enabled("D4_PIPELINE_CONTROL");
+    for Case { id, path, client } in cases {
+        assert!(!id.is_empty() && ids.insert(id.clone()));
+        let (pixels, original) = load_original(&path, client);
+        let mut reference = None;
+        for direct in [true, false] {
+            let mut frame = Surface::new(&gpu, &pixels, original, client, direct);
+            // Independent resident-input measurements, not new scene votes.
+            for i in 0..32 {
+                let arm = matches!(i % 8, 1 | 2 | 4 | 7);
+                let shared = arm && !control;
+                let (evidence, host) = measure_view(
+                    &mut gpu, &mut world[usize::from(arm)], &mut frame, clock.as_ref(), false, shared,
+                );
+                assert!(frame.matches(&pixels, &frame.out), "{id}: client bytes");
+                assert_eq!(evidence, *reference.get_or_insert(evidence), "{id}: evidence");
+                if i >= 8 {
+                    writeln!(log, "{}", serde_json::json!({
+                        "id":id, "index":i-8, "direct":direct, "arm":arm,
+                        "shared":shared, "timing":host, "world_map":evidence.world_map,
+                    })).unwrap();
+                }
+            }
+        }
+    }
+    log.flush().unwrap();
+}
+
+#[test]
+#[ignore = "requires D3D11 and a verified original manifest with measured client areas"]
 fn compare() {
     let cases: Vec<Case> =
         serde_json::from_slice(&fs::read(env::var_os("D4_REAL_FRAMES").unwrap()).unwrap()).unwrap();

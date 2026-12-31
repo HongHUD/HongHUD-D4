@@ -4,13 +4,17 @@ use super::device::{Device, Dispatch, Network, Result};
 pub const H: usize = 1280;
 pub const W: usize = 544;
 pub const OUTPUT: usize = W * H;
+pub(super) const STEPS: usize = 72;
 // The pyramid is the high-water mark. Reserve 40 float4s for sums,
 // 40 for the current channel gains, then 16 for the four pyramid levels.
 const SLOTS: usize = 341;
 const GAINS: u32 = 40;
 const PYRAMID_GAINS: u32 = GAINS + 40;
 const EXTRA: usize = PYRAMID_GAINS as usize + 16;
-pub const SCRATCH: usize = W * H * SLOTS / 256 + EXTRA;
+const fn workspace(w: usize, h: usize) -> usize {
+    w * h / 256 * SLOTS + EXTRA
+}
+pub const SCRATCH: usize = workspace(W, H);
 pub const WEIGHTS: usize = 1_714_912;
 
 macro_rules! entries {
@@ -69,13 +73,14 @@ impl Detector {
         samples: &super::parameters::Samples,
         reference: Option<&[f32]>,
         (w, h): (usize, usize),
+        steps: &mut Vec<Dispatch>,
         consume: impl FnOnce(&[f32], usize) -> Result<R>,
     ) -> Result<R> {
         if !supported(w, h) || samples.args[5] as usize != w * h {
             return Err("invalid detector input".into());
         }
-        let plan = Plan::new(w as u32, h as u32);
-        dev.submit(&self.network, samples, reference, &plan.jobs, w * h)?;
+        let plan = Plan::new(w as u32, h as u32, steps);
+        dev.submit(&self.network, samples, reference, plan.jobs, w * h, workspace(w, h))?;
         dev.probabilities(w * h, |words| {
             // SAFETY: f32 and u32 have the same layout and alignment. Every
             // u32 bit pattern denotes a float, validated before consumption.
@@ -86,13 +91,13 @@ impl Detector {
     }
 }
 
-struct Plan {
+struct Plan<'a> {
     w: u32,
     h: u32,
-    jobs: Vec<Dispatch>,
+    jobs: &'a mut Vec<Dispatch>,
 }
 
-impl Plan {
+impl<'a> Plan<'a> {
     // A slot contains one 256th of the actual pixel area in float4s. For
     // example, 32 channels at quarter resolution occupy 8*256/16 = 128
     // slots. The original dimensions are both divisible by 32.
@@ -229,13 +234,10 @@ impl Plan {
         self.add(Kernel::Project, node + 7, d, [256, dst], [2 * ci, co], 0);
     }
 
-    fn new(w: u32, h: u32) -> Self {
+    fn new(w: u32, h: u32, jobs: &'a mut Vec<Dispatch>) -> Self {
         use Kernel::*;
-        let mut p = Self {
-            w,
-            h,
-            jobs: Vec::with_capacity(72),
-        };
+        jobs.clear();
+        let mut p = Self { w, h, jobs };
         p.add(Begin, 0, 2, [256, 0], [3, 4], 0);
         p.add(Stem, 2, 4, [0, 256], [4, 4], 0);
         p.add(Project, 10, 4, [256, 0], [4, 8], 1);
@@ -308,14 +310,18 @@ mod tests {
     #[test]
     fn all_supported_shapes_fit_the_workspace() {
         use Kernel::*;
+        let mut steps = Vec::with_capacity(STEPS);
+        let allocated = steps.as_ptr();
         for h in (32..=H).step_by(32) {
             for w in (32..=W).step_by(32) {
                 assert!(supported(w, h));
-                let plan = Plan::new(w as u32, h as u32);
+                let plan = Plan::new(w as u32, h as u32, &mut steps);
                 let end = plan.place(SLOTS as u32);
-                assert_eq!(plan.jobs.len(), 72);
+                assert_eq!(end as usize + EXTRA, workspace(w, h));
+                assert_eq!(plan.jobs.as_ptr(), allocated);
+                assert_eq!(plan.jobs.len(), STEPS);
                 assert!(end as usize + EXTRA <= SCRATCH);
-                for job in &plan.jobs {
+                for job in plan.jobs.iter() {
                     assert!(job.kernel < SHADERS.len());
                     assert!(job.groups.iter().all(|&n| (1..=65535).contains(&n)));
                     let [iw, ih, src, dst, k, ci, co, _, parent, aux, gain, k3, k2, _, stride, _] =
@@ -334,7 +340,7 @@ mod tests {
                     } else if is(Gate) {
                         assert!(ci <= 40 && co <= 10);
                         assert!(aux + ci <= gain);
-                        assert!(gain as usize + ci as usize <= SCRATCH);
+                        assert!(gain as usize + ci as usize <= workspace(w, h));
                         (0, 0)
                     } else if is(Head) {
                         assert_eq!(iw % 8 + ih % 8, 0);

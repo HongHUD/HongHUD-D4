@@ -13,11 +13,21 @@ const catalogs = (() => {
   // Localization is a read-only view. Do not translate persisted targets, the
   // original author text, OCR strings, or labels sent back to the native host.
   let englishPack = null, gameText = null;
+  function decodePack(encoded) {
+    // Newer WebView2 builds can decode directly into the byte buffer.
+    // Keep the bundled runtime and older system runtimes on the same pack.
+    if ('fromBase64' in Uint8Array && typeof Uint8Array.fromBase64 === 'function') {
+      return Uint8Array.fromBase64(encoded);
+    }
+    const raw=atob(encoded), bytes=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+    return bytes;
+  }
   async function loadLanguagePack(encoded,english,refresh) {
     const select=$('game-language');
     if(!select)return;
     try {
-      const bytes=Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0));
+      const bytes=decodePack(encoded);
       const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
       const pack=await new Response(stream).json();
       if(!pack?.skills || !pack.affix)throw Error('missing catalogs');

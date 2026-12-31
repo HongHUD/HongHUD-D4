@@ -118,3 +118,38 @@ if ($LASTEXITCODE) { throw 'Archived outputs differ' }
 预筛 P50 提速 3.23 倍。152 对的合计中位数均更快，逐对节省中位数 80.228 µs。采样稍慢，竖边与跨度阶段提速 12.31 倍。显式 GPU 临时缓冲从每列 393 个 32 位字降至 33 个，保留原容量的 8.40%。每个采样只存梯度命中和暗度两位，候选两侧的梯度值在同一原图重新读取。两项比例都只针对指定阶段和缓冲。整张装备卡和进程显存见[独立报告](ocr/compute.md)。
 
 在 1,783 份原件上，CPU 全局搜索给出的 150 个候选全部保留，另有 509 个 GPU 候选由 CPU 排除，1,124 个由 GPU 直接排除。新旧候选、位置和其余非计时输出逐份相同。单独回读 486,977,280 处暗度、485,607,936 个有效内列梯度命中、1,264,604 列跨度计数和 330,331 个跨度，与原 CPU 计算一致。这里统计候选与实现间差异，未把候选数当作人工标注的真阳性数。
+
+## 同帧共享客户区视图
+
+本项只比较主检测和地图探针共享 D3D11 视图的成本。两臂读取的是同一份原件，保持原始窗口装饰与客户区偏移。旧路径独立创建视图或额外复制底部条带，新路径使用主检测本轮已绑定的视图。两臂各有独立的地图检测器，避免交错运行时互相释放缓存。两种纹理路径均核对完整客户区字节和检测结果。首次分配、上传、游戏负载和上屏延迟均不在计时区间。
+
+在新的 PowerShell 7 会话中用前述 1,796 份清单及来源表指定 `$manifest`、`$sources`。脚本校验来源并排除不用于稳定验收的 13 份，按原预筛规则选取 76 份计时原件，另取 24 张有原始地图页标签的图作正例。每种路径预热 8 次，再做 24 次 ABBA / BAAB 交错测量。控制组两臂均使用旧路径。主机与 GPU 时间戳分开采集，不在 WGC 活动或其他性能测试期间运行。
+
+~~~powershell
+& ./scripts/dev/Set-DevToolPath.ps1
+$dir = Join-Path (Get-Location) ('.local/' + [guid]::NewGuid().ToString('N'))
+$check = 'test/performance/check-shared-view.cjs'
+node $check --prepare $manifest $sources $dir
+if ($LASTEXITCODE) { throw '原件核对失败' }
+foreach ($name in 'view-maps','warm-1','control-1','gpu-1','gpu-control-1','gpu-control-2','gpu-2','control-2','warm-2') {
+    $env:D4_REAL_FRAMES = if ($name -eq 'view-maps') { "$dir/maps-only.json" } else { "$dir/sample.json" }
+    $env:D4_PIPELINE_CONTROL = if ($name.Contains('control')) { '1' } else { '0' }
+    $env:D4_PIPELINE_GPU_TIMING = if ($name.StartsWith('gpu')) { '1' } else { '0' }
+    $env:D4_PIPELINE_RESULTS = "$dir/$name.jsonl"
+    cargo test --locked --release --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- --ignored --exact capture::vision::tests::pipeline::demand::shared_client_view --test-threads=1
+    if ($LASTEXITCODE) { throw "共享视图对照失败 $name" }
+}
+node $check --audit $manifest $sources $dir
+if ($LASTEXITCODE) { throw '计时核对失败' }
+~~~
+
+按单图、单路径、单轮每臂 12 项取中位数，再跨两轮取中位数，最后对 76 份原件取中位数。单位为微秒。配对差值为同图新减旧，控制列为同版配对差的绝对值 P95。
+
+| 纹理路径与区间 | 旧 | 新 | 配对差值 | 控制列 |
+| --- | ---: | ---: | ---: | ---: |
+| 直接绑定，CPU 提交 | 19.85 | 17.75 | −2.19 | 3.38 |
+| 直接绑定，主机全段 | 2334.48 | 2324.92 | −7.01 | 61.80 |
+| 设备内复制，地图探针 GPU 区间 | 37.93 | 35.35 | −2.74 | 0.34 |
+| 设备内复制，主机全段 | 2291.46 | 2301.52 | +2.86 | 58.70 |
+
+本机 76 份需要设备内复制的输入，地图探针 GPU 区间全部缩短。主机全段时间没有显示稳定的提升。两条路径都保留同帧等待与完整参考读回，不以旧帧替代新帧。

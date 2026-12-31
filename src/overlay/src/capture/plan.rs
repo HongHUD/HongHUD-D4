@@ -35,6 +35,35 @@ impl Pixels {
             Self::EvidenceOnly => Some(Scene::Disconnected),
         }
     }
+
+    /// Only expose the pixels this request actually read. A replay can have
+    /// a full client for comparison, but a reduced consumer must not see it.
+    pub(crate) fn input<'a>(
+        self,
+        client: &'a super::ClientBuffer,
+        (width, height): (usize, usize),
+        details: &'a [u8],
+    ) -> Option<FrameInput<'a>> {
+        match self {
+            Self::Client => {
+                let len = width.checked_mul(height)?.checked_mul(4)?;
+                (len != 0 && client.len() == len)
+                    .then(|| FrameInput::Client(client.view(width, height)))
+            }
+            Self::Details => {
+                let rect = crate::hero_select::client_region((width, height))?;
+                (details.len() == rect.w as usize * rect.h as usize * 4)
+                    .then_some(FrameInput::Details { height, rect, pixels: details })
+            }
+            Self::EvidenceOnly => Some(FrameInput::Disconnected),
+        }
+    }
+}
+
+pub(crate) enum FrameInput<'a> {
+    Client(super::client_buffer::ClientFrame<'a>),
+    Details { height: usize, rect: crate::matcher::RectI, pixels: &'a [u8] },
+    Disconnected,
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -50,6 +79,7 @@ pub(crate) struct Receipt {
     pub panel_result: bool,
     pub requested_slot: bool,
     pub requested_cards: bool,
+    pub exit_check_only: bool,
     pub global_card: CardEvidence,
     pub payload: usize,
 }
@@ -78,7 +108,7 @@ impl Request {
         input: PanelInput,
         scene: Scene,
         panel_result: bool,
-        global_card: CardEvidence,
+        evidence: Evidence,
         payload: usize,
     ) -> Receipt {
         let source = match (pixels, scene) {
@@ -109,7 +139,8 @@ impl Request {
             panel_result,
             requested_slot: self.slot,
             requested_cards: self.cards,
-            global_card,
+            exit_check_only: evidence.exit_check_only,
+            global_card: evidence.global_card,
             payload,
         }
     }
@@ -169,6 +200,16 @@ impl Details {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_inputs_do_not_expose_a_client_or_detail_view() {
+        let empty = crate::capture::ClientBuffer::default();
+        assert!(Pixels::Client.input(&empty, (1920, 1080), &[]).is_none());
+        assert!(Pixels::Client.input(&empty, (usize::MAX, 1080), &[]).is_none());
+        assert!(Pixels::Details.input(&empty, (1920, 1080), &[]).is_none());
+        assert!(matches!(Pixels::EvidenceOnly.input(&empty, (1920, 1080), &[]),
+            Some(FrameInput::Disconnected)));
+    }
 
     #[test]
     fn exit_requires_current_evidence_and_yields_to_pixel_consumers() {
