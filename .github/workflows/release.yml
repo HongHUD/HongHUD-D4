@@ -152,7 +152,9 @@ jobs:
 
             本版两个 HongHUD 程序均未签名，可通过随附的 SHA-256 文件校验 ZIP。商店签名版可从 [Microsoft Store](https://apps.microsoft.com/detail/9NJB0SHCMS8P) 安装。
 
+            <!-- honghud:begin -->
             ${{ steps.highlights.outputs.notes }}
+            <!-- honghud:end -->
 
             ### 使用说明
             - 已内置地狱狂潮蠕虫候选点地图数据，小地图和大地图标记默认开启，无需另行下载。
@@ -164,3 +166,17 @@ jobs:
             - Licensed under PolyForm Noncommercial License 1.0.0 (see `LICENSE` and `NOTICE.md`).
           files: |
             dist/*
+
+  verify-public:
+    needs: [build-windows, publish]
+    if: github.event_name == 'push' && needs.build-windows.outputs.stable == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the signed release, website downloads and player announcement
+        run: |
+          node scripts/release/release.cjs verify "$GITHUB_REF_NAME" --wait
+          printf '官网公告与下载已核对。请在已授权的 Windows 机器上运行 `node scripts/release/release.cjs sync-quark %s`。\n' "$GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"

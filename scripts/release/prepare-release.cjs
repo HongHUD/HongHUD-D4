@@ -19,7 +19,7 @@ function annotation(version) {
   if (!message.endsWith(signature)) throw Error('Unexpected tag signature boundary');
   const notes = message.slice(0, message.length - signature.length).replace(/\r\n/g, '\n').trim();
   if (!notes) throw Error('Missing player-facing tag annotation');
-  return {object, notes};
+  return {object, notes:validateNotes(notes)};
 }
 
 function replaceOnce(text, pattern, value) {
@@ -27,16 +27,32 @@ function replaceOnce(text, pattern, value) {
   return text.replace(pattern, value);
 }
 
+function validateVersion(version) {
+  // Cargo accepts SemVer. Each numeric Windows version component is a WORD.
+  const match = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(version);
+  if (typeof version !== 'string' || !match || match[0] !== version || match.slice(1, 4).some(n => Number(n) > 65535) ||
+      match[4]?.split('.').some(id => /^0\d+$/.test(id))) {
+    throw Error('Expected vMAJOR.MINOR.PATCH with optional SemVer suffix and Windows version fields <= 65535');
+  }
+  return match;
+}
+
+// The same text becomes the release announcement and the website feed.
+// Keep local paths, credentials and internal release delimiters out of both.
+function validateNotes(text) {
+  const notes = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
+  if (!notes || Buffer.byteLength(notes) > 16 * 1024 ||
+      /[\0-\x08\x0b\x0c\x0e-\x1f]|<!--|file:\/|[A-Za-z]:[\\/](?!\/)|\\\\[^\\]+\\|\.local[\\/]|-----BEGIN [A-Z ]*PRIVATE KEY-----|github_pat_|gh[pousr]_[\w]{20,}/i.test(notes)) {
+    throw Error('Check release notes for private paths, credentials, reserved comments or invalid length');
+  }
+  return notes;
+}
+
 function prepare() {
   const {GITHUB_EVENT_NAME:event, GITHUB_REF_NAME:ref, MANUAL_VERSION, GITHUB_OUTPUT} = process.env;
   if (!GITHUB_OUTPUT || !['push','workflow_dispatch'].includes(event)) throw Error('Expected release workflow');
   const version = event === 'push' ? ref : MANUAL_VERSION;
-  // Cargo accepts SemVer. Each numeric Windows version component is a WORD.
-  const match = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(version);
-  if (!match || match.slice(1, 4).some(n => Number(n) > 65535) ||
-      match[4]?.split('.').some(id => /^0\d+$/.test(id))) {
-    throw Error('Expected vMAJOR.MINOR.PATCH with optional SemVer suffix and Windows version fields <= 65535');
-  }
+  const match = validateVersion(version);
   try {
     git('merge-base', '--is-ancestor', 'HEAD', 'refs/remotes/origin/main');
   } catch {
@@ -70,4 +86,5 @@ function prepare() {
   fs.appendFileSync(GITHUB_OUTPUT, 'version=' + version + '\nstable=' + (!match[4] && !match[5]) + '\n');
 }
 
-prepare();
+module.exports = {validateVersion, validateNotes};
+if (require.main === module) prepare();

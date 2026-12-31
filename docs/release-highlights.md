@@ -1,50 +1,51 @@
-# 用带注释的 Tag 发布 Windows 便携版
+# 发布 Windows 便携版
 
-版本号取自 Tag 名，面向玩家的公告取自同一个 Tag 的完整注释。每次发版只推送一个 Tag，无需提交版本号或修改本文。商店 MSIX 继续使用独立的构建流程。
+普通发版只准备一个版本号和一份公告。版本取自 Git 标签。GitHub Release 和官网历史共用标签注释。稳定版会生成签名更新清单，预发布不会更新官网或夸克。
 
-## 先试构建
+## 首次设置
 
-在 GitHub Actions 中选择「Release HongHUD-D4」，从 main 手动运行，输入计划使用的版本号。手动运行只生成测试包，不创建 Tag、签名更新清单或发布 Release。下载并解压 `unsigned-windows-x64` 后检查程序版本、启动和更新流程。
+- 先让[官网](https://github.com/HongHUD/honghud-web)上线 `/api/releases/latest` 和 `/api/releases/history`。检查[更新签名与密钥](server-updates.md)、[夸克授权](quark-release.md)。可选[质量统计](quality.md)默认没有接收服务。
+- 确认准备发布的 PR 已获负责人同意并合入主线。在 Actions 的 **Release HongHUD-D4** 选择 main 和计划版本试构建。手动运行只生成测试包。检查启动、更新、ZIP 结构与[悬浮层发布检查](../test/README.md#悬浮层发布检查)。
 
-## 悬浮层检查
+## 每次发布
 
-试构建与正式发布共用[悬浮层测试清单](../test/README.md#悬浮层发布检查)。检查从编译出的测试程序读取用例列表，核实原图来源、记录的客户区和文件摘要，使用打包的 ONNX Runtime 读取装备原图。新增用例未分类、原图变更或任一必测断言失败时停止构建。
-
-Actions 摘要会把待补画面证据的用例单列，日志保留具体名称。复核这些缺口和对应玩家影响后再决定发布。历史失败的处理进度单独记录，发布检查通过不能代替实机验收。
-
-## Windows 下载文件名
-
-轻量版统一使用 `HongHUD-D4-<Tag>-windows-x64.zip`，离线版在扩展名前加 `-offline`。校验文件名为 ZIP 全名加 `.sha256`，正文中的文件名也要一致。预发布状态由 Tag 和 GitHub Release 标识。手动试构建沿用相同文件名，只保存在 Actions 的产物中。
-
-首次切换前确认官网、更新服务和[夸克同步工具](quark-release.md)都能读取新旧命名。保留历史 Release 的文件及校验文件，避免旧链接失效。
-
-## 确认发布后推送 Tag
-
-先在本机 `.local/release-notes.md` 写好 UTF-8 Markdown 公告。首行可以直接写标题，正文列出玩家能看到的变化、使用方式及兼容性提醒。公告会公开显示，请勿写入个人信息、调试记录或密钥。
-
-以下 PowerShell 示例使用 `v1.2.3`。替换为本次版本，确认提交与验收过的版本一致后，再执行打标和推送命令。
+1. 在 `.local/release-notes.md` 写 UTF-8 公告。第一行写标题，接着每行一个玩家可见的变化。用 `###` 标出兼容性提醒。如有英文，在 `## English` 后另起标题和正文。不要粘入日志、截图、账号或内部记录。
+2. 在仓库根目录用 Node.js 24 运行下方命令，用本次版本替换示例。它会先更新远端引用，再显示 `origin/main` 的提交、公告和本次发布命令。不会创建标签。
+3. 确认该提交就是验收过的版本，且本次发布获准，再执行输出的 `publish` 命令。提交、版本或公告变化后须重新预览。已存在的标签不覆盖。
+4. 等待构建通过，检查产物和指向，再审批 `server-updates` 环境。稳定版发布后，独立的 `verify-public` 任务检查签名清单、官网版本与历史公告、校验文件和公开 ZIP 实际字节。
+5. 官网检查通过后，在已授权的 Windows 机器上运行 `sync-quark`。只补传该版本缺失的文件。首次使用和断线恢复见[夸克同步](quark-release.md)。
 
 ```powershell
-git fetch origin
-git log -1 --oneline origin/main
-$tag = 'v1.2.3'
-git tag -a $tag origin/main --cleanup=verbatim -F .local/release-notes.md
-git show --no-patch $tag
+node scripts/release/release.cjs plan v1.2.3
 ```
 
-`--cleanup=verbatim` 保留以 `#` 开头的 Markdown 标题。检查 Tag 指向和公告无误后，只推送本次标签。
+发布后可随时只读复核。官网缓存可能需要约三分钟刷新。检查失败只重跑核对，**不要重复打标或重发版本**。
 
 ```powershell
-git push origin "refs/tags/$tag"
+node scripts/release/release.cjs verify v1.2.3 --wait
+node scripts/release/release.cjs sync-quark v1.2.3
 ```
 
-## CI 校验与发布
+若推送中断，先查 `git show --no-patch <标签>` 和 `git ls-remote --tags origin refs/tags/<标签>`。确认远端没有该标签、提交和公告仍是获准版本后，只重推该标签。不要强制改写公开标签。
 
-- Tag 必须带非空注释，且直接指向已合入 `origin/main` 的提交。支持带签名的 Tag，签名块不写入公告。构建或审批期间若 Tag 发生变动，发布任务会停止。
-- 稳定版使用 `v主版本.次版本.修订号`，三个数字均在 0 到 65535 之间。带 SemVer 预发布后缀或构建信息的版本（例如 `v1.2.3-rc.1`）标记为预发布，不生成稳定更新清单。
-- CI 只在临时工作区同步两个 Cargo 包及锁文件中的本项目版本和 Windows 版本资源。Cargo 和文件版本字符串去掉开头的 `v`，Windows 数字版本使用四段数字，末段为 0。应用内显示版本和 ZIP 文件名保留完整 Tag。
-- 构建和测试完成后，按 [Windows 便携版更新](server-updates.md) 检查产物和审批发布环境。稳定版沿用签名清单和原有密钥配置。GitHub Release 保留安装说明、英文摘要和自动变更记录。公告不会放入玩家 ZIP。
+## 产物和测试
 
-## 本地检查
+稳定标签使用 `v主.次.修订`，每段为 0 至 65535。SemVer 预发布或构建后缀会生成预发布。CI 在临时检出中同步两个 Cargo 工程、锁文件和 Windows 版本。不得在开发工作区直接执行 `prepare-release.cjs`。
 
-在仓库根目录运行 `node --test test/integration/release-tag.test.cjs`。测试使用临时 Git 仓库，不向远端写入 Tag。不要在开发工作区直接运行 `scripts/release/prepare-release.cjs`，该脚本会改写构建输入。
+本地运行 `./scripts/build/Build-HongHUD.ps1` 生成轻量 ZIP 与 SHA-256，加 `-Offline` 内嵌 WebView2。默认取 Cargo 版本。旧版带 `-test-` 的 ZIP 仍支持下载，校验文件必须与 ZIP 同名配对。
+
+```powershell
+node --test test/integration/release-tag.test.cjs test/integration/release-sync.test.cjs test/integration/quark.test.cjs
+```
+
+## Microsoft Store
+
+商店使用独立的 **Build Microsoft Store MSIX** 工作流。按 Partner Center 产品标识设置 `STORE_IDENTITY_NAME`、`STORE_PUBLISHER`、`STORE_PUBLISHER_DISPLAY_NAME`、`STORE_DISPLAY_NAME`。商店版本四段递增，末段为 0。提交前核对 `runFullTrust` 用途、隐私政策和商店签名流程。
+
+本机预览需要 PowerShell 7.4+ 和 Windows SDK 的 MakeAppx.exe。
+
+```powershell
+./scripts/build/Build-HongHUD.ps1 -StageOnly
+$stage = Get-Content dist/last-build.txt
+./scripts/build/Build-StoreMsix.ps1 -Stage $stage -Preview
+```

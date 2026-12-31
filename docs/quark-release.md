@@ -1,13 +1,8 @@
 # 手动同步夸克网盘
 
-只在 Windows 本机运行。无需常驻、定时任务、GitHub Secrets 或网盘 CI。发布新版本后，等待 GitHub Release 正式公开，再双击 `scripts\release\Sync-Quark.cmd`，或在仓库根目录运行以下命令。
+官网与签名清单已同步后，在完成授权的 Windows 机器上运行 `node scripts/release/release.cjs sync-quark <正式版标签>`。工具在上传前再次核对版本。版本已变化时停止，避免把另一份 ZIP 发到分享目录。
 
-```powershell
-node scripts/release/sync-quark.cjs --check
-node scripts/release/sync-quark.cjs
-```
-
-第一条仅核验，第二条上传缺少的文件并检查官网原分享链接。两条命令均只运行一次。需要看输出时可使用双击入口，结束后按任意键关闭窗口。
+只查询夸克现状时，用 `node scripts/release/sync-quark.cjs --check`。原有双击入口 `scripts/release/Sync-Quark.cmd` 仍同步最新正式版。同步无需常驻程序或把网盘授权交给 CI。
 
 ## 离线测试
 
