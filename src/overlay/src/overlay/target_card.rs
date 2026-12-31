@@ -114,6 +114,11 @@ impl Cache {
     pub(super) fn target_changed(&mut self) {
         self.art.get_mut().take();
     }
+    // Retire the decoder, replies and decoded atlas without admitting legacy
+    // files when the same desktop session later enables guidance again.
+    pub(super) fn release(&mut self) {
+        *self = Self { owner: self.owner, ..Self::default() };
+    }
     fn trim(&mut self) {
         // Shared Arc images count once, even when all slots use one skin.
         let mut seen = std::collections::HashSet::new();
@@ -831,6 +836,14 @@ mod tests {
         cache.bind(Some(InstanceId(3)));
         assert!(tx.send(None).is_err());
         assert!(cache.card.is_none() && cache.key.is_none() && cache.recent.is_empty());
+        cache.set_directory(&dir);
+        cache.select(key);
+        let (tx, rx) = mpsc::channel();
+        cache.pending = Some(rx);
+        cache.release();
+        assert!(tx.send(None).is_err());
+        assert_eq!(cache.owner, Some(InstanceId(3)));
+        assert!(cache.worker.is_none() && cache.key.is_none() && cache.directory.is_none());
         fs::remove_file(file).unwrap();
         fs::remove_dir(dir).unwrap();
     }

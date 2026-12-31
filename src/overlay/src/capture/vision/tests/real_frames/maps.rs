@@ -253,6 +253,11 @@ impl Replay {
                 "badge":badge, "badge_ink":badge_ink, "previous_badge_ink":previous_ink, "centers":centers,
                 "arrow":layer.map_arrow, "arrow_ink":arrow_ink,
             });
+            if self.reports.is_none() && std::env::var_os("D4_REAL_HUD_SURFACE").is_some() {
+                data["status_surface"] = json!(layer.verify_status_surface(
+                    &selection.build, frame, &display, owner,
+                ));
+            }
         }
         if let Some((report, root, ids)) = &mut self.reports {
             if let Some(index) = ids.iter().position(|s| s == id) {

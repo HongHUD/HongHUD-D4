@@ -892,6 +892,10 @@ impl DesktopSession {
         })
     }
 
+    pub(crate) fn until_poll(&self) -> Duration {
+        self.next_poll.saturating_duration_since(Instant::now())
+    }
+
     pub fn poll(&mut self) -> Option<Selection> {
         let now = Instant::now();
         if now < self.next_poll {

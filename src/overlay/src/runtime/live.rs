@@ -96,6 +96,7 @@ struct Work {
 
 struct Layer {
     overlay: Direct2DOverlay,
+    first_submit: Option<(&'static str, telemetry::SampleTime)>,
     presentation: Presentation,
     presented: Option<(WindowTarget, MatchResult, bool)>,
     presented_feedback: Feedback,
@@ -200,7 +201,10 @@ pub(crate) fn run_overlay(
     data_dir: &Path,
     desktop_dir: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut live = Live::new(args, data_dir, desktop_dir)?;
+    let mut live = {
+        let _startup = telemetry::span("hud_startup");
+        Live::new(args, data_dir, desktop_dir)?
+    };
     while let Some(controls) = live.guide.poll(&mut live.work, &mut live.layer) {
         // Only a supported foreground client can reach WGC or any reader.
         let Some(active) = live.foreground(&controls) else {
@@ -252,6 +256,7 @@ impl Live {
         data_dir: &Path,
         desktop_dir: Option<PathBuf>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let selection_time = telemetry::start();
         let assets = data_dir.join("assets");
         let hub_dir = desktop_dir
             .as_deref()
@@ -282,7 +287,11 @@ impl Live {
                 .with_class_hints()
                 .with_skill_plans(),
         );
-        let matcher = load_skill_matcher(&assets, &hub_dir, &build);
+        telemetry::elapsed("hud_startup_selection", selection_time);
+        let matcher = {
+            let _templates = telemetry::span("hud_startup_templates");
+            load_skill_matcher(&assets, &hub_dir, &build)
+        };
         let skill_search = skill_search::SkillSearch::new()?;
         let surface = Surface::default();
         let (sw, sh) = primary_screen_size();
@@ -295,9 +304,13 @@ impl Live {
             // The desktop panel starts the engine itself, so it cannot pass a flag.
             .or_else(|| std::env::var_os("D4_RIM_DUMP").map(PathBuf::from))
             .and_then(|dir| RimDumper::new(&dir).ok());
-        let mut overlay = Direct2DOverlay::new(sw as i32, sh as i32, variant_names)?;
+        let mut overlay = {
+            let _window = telemetry::span("hud_startup_window");
+            Direct2DOverlay::new(sw as i32, sh as i32, variant_names)?
+        };
         overlay.bind_target_cards(desktop.as_ref().and_then(DesktopSession::active_instance));
         if let Some(dir) = map_dir.as_deref() {
+            let _map = telemetry::span("hud_startup_map");
             overlay
                 .hellwyrm
                 .set_options(telemetry::desktop_settings().hellwyrm);
@@ -309,6 +322,7 @@ impl Live {
         overlay.visibility.request(visible.unwrap_or(true));
         overlay.affix_style = style;
 
+        let _readers = telemetry::span("hud_startup_readers");
         let last_hud_tick = Instant::now();
         let input_wake = capture::InputWake::new();
         let warplan_trace = warplan_trace::Trace::open();
@@ -347,7 +361,7 @@ impl Live {
                 last_state: None,
             },
             surface,
-            windows: GameWindows::default(),
+            windows: GameWindows::watch(),
             input_wake,
             work: Work {
                 plans,
@@ -366,6 +380,7 @@ impl Live {
             },
             layer: Layer {
                 overlay,
+                first_submit: None,
                 card_bench,
                 rim_dumper,
                 last_hud_tick,

@@ -1,16 +1,25 @@
 //! Track process lifetime independently of focus and character selection.
 use super::{client_target, WindowTarget};
+use std::time::Duration;
 use windows::{
     core::PWSTR,
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT},
-        System::Threading::{
-            OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_FORMAT,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        Foundation::{
+            CloseHandle, HANDLE, HWND, LPARAM, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0,
+            WAIT_TIMEOUT, WPARAM,
         },
-        UI::WindowsAndMessaging::{
-            GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-            GA_ROOTOWNER,
+        System::Threading::{
+            GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+            PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        },
+        UI::{
+            Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
+            WindowsAndMessaging::{
+                GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+                IsWindowVisible, MsgWaitForMultipleObjectsEx, PostThreadMessageW,
+                EVENT_SYSTEM_FOREGROUND, GA_ROOTOWNER, MWMO_INPUTAVAILABLE, QS_ALLINPUT,
+                WINEVENT_OUTOFCONTEXT, WM_NULL,
+            },
         },
     },
 };
@@ -68,9 +77,85 @@ impl Process {
 pub(crate) struct GameWindows {
     game: Option<Process>,
     other: Option<(HWND, Process)>,
+    wake: ForegroundWake,
+}
+
+#[derive(Default)]
+struct ForegroundWake(HWINEVENTHOOK);
+
+impl Drop for ForegroundWake {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // The hook is owned and released by the message-pump thread.
+            unsafe {
+                let _ = UnhookWinEvent(self.0);
+            }
+        }
+    }
+}
+
+// Out-of-context events run on the registering thread. Never retain a
+// callback HWND or use a notification as capture or presentation evidence.
+unsafe extern "system" fn focus_changed(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    let _ = PostThreadMessageW(GetCurrentThreadId(), WM_NULL, WPARAM(0), LPARAM(0));
 }
 
 impl GameWindows {
+    pub(crate) fn watch() -> Self {
+        // SAFETY: static callback, foreground changes only, no code in other
+        // processes. The overlay has already created the thread message queue.
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(focus_changed),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        Self {
+            wake: ForegroundWake(hook),
+            ..Self::default()
+        }
+    }
+
+    /// Only for the waiting path. Hotkeys, tray messages, focus and process
+    /// exit can wake the ordinary loop before its next desktop mailbox poll.
+    pub(crate) fn wait_for_change(&self, timeout: Duration) -> WAIT_EVENT {
+        let fallback = Duration::from_millis(60);
+        let timeout = if self.wake.0.is_invalid() {
+            timeout.min(fallback)
+        } else {
+            timeout
+        };
+        let ms = timeout.as_micros().div_ceil(1000).min(120) as u32;
+        let process = self.game.as_ref().map(|p| p.handle);
+        // SAFETY: the optional game handle stays open throughout the wait.
+        // poll_events drains the same thread queue before the next wait.
+        let result = unsafe {
+            MsgWaitForMultipleObjectsEx(
+                Some(process.as_slice()),
+                ms,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            )
+        };
+        if result == WAIT_FAILED {
+            std::thread::sleep(timeout.min(fallback));
+        }
+        result
+    }
+
     pub(crate) fn take_exit(&mut self) -> bool {
         if self
             .game
@@ -142,6 +227,46 @@ impl GameWindows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Windows foreground event registration and message queue"]
+    fn waiting_observes_pending_messages_and_process_exit_without_taking_either() {
+        use windows::Win32::{
+            System::Threading::CreateEventW,
+            UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_NOREMOVE, PM_REMOVE, WM_APP},
+        };
+        // Only use this test thread's own queue and a local event. Do not
+        // change foreground, create game input or dispatch a real hotkey.
+        unsafe {
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_NOREMOVE);
+            let mut windows = GameWindows::watch();
+            assert!(!windows.wake.0.is_invalid());
+            let id = WM_APP + 61;
+            PostThreadMessageW(GetCurrentThreadId(), id, WPARAM(0), LPARAM(0)).unwrap();
+            assert!(PeekMessageW(&mut msg, HWND::default(), id, id, PM_NOREMOVE).as_bool());
+            let start = std::time::Instant::now();
+            assert_eq!(
+                windows.wait_for_change(Duration::from_millis(120)),
+                WAIT_OBJECT_0
+            );
+            let message = start.elapsed();
+            assert!(PeekMessageW(&mut msg, HWND::default(), id, id, PM_REMOVE).as_bool());
+            assert!(!windows.take_exit());
+            let handle = CreateEventW(None, true, true, None).unwrap();
+            windows.game = Some(Process { id: 1, handle });
+            let start = std::time::Instant::now();
+            assert_eq!(
+                windows.wait_for_change(Duration::from_millis(120)),
+                WAIT_OBJECT_0
+            );
+            let exit = start.elapsed();
+            assert!(windows.take_exit());
+            assert!(!windows.take_exit());
+            eprintln!("waiting wake: message={message:?} exit={exit:?}");
+        }
+    }
+
     #[test]
     fn only_the_game_client_basename_is_accepted() {
         for (name, ok) in [

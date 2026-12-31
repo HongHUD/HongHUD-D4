@@ -185,6 +185,11 @@ impl Layer {
             }
             self.presentation.record(submitted, Instant::now());
             if submitted {
+                // A successful Present/UpdateLayeredWindow is observable.
+                // It does not establish scan-out time or a visible match.
+                if let Some((name, start)) = self.first_submit.take() {
+                    telemetry::elapsed(name, Some(start));
+                }
                 self.reports.submitted();
             }
             if submitted && self.overlay.hellwyrm.marks.visible() {

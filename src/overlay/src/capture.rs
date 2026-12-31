@@ -6,6 +6,8 @@ mod input;
 pub(crate) use input::InputWake;
 pub(crate) use game_window::GameWindows;
 mod readback;
+#[cfg(test)]
+pub(crate) use readback::receive as read_staging;
 mod plan;
 pub(crate) use plan::{FrameInput, Pixels, Receipt, Request};
 pub(crate) use readback::{Group as ReadbackGroup, Transfer as ReadbackTransfer};

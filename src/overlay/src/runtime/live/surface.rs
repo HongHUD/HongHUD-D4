@@ -8,10 +8,7 @@ use crate::{
     runtime::{Boundary, Display},
     telemetry, update_foreground, Presentation,
 };
-use std::{
-    thread,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 /// Surface changes invalidate pixel evidence. A move only changes screen
 /// coordinates. Reattachment and process exit matter even for the same HWND.
@@ -122,6 +119,28 @@ impl Live {
             reattach,
         );
         let capture_target = window.capture_target();
+        // Start timing only after verifying a supported foreground client.
+        // A repeated focus change revokes the old measurement as well as the
+        // old marks. Never include desktop/background time in the interval.
+        if !controls.visible || capture_target.is_none() || controls.reset_context {
+            layer.first_submit = None;
+        }
+        if window.changed && controls.visible {
+            if let Some(target) = capture_target {
+                let name = if window.previous.is_none() && surface.game_window == Some(target.hwnd) {
+                    "hud_return_to_submit"
+                } else {
+                    "hud_attach_to_submit"
+                };
+                layer.first_submit = telemetry::start().map(|start| (name, start));
+            }
+        }
+        // Losing focus alone is reversible. Retain the warm display and OCR
+        // caches across Alt+Tab, but retire obsolete full-size allocations
+        // on process exit or before switching to the small-client notice.
+        if game_exited || (window.changed && foreground.is_some() && capture_target.is_none()) {
+            layer.overlay.release_surfaces();
+        }
         let key = if capture_target.is_some() && self.guide.home().is_some() {
             controls.settings.snapshot_key
         } else { 0 };
@@ -279,7 +298,14 @@ impl Live {
             (None, Some(_)) => "waiting_game_background",
             (None, None) => "waiting_game_unseen",
         });
-        thread::sleep(Duration::from_millis(60));
+        let mut timeout = self.guide.desktop.as_ref()
+            .map_or(Duration::from_millis(120), |desktop| desktop.until_poll());
+        // A client can resize without losing foreground. Preserve the
+        // previous recovery cadence for the small-client notice.
+        if foreground.is_some() {
+            timeout = timeout.min(Duration::from_millis(60));
+        }
+        self.windows.wait_for_change(timeout);
     }
 }
 

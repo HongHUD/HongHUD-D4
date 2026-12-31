@@ -33,6 +33,18 @@ fn content(badge: BossBadge) -> (&'static str, Option<i64>, f32) {
 }
 
 const BADGE_HEIGHT: f32 = 27.0;
+const BADGE_GAP: f32 = 8.0;
+
+// Without cards, the only obstacle is the status pill. Placement can use
+// either the minimap row or the first clear row immediately below the pill.
+// Reserve the largest glow even if the clock is currently hidden.
+pub(super) fn status_rows(width: i32, height: i32) -> usize {
+    let status = Feedback::default().status_bounds(width, None, width);
+    let t = badge_transform(width, height, 0.0);
+    let gap = (BADGE_GAP * t.M11).ceil();
+    let top = t.M32.max((status.y + status.h) as f32 + gap);
+    (top + BADGE_HEIGHT * t.M22 + gap).ceil() as usize
+}
 
 // Outer minimap corner, not the inset parchment used for terrain matching.
 // The default HUD scales with client height, including on ultrawide displays.
@@ -62,7 +74,7 @@ impl Placement {
         let h = BADGE_HEIGHT * transform.M22;
         // Reserve the widest glow even during its trough, so the digits
         // stay still throughout an alert. Only this frame's rectangles count.
-        let gap = (8.0 * transform.M11).ceil();
+        let gap = (BADGE_GAP * transform.M11).ceil();
         let fits = |x: f32, y: f32| {
             x >= gap && y + h + gap <= height as f32 && obstacles.iter().flatten().all(|r| {
                 x + w + gap <= r.x as f32 || x - gap >= (r.x + r.w) as f32

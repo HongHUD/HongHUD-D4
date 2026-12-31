@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
     D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_BITMAP_PROPERTIES,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -215,6 +215,7 @@ pub struct Direct2DOverlay {
     brushes: CachedBrushes,
     other_target: Option<(ID2D1RenderTarget, CachedBrushes)>,
     board_surface: Option<crate::paragon_surface::BoardSurface>,
+    compact_after: Option<std::time::Instant>,
     board_unavailable: bool,
     retry_at: Option<std::time::Instant>,
     failures: u8,
@@ -634,6 +635,7 @@ impl Direct2DOverlay {
 
     pub fn composition_retry_due(&self) -> bool {
         self.visibility.enabled() && (self.retry_at.is_some_and(|t| std::time::Instant::now() >= t)
+            || self.compact_after.is_some_and(|t| std::time::Instant::now() >= t)
             || (self.card_plane && self.board_surface.as_ref().is_some_and(|s| s.card_retry_due())))
     }
 
@@ -650,14 +652,56 @@ impl Direct2DOverlay {
         self.board_target_active = !self.board_target_active;
     }
 
-    fn select_board_target(&mut self, want_board: bool, target: WindowTarget) {
-        let resized = self.board_surface.as_ref().is_some_and(|s| s.bounds != target);
-        if self.board_target_active && (!want_board || resized || self.board_unavailable) {
+    fn discard_board_target(&mut self) {
+        // Return the DC to its normal slot before releasing the GPU brushes,
+        // render target, swap chain and card textures together.
+        if self.board_target_active {
             self.swap_render_target();
         }
-        if resized || self.board_unavailable {
-            self.board_surface = None;
-            self.other_target = None;
+        self.other_target = None;
+        self.board_surface = None;
+        self.compact_after = None;
+    }
+
+    pub(crate) fn release_surfaces(&mut self) {
+        self.set_window_active(false);
+        self.discard_board_target();
+        self.card_plane = false;
+        self.detail_panel = None;
+        self.prism_bitmaps.get_mut().clear();
+        self.art_bitmaps.get_mut().clear();
+        self.target_card.release();
+        // A full-size bitmap is allocated only after a layered fallback.
+        // Restore the initial minimal backing store while the layer is hidden.
+        let _ = self.resize_surface(1, 1);
+    }
+
+    fn select_board_target(&mut self, want_board: bool, target: WindowTarget) {
+        if self.board_unavailable {
+            self.discard_board_target();
+        } else if let Some(bounds) = self.board_surface.as_ref().map(|s| s.bounds) {
+            if bounds.hwnd != target.hwnd {
+                self.discard_board_target();
+            } else if !want_board && self.board_target_active {
+                self.swap_render_target();
+            } else if want_board && !bounds.same_surface(target) {
+                if self.board_target_active { self.swap_render_target(); }
+                self.other_target = None;
+                let resized = self.board_surface.as_mut().unwrap().resize(&self._d2d_factory, target)
+                    .and_then(|rt| Ok((unsafe { Self::brushes_for(&rt)? }, rt)));
+                match resized {
+                    Ok((brushes, rt)) => self.other_target = Some((rt, brushes)),
+                    Err(_) => {
+                        crate::telemetry::count("composition_resize_failed");
+                        self.discard_board_target();
+                    }
+                }
+            } else if want_board && bounds != target {
+                self.set_window_active(false);
+                if self.board_surface.as_mut().unwrap().move_to(target).is_err() {
+                    self.discard_board_target();
+                }
+            }
         }
         if !want_board { return; }
         if self.retry_at.is_some_and(|t| std::time::Instant::now() >= t) {
@@ -761,10 +805,14 @@ impl Direct2DOverlay {
             SelectObject(mem_dc, bitmap);
             ReleaseDC(HWND::default(), screen_dc);
 
+            // The DC is the layered-window fallback. Creating a hardware DC
+            // here starts an extra graphics device even with no game open.
+            // Live composition still owns its D3D11 swap chain and brushes.
+            let drawing = crate::telemetry::start();
             let d2d_factory: ID2D1Factory =
                 D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
                     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
@@ -777,7 +825,9 @@ impl Direct2DOverlay {
             let d2d_rt = d2d_factory.CreateDCRenderTarget(&props)?;
             let rt: ID2D1RenderTarget = d2d_rt.cast()?;
             let brushes = Self::brushes_for(&rt)?;
+            crate::telemetry::elapsed("hud_startup_dc", drawing);
 
+            let _fonts = crate::telemetry::span("hud_startup_fonts");
             let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let hud_font = hud_text_format(&dwrite_factory)?;
             let clock_font = boss_badge::clock_font(&dwrite_factory)?;
@@ -798,6 +848,7 @@ impl Direct2DOverlay {
                 brushes,
                 other_target: None,
                 board_surface: None,
+                compact_after: None,
                 board_unavailable: false,
                 retry_at: None,
                 failures: 0,
@@ -1222,7 +1273,10 @@ impl Direct2DOverlay {
         // Self-targeted pixel replays and explicit A benchmarks need the DC.
         let live = self.visibility.enabled() && target.hwnd != self.hwnd && crate::card_mode() != crate::CardMode::Layered;
         self.card_plane = live && self.affix_details && content.affixes[0].is_some();
-        self.select_board_target(live, target);
+        // The backing surface alone can be shorter. All measurements, layout,
+        // capture and pre-present authorization still use the physical client.
+        let surface = self.composition_bounds(target, content, live);
+        self.select_board_target(live, surface);
         // At most one redraw without the card visual, then one DC submission.
         for pass in 0..3 {
             if self.board_target_active {

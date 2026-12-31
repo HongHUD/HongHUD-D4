@@ -22,11 +22,12 @@ use windows::Win32::Graphics::DirectComposition::{
 use windows::Win32::Graphics::Dxgi::{
     Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
     IDXGIDevice1, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_PRESENT,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, SetLayeredWindowAttributes, LWA_ALPHA, WS_DISABLED,
+    CreateWindowExW, DestroyWindow, SetLayeredWindowAttributes, SetWindowPos, LWA_ALPHA,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, WS_DISABLED,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -80,17 +81,7 @@ impl BoardSurface {
             ..Default::default()
         };
         let chain = dxgi_factory.CreateSwapChainForComposition(&d3d, &desc, None)?;
-        let surface: IDXGISurface = chain.GetBuffer(0)?;
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: desc.Format,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            ..Default::default()
-        };
-        let rt = factory.CreateDxgiSurfaceRenderTarget(&surface, &props)?;
+        let rt = Self::render_target(factory, &chain)?;
         let device: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
         let visual = device.CreateVisual()?;
         visual.SetContent(&chain)?;
@@ -143,11 +134,93 @@ impl BoardSurface {
         }
     }
 
+    unsafe fn render_target(factory: &ID2D1Factory, chain: &IDXGISwapChain1) -> Result<ID2D1RenderTarget> {
+        let surface: IDXGISurface = chain.GetBuffer(0)?;
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        factory.CreateDxgiSurfaceRenderTarget(&surface, &props)
+    }
+
+    /// Resize just the buffers, preserving the device, window and visual tree.
+    /// All render-target references must have been released by the caller.
+    pub fn resize(&mut self, factory: &ID2D1Factory, target: WindowTarget) -> Result<ID2D1RenderTarget> {
+        debug_assert_eq!(self.bounds.hwnd, target.hwnd);
+        unsafe {
+            self.chain.ResizeBuffers(0, target.width as u32, target.height as u32,
+                DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0))?;
+            let rt = Self::render_target(factory, &self.chain)?;
+            SetWindowPos(self.hwnd, HWND::default(), target.left, target.top,
+                target.width as i32, target.height as i32,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER)?;
+            self.bounds = target;
+            Ok(rt)
+        }
+    }
+
+    /// Keep the device, swap chain and painted cards when only the desktop
+    /// origin changes. The caller hides the old frame before moving the HWND.
+    pub fn move_to(&mut self, target: WindowTarget) -> Result<()> {
+        debug_assert!(self.bounds.same_surface(target));
+        // SAFETY: this surface owns a live top-level HWND on the render thread.
+        // No activation, Z-order or size change is requested.
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                HWND::default(),
+                target.left,
+                target.top,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOSIZE,
+            )?;
+        }
+        self.bounds = target;
+        Ok(())
+    }
+
     pub fn begin_frame(&self) {
         // A denied frame must never leak its card into a later present.
         let mut card = self.card.borrow_mut();
         card.staged = None;
         card.wanted = false;
+    }
+
+    /// Copy only a completed, offscreen Direct2D draw. Never read a displayed
+    /// game window or feed this overlay back into a detector.
+    #[cfg(test)]
+    pub(crate) fn inspect_draw(&self) -> Result<Vec<u8>> {
+        use windows::Win32::Graphics::Direct3D11::*;
+        let mut bytes = Vec::new();
+        // SAFETY: the chain and its DXGI surface share a D3D11 device. The
+        // staging descriptor retains the exact dimensions and BGRA format.
+        unsafe {
+            let texture: ID3D11Texture2D = self.chain.GetBuffer(0)?;
+            let device = texture.GetDevice()?;
+            let ctx = device.GetImmediateContext()?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            texture.GetDesc(&mut desc);
+            assert_eq!(desc.Format, DXGI_FORMAT_B8G8R8A8_UNORM);
+            let size = (desc.Width as usize, desc.Height as usize);
+            assert_eq!(size, (self.bounds.width, self.bounds.height));
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            desc.BindFlags = 0;
+            desc.MiscFlags = 0;
+            let mut staging = None;
+            device.CreateTexture2D(&desc, None, Some(&mut staging))?;
+            let staging = staging.unwrap();
+            ctx.CopyResource(&staging, &texture);
+            assert_eq!(crate::capture::read_staging(&ctx, &staging, size, &mut bytes),
+                crate::capture::CaptureStatus::NewFrame);
+        }
+        Ok(bytes)
     }
 
     pub fn card_retry_due(&self) -> bool {

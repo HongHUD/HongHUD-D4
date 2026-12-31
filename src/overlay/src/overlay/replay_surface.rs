@@ -83,4 +83,90 @@ impl Direct2DOverlay {
             )
         }
     }
+
+    /// Compare the same authorized HUD draw on both physical backing sizes.
+    /// No presentation or clock override. A pulsing badge is time-dependent,
+    /// so check coverage alone in that case and report it separately.
+    pub(crate) fn verify_status_surface(
+        &mut self,
+        build: &BuildData,
+        frame: &Frame<'_>,
+        display: &Display<'_>,
+        class: Option<CharacterClass>,
+    ) -> Option<(usize, bool, usize)> {
+        if !self.status_only(display) {
+            return None;
+        }
+        let target = WindowTarget {
+            hwnd: self.hwnd,
+            left: 0,
+            top: 0,
+            width: frame.width,
+            height: frame.height,
+        };
+        assert!(target.supports_guidance());
+        let rows = super::boss_badge::status_rows(self.width, self.height);
+        let split = rows * frame.width * 4;
+        let clear = |bytes: &[u8]| bytes.chunks_exact(4).all(|p| p[3] == 0);
+        assert!(
+            clear(&self.replay_pixels()[split..]),
+            "DC content below status surface"
+        );
+        let mut paint = |height| {
+            let size = WindowTarget { height, ..target };
+            self.select_board_target(true, size);
+            assert!(self.board_target_active);
+            self.board_surface.as_ref().unwrap().begin_frame();
+            let mut finished = false;
+            let submitted = self.draw(
+                build,
+                target,
+                Some(frame.pixels),
+                display,
+                class,
+                &mut || {
+                    finished = true;
+                    false
+                },
+            );
+            assert!(finished && !submitted && !self.window_shown);
+            self.board_surface.as_ref().unwrap().inspect_draw().unwrap()
+        };
+        let full = paint(target.height);
+        let short = paint(rows);
+        self.select_board_target(false, target);
+        assert_eq!(short.len(), split);
+        assert_eq!(full.len(), frame.width * frame.height * 4);
+        assert!(clear(&full[split..]), "GPU content below status surface");
+        assert_eq!(
+            clear(&short),
+            clear(self.replay_pixels()),
+            "different HUD visibility"
+        );
+        let stable = !self.boss_notice.is_some_and(|b| b.pulses());
+        let mut changed = 0;
+        if stable && short != full[..split] {
+            // A different viewport can round an antialiased clock stroke by
+            // one BGRA level. Never permit new/missing ink, a different text
+            // pixel outside the clock, or a larger channel difference.
+            for (i, (a, b)) in short.chunks_exact(4).zip(full.chunks_exact(4)).enumerate() {
+                if a == b {
+                    continue;
+                }
+                let (x, y) = ((i % frame.width) as i32, (i / frame.width) as i32);
+                let badge = self
+                    .boss_bounds
+                    .expect("unexpected HUD change without a clock");
+                assert!((badge.x..badge.x + badge.w).contains(&x));
+                assert!((badge.y..badge.y + badge.h).contains(&y));
+                assert_eq!(a[3] != 0, b[3] != 0, "coverage changed at {x},{y}");
+                assert!(
+                    a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 1),
+                    "HUD changed at {x},{y}: {a:?} vs {b:?}"
+                );
+                changed += 1;
+            }
+        }
+        Some((rows, stable, changed))
+    }
 }

@@ -95,6 +95,9 @@ if (@($rows | Where-Object event -eq 'overlay_start').Count -ne 1 -or
 $duration = ($windows | Measure-Object -Property window_ms -Sum).Sum
 if ($windows.Count -lt 2 -or [Math]::Abs($duration - $stop) -gt 2000) { throw 'Incomplete telemetry coverage.' }
 $totals = [ordered]@{}
+$startup = [ordered]@{}
+$startupStages = @('hud_startup','hud_startup_selection','hud_startup_templates','hud_startup_window',
+    'hud_startup_dc','hud_startup_fonts','hud_startup_map','hud_startup_readers')
 $previousEnd = ($rows | Where-Object event -eq 'overlay_start').unix_ms
 foreach ($window in $windows) {
     if ($window.dropped -ne 0 -or $window.window_ms -le 0 -or $window.unix_ms -lt $previousEnd -or
@@ -103,6 +106,13 @@ foreach ($window in $windows) {
     }
     $previousEnd = $window.unix_ms
     foreach ($property in $window.stages.PSObject.Properties) {
+        if ($property.Name -cin $startupStages) {
+            if ($property.Value.count -ne 1 -or $startup.Contains($property.Name)) {
+                throw "Repeated HUD initialization: $($property.Name)"
+            }
+            $startup[$property.Name] = $property.Value.max_us
+            continue
+        }
         if ($property.Name -cnotin 'foreground_image_query','foreground_other_reused','waiting_game_tick','waiting_game_unseen') {
             throw "Unexpected stage: $($property.Name)"
         }
@@ -119,6 +129,7 @@ $summary = [ordered]@{
     binary_sha256 = (Get-FileHash -LiteralPath $exe).Hash
     run_ms = $stop; shutdown_ms = $shutdownMs; exit_code = $child.ExitCode
     windows = $windows.Count; window_ms = $duration; stages = $totals
+    startup_us = $startup
     samples = $samples.Count; first = $first; last = $last
     cpu_one_core_percent = [math]::Round(100 * ($last.cpu_ms - $first.cpu_ms) / ($last.elapsed_ms - $first.elapsed_ms), 4)
 }
