@@ -83,10 +83,12 @@ impl AffixScanner {
                 let cards = self.locator.find_global(frame, size, cursor_x);
                 if cards.is_some() { crate::telemetry::count("card_global_candidate"); }
                 cards
-            } else if equipment_tab && self.focus == rune_item::Focus::Equipment
-                && self.bag_hover.cell.is_some()
-            {
-                self.locator.find_inventory(frame, size, cursor_x)
+            } else if self.focus == rune_item::Focus::Equipment {
+                if self.bag_hover.cell.is_some() {
+                    self.locator.find_inventory(frame, size, cursor_x)
+                } else {
+                    self.locator.find_equipment(frame, size, cursor_x)
+                }
             } else {
                 self.locator.find::<false>(frame, size, cursor_x)
             };

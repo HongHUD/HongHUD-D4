@@ -116,6 +116,8 @@ impl Visibility {
 /// re-reading a guide on each frame.
 pub(crate) struct Plans {
     pub(crate) has_targets: bool,
+    pub(crate) skill_tree: bool,
+    pub(crate) guide_class: Option<crate::character_class::CharacterClass>,
     pub(crate) mechanics: crate::expertise::mechanics::Plan,
     pub(crate) recipes: crate::temper::Plan,
     pub(crate) artisan: crate::artisan::Plan,
@@ -126,6 +128,32 @@ pub(crate) struct Plans {
 }
 
 impl Plans {
+    /// Page recognition is independent of the selected targets. In particular,
+    /// enchantment slots can still use the skills page without a tree search.
+    pub(crate) fn needs_page_reader(&self, scene: Scene) -> bool {
+        use crate::character_class::CharacterClass;
+        match scene {
+            Scene::SkillTree(_) => self.skill_tree,
+            Scene::Expertise => self.guide_class == Some(CharacterClass::Barbarian)
+                && !self.mechanics.goals.is_empty(),
+            Scene::Mechanic(_) => self.visible_mechanic(scene).is_some(),
+            Scene::SoulShards => self.shards.is_some(),
+            _ => true,
+        }
+    }
+
+    pub(crate) fn mechanic_tab(&self) -> Option<crate::character_class::CharacterClass> {
+        use crate::character_class::CharacterClass::*;
+        self.guide_class.filter(|c| {
+            !self.mechanics.goals.is_empty() && matches!(c, Druid | Necromancer | Rogue | Spiritborn | Paladin)
+        })
+    }
+
+    /// A page cached across a selection change can only supply the same guide's tab.
+    pub(crate) fn visible_mechanic(&self, scene: crate::scene::Scene) -> Option<crate::character_class::CharacterClass> {
+        self.mechanic_tab().filter(|&target| scene == crate::scene::Scene::Mechanic(target))
+    }
+
     pub(crate) fn new(build: &crate::BuildData, index: usize) -> Self {
         let variant = &build.variants[index];
         let mechanics = crate::expertise::mechanics::Plan::new(build, index);
@@ -141,6 +169,8 @@ impl Plans {
             || crate::skill_progress::assignment::available(variant);
         Self {
             has_targets,
+            skill_tree: build.has_skill_targets(variant),
+            guide_class: build.guide_class(),
             mechanics,
             recipes,
             artisan: crate::artisan::Plan::new(build, variant),

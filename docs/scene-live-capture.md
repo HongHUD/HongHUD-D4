@@ -138,7 +138,7 @@ try {
 }
 ```
 
-[回放器](../src/overlay/src/capture/vision/tests/slot_probe.rs)对照事件和清单元数据，按段重建场景、卡片读取器、GPU 检测状态及采样节奏。`D4_SLOT_SEGMENTS` 与 `D4_SLOT_RESTART` 互斥。`ordinal` 是原始新帧号，`segment_start` 是本段首帧号。`published` 为准备绘制的两个目标索引，`equipment_state` 只记录职业未阻塞的装备模式状态。`route_ns` 仅计从决定工作模式到选出卡片任务的主机耗时。设置 `D4_SLOT_POLLS` 后，另存原记录中有留存画面可用的无新帧轮询。仅允许处理原有任务和选槽，不新增扫描或场景投票。没有实录 Alt 时保留 null，静态默认槽位不证明真实按键。回放不证明实际呈现。`accepted` 表示请求身份仍然有效，不能据此认定找到了槽框。只报告各段实有样本，保留整轮缺失数，禁止跨段统计撤标、换槽及响应时间。
+[回放器](../src/overlay/src/capture/vision/tests/slot_probe.rs)对照事件和清单元数据，按段重建场景、卡片读取器、GPU 检测状态及采样节奏。`D4_SLOT_SEGMENTS` 与 `D4_SLOT_RESTART` 互斥。`ordinal` 是原始新帧号，`segment_start` 是本段首帧号。`published` 为准备绘制的两个目标索引，`equipment_state` 只记录装备模式状态。`route_ns` 仅计从决定工作模式到选出卡片任务的主机耗时。设置 `D4_SLOT_POLLS` 后，另存原记录中有留存画面可用的无新帧轮询。仅允许处理原有任务和选槽，不新增扫描或场景投票。没有实录 Alt 时保留 null，静态默认槽位不证明真实按键。回放不证明实际呈现。`accepted` 表示请求身份仍然有效，不能据此认定找到了槽框。只报告各段实有样本，保留整轮缺失数，禁止跨段统计撤标、换槽及响应时间。
 
 `--replay` 会重新核对原清单、原帧摘要、事件顺序及分段。`fresh` 与 `polls` 分别统计新帧和轮询。`recordedOnly` 和 `replayOnly` 表示只有一边有目标，`differentTargets` 仅列两边均有目标且索引不同的事件。异步读取完成时刻会影响可比事件数。遇到目标差异须回查原帧、按键和提交记录，不能凭原程序输出判定当前选择错误。
 

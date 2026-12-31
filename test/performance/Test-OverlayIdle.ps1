@@ -56,7 +56,8 @@ try {
         }
         $status = Get-Content -Raw -LiteralPath "$session/status.json" | ConvertFrom-Json
         if ($status.state -cne 'waiting_game' -or $status.error -or $status.affix_issue -or
-            $status.game_class -or $status.hero -or $status.last_match -or $status.last_problem -or
+            $status.PSObject.Properties['game_class'] -or $status.PSObject.Properties['hero'] -or
+            $status.PSObject.Properties['previous_hero'] -or $status.last_match -or $status.last_problem -or
             $status.bd -cne $selectionData.build.bd -or $status.revision -ne $selectionData.revision -or
             $status.variant -ne $selectionData.variant) {
             throw 'Unexpected status in the isolated no-game session.'

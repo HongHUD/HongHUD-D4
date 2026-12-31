@@ -423,7 +423,7 @@ fn session_files_keep_the_exact_guide_and_reject_stale_replies() {
     let mut reply = json!({
         "session_id": selected.session_id,
         "bd": guide["bd"], "revision":1, "variant":1, "state":"idle",
-        "visible":false, "visibility_requested":true, "game_class":null,
+        "visible":false, "visibility_requested":true,
         "error":null, "affix_issue":null, "last_match":null, "last_problem":null
     });
     atomic(&path, &reply).unwrap();
@@ -1305,41 +1305,25 @@ fn preview_library_projections() -> Result<()> {
 }
 
 #[test]
-fn character_guides_require_confirmed_identity_and_exact_shelf_source() {
-    let home=TestHome::new();
-    let h=&home.0;
-    let a=sample();
-    let mut b=a.clone();
-    b["bd"]=json!("25bm");
-    build_cache::remember(h,&a,1).unwrap();
-    build_cache::remember(h,&b,0).unwrap();
-    let mut m=hero_guides::Memory::default();
-    let mut s=json!({"hero":{"name":"A","class":"Barbarian","realm":"Seasonal","visit":1,"confirmed":false},"revision":1,"variant":1,"game_class":"Barbarian"});
-    assert!(m.update(h,&s,&a,false).unwrap().is_none());
-    assert!(!h.join("character-guides.json").exists());
-    s["hero"]["confirmed"]=json!(true);
-    s["game_class"]=json!("Rogue");
-    assert!(m.update(h,&s,&a,false).unwrap().is_none());
-    assert!(!h.join("character-guides.json").exists());
-    s["game_class"]=json!("Barbarian");
-    assert!(m.update(h,&s,&a,false).unwrap().is_none());
-    assert!(m.link(h,2,&b,0).is_err());
-    s["hero"]["name"]=json!("B");s["variant"]=json!(0);
-    assert!(m.update(h,&s,&b,false).unwrap().is_none());
-    m=hero_guides::Memory::default();
-    s["hero"]["name"]=json!("A");s["hero"]["paragon"]=json!(1);
-    assert_eq!(m.update(h,&s,&b,false).unwrap(),Some((a.clone(),1)));
-    assert!(m.update(h,&s,&b,false).unwrap().is_none());
-    s["hero"]["realm"]=json!("Eternal");
-    assert!(m.update(h,&s,&b,false).unwrap().is_none());
-    s["hero"]["realm"]=json!("Seasonal");
-    let mut changed=a.clone();
-    changed["variants"].as_array_mut().unwrap().swap(0,1);
-    build_cache::remember(h,&changed,0).unwrap();
-    assert!(hero_guides::Memory::default().update(h,&s,&b,false).is_err());
-    changed=a.clone(); changed["source"]["platform"]=json!("Mobalytics");
-    build_cache::remember(h,&changed,1).unwrap();
-    assert!(m.update(h,&s,&b,false).is_err());
-    shelf::forget(h,"25BM").unwrap();
-    assert!(hero_guides::Memory::default().update(h,&s,&b,false).is_err());
+fn legacy_character_data_cannot_change_the_selected_guide() {
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    let guide = sample();
+    engine.publish(&guide, Change::Guide(1)).unwrap();
+    engine.remember(&guide, 1);
+    let legacy = home.0.join("character-guides.json");
+    fs::write(&legacy, b"retired file").unwrap();
+    let status = json!({
+        "session_id": home.selection()["session_id"], "revision": engine.revision, "bd": guide["bd"],
+        "variant": 1, "visible": true, "visibility_requested": true, "state": "idle",
+        "hero": {"confirmed":true, "visit":1}, "previous_hero": {"visit":2}, "game_class":"Rogue"
+    });
+    atomic(&engine.session.join("status.json"), &status).unwrap();
+    let reply = engine.read_status(&guide).unwrap();
+    for obsolete in ["game_class", "hero", "previous_hero"] {
+        assert!(reply.get(obsolete).is_none());
+    }
+    assert_eq!(engine.saved_variant, Some(1));
+    assert_eq!(build_cache::startup(&home.0).unwrap().1, 1);
+    assert_eq!(fs::read(legacy).unwrap(), b"retired file");
 }

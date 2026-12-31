@@ -26,7 +26,10 @@ impl Reporter {
         let last = self.history.back().unwrap();
         assert_eq!(meta["capture"], "original_replay");
         assert_eq!(meta["frame_id"], last.frame_id);
-        assert_eq!(meta["format"], 3);
+        assert_eq!(meta["format"], 4);
+        for removed in ["identity", "class_emblem", "class_emblem_match", "class_weapon_layout", "skill_icon_confidence"] {
+            assert!(meta.get(removed).is_none(), "{removed}");
+        }
         assert_eq!(meta["fresh"], true);
         assert_eq!(meta["source_time_100ns"], json!(last.source_time_100ns));
         assert_eq!(meta["layer_drawn"], drawn.is_some());
@@ -35,7 +38,6 @@ impl Reporter {
             meta["submission_frame_id"],
             json!(drawn.map(|_| last.frame_id))
         );
-        assert_eq!(meta["identity"], json!(last.identity));
         assert_eq!(
             meta["expertise_badge_visible"],
             json!(display.expertise.map(|view| view.badge_visible)),
@@ -86,6 +88,7 @@ impl Reporter {
             .iter()
             .zip(&self.history)
         {
+            assert!(row.get("identity").is_none() && row.get("class").is_none());
             assert_eq!(row["frame_id"], seen.frame_id);
             assert_eq!(row["last_submission_id"], json!(seen.last_submission));
             assert_eq!(row["observed"], format!("{:?}", seen.observed));
@@ -93,7 +96,6 @@ impl Reporter {
             assert_eq!(row["pending"], seen.pending);
             assert_eq!(row["authorized"], format!("{:?}", seen.authorized));
             assert_eq!(row["panel_input"], json!(seen.input));
-            assert_eq!(row["identity"], json!(seen.identity));
         }
         assert_eq!(
             meta["evidence"]["whispers_pixels"],
@@ -119,11 +121,6 @@ impl Reporter {
                     "mismatched HUD score for {key}"
                 );
             }
-            let scores =
-                crate::skill_progress::identity::scores(frame.pixels, width, height, gpu.bar_pose);
-            let saved: [Option<f32>; 6] =
-                serde_json::from_value(meta["skill_icon_confidence"].clone()).unwrap();
-            assert_eq!(saved, scores);
         }
         let mut edges = HashMap::new();
         let boxes: Vec<(String, [i32; 4])> =

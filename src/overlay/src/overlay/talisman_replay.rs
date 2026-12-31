@@ -27,7 +27,7 @@ impl Direct2DOverlay {
             ..Default::default()
         };
         let mut finished = false;
-        assert!(!layer.render_if(build, target, Some(frame.pixels), &display, None, || {
+        assert!(!layer.render_if(build, target, Some(frame.pixels), &display, || {
             finished = true;
             false
         }));
@@ -110,9 +110,7 @@ fn offscreen_talisman_icons_stay_outside_the_original_slots() {
             Feedback {
                 talisman,
                 ..Default::default()
-            },
-            None
-        ));
+            }));
         let color = |x, y| unsafe { GetPixel(layer.mem_dc, x, y) }.0;
         for (x, y) in [(2266, 415), (2088, 712)] {
             assert_eq!(color(x, y), 0);
@@ -184,7 +182,6 @@ fn offscreen_talisman_icons_stay_outside_the_original_slots() {
         target,
         Some(img.as_raw()),
         &publication.content,
-        None,
         || true
     ));
     let painted = |x, y| unsafe { GetPixel(layer.mem_dc, x, y).0 != 0 };

@@ -51,7 +51,7 @@ fn offscreen_smith_feedback() {
             }
         } else { Feedback::default() };
         assert!(overlay.render(&build, &MatchResult::idle(0.), window, None, None, None, None,
-            [None; 2], current, None));
+            [None; 2], current));
         let painted = |x| unsafe { GetPixel(overlay.mem_dc, x, 22).0 != 0 };
         assert!(painted(25));
         assert_eq!(painted(worn.x + 2), !present);
@@ -107,7 +107,7 @@ fn offscreen_smith_feedback() {
         let restarted = WindowTarget { hwnd: second.hwnd, ..window };
         let paint = |hud: &mut Direct2DOverlay, target| {
             assert!(hud.render(&build, &MatchResult::idle(0.0), target, None, None, None,
-                None, views, feedback, None), "equipment submission failed on {target:?}");
+                None, views, feedback), "equipment submission failed on {target:?}");
             assert!(!hud.prism_bitmaps.borrow().is_empty());
         };
         paint(&mut hud, window);
@@ -138,9 +138,7 @@ fn offscreen_smith_feedback() {
             None,
             None,
             views,
-            feedback,
-            None
-        ));
+            feedback));
     };
     check();
     draw(&mut overlay);
@@ -175,7 +173,7 @@ fn offscreen_smith_feedback() {
     draw(&mut overlay);
     assert_eq!(unsafe { GetPixel(overlay.mem_dc, x, y) }.0, before);
     hotkey(&mut overlay, HK_TOGGLE);
-    assert!(!feedback.visible_in(crate::Scene::Equipment, overlay.visibility.enabled(), false));
+    assert!(!feedback.visible_in(crate::Scene::Equipment, overlay.visibility.enabled()));
     overlay.set_window_active(false);
     assert!(!overlay.window_shown);
     hotkey(&mut overlay, HK_TOGGLE);
@@ -218,7 +216,7 @@ fn offscreen_smith_feedback() {
             assert!(start.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(layer.render(&build, &MatchResult::idle(0.0), window, None, None, None, None, views, scaled, None));
+        assert!(layer.render(&build, &MatchResult::idle(0.0), window, None, None, None, None, views, scaled));
         let panel = layer.detail_panel.unwrap();
         assert!(!scaled.overlaps(panel));
         assert_eq!(panel.w, 429); // 536 px at 1152 / 1440, rounded
@@ -240,7 +238,7 @@ fn offscreen_smith_feedback() {
         if crate::card_mode() == crate::CardMode::Composed {
             layer.board_unavailable = true;
             let game = WindowTarget { hwnd: overlay.hwnd, ..window };
-            assert!(layer.render(&build, &MatchResult::idle(0.0), game, None, None, None, None, views, scaled, None));
+            assert!(layer.render(&build, &MatchResult::idle(0.0), game, None, None, None, None, views, scaled));
             assert!(layer.card_plane && !layer.card_gpu_active() && !layer.card_layer_active());
             assert_eq!(layer.detail_panel.unwrap().w, panel.w);
             assert_eq!(unsafe { GetPixel(layer.mem_dc, panel.x+25, panel.y+252) }.0 & 255, life[0] as u32);
@@ -277,7 +275,7 @@ fn offscreen_smith_feedback() {
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 assert!(hud.render(&plan.build,&MatchResult::idle(0.0),game,None,None,None,None,
-                    [Some(&focus),views[1]],scaled,None));
+                    [Some(&focus),views[1]],scaled));
                 assert_eq!(hud.card_layer_active(), mode == crate::CardMode::Composed, "slot {} at {n}", focus.target_index);
                 assert_eq!(hud.card_gpu_active(), mode != crate::CardMode::Layered);
                 assert!(hud.detail_panel.is_some_and(|panel| !scaled.overlaps(panel)));
@@ -295,7 +293,7 @@ fn offscreen_smith_feedback() {
                 if n%4==3 {
                     hud.affix_details=false;
                     assert!(hud.render(&plan.build,&MatchResult::idle(0.0),game,None,None,None,None,
-                        [None,None],Feedback::default(),None));
+                        [None,None],Feedback::default()));
                     assert!(!hud.card_layer_active());
                 }
                 worst=worst.max(tick.elapsed());

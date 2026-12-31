@@ -31,8 +31,7 @@ fn offscreen_expertise_feedback() {
         assert_eq!(scene, Scene::Expertise);
         tracker.observe_frame(scene, Some(class));
         tracker.observe_frame(scene, Some(class));
-        let confirmed = crate::expertise::confirmed(None, tracker.actionable());
-        let view = crate::expertise::read(&f, &build, variant, confirmed).unwrap();
+        let view = crate::expertise::read(&f, &build, variant).unwrap();
         assert!(view.matched());
         assert!(layer.render(
             &build,
@@ -44,7 +43,6 @@ fn offscreen_expertise_feedback() {
             Some(view),
             [None, None],
             Feedback::default(),
-            confirmed,
         ));
         assert!(layer.window_shown);
         assert_eq!(
@@ -60,7 +58,7 @@ fn offscreen_expertise_feedback() {
         println!("{name} {}", view.summary());
     }
     tracker.observe(Scene::Unknown);
-    assert!(!Feedback::default().visible_in(tracker.actionable(), true, false));
+    assert!(!Feedback::default().visible_in(tracker.actionable(), true));
     layer.set_window_active(false);
     assert!(!layer.window_shown);
 }

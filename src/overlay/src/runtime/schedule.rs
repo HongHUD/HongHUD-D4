@@ -5,7 +5,7 @@ use crate::{
     affix::{AffixScanner, EquipmentFocus},
     build_data::GearAffixes,
     capture::{CapturePace, CaptureStatus},
-    character_class::{ClassFrame, ClassTracker},
+    character_class::ClassFrame,
     paragon::Frame,
     scene::{PanelInput, Scene, SceneTracker},
     talisman,
@@ -15,13 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Observations belong to the game surface, never to the selected guide.
-/// A valid cached frame can retain a confirmed scene but cannot confirm a
-/// pending one or start a fresh scan. A surface change invalidates both.
+/// Most page observations belong to the surface. A mechanic tab also
+/// requires the matching target in the selected guide.
 #[derive(Default)]
 pub(crate) struct Observations {
     pub scenes: crate::scene::SceneTracker,
-    pub classes: ClassTracker,
     pub warplan: BranchChange,
     ready: bool,
 }
@@ -30,19 +28,20 @@ impl Observations {
         self.ready
     }
 
-    pub(crate) fn remember_canvas(&mut self, frame: &Frame<'_>) {
-        if self.ready {
-            self.classes
-                .remember_canvas(frame, self.scenes.actionable());
-        }
-    }
-
-    pub(crate) fn reset_context(&mut self, surface_changed: bool) {
-        if surface_changed {
+    pub(crate) fn reset_context(
+        &mut self,
+        surface_changed: bool,
+        mechanic: Option<crate::character_class::CharacterClass>,
+    ) {
+        let foreign = |scene| matches!(scene, Scene::Mechanic(tab) if Some(tab) != mechanic);
+        if surface_changed || foreign(self.scenes.observed()) || foreign(self.scenes.stable()) {
+            // Dropping only a pending tab could expose a contradicted older
+            // page. Wait for new pixels without releasing the exit guard.
             self.scenes.interrupt();
-            self.warplan = BranchChange::default();
-            self.classes.interrupt_sampling();
             self.ready = false;
+        }
+        if surface_changed {
+            self.warplan = BranchChange::default();
         }
     }
 
@@ -53,7 +52,7 @@ impl Observations {
     ) -> (bool, bool) {
         if self.ready && (!dimensions_match || status.invalidates()) {
             // Never combine a vote from before a capture fault with one after it.
-            self.reset_context(true);
+            self.reset_context(true, None);
         }
         let fresh = dimensions_match && matches!(status, CaptureStatus::NewFrame);
         self.ready |= fresh;
@@ -110,7 +109,7 @@ impl BranchChange {
     }
 }
 
-/// One decision per tick, after input revocation and class observation. A
+/// One decision per tick, after input revocation and page observation. A
 /// retained worker (e.g. a board in transition) is not permission to draw.
 #[derive(Clone, Copy)]
 pub(crate) struct FrameAccess<'a> {
@@ -134,7 +133,7 @@ pub(crate) enum MapTask {
 }
 
 impl<'a> FrameAccess<'a> {
-    pub(crate) fn new(tracker: &'a SceneTracker, enabled: bool, blocked: bool) -> Self {
+    pub(crate) fn new(tracker: &'a SceneTracker, enabled: bool) -> Self {
         // Returning from selection/disconnect must not start a hidden global
         // job while the first new page is still waiting for confirmation.
         let restricted = tracker.exit_check_only();
@@ -144,7 +143,7 @@ impl<'a> FrameAccess<'a> {
         Self {
             tracker,
             show,
-            active: show && !blocked && !restricted,
+            active: show && !restricted,
         }
     }
 
@@ -160,7 +159,7 @@ impl<'a> FrameAccess<'a> {
         previous.next(self.tracker, self.active, fading)
     }
 
-    /// Map terrain is independent of the selected class. It can use direct
+    /// Map terrain is independent of the selected guide. It can use direct
     /// HUD/map evidence, but never the historical scene behind a modal.
     pub(crate) fn map_task(self, enabled: bool, fresh: bool, recheck: bool) -> MapTask {
         let scene = self.tracker.observed();
@@ -339,7 +338,7 @@ impl<'a> CardTask<'a> {
         let equipment = matches!(self, Self::Equipment(..));
         let changed = match self {
             Self::Skip => {
-                // A class conflict, capture loss or visibility change can
+                // A capture loss or visibility change can
                 // interrupt the global scanner without changing page mode.
                 let changed = scanner.clear();
                 scanner.retire_cancelled();
@@ -409,7 +408,6 @@ pub(crate) struct CaptureHints {
     pub card_due: bool,
     pub map_interval: Option<Duration>,
     pub confirm_scene: bool,
-    pub class_delay: Option<Duration>,
 }
 impl CaptureHints {
     pub(crate) fn apply(
@@ -428,9 +426,6 @@ impl CaptureHints {
         }
         if self.confirm_scene {
             pace.expedite_confirmation(now);
-        }
-        if let Some(delay) = self.class_delay {
-            pace.expedite(now, delay);
         }
     }
 }
@@ -462,7 +457,7 @@ mod tests {
             exit_check_only: true,
             ..Default::default()
         });
-        let access = FrameAccess::new(&tracker, true, false);
+        let access = FrameAccess::new(&tracker, true);
         assert!(!access.show && !access.show_boss(false));
         assert_eq!(access.card_policy(), CardPolicy::Skip);
         assert!(!access.can_craft(WorkMode::Idle, false));
@@ -470,7 +465,7 @@ mod tests {
         assert_eq!(access.map_task(true, true, false), MapTask::Clear);
         // A valid negative on a fresh primary pass retains normal chat-card policy.
         tracker.gpu = Some(crate::capture::Evidence::default());
-        assert_eq!(FrameAccess::new(&tracker, true, false).card_policy(), CardPolicy::AllowGlobal);
+        assert_eq!(FrameAccess::new(&tracker, true).card_policy(), CardPolicy::AllowGlobal);
     }
 
     #[test]
@@ -478,24 +473,24 @@ mod tests {
         for scene in [Scene::GameplayHud, Scene::WorldMap] {
             let mut tracker = SceneTracker::default();
             tracker.observe(scene);
-            let access = FrameAccess::new(&tracker, true, true);
+            let access = FrameAccess::new(&tracker, true);
             assert_eq!(access.map_task(true, true, false), MapTask::Observe(scene));
             assert_eq!(access.map_task(true, false, false), MapTask::Poll);
             assert_eq!(access.map_task(true, false, true), MapTask::Observe(scene));
             assert_eq!(access.map_task(false, true, true), MapTask::Clear);
             assert_eq!(
-                FrameAccess::new(&tracker, false, false).map_task(true, true, true),
+                FrameAccess::new(&tracker, false).map_task(true, true, true),
                 MapTask::Clear
             );
             tracker.observe(scene);
             tracker.observe(Scene::Equipment);
             assert_eq!(
-                FrameAccess::new(&tracker, true, false).map_task(true, true, false),
+                FrameAccess::new(&tracker, true).map_task(true, true, false),
                 MapTask::Clear
             );
             tracker.observe(Scene::Disconnected);
             assert_eq!(
-                FrameAccess::new(&tracker, true, false).map_task(true, false, true),
+                FrameAccess::new(&tracker, true).map_task(true, false, true),
                 MapTask::Clear
             );
         }
@@ -506,7 +501,7 @@ mod tests {
         let mut seen = Observations::default();
         let now = Instant::now();
         seen.warplan.leave(Some("old".into()), now);
-        seen.reset_context(false);
+        seen.reset_context(false, None);
         assert!(!seen.warplan.can_read());
         assert!(!seen.warplan.accept(Some("new")));
         seen.warplan.observe(Scene::Warplan, now);
@@ -516,7 +511,7 @@ mod tests {
         assert!(!seen.warplan.accept(Some("old")));
         assert!(!seen.warplan.can_read());
         seen.warplan.observe(Scene::Warplan, now);
-        seen.reset_context(false);
+        seen.reset_context(false, None);
         assert!(seen.warplan.can_read());
         assert!(seen.warplan.accept(Some("new")));
         assert!(seen.warplan.can_read());
@@ -528,7 +523,7 @@ mod tests {
         seen.warplan.observe(Scene::GameplayHud, now);
         assert!(seen.warplan.can_read());
         seen.warplan.leave(None, now);
-        seen.reset_context(true);
+        seen.reset_context(true, None);
         assert!(seen.warplan.can_read());
     }
 
@@ -549,7 +544,6 @@ mod tests {
                 card_due: comparison,
                 map_interval: map.map(Duration::from_millis),
                 confirm_scene: confirm,
-                class_delay: None,
             }
             .apply(&mut pace, now, CaptureStatus::NewFrame, mode);
             assert!(
@@ -588,7 +582,7 @@ mod tests {
             let mut tracker = SceneTracker::default();
             tracker.observe(scene);
             tracker.observe(scene);
-            FrameAccess::new(&tracker, enabled, false).card_policy()
+            FrameAccess::new(&tracker, enabled).card_policy()
         };
         for scene in [
             Scene::Idle,
@@ -646,6 +640,32 @@ mod tests {
 }
 
 #[test]
+fn selecting_a_different_mechanic_revokes_only_guide_dependent_observations() {
+    use crate::character_class::CharacterClass::{Paladin, Rogue};
+    use CaptureStatus::*;
+    let tab = Scene::Mechanic(Rogue);
+    for previous in [Scene::CharacterSelection, Scene::Equipment, tab] {
+        for choice in [None, Some(Paladin), Some(Rogue)] {
+            let mut seen = Observations::default();
+            seen.capture(NewFrame, true);
+            seen.scenes.observe(previous);
+            seen.scenes.observe(previous);
+            seen.scenes.observe(tab);
+            seen.reset_context(false, choice);
+            let retained = choice == Some(Rogue);
+            assert_eq!(seen.capture(Unchanged, true), (false, retained));
+            assert_eq!(seen.scenes.awaiting_game(), previous.ends_character());
+            let access = FrameAccess::new(&seen.scenes, seen.has_frame());
+            assert_eq!(access.page(), if retained && previous == tab { tab } else { Scene::Idle });
+            if !retained {
+                assert_eq!(access.card_policy(), CardPolicy::Skip);
+                assert_eq!(seen.scenes.observed(), Scene::Unknown);
+            }
+        }
+    }
+}
+
+#[test]
 fn same_surface_can_reuse_confirmed_context_but_not_advance_a_pending_scene() {
     use crate::scene::Scene;
     use CaptureStatus::*;
@@ -654,13 +674,13 @@ fn same_surface_can_reuse_confirmed_context_but_not_advance_a_pending_scene() {
         assert_eq!(seen.capture(NewFrame, true), (true, true));
         seen.scenes.observe(Scene::Equipment);
     }
-    seen.reset_context(false);
+    seen.reset_context(false, None);
     for _ in 0..30 {
         assert_eq!(seen.capture(Unchanged, true), (false, true));
         assert_eq!(seen.scenes.actionable(), Scene::Equipment);
     }
     seen.scenes.observe(Scene::Temper);
-    seen.reset_context(false);
+    seen.reset_context(false, None);
     assert_eq!(seen.capture(Unchanged, true), (false, true));
     assert_eq!(seen.scenes.actionable(), Scene::Idle);
     for (status, dimensions, surface) in [
@@ -672,7 +692,7 @@ fn same_surface_can_reuse_confirmed_context_but_not_advance_a_pending_scene() {
         seen.capture(NewFrame, true);
         seen.scenes.observe(Scene::Equipment);
         seen.scenes.observe(Scene::Equipment);
-        seen.reset_context(surface);
+        seen.reset_context(surface, None);
         assert_eq!(seen.capture(status, dimensions), (false, false));
         assert_eq!(seen.capture(Unchanged, true), (false, false));
         assert_eq!(seen.scenes.actionable(), Scene::Unknown);
@@ -692,7 +712,7 @@ fn invalid_frame_revokes_access_without_releasing_the_lobby_guard() {
         for status in [Unchanged, InvalidFrame, Error, Unchanged] {
             let (fresh, usable) = seen.capture(status, true);
             assert!(!fresh && !usable);
-            let access = FrameAccess::new(&seen.scenes, usable, false);
+            let access = FrameAccess::new(&seen.scenes, usable);
             assert!(!access.show && access.page() == Scene::Idle);
             assert_eq!(access.card_policy(), CardPolicy::Skip);
             assert_eq!(access.map_task(true, fresh, true), MapTask::Clear);

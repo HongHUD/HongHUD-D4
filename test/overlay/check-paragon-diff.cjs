@@ -4,6 +4,7 @@
 // node check-paragon-diff.cjs [--phase6] <manifest> <before.jsonl> <after.jsonl> [<before> <after> ...]
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
+const {checkGuideFields} = require('./replay-fields.cjs');
 const {createHash} = require('node:crypto');
 const args = process.argv.slice(2);
 const review = args[0] === '--phase6' ? require('../baselines/phase6-paragon.json') : null;
@@ -31,12 +32,17 @@ if (review) {
   for (const run of review.runs) pending.set(run.centersSha256, run);
   assert.equal(pairs.length, 2 * review.runs.length, 'Supply each reviewed pair once');
 }
-function load(file) {
+function load(file, historical = false) {
   const rows = fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).map(JSON.parse);
   assert.deepEqual(rows.map(r => r.id), ids, file);
   return rows.map((r, i) => {
     assert.deepEqual(r.size, inputs[i].client.slice(2), r.id);
-    assert.ok(r.scene.startsWith('Paragon(') && r.board_start.event === 'waiting_paragon_class', r.id);
+    assert.ok(r.scene.startsWith('Paragon('), r.id);
+    if (historical && Object.hasOwn(r, 'board_start')) {
+      assert.equal(r.board_start.event, 'waiting_paragon_class', r.id);
+    } else if (!historical) {
+      checkGuideFields(r);
+    }
     const {solve_us, render_us, centers, ...display} = r.board_draw;
     assert.equal(centers.length, display.marks, r.id);
     return {centers, display, scene:r.scene};
@@ -45,7 +51,7 @@ function load(file) {
 const totals = {originals:ids.length, runs:0, labels:0, hints:0, centers:0, unknown:{}};
 let observedNames;
 for (let i = 0; i < pairs.length; i += 2) {
-  const old = load(pairs[i]), current = load(pairs[i + 1]);
+  const old = load(pairs[i], true), current = load(pairs[i + 1]);
   const key = digest(old.map(row => row.centers));
   const run = pending.get(key);
   if (review) assert.ok(pending.delete(key), 'Repeated or unrecognized baseline for ' + review.revision);

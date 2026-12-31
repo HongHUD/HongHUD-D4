@@ -178,19 +178,13 @@ impl Guide {
         })
     }
 
-    /// Waiting and active ticks report the same selection identity. Delay
-    /// reading hero details until a desktop is actually listening.
+    /// Waiting and active ticks report the same manual selection.
     pub(super) fn publish(
         &mut self,
         layer: &Layer,
         state: OverlayState,
-        game_class: Option<crate::character_class::CharacterClass>,
-        reset_character: bool,
+        clear_history: bool,
         issue: Option<crate::affix::AffixIssue>,
-        details: impl FnOnce() -> (
-            Option<crate::hero_select::Details>,
-            Option<crate::hero_select::Details>,
-        ),
     ) {
         if self.last_state != Some(state)
             && telemetry::event(Level::Info, "overlay_state_changed", state.id())
@@ -198,7 +192,6 @@ impl Guide {
             self.last_state = Some(state);
         }
         if let Some(desktop) = &mut self.desktop {
-            let (hero, previous_hero) = details();
             desktop.publish(DesktopStatus {
                 session_id: None,
                 revision: self.revision,
@@ -208,10 +201,7 @@ impl Guide {
                 visibility_requested: layer.overlay.visibility.requested(),
                 state,
                 error: self.error.clone(),
-                game_class: game_class.map(|class| class.id()),
-                hero,
-                previous_hero,
-                reset_character,
+                clear_history,
                 affix_issue: issue.map(crate::affix::AffixIssue::message),
             });
         }

@@ -240,6 +240,30 @@ pub(crate) fn body_edges(
 }
 
 impl CardLocator {
+    fn retry_equipment_in_color(cursor_x: i32, candidates: usize, has_comparison: bool) -> bool {
+        cursor_x < 0 && candidates >= 2 && !has_comparison
+    }
+
+    /// A merchant list can have stronger luminance rails than the actual
+    /// comparison. Only retry an ambiguous pair, never a blank panel. With
+    /// no cursor, the colour pass needs a unique equipped banner and both
+    /// power labels. Do not use the vendor strip to invent a focus side.
+    pub(crate) fn find_equipment(
+        &mut self,
+        frame: &[u8],
+        size: (usize, usize),
+        cursor_x: i32,
+    ) -> Option<LocatedCards> {
+        let cards = self.find::<false>(frame, size, cursor_x);
+        let has_comparison = cards.is_some_and(|pair| pair.equipped.is_some());
+        if !Self::retry_equipment_in_color(cursor_x, self.candidates.len(), has_comparison) {
+            return cards;
+        }
+        self.find_global(frame, size, -1)
+            .filter(|c| c.equipped.is_some())
+            .or(cards)
+    }
+
     /// Global card searches include menu, map and combat frames. A dark
     /// rectangle alone should never start the OCR worker on those pages.
     /// The label only admits candidates. OCR still has to resolve the type,
@@ -919,6 +943,20 @@ mod tests {
         let cards = locator.find_inventory(&frame, SIZE, 785).unwrap();
         assert!((449..=471).contains(&cards.hovered.x));
         assert!(cards.equipped.unwrap().x < cards.hovered.x);
+    }
+
+    #[test]
+    fn color_retry_requires_ambiguous_candidates_without_a_cursor_or_pair() {
+        let retry = CardLocator::retry_equipment_in_color;
+        assert!(!retry(-1, 0, false));
+        assert!(!retry(-1, 1, false));
+        for candidates in [2, 3] {
+            // No result and a lone focus card both lack a comparison.
+            assert!(retry(-1, candidates, false));
+            assert!(!retry(-1, candidates, true));
+            assert!(!retry(0, candidates, false));
+            assert!(!retry(1, candidates, false));
+        }
     }
 
     #[test]

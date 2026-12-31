@@ -48,7 +48,11 @@ mod tests {
             serde_json::from_str(json).unwrap();
         assert_eq!(entries.len(), SYMBOLS.len());
         assert_eq!(entries["ResolutionTooLow"][2], "识别已暂停，请将游戏画面高度调至 1080 像素或以上");
-        assert_eq!(entries["WaitingParagonClass"][2], "请切到技能页确认职业，再返回巅峰盘");
+        assert!(!entries.contains_key("ClassMismatch"));
+        assert!(!entries.contains_key("WaitingParagonClass"));
+        for state in ["WaitingExpertise", "ExpertiseTarget"] {
+            assert!(entries[state][2].as_str().unwrap().starts_with("职业机制"));
+        }
         let ids: std::collections::HashSet<_> = entries
             .values()
             .map(|entry| entry[0].as_str().unwrap())

@@ -1,7 +1,7 @@
 //! Observe the real page first. Never force a map or splice a minimap crop.
 use super::sequence::Recording;
 use crate::{
-    character_class::{ClassFrame, ClassTracker},
+    character_class::ClassFrame,
     desktop_session::{DesktopSession, Selection},
     matcher::RectI,
     overlay::Direct2DOverlay,
@@ -109,21 +109,20 @@ impl Replay {
             layer
         });
         let mut single = SceneTracker::default();
-        let (tracker, identity, now) = if let Some(seq) = sequence {
+        let (tracker, now) = if let Some(seq) = sequence {
             seq.observation()
         } else {
             single.observe_frame(observed, Some(class));
-            (&single, ClassTracker::default().status(), Instant::now())
+            (&single, Instant::now())
         };
-        let owner = sequence.and_then(|s| s.class_access().1);
         let (access, mode) = if let Some(seq) = sequence.filter(|_| self.enabled) {
-            seq.guide_access(&selection.build.class_name)
+            seq.access(self.enabled)
         } else {
-            let access = FrameAccess::new(tracker, self.enabled, false);
+            let access = FrameAccess::new(tracker, self.enabled);
             (access, access.next_mode(WorkMode::Idle, || false))
         };
         if let Some((report, ..)) = &mut self.reports {
-            report.observe(tracker, identity, now, access, mode, "not_run", None, None);
+            report.observe(tracker, now, access, mode, "not_run", None, None);
         }
         let task = access.map_task(layer.hellwyrm.enabled(), true, false);
         let start = Instant::now();
@@ -182,7 +181,6 @@ impl Replay {
                 &selection.build,
                 selection.variant,
                 &self.plans,
-                owner,
                 access.page(),
                 class.gpu,
                 &mut BranchChange::default(),
@@ -202,10 +200,10 @@ impl Replay {
             // not imply that a game card was published or its OCR finished.
             display.feedback.bounds = card_bounds;
             if let Some((report, ..)) = &mut self.reports {
-                layer.replay_submit(&selection.build, frame, &display, owner);
+                layer.replay_submit(&selection.build, frame, &display);
                 report.submitted();
             } else {
-                layer.replay_paint(&selection.build, frame, &display, owner);
+                layer.replay_paint(&selection.build, frame, &display);
             }
             let pixels = layer.replay_pixels();
             let ink = |x: i32, y: i32, w: i32, h: i32| {
@@ -255,7 +253,7 @@ impl Replay {
             });
             if self.reports.is_none() && std::env::var_os("D4_REAL_HUD_SURFACE").is_some() {
                 data["status_surface"] = json!(layer.verify_status_surface(
-                    &selection.build, frame, &display, owner,
+                    &selection.build, frame, &display,
                 ));
             }
         }
@@ -268,7 +266,6 @@ impl Replay {
                     frame,
                     &display,
                     now,
-                    identity,
                     Snapshot {
                         layer: access.show.then_some(layer),
                         fresh: true,

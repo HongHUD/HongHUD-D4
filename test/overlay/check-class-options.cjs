@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {createHash} = require('node:crypto');
 const base = require('../baselines/phase7-expertise.json');
+const {checkGuideFields} = require('./replay-fields.cjs');
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const args = process.argv.slice(2);
@@ -46,7 +47,7 @@ for (const ref of base.samples) {
     const s = row.class_options;
     assert.ok(s?.preview && !s.guidance && s.authorized === 'Idle', label);
     assert.equal(s.input, ref.input, label);
-    assert.equal(s.owner, build.class, label);
+    checkGuideFields(row);
     // A pending controller page has no scan permission. The two keyboard
     // stills can run the no-pointer global detector before confirmation.
     const pendingPad = ref.input === 'Xbox';

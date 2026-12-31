@@ -3,8 +3,6 @@
 //! the two Spirit Hall roles and the three minion groups are independent.
 use crate::{
     build_data::{class_mechanics::definition, BuildData},
-    character_class::{CharacterClass, ClassFrame},
-    scene::Scene,
     scene_symbols,
 };
 
@@ -101,51 +99,31 @@ impl Plan {
             && self.goals.iter().any(|g| g.enchant_node == Some(node.id))
     }
 
-    pub fn visible(&self, scene: Scene, class: Option<CharacterClass>) -> Option<CharacterClass> {
-        // Use the authorized page. Reclassifying raw pixels here discards
-        // the shoulder pair and can disagree with the current GPU observation.
-        match scene {
-            Scene::Mechanic(owner) if !self.goals.is_empty() && class == Some(owner) => Some(owner),
-            _ => None,
-        }
-    }
-}
-
-pub(crate) fn page(frame: ClassFrame<'_>) -> Option<CharacterClass> {
-    let class = frame.selected_mechanic()?;
-    // Both have more precise readers that also handle covered content.
-    (!matches!(class, CharacterClass::Barbarian | CharacterClass::Warlock)).then_some(class)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paragon::Frame;
+    use crate::character_class::{CharacterClass, ClassFrame};
+
     #[test]
     fn only_the_active_emblem_opens_the_mechanic_page() {
         for (name, expected) in [
-            ("tab-paladin-oath-full", Some(CharacterClass::Paladin)),
-            ("tab-paladin-tree", None),
-            ("tab-paladin-bag", None),
-            ("warlock-shards", None),
-            ("expertise-current", None),
+            ("tab-paladin-oath-full", true),
+            ("tab-paladin-tree", false),
+            ("tab-paladin-bag", false),
+            ("warlock-shards", false),
+            ("expertise-current", false),
         ] {
-            let mut im = image::open(format!("../../test/fixtures/class/{name}.png"))
-                .unwrap()
-                .into_rgba8();
-            for p in im.pixels_mut() {
-                p.0.swap(0, 2);
-            }
-            let f = Frame {
-                pixels: &im,
-                width: 2560,
-                height: 1440,
-            };
-            let page = page(ClassFrame::new(f.pixels, f.width, f.height).unwrap());
-            assert_eq!(page, expected, "{name}");
-            assert_eq!(Plan::default().visible(page.map_or(Scene::Unknown, Scene::Mechanic), expected), None);
+            let mut im = image::open(format!("../../test/fixtures/class/{name}.png")).unwrap().into_rgba8();
+            for p in im.pixels_mut() { p.0.swap(0, 2); }
+            let mut frame = ClassFrame::new(im.as_raw(), im.width() as _, im.height() as _).unwrap();
+            assert!(frame.mechanic_tab().is_none());
+            frame.mechanic = Some(CharacterClass::Paladin);
+            assert_eq!(frame.mechanic_tab().is_some(), expected, "{name}");
         }
     }
+
     #[test]
     #[ignore = "requires D4_IMPORT_EXPORT"]
     fn enchantments_only_light_selected_base_skills() {

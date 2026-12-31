@@ -79,9 +79,7 @@ fn offscreen_warplan_feedback() {
             Some(&view),
             None,
             [None, None],
-            Feedback::default(),
-            None
-        ));
+            Feedback::default()));
         assert!(layer.window_shown);
         assert_eq!(
             unsafe { SendMessageW(layer.hwnd, WM_NCHITTEST, WPARAM(0), LPARAM(0)).0 },
@@ -137,7 +135,7 @@ fn offscreen_warplan_feedback() {
             image::imageops::replace(&mut after, &rank, 1384, 714);
             for (pixels, number, gap) in [(&after, 1, 4), (&image, 0, 5)] {
                 tracker.observe(Scene::Idle);
-                assert!(!Feedback::default().visible_in(tracker.actionable(), true, false));
+                assert!(!Feedback::default().visible_in(tracker.actionable(), true));
                 let changed = Frame {
                     pixels: pixels.as_raw(),
                     width: 2048,
@@ -158,7 +156,7 @@ fn offscreen_warplan_feedback() {
         }
         if file == "whispers-choice" {
             tracker.observe(Scene::Unknown);
-            assert!(!Feedback::default().visible_in(tracker.actionable(), true, false));
+            assert!(!Feedback::default().visible_in(tracker.actionable(), true));
             layer.set_window_active(false);
             assert!(!layer.window_shown);
         }

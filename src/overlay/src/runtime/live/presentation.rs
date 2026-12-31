@@ -144,7 +144,6 @@ impl Layer {
                 target,
                 overlay_frame,
                 &publication.content,
-                frame.evidence.game_class,
                 || self.presentation.authorize(target, windows.foreground()),
             );
             if std::mem::take(&mut self.presentation.cancelled) {

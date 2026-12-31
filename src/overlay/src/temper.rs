@@ -234,8 +234,8 @@ mod tests {
             assert_eq!(view.located, expected.map(Some));
             assert_eq!(view.lines().collect::<Vec<_>>(), expected.map(|y| (208, i32::from(y) + 17, 190)));
             let state = Feedback { temper: Some(view), ..Default::default() };
-            assert!(state.visible_in(tracker.actionable(), true, false));
-            assert!(!state.visible_in(Scene::Equipment, true, false));
+            assert!(state.visible_in(tracker.actionable(), true));
+            assert!(!state.visible_in(Scene::Equipment, true));
             assert!(state.summary().contains("制作候选") && state.summary().contains("攻略目标"));
             assert!(state.summary().contains("胸甲 生命上限 1500"));
             assert!(state.summary().contains("头盔、裤子 护甲值 2000"));

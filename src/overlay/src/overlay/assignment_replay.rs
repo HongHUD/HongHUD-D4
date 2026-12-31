@@ -1,5 +1,5 @@
 //! Native WGC replay; input images have the rest of the game masked.
-//! The confirmed character is a separate input, never inferred from masks.
+//! The current guide provides skill targets. The bar provides actual slot locations.
 use super::*;
 use crate::character_class::ClassFrame;
 use crate::paragon::Frame;
@@ -92,7 +92,7 @@ fn seasonal_assignment_reuses_pixels_but_not_a_previous_plan() {
         (4, 4, vec![(1238, 2), (1154, 3)], vec![]),
     ] {
         let variant = &build.variants[idx];
-        let v = reader.read(&f, variant, Some("Barbarian"), bar).unwrap();
+        let v = reader.read(&f, variant, bar).unwrap();
         assert_eq!(centers(v, variant), marks);
         let summary = v.summary(variant).unwrap();
         println!("25BM/{} {summary}", idx + 1);
@@ -101,7 +101,6 @@ fn seasonal_assignment_reuses_pixels_but_not_a_previous_plan() {
         for name in missing {
             assert!(summary.contains(&format!("{name} 未装")));
         }
-        assert!(reader.read(&f, variant, Some("Druid"), bar).is_none());
     }
 }
 
@@ -137,7 +136,7 @@ fn assignment_changes_realms_with_the_same_class_and_reader() {
         let f = frame(pixels);
         assert_eq!(scene(&f), Scene::Assignment);
         let variant = &build.variants[index];
-        let view = reader.read(&f, variant, Some("Barbarian"), pose(&f)).unwrap();
+        let view = reader.read(&f, variant, pose(&f)).unwrap();
         assert_eq!(view.summary(variant).as_deref(), Some(text));
         assert_eq!(centers(view, variant), marks);
     }
@@ -150,7 +149,6 @@ fn assignment_routes_with_and_without_hover_and_drops_unseen_slots() {
     let variant = &build.variants[4];
     let mut reader = Reader::default();
     let mut tracker = SceneTracker::default();
-    let class = Some("Barbarian");
     let mut feedback = Feedback::default();
     for name in ["assign", "assign-kick"] {
         let mut data = pixels(name);
@@ -162,9 +160,7 @@ fn assignment_routes_with_and_without_hover_and_drops_unseen_slots() {
             assert_eq!(tracker.actionable(), Scene::Idle);
         }
         let bar = pose(&f);
-        assert!(reader.read(&f, variant, None, bar).is_none());
-        assert!(reader.read(&f, variant, Some("Rogue"), bar).is_none());
-        let view = reader.read(&f, variant, class, bar).unwrap();
+        let view = reader.read(&f, variant, bar).unwrap();
         println!(
             "{name}: {:?} {:?}",
             view.summary(variant),
@@ -179,39 +175,38 @@ fn assignment_routes_with_and_without_hover_and_drops_unseen_slots() {
             [(1238, 2), (1154, 3)]
         );
         feedback.assignment = Some(view);
-        assert!(!feedback.visible_in(page, false, false));
-        assert!(!feedback.visible_in(page, true, true));
-        assert!(!feedback.visible_in(Scene::Equipment, true, false));
+        assert!(!feedback.visible_in(page, false));
+        assert!(!feedback.visible_in(Scene::Equipment, true));
         let other = &build.variants[0];
         assert!(reader
-            .read(&f, other, class, bar)
+            .read(&f, other, bar)
             .unwrap()
             .summary(other)
             .unwrap()
             .contains("钢铁之肤 未装"));
-        assert_eq!(reader.read(&f, variant, class, bar), Some(view));
+        assert_eq!(reader.read(&f, variant, bar), Some(view));
         for y in 1300..1380 {
             data[(y * 2560 + 1115) * 4..(y * 2560 + 1194) * 4].fill(0);
         }
         let f = frame(&data);
         let bar = pose(&f);
-        let partial = reader.read(&f, variant, class, bar).unwrap();
+        let partial = reader.read(&f, variant, bar).unwrap();
         assert_eq!(centers(partial, variant), [(1238, 2)]);
         assert_eq!(
             partial.summary(variant).unwrap(),
             "技能栏 4/6 同位 · 战吼 3→2 · 1 项待确认"
         );
         assert!(!reader
-            .read(&f, other, class, bar)
+            .read(&f, other, bar)
             .unwrap()
             .summary(other)
             .unwrap()
             .contains("未装"));
         data[1300 * 2560 * 4..].fill(0);
         let f = frame(&data);
-        assert!(reader.read(&f, variant, class, pose(&f)).is_none());
+        assert!(reader.read(&f, variant, pose(&f)).is_none());
     }
-    assert!(feedback.visible_in(tracker.actionable(), true, false));
+    assert!(feedback.visible_in(tracker.actionable(), true));
     for name in [
         "tree-side",
         "tree-full",
@@ -224,9 +219,9 @@ fn assignment_routes_with_and_without_hover_and_drops_unseen_slots() {
         let f = frame(&data);
         let page = scene(&f);
         assert_ne!(page, Scene::Assignment);
-        assert!(reader.read(&f, variant, class, pose(&f)).is_none());
+        assert!(reader.read(&f, variant, pose(&f)).is_none());
         tracker.observe(page);
-        assert!(!feedback.visible_in(tracker.actionable(), true, false));
+        assert!(!feedback.visible_in(tracker.actionable(), true));
     }
     let mut data = pixels("assign");
     for y in 1120..1200 {
@@ -234,7 +229,7 @@ fn assignment_routes_with_and_without_hover_and_drops_unseen_slots() {
     }
     assert!(!assignment::page(&frame(&data)));
     let f = frame(&data);
-    assert!(reader.read(&f, variant, class, pose(&f)).is_none());
+    assert!(reader.read(&f, variant, pose(&f)).is_none());
 }
 
 #[test]
@@ -260,7 +255,7 @@ fn offscreen_assignment_only_marks_swapped_skills_and_clears_on_exit() {
     for name in ["assign", "assign-kick", "tree-side"] {
         let data = pixels(name);
         let f = frame(&data);
-        let assignment = reader.read(&f, &build.variants[4], Some("Barbarian"), pose(&f));
+        let assignment = reader.read(&f, &build.variants[4], pose(&f));
         assert!(layer.render(
             &build,
             &MatchResult::idle(0.),
@@ -273,9 +268,7 @@ fn offscreen_assignment_only_marks_swapped_skills_and_clears_on_exit() {
             Feedback {
                 assignment,
                 ..Default::default()
-            },
-            Some(CharacterClass::Barbarian)
-        ));
+            }));
         let color = |x, y| unsafe { GetPixel(layer.mem_dc, x, y) }.0;
         for x in [1070, 1154, 1238, 1322, 1406, 1490] {
             let marked = name != "tree-side" && matches!(x, 1154 | 1238);
@@ -336,7 +329,6 @@ fn offscreen_arsenal_switches_targets_without_carrying_the_bar_or_old_line() {
         height: 1440,
     };
     let mut reader = Reader::default();
-    let class = Some(CharacterClass::Barbarian);
     let bar = pixels("seasonal-assign");
     let whirl = pixels("seasonal-assign-whirl-rim");
     let lunge = pixels("seasonal-assign-lunge-rim");
@@ -348,45 +340,42 @@ fn offscreen_arsenal_switches_targets_without_carrying_the_bar_or_old_line() {
     }
     let mut old_bar = None;
     let mut old_feedback = Feedback::default();
-    for (data, index, actual, expected) in [
-        (&bar, 4, class, None),
-        (&whirl, 4, class, Some((1190, 901, false))),
-        (&whirl, 3, class, Some((1069, 901, true))),
-        (&whirl, 2, class, None),
-        (&lunge, 4, class, Some((1046, 961, false))),
-        (&unlearned, 4, class, None),
-        (&eternal, 4, class, Some((1190, 936, false))),
-        (&whirl, 4, None, None),
-        (&whirl, 4, Some(CharacterClass::Rogue), None),
-        (&whirl, 4, class, Some((1190, 901, false))),
-        (&covered, 4, class, None),
-        (&whirl, 4, class, Some((1190, 901, false))),
-        (&bar, 4, class, None),
+    for (data, index, expected) in [
+        (&bar, 4, None),
+        (&whirl, 4, Some((1190, 901, false))),
+        (&whirl, 3, Some((1069, 901, true))),
+        (&whirl, 2, None),
+        (&lunge, 4, Some((1046, 961, false))),
+        (&unlearned, 4, None),
+        (&eternal, 4, Some((1190, 936, false))),
+        (&whirl, 4, Some((1190, 901, false))),
+        (&covered, 4, None),
+        (&whirl, 4, Some((1190, 901, false))),
+        (&bar, 4, None),
     ] {
         layer.variant_idx = index;
         let f = frame(data);
-        let (assignment, arsenal) = reader.views(&f, &build, index, actual.map(|c| c.id()), pose(&f));
+        let (assignment, arsenal) = reader.views(&f, &build, index, pose(&f));
         assert_eq!(arsenal.map(|v| (v.x, v.y, v.matched)), expected);
         let on_bar = std::ptr::eq(data, &bar);
         assert_eq!(assignment.is_some(), on_bar);
         let feedback = Feedback { assignment, arsenal, ..Default::default() };
         if on_bar { old_bar = assignment; }
         if arsenal.is_some() {
-            assert!(!Feedback { assignment: old_bar, ..feedback }.visible_in(Scene::Assignment, true, false));
-            assert!(!feedback.visible_in(Scene::Equipment, true, false));
-            assert!(!feedback.visible_in(Scene::Assignment, true, true));
-            assert!(!feedback.visible_in(Scene::Assignment, false, false));
+            assert!(!Feedback { assignment: old_bar, ..feedback }.visible_in(Scene::Assignment, true));
+            assert!(!feedback.visible_in(Scene::Equipment, true));
+            assert!(!feedback.visible_in(Scene::Assignment, false));
         }
         if !old_feedback.empty() && scene(&f) != Scene::Assignment {
-            assert!(!old_feedback.visible_in(scene(&f), true, false));
+            assert!(!old_feedback.visible_in(scene(&f), true));
         }
         old_feedback = feedback;
-        assert_eq!(feedback.visible_in(Scene::Assignment, true, false), on_bar || expected.is_some());
+        assert_eq!(feedback.visible_in(Scene::Assignment, true), on_bar || expected.is_some());
         // Force a blank submission on exit as an extra pixel-level check.
         // In the live loop the entire window is hidden immediately.
         assert!(layer.render(
             &build, &MatchResult::idle(0.), target, Some(data), None, None, None,
-            [None, None], feedback, actual,
+            [None, None], feedback,
         ));
         let color = |x, y| unsafe { GetPixel(layer.mem_dc, x, y) }.0;
         for y in [901, 936, 961] {
@@ -432,7 +421,7 @@ fn static_assignment_cost() {
     let f = frame(&data);
     let g = frame(&other);
     let bar = pose(&f);
-    let read = |r: &mut Reader| r.read(black_box(&f), variant, Some("Barbarian"), bar).unwrap();
+    let read = |r: &mut Reader| r.read(black_box(&f), variant, bar).unwrap();
     let mut reader = Reader::default();
     let expected = read(&mut reader);
     let sample = |name: &str, times: usize, check: &mut dyn FnMut()| {

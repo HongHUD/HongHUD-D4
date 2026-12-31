@@ -6,7 +6,7 @@ use serde_json::json;
 fn stale_or_malformed_commands_never_fall_through_to_selection() {
     for raw in [
         r#"{"variant":1,"build_key":7}"#,
-        r#"{"variant":0,"build_key":7,"linkHero":3}"#,
+        r#"{"variant":0,"build_key":8,"linkHero":3}"#,
         r#"{"variant":0,"build_key":8,"linkHero":null}"#,
         r#"{"variant":0,"build_key":8,"targetCard":3}"#,
         r#"{"variant":0,"build_key":8,"import":"ignored"}"#,
@@ -69,12 +69,8 @@ fn valid_commands_cover_every_webview_action() {
 fn panel_variants_and_library_actions_keep_the_wire_format() {
     let parse = |raw| Command::parse(raw, 8).unwrap();
     assert!(matches!(
-        parse(r#"{"variant":0,"build_key":8,"linkHero":4}"#),
-        Command::Variant { visit: Some(4), .. }
-    ));
-    assert!(matches!(
         parse(r#"{"variant":0,"build_key":8}"#),
-        Command::Variant { visit: None, .. }
+        Command::Variant { variant: 0, .. }
     ));
     assert!(matches!(
         parse(r#"{"boss":"preview"}"#),

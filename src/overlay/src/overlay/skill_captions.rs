@@ -361,7 +361,7 @@ fn real_eternal_captions_follow_the_tree_and_leave_its_rank_unpainted() {
         for p in img.pixels_mut() {
             p.0.swap(0, 2);
         }
-        matcher.set_skill_view(Some(ViewKind::Panel), true);
+        matcher.set_skill_view(Some(ViewKind::Panel));
         let m = matcher.acquire_bgra(img.as_raw(), 2560, 1440, (800., 800.));
         assert!(m.locked);
         assert!(layer.render(
@@ -373,9 +373,7 @@ fn real_eternal_captions_follow_the_tree_and_leave_its_rank_unpainted() {
             None,
             None,
             [None, None],
-            Feedback::default(),
-            Some(CharacterClass::Barbarian)
-        ));
+            Feedback::default()));
         for (id, cx, cy) in [(396, x, y), (487, a, b)] {
             let record = layer.rim_records.iter().find(|r| r.id == id).unwrap();
             let [rx, ry, _, _] = record.rim.unwrap();

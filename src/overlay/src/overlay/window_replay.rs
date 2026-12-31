@@ -122,7 +122,7 @@ fn hud_recovers_after_composition_loss() {
     let game = Direct2DOverlay::layer(800, 600, vec![]).unwrap();
     let target = WindowTarget { hwnd: game.hwnd, left: -30000, top: -30000, width: 800, height: 600 };
     let draw = |hud: &mut Direct2DOverlay, target, allow| {
-        hud.render_if(&build, target, None, &crate::runtime::Display::default(), None, || allow)
+        hud.render_if(&build, target, None, &crate::runtime::Display::default(), || allow)
     };
     assert!(draw(&mut hud, target, true));
     assert!(hud.composited_board());

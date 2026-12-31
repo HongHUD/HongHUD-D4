@@ -1,7 +1,7 @@
 //! User-initiated, local-only evidence. The rolling history contains decisions,
 //! never screenshots, OCR text, account names, paths or guide identifiers.
 use crate::{
-    character_class::{ClassFrame, ClassStatus},
+    character_class::ClassFrame,
     diagnostics_settings,
     matcher::RectI,
     paragon::Frame,
@@ -40,7 +40,6 @@ struct Sample {
     mode: WorkMode,
     policy: CardPolicy,
     task: &'static str,
-    identity: ClassStatus,
 }
 
 /// A valid desktop layer can outlive the pixels that produced it. A retained
@@ -97,7 +96,6 @@ impl Reporter {
     pub fn observe(
         &mut self,
         tracker: &crate::scene::SceneTracker,
-        identity: ClassStatus,
         at: Instant,
         access: FrameAccess<'_>,
         mode: WorkMode,
@@ -125,7 +123,6 @@ impl Reporter {
             mode,
             policy: access.card_policy(),
             task,
-            identity,
         });
     }
 
@@ -177,7 +174,6 @@ impl Reporter {
         frame: &Frame<'_>,
         display: &Display<'_>,
         now: Instant,
-        identity: ClassStatus,
         snapshot: Snapshot<'_>,
         variant: Option<&crate::build_data::BuildVariant>,
     ) {
@@ -478,12 +474,12 @@ impl Reporter {
                     "observed":format!("{:?}",s.observed), "stable":format!("{:?}",s.stable),
                     "awaiting_game":s.awaiting_game, "authorized":format!("{:?}",s.authorized),
                     "mode":format!("{:?}",s.mode), "card_policy":format!("{:?}",s.policy), "card_task":s.task,
-                    "panel_input":s.input, "pending":s.pending, "class":s.identity.class, "identity":s.identity,
+                    "panel_input":s.input, "pending":s.pending,
                 })
             })
             .collect();
         let capture = if cfg!(test) { "original_replay" } else { "WGC" };
-        let mut meta = json!({"format":3, "capture":capture, "width":w, "height":h,
+        let mut meta = json!({"format":4, "capture":capture, "width":w, "height":h,
             "frame_id":latest.frame_id, "source_time_100ns":latest.source_time_100ns,
             "fresh":snapshot.fresh, "presentation":presentation,
             "submission_id":receipt.map(|s| s.id),
@@ -494,7 +490,6 @@ impl Reporter {
                 "card_task":task, "card_present":snapshot.card_present,
                 "craft_allowed":snapshot.craft_allowed,
             })),
-            "identity":identity,
             "panel_scale_1440":h as f32/1440., "class_option_similarity_percent":scores,
             "class_options":feedback.mechanic_marks.marks.map(|m| m.map(|m| {
                 let r = mapped(anchor, m.rect);
@@ -541,11 +536,6 @@ impl Reporter {
                     meta["bag_icon_confidence"] = json!(c.bag_scores());
                     meta["bag_shift_1440"] = json!(c.bag().map(|tabs| tabs.shift));
                     meta["bag_selected"] = json!(c.bag().and_then(|tabs| tabs.selected));
-                    let emblem = c.emblem_reading();
-                    meta["class_emblem"] = json!(emblem.as_ref().and_then(|e| e.accepted()
-                        .map(|class| json!({"class":class.id(),"correlation":e.correlation}))));
-                    meta["class_emblem_match"] = json!(emblem);
-                    meta["class_weapon_layout"] = json!(c.equipment_class());
                     meta["evidence"] = json!({"bag":c.equipment_visible(),"stash":c.stash_visible(),
                         "gear_column":c.gear_column_visible(),"socketables":c.socketables_visible(),
                         "activity":c.activity_panel_visible(),"hud_center_1152":gpu.and_then(|g|g.hud),
@@ -557,7 +547,6 @@ impl Reporter {
                         }),
                         "character_panel":c.character_panel_visible()});
                 }
-                meta["skill_icon_confidence"] = json!(crate::skill_progress::identity::scores(&pixels,w,h,gpu.and_then(|g|g.bar_pose)));
                 for p in pixels.chunks_exact_mut(4) { p.swap(0,2); p[3] = 255; }
                 let save = |name: &str, data: &[u8]| image::save_buffer(dir.join(name), data, w as u32, h as u32,
                     image::ColorType::Rgba8).map_err(io::Error::other);
@@ -631,15 +620,13 @@ fn only_current_receipts_supply_drawn_geometry() {
 #[test]
 fn recent_decisions_distinguish_a_retained_scene_from_an_authorized_page() {
     let mut report = Reporter::default();
-    let identity = crate::character_class::ClassTracker::default().status();
     let mut tracker = crate::scene::SceneTracker::default();
     tracker.observe(Scene::Disconnected);
     for _ in 0..13 {
         tracker.observe(Scene::Unknown);
-        let access = FrameAccess::new(&tracker, true, false);
+        let access = FrameAccess::new(&tracker, true);
         report.observe(
             &tracker,
-            identity,
             Instant::now(),
             access,
             WorkMode::Idle,
@@ -670,15 +657,13 @@ fn report_is_opt_in_bounded_and_keeps_the_original_separate() {
         diagnostics_settings::unix_ms()
     ));
     let mut report = Reporter::default();
-    let identity = crate::character_class::ClassTracker::default().status();
     let now = Instant::now();
     let tracker = crate::scene::SceneTracker::default();
     for _ in 0..20 {
         report.observe(
             &tracker,
-            identity,
             now,
-            FrameAccess::new(&tracker, false, false),
+            FrameAccess::new(&tracker, false),
             WorkMode::Idle,
             "skip",
             None,
@@ -703,7 +688,6 @@ fn report_is_opt_in_bounded_and_keeps_the_original_separate() {
         },
         &display,
         now,
-        identity,
         Snapshot::default(),
         None,
     );
@@ -713,9 +697,9 @@ fn report_is_opt_in_bounded_and_keeps_the_original_separate() {
     let data: serde_json::Value =
         serde_json::from_slice(&fs::read(folder.join("scene.json")).unwrap()).unwrap();
     assert_eq!(data["history"].as_array().unwrap().len(), 12);
-    assert_eq!(data["identity"]["state"], "unknown");
-    assert_eq!(data["history"][11]["identity"], data["identity"]);
-    assert!(data["history"][11]["class"].is_null());
+    assert_eq!(data["format"], 4);
+    assert!(data.get("identity").is_none());
+    assert!(data["history"][11].get("class").is_none());
     for (file, color) in [
         ("game.png", [3, 2, 1, 255]),
         ("locations.png", [25, 245, 240, 255]),

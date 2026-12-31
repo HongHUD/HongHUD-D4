@@ -73,7 +73,7 @@ fn inactive(dir: &Path) -> bool {
     fs::read(dir.join("status.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .is_some_and(|s| s["visible"] == false && s["game_class"] == "Barbarian")
+        .is_some_and(|s| s["visible"] == false && s["error"].is_null())
 }
 
 // Find long gold strokes on all four sides. Only count pixels which changed
@@ -269,7 +269,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let wait = Instant::now();
         while !inactive(dir) {
             if wait.elapsed() > Duration::from_secs(3) {
-                return Err("engine did not reset or class unconfirmed".into());
+                return Err("engine did not reset for the selected guide".into());
             }
             sleep(Duration::from_millis(10));
         }

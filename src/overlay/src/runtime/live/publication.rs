@@ -5,7 +5,7 @@ use crate::{
     build_data::BuildVariant,
     capture::{get_mouse_state, CaptureStatus, GameWindows},
     character_class,
-    paragon::{self, ParagonGuide},
+    paragon::ParagonGuide,
     runtime::{self, schedule::FrameAccess, Page, Plans, Publication},
     scene::Scene,
     scene_report,
@@ -34,18 +34,16 @@ impl Live {
         let access = FrameAccess::new(
             scenes,
             controls.visible && evidence.usable && guide.error.is_none(),
-            evidence.blocked,
         );
         let frame = Frame {
             sample,
             evidence,
             access,
             scenes,
-            classes: &surface.observations.classes,
             pixels: &surface.pixels,
             capturer: &surface.capturer,
         };
-        frame.update_context(controls, guide, work, layer, &mut surface.mismatch_since);
+        frame.update_context(controls, guide, layer);
         let target = sample.active.target;
         let client = evidence.usable && frame.capturer.reduced_scene().is_none();
         let (paragon_redraw, cards) = if client {
@@ -101,16 +99,6 @@ impl Live {
             );
             publication.crafting(craft_active, view);
         }
-        // A recheck suspends page jobs. Publish the same instruction as a
-        // cold start without authorizing a board search or exposing old marks.
-        let waiting_board;
-        if publication.show && evidence.game_class.is_none() && frame.classes.suspended() {
-            if let Scene::Paragon(field) = frame.scenes.actionable() {
-                waiting_board = paragon::ParagonView::waiting_for_class(field);
-                publication.content.paragon = Some(&waiting_board);
-                publication.guidance = true;
-            }
-        }
         if client {
             frame.add_skill_marks(
                 &mut publication,
@@ -153,7 +141,6 @@ impl Live {
         let mut state = publication.status(
             &work.page,
             layer.presentation.retry_at.is_some(),
-            evidence.wrong_class,
             cards.equipment,
             reported,
             work.jobs.matcher.is_some(),
@@ -167,18 +154,8 @@ impl Live {
         guide.publish(
             layer,
             state,
-            evidence.game_class,
             sample.active.game_exited || scenes.awaiting_game(),
             affix_issue,
-            || {
-                (
-                    surface.hero.status(
-                        evidence.game_class.filter(|_| !scenes.awaiting_game()),
-                        frame.classes.suspended(),
-                    ),
-                    None,
-                )
-            },
         );
         frame.wait(work, layer, &cards);
     }
@@ -217,7 +194,6 @@ impl Draw<'_> {
                 &source,
                 &self.publication.content,
                 sample.now,
-                frame.classes.status(),
                 state,
                 Some(&self.guide.build.variants[layer.overlay.variant_idx]),
             );
@@ -276,20 +252,14 @@ impl Frame<'_> {
         let target = self.sample.active.target;
         let frame = self.pixels.view(target.width, target.height);
         let now = self.sample.now;
-        let Evidence {
-            class_confirmed,
-            new_frame,
-            game_class,
-            ..
-        } = *self.evidence;
+        let new_frame = self.evidence.new_frame;
         let live_bar = self.scenes.gpu.and_then(|g| g.bar_pose);
         let input = self.scenes.input;
         // The sorcerer's enchant slots belong to Skills, not a separate
         // character tab. Don't mistake the same spell in the action bar for
         // a chosen enchantment or draw over a newly opened item tooltip.
         let content = &mut publication.content;
-        let read_points = class_confirmed
-            && !card_present
+        let read_points = !card_present
             && matches!(self.access.page(), Scene::SkillTree(_))
             && content.pose.locked
             && content.affixes.iter().all(Option::is_none);
@@ -301,12 +271,11 @@ impl Frame<'_> {
             new_frame,
             now,
         );
-        let can_read_options = class_confirmed
-            && !card_present
+        let can_read_options = !card_present
             && content.affixes.iter().all(Option::is_none)
             && !plans.mechanics.goals.is_empty();
         let slots = can_read_options
-            && game_class == Some(character_class::CharacterClass::Sorcerer)
+            && plans.guide_class == Some(character_class::CharacterClass::Sorcerer)
             && matches!(self.access.page(), Scene::SkillTree(_) | Scene::Assignment);
         let centered = slots && self.access.page() == Scene::Assignment;
         if slots {
@@ -314,7 +283,7 @@ impl Frame<'_> {
             content.plans = Some(plans);
             content.feedback.enchant_slots = Some(centered);
         }
-        let owner = game_class
+        let owner = plans.guide_class
             .filter(|_| can_read_options && (slots || content.feedback.mechanic.is_some()));
         content.feedback.mechanic_marks = readers.options.update(
             &frame,

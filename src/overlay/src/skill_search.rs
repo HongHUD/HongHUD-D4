@@ -24,9 +24,11 @@ pub struct SkillSearch {
     worker: Background<Option<Lock>>,
     backoff: SearchBackoff,
     stamp: Option<Stamp>,
+    // A full CPU search is deterministic for the held frame. A GPU-assisted
+    // miss can still fall back to one CPU search if WGC stops delivering.
+    cpu_searched: bool,
     reanchor: bool,
     sent_reanchor: bool,
-    waiting_class: bool,
 }
 
 impl SkillSearch {
@@ -35,9 +37,9 @@ impl SkillSearch {
             worker: Background::new("skill-search")?,
             backoff: SearchBackoff::default(),
             stamp: None,
+            cpu_searched: false,
             reanchor: false,
             sent_reanchor: false,
-            waiting_class: false,
         })
     }
 
@@ -47,11 +49,14 @@ impl SkillSearch {
         let _ = self.worker.poll();
         self.backoff.reset();
         self.stamp = None;
-        self.waiting_class = false;
+        self.cpu_searched = false;
         self.reanchor = false;
     }
 
     pub fn observe(&mut self, pixels: &[u8], width: usize, clip: RectI) {
+        // Every new capture is eligible, even if its coarse stamp is equal.
+        // Clear on arrival, not on worker completion, which can arrive late.
+        self.cpu_searched = false;
         let stamp = stamp(pixels, width, clip);
         if self.stamp.as_ref().is_some_and(|prior| {
             prior
@@ -77,7 +82,7 @@ impl SkillSearch {
     }
 
     pub fn recovered_tracking(&mut self) {
-        self.waiting_class = false;
+        self.cpu_searched = false;
         self.backoff.reset();
         if !self.sent_reanchor && !self.worker.ready() {
             self.worker.invalidate();
@@ -97,15 +102,12 @@ impl SkillSearch {
     ) -> Option<(MatchResult, SolvedImage)> {
         match self.worker.poll()? {
             Some((solved, matched, pixels)) => {
-                self.waiting_class = false;
+                self.cpu_searched = false;
                 matcher.take_lock(solved);
                 Some((matched, pixels))
             }
             None => {
                 if !self.sent_reanchor {
-                    // A stationary tree without distinctive hubs cannot supply new
-                    // class evidence. A new scene, drag, class or stamp resets this.
-                    self.waiting_class = matcher.needs_class_evidence();
                     self.backoff.failed(now);
                 }
                 None
@@ -136,15 +138,8 @@ impl SkillSearch {
         );
     }
 
-    fn cold_search_due(
-        &self,
-        matcher: &SkillTreeMatcher,
-        unlocked: bool,
-        dragging: bool,
-        now: Instant,
-    ) -> bool {
+    fn cold_search_due(&self, unlocked: bool, dragging: bool, now: Instant) -> bool {
         unlocked && !dragging && self.backoff.ready(now)
-            && !(self.waiting_class && matcher.needs_class_evidence())
     }
 
     pub(crate) fn wants_gpu(
@@ -154,8 +149,9 @@ impl SkillSearch {
         dragging: bool,
         now: Instant,
     ) -> bool {
+        // This prediction is for a new capture, never the held frame.
         self.worker.ready() && !(self.reanchor && matcher.has_reference())
-            && self.cold_search_due(matcher, unlocked, dragging, now)
+            && self.cold_search_due(unlocked, dragging, now)
     }
 
     #[cfg(test)]
@@ -184,13 +180,16 @@ impl SkillSearch {
         evidence: Option<&crate::capture::panels::Evidence>,
     ) {
         let reanchor = self.reanchor && matcher.has_reference();
-        if !self.worker.ready() || (!reanchor && !self.cold_search_due(matcher, unlocked, dragging, now)) {
+        if !self.worker.ready()
+            || (!reanchor && (self.cpu_searched || !self.cold_search_due(unlocked, dragging, now)))
+        {
             return;
         }
         let start = telemetry::start();
         let frame = source.frame();
         let (width, height) = (frame.width, frame.height);
         let peaks = evidence.and_then(|g| g.hubs((width, height))).cloned();
+        self.cpu_searched = !reanchor && peaks.is_none();
         self.stamp = Some(stamp(frame.pixels, width, matcher.view_clip(width, height)));
         let pixels = source.snapshot("snapshot_skill_shared");
         telemetry::elapsed("skill_dispatch_share", start);
@@ -213,8 +212,6 @@ impl SkillSearch {
                 "skill_reanchor"
             } else if matched.is_some() {
                 "skill_cold"
-            } else if matcher.needs_class_evidence() {
-                "skill_waiting_class"
             } else {
                 "skill_failed_search"
             };

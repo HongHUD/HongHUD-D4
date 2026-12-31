@@ -1,6 +1,6 @@
 //! Read actual class guidance on the offscreen DIB. No source pixels are
 //! modified. A matching drawing verifies paint, never the game's selection.
-use super::{CharacterClass, Direct2DOverlay};
+use super::Direct2DOverlay;
 use crate::{desktop_session::Selection, paragon::Frame, runtime::Display, ui_layout::Anchor};
 use serde_json::{json, Value};
 use std::time::Instant;
@@ -83,7 +83,6 @@ impl Direct2DOverlay {
         selection: &Selection,
         frame: &Frame<'_>,
         display: &Display<'_>,
-        class: Option<CharacterClass>,
     ) -> Value {
         let build = &selection.build;
         let (width, height) = (frame.width as i32, frame.height as i32);
@@ -97,7 +96,7 @@ impl Direct2DOverlay {
         });
         layer.variant_idx = selection.variant;
         let start = Instant::now();
-        layer.replay_paint(build, frame, display, class);
+        layer.replay_paint(build, frame, display);
         let render_us = start.elapsed().as_micros();
         let ink = Ink {
             pixels: layer.replay_pixels(),

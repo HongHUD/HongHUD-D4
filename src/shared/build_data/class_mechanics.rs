@@ -4,6 +4,52 @@ use super::BuildData;
 use serde_json::Value;
 use std::collections::HashSet;
 
+/// Catalog ID from the selected guide. Keep the raw import string for unknown IDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) enum CharacterClass {
+    Barbarian,
+    Druid,
+    Necromancer,
+    Rogue,
+    Sorcerer,
+    Spiritborn,
+    Paladin,
+    Warlock,
+}
+
+impl CharacterClass {
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Barbarian,
+        Self::Druid,
+        Self::Necromancer,
+        Self::Rogue,
+        Self::Sorcerer,
+        Self::Spiritborn,
+        Self::Paladin,
+        Self::Warlock,
+    ];
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Barbarian => "Barbarian",
+            Self::Druid => "Druid",
+            Self::Necromancer => "Necromancer",
+            Self::Rogue => "Rogue",
+            Self::Sorcerer => "Sorcerer",
+            Self::Spiritborn => "Spiritborn",
+            Self::Paladin => "Paladin",
+            Self::Warlock => "Warlock",
+        }
+    }
+}
+
+impl BuildData {
+    /// Unknown imports cannot enable a class-specific reader.
+    pub(crate) fn guide_class(&self) -> Option<CharacterClass> {
+        CharacterClass::ALL.into_iter().find(|class| class.id() == self.class_name)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Choice<'a> {
     pub key: &'a str,
@@ -314,10 +360,7 @@ impl BuildData {
         self
     }
 
-    pub(crate) fn class_hint(&self, index: usize, confirmed: Option<&str>) -> Option<&str> {
-        if confirmed? != self.class_name {
-            return None;
-        }
+    pub(crate) fn class_hint(&self, index: usize) -> Option<&str> {
         self.variants.get(index)?.class_hint.as_deref()
     }
 }
@@ -348,12 +391,12 @@ mod tests {
     fn shard_hint_uses_category_without_reordering_the_import() {
         let mut source = sample("25xA");
         let original = load(source.clone());
-        let expected = original.class_hint(0, Some("Warlock")).unwrap();
+        let expected = original.class_hint(0).unwrap();
         let choices = &mut source["variants"][0]["source"]["expertise"];
         choices.as_array_mut().unwrap().reverse();
         let reversed = choices.clone();
         let parsed = load(source);
-        assert_eq!(parsed.class_hint(0, Some("Warlock")), Some(expected));
+        assert_eq!(parsed.class_hint(0), Some(expected));
         assert_eq!(parsed.variants[0].source.as_ref().unwrap().fields["expertise"], reversed);
         let mut missing = sample("25xA");
         missing["variants"][0]["source"]["expertise"].as_array_mut().unwrap().remove(0);
@@ -378,14 +421,12 @@ mod tests {
             let b = load(sample(id));
             b.validate().unwrap();
             assert_eq!(b.class_name, class);
-            assert!(b.class_hint(0, Some(class)).unwrap().contains(expected), "{id}");
+            assert!(b.class_hint(0).unwrap().contains(expected), "{id}");
             for i in 0..b.variants.len() {
                 let plan = b.class_plan(i).unwrap();
                 assert!(!plan.incomplete, "{id} #{}", i + 1);
                 let label = plan.summary();
-                assert_eq!(b.class_hint(i, Some(class)), label.as_deref());
-                assert!(b.class_hint(i, None).is_none());
-                assert!(b.class_hint(i, Some(if class == "Rogue" { "Druid" } else { "Rogue" })).is_none());
+                assert_eq!(b.class_hint(i), label.as_deref());
                 assert_eq!(label.is_none(), id == "25xz" && i == 5);
                 counts.0 += 1;
                 counts.1 += plan.choices.len();
@@ -407,7 +448,7 @@ mod tests {
         );
         assert_eq!(b.class_plan(3).unwrap().weapons[0].weapon, "自动");
         assert!(b.class_plan(2).unwrap().weapons.is_empty());
-        assert!(!b.class_hint(4, Some("Barbarian")).unwrap().contains("10"));
+        assert!(!b.class_hint(4).unwrap().contains("10"));
         let mut v = sample("25BM");
         v["variants"][4]["source"]["equipSkills"][4]["arsenalOptions"] = json!(["auto"]);
         v["variants"][3]["source"]["equipSkills"][5]["icon"] = json!(1);
@@ -501,7 +542,7 @@ mod tests {
         let mut v = sample("25Cq");
         let rows = v["classCatalog"]["skills"].as_array_mut().unwrap();
         rows.iter_mut().find(|r| r["key"] == "sorcerer_incinerate").unwrap()["id"] = json!(1);
-        assert!(load(v).class_hint(0, Some("Sorcerer")).is_none());
+        assert!(load(v).class_hint(0).is_none());
         let mut v = sample("25At");
         v["variants"][0]["source"]["expertise"] = json!(["eagle_moon", "eagle_sun"]);
         let b = load(v);
@@ -515,16 +556,16 @@ mod tests {
         let mut v = sample("25GM");
         v["variants"][0]["classHint"] = json!("伪造");
         let mut b = load(v.clone());
-        assert!(b.class_hint(0, Some("Rogue")).unwrap().contains("心眼"));
-        assert!(b.class_hint(1, Some("Rogue")).unwrap().contains("预备"));
+        assert!(b.class_hint(0).unwrap().contains("心眼"));
+        assert!(b.class_hint(1).unwrap().contains("预备"));
         b.class_name = "Paladin".to_string();
         b = b.with_class_hints();
-        assert!(b.class_hint(0, Some("Paladin")).is_none());
+        assert!(b.class_hint(0).is_none());
         for missing in ["classCatalog", "class", "source"] {
             let mut raw = v.clone();
             raw.as_object_mut().unwrap().remove(missing);
             let b = load(raw);
-            assert!(b.class_hint(0, Some(&b.class_name)).is_none());
+            assert!(b.class_hint(0).is_none());
             if missing == "classCatalog" {
                 b.validate().unwrap();
             }
@@ -539,6 +580,6 @@ mod tests {
         assert!(b.class_plan(0).is_none());
         let rows = v["classCatalog"]["expertise"].as_array_mut().unwrap();
         rows.push(rows.iter().find(|r| r["name"] == "心眼").unwrap().clone());
-        assert!(load(v).class_hint(0, Some("Rogue")).is_none());
+        assert!(load(v).class_hint(0).is_none());
     }
 }

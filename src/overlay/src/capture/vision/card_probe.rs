@@ -3,7 +3,7 @@
 use super::*;
 use crate::affix_card::{rail_widths, MAX_GAP, MIN_BORDER, SAMPLE_HEIGHT};
 
-pub(super) const OFFSET: usize = 152;
+pub(super) const OFFSET: usize = super::PROMPT_SCORES + 8;
 const COMPLETE: u32 = 0x43415244;
 // One thread per 32-row strip. The shader tests the previous four rows.
 const _: () = assert!(SAMPLE_HEIGHT == 12 * 32 && MAX_GAP == 3);

@@ -32,7 +32,6 @@ Object.assign(globalThis, {
   show: reader.show,
   selected: reader.selected,
   connecting: guidance.connecting,
-  heroNotice: guidance.heroNotice,
   runtime: status => guidance.runtime(status, reader.selected),
   stopped: guidance.stopped,
   coreUpdated: reader.coreUpdated,

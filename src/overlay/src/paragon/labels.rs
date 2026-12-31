@@ -423,7 +423,6 @@ mod tests {
             field,
             &selected.build,
             &selected.build.variants[selected.variant],
-            true,
             cursor,
             false,
         )

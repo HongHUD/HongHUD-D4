@@ -11,9 +11,9 @@ use self::{
     imports::Imports,
 };
 use crate::{
-    atomic_bytes, build_error, diagnostics_settings, engine::Startup, guide_import, hero_guides,
-    message, open_url, panel_art, show, show_shelf, target_card, ui, update, world_boss, Action,
-    Diagnostics, Engine, Level, GUIDE_SITES, STANDARD,
+    atomic_bytes, build_error, diagnostics_settings, engine::Startup, guide_import, message,
+    open_url, panel_art, show, show_shelf, target_card, ui, update, world_boss, Action, Diagnostics,
+    Engine, Level, GUIDE_SITES, STANDARD,
 };
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -41,7 +41,6 @@ pub(super) struct PanelHost {
     engine: Engine,
     current: Value,
     last_text: String,
-    heroes: hero_guides::Memory,
     removed: Vec<(String, Instant)>,
     boss: world_boss::Timer,
     diagnostics: Diagnostics,
@@ -69,7 +68,6 @@ impl PanelHost {
             imports: Imports::default(),
             current: Value::Null,
             last_text: String::new(),
-            heroes: hero_guides::Memory::default(),
             removed: Vec::new(),
             updating: false,
             startup_import: std::env::args().skip_while(|a| a != "--import").nth(1),
@@ -141,16 +139,7 @@ impl PanelHost {
                 bd,
                 ..
             } => self.edit_core(&bd, &core_affix, checked),
-            Command::Variant {
-                variant,
-                visit: Some(visit),
-                ..
-            } => self.link_hero(variant, visit),
-            Command::Variant {
-                variant,
-                visit: None,
-                ..
-            } => self.choose_variant(variant),
+            Command::Variant { variant, .. } => self.choose_variant(variant),
             // A false flag is never an action.
             Command::Ready { .. }
             | Command::OpenReports { .. }

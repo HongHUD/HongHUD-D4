@@ -4,7 +4,6 @@ use super::{Active, Controls, Layer, Live, Surface, Work};
 use crate::{
     capture::WindowTarget,
     desktop_session::OverlayState,
-    paragon,
     runtime::{Boundary, Display},
     telemetry, update_foreground, Presentation,
 };
@@ -45,7 +44,7 @@ impl WindowChange {
 /// selection reset preserves window evidence and an existing retry deadline.
 pub(super) enum Invalidation {
     Context { surface_changed: bool },
-    Fault(WindowTarget),
+    Fault,
 }
 
 impl Work {
@@ -55,27 +54,18 @@ impl Work {
         layer: &mut Layer,
         reason: Invalidation,
     ) {
-        if let Invalidation::Fault(target) = reason {
-            self.reset_page(layer);
-            surface.observations.remember_canvas(&paragon::Frame {
-                pixels: &surface.pixels,
-                width: target.width,
-                height: target.height,
-            });
-        }
+        self.reset_page(layer);
         self.readers.crafting.clear();
         self.readers.investment.clear();
         self.readers.options.clear();
-        if matches!(reason, Invalidation::Fault(_)) {
-            layer.reports.reset();
-            surface.mismatch_since = None;
-        }
         self.end_hover();
-        if let Invalidation::Context { surface_changed } = reason {
-            self.reset_page(layer);
-            layer.presented = None;
-            surface.observations.reset_context(surface_changed);
-            layer.need_redraw = true;
+        match reason {
+            Invalidation::Fault => layer.reports.reset(),
+            Invalidation::Context { surface_changed } => {
+                layer.presented = None;
+                surface.observations.reset_context(surface_changed, self.plans.mechanic_tab());
+                layer.need_redraw = true;
+            }
         }
         layer.presented_feedback = Default::default();
     }
@@ -100,14 +90,12 @@ impl Live {
     pub(super) fn foreground(&mut self, controls: &Controls) -> Option<Active> {
         let surface = &mut self.surface;
         let layer = &mut self.layer;
-        let game_exited = self.windows.take_exit();
+        let (foreground, game_exited) = self.windows.poll_foreground();
         if game_exited {
             surface.game_window = None;
             surface.observations = Default::default();
-            surface.mismatch_since = None;
             surface.capturer.detach();
         }
-        let foreground = self.windows.foreground();
         let reattach = std::mem::take(&mut layer.presentation.reattach);
         if reattach {
             surface.capturer.detach();
@@ -160,30 +148,9 @@ impl Live {
         if window.changed {
             surface.epoch += 1;
             surface.failed = false;
-            surface.previous_hero = if foreground.is_none() && !game_exited {
-                surface.hero.last_visible()
-            } else {
-                None
-            };
-            surface.hero.clear();
             layer.reports.reset();
             if let Some(target) = foreground {
-                if surface.game_window != Some(target.hwnd) {
-                    surface.observations = Default::default();
-                    surface.mismatch_since = None;
-                    surface.game_window = Some(target.hwnd);
-                }
-            }
-            if let Some(previous) = window
-                .previous
-                .filter(|p| !game_exited && foreground.is_none_or(|t| t.same_surface(*p)))
-            {
-                let last = paragon::Frame {
-                    pixels: &surface.pixels,
-                    width: previous.width,
-                    height: previous.height,
-                };
-                surface.observations.remember_canvas(&last);
+                surface.game_window = Some(target.hwnd);
             }
             surface.pixels = Default::default();
             layer.presentation = Presentation::default();
@@ -198,7 +165,7 @@ impl Live {
             );
         }
         // Visibility here is the explicit guide/target gate, independent
-        // of transient capture, page, pointer, class and foreground changes.
+        // of transient capture, page, pointer and foreground changes.
         #[cfg(feature = "ocr-gpu")]
         if game_exited || !controls.visible || !controls.has_affix_targets {
             self.work.jobs.cards.release_gpu();
@@ -231,10 +198,8 @@ impl Live {
             // A small window is still the game. Never submit its pixels to
             // a detector or reuse a match after an unobserved interval.
             if surface_changed {
-                // The session reset already discarded the old surface. Keep
-                // a known character exit while this HWND is too small.
-                surface.observations.classes = Default::default();
-                surface.mismatch_since = None;
+                // The surface reset retired all page evidence. Do not sample
+                // below the minimum height.
                 layer.overlay.update_target_card(
                     self.guide.desktop_dir.as_deref(),
                     self.guide.revision,
@@ -260,7 +225,6 @@ impl Live {
                     banner,
                     None,
                     &Display::default(),
-                    None,
                     || {
                         layer
                             .presentation
@@ -287,10 +251,8 @@ impl Live {
         self.guide.publish(
             layer,
             state,
-            surface.observations.classes.background_class(),
             game_exited,
             issue,
-            || (None, surface.previous_hero.clone()),
         );
         telemetry::count("waiting_game_tick");
         telemetry::count(match (foreground, surface.game_window) {

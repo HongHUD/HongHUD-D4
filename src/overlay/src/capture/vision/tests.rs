@@ -1,12 +1,10 @@
 use super::*;
-use crate::skill_progress::identity::Reader;
 use std::time::Instant;
 use windows::{core::Interface, Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE};
 
 mod pipeline;
 mod panels_probe;
 mod real_frames;
-pub(super) mod skill_profile;
 pub(super) mod slot_probe;
 
 struct Hardware {
@@ -109,7 +107,7 @@ pub(crate) fn gpu_reader() -> impl FnMut(&[u8], (usize, usize)) -> Evidence {
     }
 }
 
-fn cpu(r: &mut Reader, p: &[u8], (w, h): (usize, usize)) -> Evidence {
+fn cpu(p: &[u8], (w, h): (usize, usize)) -> Evidence {
     let Some(f) = ClassFrame::new(p, w, h) else {
         return Evidence::default();
     };
@@ -123,7 +121,6 @@ fn cpu(r: &mut Reader, p: &[u8], (w, h): (usize, usize)) -> Evidence {
         hud_scores: [0.; 4],
         prompts: Default::default(),
         bag: None,
-        vote: r.read(p, w, h),
         world_map: false,
         whispers: None,
     }
@@ -171,10 +168,9 @@ fn load(path: &str) -> (Vec<u8>, (usize, usize)) {
 #[ignore = "requires hardware D3D11"]
 fn gpu_controls() {
     let mut gpu = Hardware::new();
-    let mut reader = Reader::default();
     let mut check = |p: &[u8], size| {
         let src = gpu.upload(p, size);
-        let expected = cpu(&mut reader, p, size);
+        let expected = cpu(p, size);
         let found = gpu.run(&src, size);
         assert_eq!(
             Evidence {
@@ -191,22 +187,9 @@ fn gpu_controls() {
     };
     // Positive character selection and disconnect screens are local-only
     // originals. They are covered by real_frames::replay, not fabricated here.
-    for (file, vote) in [
-        ("25cq-helm.png", Vote::Skill(CharacterClass::Sorcerer)),
-        (
-            "blacksmith-compare.jpg",
-            Vote::Skill(CharacterClass::Barbarian),
-        ),
-        ("25cq-pants.png", Vote::Skill(CharacterClass::Sorcerer)),
-        ("paragon/root.jpg", Vote::NoIcon),
-        (
-            "controller-stash.jpg",
-            Vote::Skill(CharacterClass::Barbarian),
-        ),
-    ] {
+    for file in ["25cq-helm.png", "25cq-pants.png", "paragon/root.jpg"] {
         let (p, size) = load(&format!("../../test/fixtures/{file}"));
         let found = check(&p, size);
-        assert_eq!(found.vote, vote, "{file}");
         assert_eq!(
             found.bar_pose,
             crate::capture::locate_bar(&p, size.0, size.1),
@@ -227,19 +210,17 @@ fn inputs() -> Vec<(String, String, bool)> {
 #[ignore = "requires hardware D3D11 and D4_VISION_REPLAY"]
 fn gpu_compare() {
     let mut gpu = Hardware::new();
-    let mut reader = Reader::default();
     let mut diffs = 0;
-    let mut counts = [0usize; 5];
+    let mut counts = [0usize; 4];
     for (id, path, _) in inputs() {
         let (p, size) = load(&path);
         let src = gpu.upload(&p, size);
-        let expected = cpu(&mut reader, &p, size);
+        let expected = cpu(&p, size);
         let found = gpu.run(&src, size);
         counts[0] += 1;
         counts[1] += usize::from(found.selection);
         counts[2] += usize::from(found.disconnect);
         counts[3] += usize::from(found.hud.is_some());
-        counts[4] += usize::from(found.vote != Vote::NoIcon);
         let scene = found.hud.and_then(|_| {
             let mut class = ClassFrame::new(&p, size.0, size.1)?;
             let mut evidence = found;
@@ -271,7 +252,7 @@ fn gpu_compare() {
             eprintln!("DIFF {id} {size:?} CPU {expected:?} GPU {found:?}");
         }
     }
-    eprintln!("total, selection, disconnect, hud, vote {counts:?}");
+    eprintln!("total, selection, disconnect, hud {counts:?}");
     assert_eq!(diffs, 0);
 }
 
@@ -290,14 +271,13 @@ fn stats(name: &str, mut values: Vec<f64>) {
 #[ignore = "run optimized on D3D11 hardware with D4_VISION_REPLAY"]
 fn gpu_performance() {
     let mut gpu = Hardware::new();
-    let mut reader = Reader::default();
     let freq = gpu.query(D3D11_QUERY_TIMESTAMP_DISJOINT);
     let start = gpu.query(D3D11_QUERY_TIMESTAMP);
     let end = gpu.query(D3D11_QUERY_TIMESTAMP);
     for (id, path, _) in inputs() {
         let (p, size) = load(&path);
         let src = gpu.upload(&p, size);
-        let cpu_expected = cpu(&mut reader, &p, size);
+        let cpu_expected = cpu(&p, size);
         let t = Instant::now();
         let expected = gpu.run(&src, size);
         assert_eq!(
@@ -311,15 +291,11 @@ fn gpu_performance() {
             }
         );
         eprintln!("{id} {size:?} {expected:?} first {:?}", t.elapsed());
-        let (mut dev, mut wall, mut host, mut uncached) = (vec![], vec![], vec![], vec![]);
-        let mut fresh_gpu = vec![];
+        let (mut dev, mut wall, mut host) = (vec![], vec![], vec![]);
         for i in 0..220 {
             let t = Instant::now();
-            assert_eq!(cpu(&mut reader, &p, size), cpu_expected);
+            assert_eq!(cpu(&p, size), cpu_expected);
             let warm = t.elapsed().as_secs_f64() * 1e6;
-            let t = Instant::now();
-            assert_eq!(cpu(&mut Reader::default(), &p, size), cpu_expected);
-            let fresh = t.elapsed().as_secs_f64() * 1e6;
             unsafe {
                 gpu.ctx.Begin(&freq);
                 gpu.ctx.End(&start);
@@ -341,21 +317,10 @@ fn gpu_performance() {
             assert_eq!(gpu.run(&src, size), expected);
             wall.push(t.elapsed().as_secs_f64() * 1e6);
             host.push(warm);
-            uncached.push(fresh);
-            // Evict only skill samples. Leave the selection location warm on both paths.
-            unsafe {
-                gpu.ctx
-                    .ClearUnorderedAccessViewUint(&gpu.detector.cache, &[0; 4]);
-            }
-            let t = Instant::now();
-            assert_eq!(gpu.run(&src, size), expected);
-            fresh_gpu.push(t.elapsed().as_secs_f64() * 1e6);
         }
         stats("CPU warm", host);
-        stats("CPU fresh icons", uncached);
         stats("GPU timestamps", dev);
         stats("GPU wall", wall);
-        stats("GPU fresh icons wall", fresh_gpu);
     }
 }
 

@@ -5,7 +5,6 @@ mod guide_import;
 mod platform;
 use platform::Source;
 mod shelf;
-mod hero_guides;
 mod panel_art;
 mod panel_host;
 mod target_card;

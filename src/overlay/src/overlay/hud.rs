@@ -47,12 +47,11 @@ impl Direct2DOverlay {
         &mut self,
         build: &BuildData,
         content: &Display<'_>,
-        game_class: Option<CharacterClass>,
         summary: GuidanceSummary<'_>,
     ) {
         let feedback = &content.feedback;
         let worms = &self.hellwyrm.marks;
-        let status = self.status_text(build, content, game_class, &summary);
+        let status = self.status_text(build, content, &summary);
         let status = single_line(&status, self.width - 68);
         let mut wide: Vec<u16> = status.encode_utf16().collect();
         let pill_w = self.status_width(&status, &wide);
@@ -69,7 +68,6 @@ impl Direct2DOverlay {
             if pill_w > available as f32
                 && self.report_notice.is_none()
                 && !feedback.empty()
-                && game_class.is_some_and(|class| class.id() == build.class_name)
             {
                 wide =
                     self.compact_status(content, available, summary.hidden_details).encode_utf16().collect();
@@ -86,7 +84,6 @@ impl Direct2DOverlay {
         &self,
         build: &BuildData,
         content: &Display<'_>,
-        game_class: Option<CharacterClass>,
         summary: &GuidanceSummary<'_>,
     ) -> String {
         let Display { ref pose, paragon, warplan, expertise, affixes, ref feedback, .. } = *content;
@@ -100,16 +97,6 @@ impl Direct2DOverlay {
         };
         if let Some(message) = self.report_notice {
             message.to_owned()
-        } else if let Some(class) = game_class.filter(|class| class.id() != build.class_name) {
-            if self.mismatch_notice {
-                format!("游戏角色是{}，当前配装适用于{}", class_label(class.id()), build.class_label())
-            } else {
-                String::new()
-            }
-        } else if paragon.is_some_and(|v| v.needs_class_confirmation) {
-            crate::desktop_session::OverlayState::WaitingParagonClass.label().to_owned()
-        } else if game_class.is_none() {
-            "未能识别到职业".to_owned()
         } else if self.visibility.enabled() && worms.visible() {
             let map = if worms.mini { "小地图" } else { "大地图" };
             if worms.arrow.is_some() {
@@ -151,7 +138,7 @@ impl Direct2DOverlay {
         } else if !feedback.empty() {
             self.equipment_status(content, summary.hidden_details, guide, &variant.name)
         } else if pose.locked {
-            let hint = build.class_hint(self.variant_idx, game_class.map(|class| class.id()));
+            let hint = build.class_hint(self.variant_idx);
             if let Some(summary) = &summary.skill_summary {
                 let extra = hint.map(|h| format!(" · 攻略目标 {h}")).unwrap_or_default();
                 format!("{} · {} | {summary}{extra} · F9 显隐", guide, variant.name)
@@ -160,10 +147,8 @@ impl Direct2DOverlay {
             } else {
                 format!("{} · {} | 技能树已定位 · 显示攻略目标点数 · F9 显隐", guide, variant.name)
             }
-        } else if let Some(class) = game_class {
-            format!("洪哥暗黑4助手 · {} | 已识别{} · F9隐藏", variant.name, class_label(class.id()))
         } else {
-            String::new()
+            guide_status(build.class_label(), &variant.name)
         }
     }
 
@@ -323,4 +308,18 @@ impl Direct2DOverlay {
             self.d2d_rt.FillEllipse(&dot, &self.brushes.text_gold);
         }
     }
+}
+
+fn guide_status(class: &str, variant: &str) -> String {
+    if class.is_empty() {
+        format!("洪哥暗黑4助手 · 攻略 {variant} · F9 隐藏")
+    } else {
+        format!("洪哥暗黑4助手 · 攻略 {class} · {variant} · F9 隐藏")
+    }
+}
+
+#[test]
+fn idle_status_describes_the_selected_guide() {
+    assert_eq!(guide_status("游侠", "速刷"), "洪哥暗黑4助手 · 攻略 游侠 · 速刷 · F9 隐藏");
+    assert_eq!(guide_status("", "开荒"), "洪哥暗黑4助手 · 攻略 开荒 · F9 隐藏");
 }

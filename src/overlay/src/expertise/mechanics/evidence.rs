@@ -520,7 +520,7 @@ impl Reader {
                 && ui_layout::valid(f)
                 && match scene {
                     Scene::SkillTree(_) | Scene::Assignment => owner == CharacterClass::Sorcerer,
-                    Scene::Mechanic(c) => c == owner && owner != CharacterClass::Sorcerer,
+                    Scene::Mechanic(guide) => owner == guide && owner != CharacterClass::Sorcerer,
                     _ => false,
                 }
         }) else {

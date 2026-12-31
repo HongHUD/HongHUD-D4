@@ -202,8 +202,8 @@ pub(crate) fn page(f: &Frame<'_>) -> bool {
 }
 
 #[cfg(test)]
-fn read(f: &Frame<'_>, build: &BuildData, index: usize, class: Option<&str>) -> Option<View> {
-    guide(observe(f)?, build, index, class)
+fn read(f: &Frame<'_>, build: &BuildData, index: usize) -> Option<View> {
+    guide(observe(f)?, build, index)
 }
 
 pub(crate) enum Focus {
@@ -211,16 +211,16 @@ pub(crate) enum Focus {
     Weapon(Option<View>),
 }
 
-pub(crate) fn focus(f: &Frame<'_>, build: &BuildData, index: usize, class: Option<&str>) -> Focus {
+pub(crate) fn focus(f: &Frame<'_>, build: &BuildData, index: usize) -> Focus {
     match observe(f) {
-        Some(card) => Focus::Weapon(guide(card, build, index, class)),
+        Some(card) => Focus::Weapon(guide(card, build, index)),
         None => Focus::Skills,
     }
 }
 
-fn guide(card: Card, build: &BuildData, index: usize, class: Option<&str>) -> Option<View> {
+fn guide(card: Card, build: &BuildData, index: usize) -> Option<View> {
     let y = card.automatic_y?;
-    if class != Some("Barbarian") || build.class_name != "Barbarian" {
+    if build.class_name != "Barbarian" {
         return None;
     }
     let (key, name, id, base) = match card.skill {
@@ -261,7 +261,6 @@ mod tests {
     use serde_json::{json, Value};
     use std::path::{Path, PathBuf};
 
-    const CLASS: Option<&str> = Some("Barbarian");
 
     fn pixels(path: impl AsRef<Path>) -> Vec<u8> {
         let mut image = image::open(path.as_ref()).unwrap().into_rgba8();
@@ -322,7 +321,7 @@ mod tests {
             let f = frame(&input);
             assert!(page(&f), "{name}");
             assert_eq!(
-                read(&f, &b, 4, CLASS),
+                read(&f, &b, 4),
                 Some(View {
                     x,
                     y,
@@ -330,18 +329,19 @@ mod tests {
                     summary
                 })
             );
-            assert!(read(&f, &b, 2, CLASS).is_none());
-            assert!(read(&f, &b, 4, None).is_none());
-            assert!(read(&f, &b, 4, Some("Rogue")).is_none());
-            assert!(read(&f, &b, 6, CLASS).is_none());
+            assert!(read(&f, &b, 2).is_none());
+            let mut other = b.clone();
+            other.class_name = "Rogue".into();
+            assert!(read(&f, &other, 4).is_none());
+            assert!(read(&f, &b, 6).is_none());
             let expected = (name == "whirl").then_some(View {
                 x: 1069,
                 y: 901,
                 matched: true,
                 summary: "旋风斩 · 当前自动 · 攻略自动",
             });
-            assert_eq!(read(&f, &b, 3, CLASS), expected);
-            assert!(read(&Frame { width: 2048, ..f }, &b, 4, CLASS).is_none());
+            assert_eq!(read(&f, &b, 3), expected);
+            assert!(read(&Frame { width: 2048, ..f }, &b, 4).is_none());
             assert!(!page(&frame(&input[..input.len() - 1])));
         }
     }
@@ -371,7 +371,7 @@ mod tests {
                 input[i..i + 4 * w].fill(0);
             }
             assert!(!page(&frame(&input)), "{name}");
-            assert!(read(&frame(&input), &b, 4, CLASS).is_none(), "{name}");
+            assert!(read(&frame(&input), &b, 4).is_none(), "{name}");
             for (j, row) in saved.chunks_exact(4 * w).enumerate() {
                 let i = 4 * (2560 * (j + y) + x);
                 input[i..i + row.len()].copy_from_slice(row);
@@ -400,13 +400,13 @@ mod tests {
         let f = frame(&whirl);
         assert!(page(&f));
         for (index, x, matched) in [(4, 1190, false), (3, 1069, true)] {
-            let v = read(&f, &b, index, CLASS).unwrap();
+            let v = read(&f, &b, index).unwrap();
             assert_eq!((v.x, v.y, v.matched), (x, 936, matched));
         }
         let f = frame(&unlearned);
         assert!(focused(&f, 1414, 672));
         assert!(!page(&f));
-        assert!(read(&f, &b, 4, CLASS).is_none());
+        assert!(read(&f, &b, 4).is_none());
     }
 
     #[test]
@@ -418,7 +418,7 @@ mod tests {
             let i = (y * 2560 + 910) * 4;
             input.copy_within(i..i + 496 * 4, i + 30 * 2560 * 4);
         }
-        let v = read(&frame(&input), &b, 4, CLASS).unwrap();
+        let v = read(&frame(&input), &b, 4).unwrap();
         assert_eq!((v.x, v.y), (1190, 931));
     }
 
@@ -442,14 +442,14 @@ mod tests {
             let mut invalid = data.clone();
             invalid["classCatalog"]["skills"][k][field] = value;
             let b: BuildData = serde_json::from_value(invalid).unwrap();
-            assert!(read(&f, &b, 4, CLASS).is_none(), "{field}");
+            assert!(read(&f, &b, 4).is_none(), "{field}");
         }
         let row = data["classCatalog"]["skills"][k].as_object_mut().unwrap();
         row.remove("arsenalOptions");
         row.remove("requirements");
         let b: BuildData = serde_json::from_value(data).unwrap();
         assert_eq!(b.class_plan(4).unwrap().weapons.len(), 2);
-        assert!(read(&f, &b, 4, CLASS).is_none());
+        assert!(read(&f, &b, 4).is_none());
     }
     #[test]
     #[ignore = "requires current D4_IMPORT_EXPORT and D4_ARSENAL_WGC"]
@@ -477,7 +477,7 @@ mod tests {
             let input = pixels(captures.join(format!("{name}.png")));
             let f = frame(&input);
             assert!(!page(&f), "{name}");
-            assert!(read(&f, &b, 4, CLASS).is_none());
+            assert!(read(&f, &b, 4).is_none());
         }
         let whirl = fixture("whirl");
         let lunge = fixture("lunge");
@@ -490,7 +490,7 @@ mod tests {
             let sel: Selection = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
             count.0 += 1;
             for (i, img) in [&whirl, &lunge].into_iter().enumerate() {
-                if let Some(v) = read(&frame(img), &sel.build, sel.variant, CLASS) {
+                if let Some(v) = read(&frame(img), &sel.build, sel.variant) {
                     assert_eq!(sel.build.bd, "25BM");
                     assert_eq!(v.matched, sel.variant == 3);
                     if i == 0 {
@@ -520,7 +520,7 @@ mod tests {
             let elapsed = start.elapsed() / 2000;
             let start = Instant::now();
             for _ in 0..2000 {
-                black_box(read(black_box(&f), black_box(&b), 4, CLASS));
+                black_box(read(black_box(&f), black_box(&b), 4));
             }
             eprintln!("{name}: page {elapsed:?} read {:?}", start.elapsed() / 2000);
         }

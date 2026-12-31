@@ -42,8 +42,8 @@ pub(crate) struct Jobs {
 }
 
 pub(crate) enum Boundary {
-    // Drop guide results on either change. Only a surface change discards
-    // the last valid observations, which contain no guide data.
+    // Drop all guide results. Observations separately determines which
+    // same-surface pages can be reused by the next selection.
     Session,
     Mode(WorkMode, Instant),
 }

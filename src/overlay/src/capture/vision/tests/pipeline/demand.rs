@@ -1,7 +1,7 @@
 //! Compare readback and global-card work on one unchanged source at a time.
 //! This never feeds independent observations to a tracker or schedules OCR.
 use super::*;
-use crate::{affix_card::CardLocator, capture::plan::Details, scene::Scene};
+use crate::{affix_card::CardLocator, scene::Scene};
 
 #[derive(serde::Deserialize)]
 struct Case {
@@ -13,7 +13,6 @@ struct Case {
 fn exit_read(
     gpu: &mut Hardware,
     frame: &Surface,
-    details: &mut Details,
     scene: Scene,
 ) -> (u128, usize) {
     let start = Instant::now();
@@ -22,21 +21,9 @@ fn exit_read(
         .dispatch(&gpu.dev, &gpu.ctx, &frame.src, frame.origin, frame.size)
         .unwrap());
     let evidence = gpu.detector.read(&gpu.ctx).unwrap();
-    if evidence.disconnect {
-        assert_eq!(scene, Scene::Disconnected);
-        return (start.elapsed().as_nanos(), 0);
-    }
-    assert!(evidence.selection && scene == Scene::CharacterSelection);
-    assert!(details.read(&gpu.dev, &gpu.ctx, &frame.src, frame.origin, frame.size));
-    let ns = start.elapsed().as_nanos();
-    let client = crate::paragon::Frame {
-        pixels: &frame.out,
-        width: frame.size.0,
-        height: frame.size.1,
-    };
-    let rect = crate::hero_select::region(&client).unwrap();
-    assert_eq!(crate::panel_text::copy(&client, rect), details.bytes);
-    (ns, details.bytes.len())
+    assert!(evidence.selection || evidence.disconnect);
+    assert_eq!(scene, if evidence.disconnect { Scene::Disconnected } else { Scene::CharacterSelection });
+    (start.elapsed().as_nanos(), 0)
 }
 
 #[test]
@@ -94,7 +81,6 @@ fn compare() {
     let mut log = std::io::BufWriter::new(file);
     let mut gpu = Hardware::new();
     let mut world = whispers::Detector::new(&gpu.dev).unwrap();
-    let mut details = Details::default();
     let mut locator = CardLocator::default();
     let control = enabled("D4_PIPELINE_CONTROL");
     for Case { id, path, client } in cases {
@@ -119,7 +105,7 @@ fn compare() {
                 gpu.detector.request_cards = optimized && !exit;
                 let mut probe = CardEvidence::Unavailable;
                 let (ns, bytes) = if optimized && exit {
-                    exit_read(&mut gpu, &frame, &mut details, scene)
+                    exit_read(&mut gpu, &frame, scene)
                 } else {
                     let (mut evidence, host) =
                         measure(&mut gpu, &mut world, &mut frame, None, false);

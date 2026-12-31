@@ -1,7 +1,6 @@
 use super::schedule::Observations;
 use super::*;
 use crate::capture::CaptureStatus;
-use crate::character_class::CharacterClass;
 use crate::matcher::ViewKind;
 use crate::paragon::Field;
 use crate::scene::Scene;
@@ -55,8 +54,7 @@ fn all_scenes() -> Vec<Scene> {
     let scenes = vec![
         Scene::Equipment,
         Scene::Expertise,
-        Scene::Mechanic(CharacterClass::Paladin),
-        Scene::Mechanic(CharacterClass::Sorcerer),
+        Scene::Mechanic(crate::character_class::CharacterClass::Paladin),
         Scene::SoulShards,
         Scene::Mercenary,
         Scene::Talisman,
@@ -108,7 +106,7 @@ fn work_pages() -> Vec<Scene> {
 }
 
 #[test]
-fn every_page_obeys_visibility_class_and_input_before_dispatch() {
+fn every_page_obeys_visibility_and_input_before_dispatch() {
     use crate::scene::{PanelInput, SceneTracker};
     use schedule::{CardPolicy, FrameAccess};
 
@@ -124,41 +122,38 @@ fn every_page_obeys_visibility_class_and_input_before_dispatch() {
         ] {
             tracker.input = input;
             for enabled in [false, true] {
-                for blocked in [false, true] {
-                    let access = FrameAccess::new(&tracker, enabled, blocked);
-                    let show = enabled && !scene.ends_character();
-                    let active = show && !blocked;
-                    let mode = access.next_mode(WorkMode::Idle, || unreachable!());
-                    assert_eq!(access.show, show);
-                    assert_eq!(access.page(), if active { scene } else { Scene::Idle });
-                    assert_eq!(mode, legacy_select(scene, active, false));
-                    let policy = match (active, input, scene) {
-                        (false, _, _) | (_, PanelInput::Uncertain, _) => CardPolicy::Skip,
-                        (_, PanelInput::Xbox, Scene::Equipment | Scene::Talisman) => {
-                            CardPolicy::PanelOnly
-                        }
-                        _ => CardPolicy::AllowGlobal,
-                    };
-                    assert_eq!(access.card_policy(), policy, "{input:?} {scene:?}");
-                    assert_eq!(access.show_boss(false), show);
-                    assert_eq!(access.show_boss(true), show && scene == Scene::GameplayHud);
-                    assert!(!access.can_craft(mode, true));
-                    assert_eq!(
-                        access.can_craft(mode, false),
-                        active && input != PanelInput::Uncertain
-                            && matches!(
-                                scene,
-                                Scene::Equipment
-                                    | Scene::Temper
-                                    | Scene::Unknown
-                                    | Scene::Idle
-                                    | Scene::GameplayHud
-                            )
-                    );
-                    let skill =
-                        active && matches!(scene, Scene::SkillTree(_)) && !input.masks_mouse();
-                    assert_eq!(access.skill_cursor((17, 39)), skill.then_some((17, 39)));
-                }
+                let access = FrameAccess::new(&tracker, enabled);
+                let show = enabled && !scene.ends_character();
+                let mode = access.next_mode(WorkMode::Idle, || unreachable!());
+                assert_eq!(access.show, show);
+                assert_eq!(access.page(), if show { scene } else { Scene::Idle });
+                assert_eq!(mode, legacy_select(scene, show, false));
+                let policy = match (show, input, scene) {
+                    (false, _, _) | (_, PanelInput::Uncertain, _) => CardPolicy::Skip,
+                    (_, PanelInput::Xbox, Scene::Equipment | Scene::Talisman) => {
+                        CardPolicy::PanelOnly
+                    }
+                    _ => CardPolicy::AllowGlobal,
+                };
+                assert_eq!(access.card_policy(), policy, "{input:?} {scene:?}");
+                assert_eq!(access.show_boss(false), show);
+                assert_eq!(access.show_boss(true), show && scene == Scene::GameplayHud);
+                assert!(!access.can_craft(mode, true));
+                assert_eq!(
+                    access.can_craft(mode, false),
+                    show && input != PanelInput::Uncertain
+                        && matches!(
+                            scene,
+                            Scene::Equipment
+                                | Scene::Temper
+                                | Scene::Unknown
+                                | Scene::Idle
+                                | Scene::GameplayHud
+                        )
+                );
+                let skill =
+                    show && matches!(scene, Scene::SkillTree(_)) && !input.masks_mouse();
+                assert_eq!(access.skill_cursor((17, 39)), skill.then_some((17, 39)));
             }
         }
     }
@@ -171,10 +166,10 @@ fn a_session_exit_needs_game_evidence_even_after_unknown_or_capture_loss() {
         for interrupt in [false, true] {
             let mut seen = Observations::default();
             seen.scenes.observe(exit);
-            seen.reset_context(interrupt);
+            seen.reset_context(interrupt, None);
             for scene in [Scene::Unknown, Scene::Unknown, Scene::Equipment] {
                 seen.scenes.observe(scene);
-                let access = FrameAccess::new(&seen.scenes, true, false);
+                let access = FrameAccess::new(&seen.scenes, true);
                 assert!(!access.show && !access.can_craft(WorkMode::Idle, false));
                 assert_eq!(access.card_policy(), CardPolicy::Skip);
                 assert_eq!(
@@ -183,12 +178,12 @@ fn a_session_exit_needs_game_evidence_even_after_unknown_or_capture_loss() {
                 );
             }
             seen.scenes.observe(Scene::Equipment);
-            let access = FrameAccess::new(&seen.scenes, true, false);
+            let access = FrameAccess::new(&seen.scenes, true);
             assert!(access.show && access.page() == Scene::Equipment);
             seen.scenes.observe(exit);
             seen.scenes.observe(Scene::GameplayHud);
             assert_eq!(
-                FrameAccess::new(&seen.scenes, true, false).card_policy(),
+                FrameAccess::new(&seen.scenes, true).card_policy(),
                 CardPolicy::AllowGlobal
             );
         }
@@ -209,11 +204,11 @@ fn a_pending_bag_cannot_claim_the_global_reader_or_a_stale_pointer() {
             tracker.input = input;
             tracker.observe(scene);
             assert_eq!(
-                FrameAccess::new(&tracker, true, false).card_policy(),
+                FrameAccess::new(&tracker, true).card_policy(),
                 CardPolicy::Skip
             );
             tracker.observe_frame(Scene::Unknown, None);
-            let policy = FrameAccess::new(&tracker, true, false).card_policy();
+            let policy = FrameAccess::new(&tracker, true).card_policy();
             assert_eq!(
                 policy,
                 if input.masks_mouse() {
@@ -244,7 +239,6 @@ struct Replay {
     observations: Observations,
     mode: WorkMode,
     visible: bool,
-    wrong_class: bool,
     selection_error: bool,
     /// paragon_guide.fading(cursor) 的结果（产品中有副作用，这里只取布尔值）。
     fading: bool,
@@ -258,7 +252,6 @@ impl Replay {
             observations: Observations::default(),
             mode: WorkMode::Idle,
             visible: true,
-            wrong_class: false,
             selection_error: false,
             fading: false,
             switches: 0,
@@ -275,7 +268,7 @@ impl Replay {
         if let Tick::Fresh(scene) = tick {
             self.observations.scenes.observe_frame(scene, None);
         }
-        let active = usable && self.visible && !self.wrong_class && !self.selection_error;
+        let active = usable && self.visible && !self.selection_error;
         let actionable = self.observations.scenes.actionable();
         let changing = self.observations.scenes.changing_board_view();
         let obscured = self.observations.scenes.obscured();
@@ -286,7 +279,6 @@ impl Replay {
             schedule::FrameAccess::new(
                 &self.observations.scenes,
                 usable && self.visible && !self.selection_error,
-                self.wrong_class,
             )
             .next_mode(self.mode, || self.fading)
         };
@@ -645,10 +637,9 @@ fn inactive_gates_force_idle_but_keep_the_page_confirmation() {
     let (a, b) = boards();
     let gate = |replay: &mut Replay, which: usize, on: bool| match which {
         0 => replay.visible = !on,
-        1 => replay.wrong_class = on,
         _ => replay.selection_error = on,
     };
-    for which in 0..3 {
+    for which in 0..2 {
         for page in work_pages() {
             let mut replay = confirmed(page);
             gate(&mut replay, which, true);

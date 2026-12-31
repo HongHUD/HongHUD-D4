@@ -594,12 +594,10 @@ fn demand() {
         if revoked {
             scanner.revoke_input();
         }
-        // Class gating comes from the recorder. Old logs didn't store Alt.
-        // Their default comparison is not proof of the actual keyboard state.
-        let blocked = row["blocked"].as_bool().unwrap();
+        // Old logs without Alt can only exercise the default comparison.
         let pointer = serde_json::from_value(row["pointer"].clone()).unwrap();
         let started = Instant::now();
-        let access = FrameAccess::new(&scenes, true, blocked);
+        let access = FrameAccess::new(&scenes, true);
         let mode = access.next_mode(page.mode, || false);
         if page.mode != mode {
             scanner.clear();
@@ -671,12 +669,9 @@ fn demand() {
             .affixes
             .map(|view| view.map(|v| v.target_index));
         assert!(!input.masks_mouse() || publication.content.affixes.iter().flatten().all(|v| !v.alt_switch));
-        // There is no recorded render or class verdict for this replay.
-        // Check the desktop decision only on unblocked equipment frames.
-        let equipment_state = (mode == WorkMode::Equipment && !blocked).then(|| {
+        let equipment_state = (mode == WorkMode::Equipment).then(|| {
             publication.status(
                 &page,
-                false,
                 false,
                 active,
                 if fresh { crate::capture::CaptureStatus::NewFrame }

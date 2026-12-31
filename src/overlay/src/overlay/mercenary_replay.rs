@@ -53,9 +53,7 @@ fn offscreen_home() {
             None,
             None,
             [None, None],
-            feedback,
-            None
-        ));
+            feedback));
         assert_eq!(
             unsafe { SendMessageW(layer.hwnd, WM_NCHITTEST, WPARAM(0), LPARAM(0)).0 },
             HTTRANSPARENT as i32 as isize
@@ -117,7 +115,6 @@ fn offscreen_home() {
             None,
             [None, None],
             feedback,
-            None,
         ));
         let color = |x, y| unsafe { GetPixel(layer.mem_dc, x, y) }.0;
         for (x, y) in [

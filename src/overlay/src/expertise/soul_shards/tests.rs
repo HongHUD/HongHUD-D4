@@ -1,15 +1,11 @@
 use super::*;
 use crate::{
-    character_class::{ClassFrame, ClassTracker},
-    expertise::confirmed,
+    character_class::ClassFrame,
     feedback::Feedback,
     scene::{classify, Scene, SceneTracker},
 };
 use serde_json::{json, Value};
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::path::Path;
 
 const CASES: [&str; 6] = ["shards", "pink", "vanguard", "purple", "red", "fragment"];
 
@@ -83,8 +79,6 @@ fn frame(p: &[u8]) -> Frame<'_> {
 
 fn check(images: &Path, b: &BuildData) {
     let mut tracker = SceneTracker::default();
-    let mut classes = ClassTracker::default();
-    let mut now = Instant::now();
     for name in CASES {
         let p = image(images, &format!("warlock-{name}"));
         let f = frame(&p);
@@ -100,10 +94,7 @@ fn check(images: &Path, b: &BuildData) {
             assert_eq!(tracker.actionable(), Scene::Idle)
         }
         tracker.observe_frame(observed, Some(cf));
-        classes.update(cf, now, false);
-        now += Duration::from_millis(100);
-        let class = confirmed(classes.confirmed(), tracker.actionable());
-        assert_eq!(class, Some(CharacterClass::Warlock));
+        assert_eq!(tracker.actionable(), Scene::SoulShards);
         let blocked = name == "fragment";
         for (i, s) in SHARDS.iter().enumerate() {
             assert_eq!(s.visible(&f), !blocked || i == 0, "{name} {}", s.name);
@@ -114,13 +105,13 @@ fn check(images: &Path, b: &BuildData) {
             (4, 2350, "仪祭者碎片", "深渊残片"),
         ] {
             let plan = Plan::new(b, index).unwrap();
-            let view = plan.read(&f, class);
+            let view = plan.read(&f);
             let feedback = Feedback {
                 shards: view,
                 ..Default::default()
             };
-            assert_eq!(feedback.visible_in(tracker.actionable(), true, false), !blocked);
-            assert!(!feedback.visible_in(Scene::Equipment, true, false));
+            assert_eq!(feedback.visible_in(tracker.actionable(), true), !blocked);
+            assert!(!feedback.visible_in(Scene::Equipment, true));
             println!(
                 "{name} bagProbe={} variant={} {:?}",
                 cf.equipment_visible(),
@@ -138,14 +129,10 @@ fn check(images: &Path, b: &BuildData) {
             for caption in [expected, fragment, "当前为先锋碎片", "换组后再核对残片"] {
                 assert!(text.contains(caption), "{text}")
             }
-            assert!(plan
-                .read(&f, confirmed(Some(CharacterClass::Rogue), observed))
-                .is_none());
         }
     }
     tracker.observe(Scene::Equipment);
     assert_eq!(tracker.actionable(), Scene::Idle);
-    assert!(confirmed(None, tracker.actionable()).is_none());
 }
 
 #[test]
@@ -172,11 +159,9 @@ fn complete_capture_and_desktop_selection_agree() {
 #[test]
 fn missing_title_broken_wire_and_inconsistent_source_fail_closed() {
     let mut p = image(Path::new("../../test/fixtures/class"), "warlock-purple");
-    let class = Some(CharacterClass::Warlock);
     let mut b = sample();
     let plan = Plan::new(&b, 0).unwrap();
-    assert!(plan.read(&frame(&p), None).is_none());
-    assert!(plan.read(&frame(&p[1..]), class).is_none());
+    assert!(plan.read(&frame(&p[1..])).is_none());
     assert!(Plan::new(&b, b.variants.len()).is_none());
     let fields = &mut b.variants[0].source.as_mut().unwrap().fields;
     fields.insert(
@@ -187,7 +172,7 @@ fn missing_title_broken_wire_and_inconsistent_source_fail_closed() {
         ]),
     );
     b = b.with_class_hints();
-    let seen = Plan::new(&b, 0).unwrap().read(&frame(&p), class).unwrap();
+    let seen = Plan::new(&b, 0).unwrap().read(&frame(&p)).unwrap();
     assert!(seen.matched() && seen.summary(&b, 0).contains("残片已选"));
     for keys in [
         json!([]),
@@ -211,10 +196,10 @@ fn missing_title_broken_wire_and_inconsistent_source_fail_closed() {
         }
     };
     clear(&mut p, 2098, 1194, 20, 8);
-    let v = plan.read(&frame(&p), class).unwrap();
+    let v = plan.read(&frame(&p)).unwrap();
     assert!(v.selected.is_none() && !v.matched());
     clear(&mut p, 2150, 1050, 74, 80);
-    assert!(plan.read(&frame(&p), class).is_none());
+    assert!(plan.read(&frame(&p)).is_none());
     let mut p = image(Path::new("../../test/fixtures/class"), "warlock-pink");
     clear(&mut p, 2012, 117, 164, 38);
     assert!(ClassFrame::new(&p, 2560, 1440).unwrap().equipment_visible());
@@ -225,7 +210,7 @@ fn missing_title_broken_wire_and_inconsistent_source_fail_closed() {
     for n in ["expertise-side", "eternal-assign", "eternal-tree-start"] {
         let other = image(Path::new("../../test/fixtures/class"), n);
         assert!(!tab(&frame(&other)));
-        assert!(plan.read(&frame(&other), class).is_none());
+        assert!(plan.read(&frame(&other)).is_none());
     }
 }
 
@@ -234,7 +219,6 @@ fn wire_endpoint_and_actual_fragment_icon_must_agree_across_client_sizes() {
     let mut b=sample();
     let p=image(Path::new("../../test/fixtures/class"),"warlock-shards");
     let input=image::RgbaImage::from_raw(2560,1440,p).unwrap();
-    let class=Some(CharacterClass::Warlock);
     let goals=["_A","_B","_C"].map(|suffix|{
         b.variants[0].source.as_mut().unwrap().fields.insert("expertise".into(),
             json!(["Warlock_ClassMechanic_Vanguard",format!("Warlock_ClassMechanic_Vanguard{suffix}")]));
@@ -244,13 +228,13 @@ fn wire_endpoint_and_actual_fragment_icon_must_agree_across_client_sizes() {
         let scaled=crate::ui_layout::scaled_panel(&input,Anchor::Right,w,h);
         let f=Frame{width:w as usize,height:h as usize,pixels:scaled.as_raw()};
         let visible=SHARDS.each_ref().map(|s|s.visible(&f));
-        let views=goals.map(|p|p.read(&f,class));
+        let views=goals.map(|p|p.read(&f));
         assert_eq!(views.map(|v|v.and_then(|v|v.fragment)),[Some(false),Some(false),Some(true)],"{w}x{h}");
         assert!(visible.into_iter().all(|v|v),"{w}x{h}");
     }
     let mut blocked=input.clone();
     for x in 2214..2260{for y in 1232..1275 {blocked.put_pixel(x,y,image::Rgba([0;4]));}}
-    let v=goals[2].read(&frame(&blocked),class).unwrap();
+    let v=goals[2].read(&frame(&blocked)).unwrap();
     assert!(v.matched());
     assert!(v.fragment_line().is_none());
 }

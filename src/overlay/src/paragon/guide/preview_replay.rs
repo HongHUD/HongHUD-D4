@@ -30,7 +30,7 @@ fn background_solves_match_the_board_and_preview_replay() {
             panic!("expected Paragon in {key}");
         };
         let update = |guide: &mut ParagonGuide| {
-            guide.update(&frame, field, &build, variant, true, (640., 420.), false)
+            guide.update(&frame, field, &build, variant, (640., 420.), false)
         };
         let expected = update(&mut synchronous);
         assert!(!expected.marks.is_empty(), "reference must contain marks for {key}");
@@ -200,7 +200,6 @@ fn drag_fogged_preview() {
             field,
             build,
             variant,
-            true,
             cursor,
             (4..=21).contains(&i),
         );
@@ -325,7 +324,7 @@ fn preview_pan_between_game_captures() {
             height: 1440,
         };
         let field = ParagonGuide::modal_field(&frame).unwrap();
-        let view = guide.update(&frame, field, build, variant, true, center, true);
+        let view = guide.update(&frame, field, build, variant, center, true);
         export_frame(key, &frame, &view);
         // Centers of the two gate diamonds read independently from the screenshots.
         for y in [center.1, center.1 + 45.] {
@@ -357,7 +356,7 @@ fn preview_pan_between_game_captures() {
             height: 1440,
         };
         let field = ParagonGuide::modal_field(&frame).unwrap();
-        let v = guide.update(&frame, field, build, variant, true, (500., 800.), false);
+        let v = guide.update(&frame, field, build, variant, (500., 800.), false);
         assert_eq!(
             v.marks.iter().any(|m| m.y < 1183.),
             n == 0,

@@ -59,13 +59,11 @@ pub(super) enum Command {
     Variant {
         variant: usize,
         build_key: u64,
-        #[serde(rename = "linkHero", default, deserialize_with = "present_number")]
-        visit: Option<u64>,
     },
 }
 
-// Explicit null must not turn a hero link into a variant switch or bypass the
-// stale-key check on shelf commands. Omission has its own wire meaning.
+// An explicit null must not bypass the stale-key check on shelf commands.
+// Only omission represents an absent key.
 fn present_number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
     u64::deserialize(d).map(Some)
 }

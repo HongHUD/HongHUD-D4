@@ -126,7 +126,6 @@ impl Replay {
                 "{id}: isolated capture authorized a page"
             );
         }
-        let game_class = sequence.and_then(|s| s.class_access().1);
         let mut rows = Vec::new();
         for Guide {
             selection,
@@ -142,7 +141,7 @@ impl Replay {
             // read only what the real tracker and the current guide authorize.
             let enabled = plans.has_targets && selection.visible != Some(false);
             let (access, mode) = if let Some(recording) = sequence {
-                let (access, granted) = recording.guide_access(&build.class_name);
+                let (access, granted) = recording.access(enabled);
                 (
                     access,
                     if enabled && granted == observed {
@@ -152,7 +151,7 @@ impl Replay {
                     },
                 )
             } else {
-                (FrameAccess::new(&tracker, enabled, false), observed)
+                (FrameAccess::new(&tracker, enabled), observed)
             };
             if sequence.is_none() || page.mode != mode {
                 *page = Page {
@@ -167,7 +166,6 @@ impl Replay {
                     build,
                     index,
                     plans,
-                    game_class,
                     scene,
                     Some(gpu),
                     &mut BranchChange::default(),

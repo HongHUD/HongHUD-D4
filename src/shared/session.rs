@@ -83,7 +83,7 @@ pub struct Selection<Build> {
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
-pub struct Status<State, Hero, Text> {
+pub struct Status<State, Text> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<InstanceId>,
     pub revision: u64,
@@ -92,22 +92,17 @@ pub struct Status<State, Hero, Text> {
     pub visible: bool,
     pub visibility_requested: bool,
     pub state: State,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hero: Option<Hero>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub previous_hero: Option<Hero>,
-    pub game_class: Option<Text>,
-    /// Internal change detection even when both the class and page are unknown.
+    /// Clear the previous match on a session exit, including idle-to-idle transitions.
     #[serde(skip)]
-    pub reset_character: bool,
+    pub clear_history: bool,
     pub error: Option<String>,
     pub affix_issue: Option<Text>,
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
-pub struct Snapshot<State, Hero, Text> {
+pub struct Snapshot<State, Text> {
     #[serde(flatten)]
-    pub current: Status<State, Hero, Text>,
+    pub current: Status<State, Text>,
     pub last_match: Option<State>,
     pub last_problem: Option<String>,
 }

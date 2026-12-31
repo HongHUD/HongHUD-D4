@@ -21,20 +21,15 @@ pub(crate) fn inspect(
     let index = selection.variant;
     selection.build.validate_selection(index).unwrap();
     let build = Arc::new(selection.build.with_skill_plans());
-    let class = CharacterClass::ALL
-        .into_iter()
-        .find(|c| c.id() == build.class_name)
-        .unwrap();
     let variant = &build.variants[index];
     let (width, height) = (frame.width, frame.height);
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let mut guide = ParagonGuide::new(&data);
     guide.enable_background(build.clone(), index).unwrap();
-    // Condition the static observation on the supplied guide class. No pointer
-    // data or motion. Only finish the worker's reply to the original frame.
+    // Use only the supplied guide and the worker reply to the original frame.
     let cursor = (-1., -1.);
     let now = Instant::now();
-    let initial = guide.update(source, field, &build, variant, true, cursor, false);
+    let initial = guide.update(source, field, &build, variant, cursor, false);
     let mut view = if initial.instruction.is_some() && !initial.controls.is_empty() {
         initial
     } else {
@@ -49,7 +44,7 @@ pub(crate) fn inspect(
             );
             std::thread::yield_now();
         }
-        guide.update(source, field, &build, variant, true, cursor, false)
+        guide.update(source, field, &build, variant, cursor, false)
     };
     // Resolving a controller gate can launch a second job for the title.
     // Drain only that job on the original, without advancing a frame sequence.
@@ -60,7 +55,7 @@ pub(crate) fn inspect(
             if !guide.pending_picker_title() { break; }
             std::thread::sleep(Duration::from_millis(1));
         }
-        view = guide.update(source, field, &build, variant, true, cursor, false);
+        view = guide.update(source, field, &build, variant, cursor, false);
     }
     let solve_us = now.elapsed().as_micros();
     let mut layer = Direct2DOverlay::layer(
@@ -90,7 +85,6 @@ pub(crate) fn inspect(
         target,
         Some(frame.pixels),
         &content,
-        Some(class),
         || {
             finished = true;
             false

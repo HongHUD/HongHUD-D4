@@ -1,7 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod native_ocr;
-mod hero_select;
 mod panel_text;
 mod affix;
 mod affix_card;
@@ -120,7 +119,7 @@ impl Presentation {
     }
 }
 
-// Focus changes invalidate captured pixels, not the confirmed character.
+// Focus changes invalidate captured pixels, not the selected guide.
 fn update_foreground(
     active: &mut Option<WindowTarget>,
     next: Option<WindowTarget>,
@@ -135,6 +134,7 @@ fn update_foreground(
 
 // A missing local template disables only skill recognition for this snapshot.
 fn load_skill_matcher(assets: &Path, cache: &Path, build: &BuildData) -> Option<SkillTreeMatcher> {
+    build.guide_class()?;
     match SkillTreeMatcher::for_build(assets, cache, build) {
         Ok(matcher) => Some(matcher),
         Err(error) => {
@@ -149,13 +149,12 @@ fn update_skill_candidate(
     matcher: &mut SkillTreeMatcher,
     current: &mut MatchResult,
     scene: Scene,
-    class_confirmed: bool,
 ) -> bool {
     let view = match scene {
         Scene::SkillTree(view) => Some(view),
         _ => None,
     };
-    let changed = matcher.set_skill_view(view, class_confirmed && view.is_some());
+    let changed = matcher.set_skill_view(view);
     if changed {
         *current = MatchResult::idle(0.0);
     }

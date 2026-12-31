@@ -179,12 +179,11 @@ fn lock_evidence_is_local_and_never_equals_equipment() {
             talisman: Some(view),
             ..Default::default()
         };
-        assert!(feedback.visible_in(Scene::Talisman, true, false));
-        assert!(!feedback.visible_in(Scene::Talisman, true, true));
-        assert!(!feedback.visible_in(Scene::Talisman, false, false));
-        assert!(!feedback.visible_in(Scene::Equipment, true, false));
-        assert!(!feedback.visible_in(Scene::Unknown, true, false));
-        assert!(!Feedback::default().visible_in(Scene::Talisman, true, false));
+        assert!(feedback.visible_in(Scene::Talisman, true));
+        assert!(!feedback.visible_in(Scene::Talisman, false));
+        assert!(!feedback.visible_in(Scene::Equipment, true));
+        assert!(!feedback.visible_in(Scene::Unknown, true));
+        assert!(!Feedback::default().visible_in(Scene::Talisman, true));
     }
 }
 
