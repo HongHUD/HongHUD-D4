@@ -75,8 +75,8 @@ fn direction(d: Option<bool>) -> &'static str {
         None => "unknown",
     }
 }
-fn card_bounds(c: LocatedCards) -> ([i32; 4], Option<[i32; 4]>) {
-    (coords(c.hovered), c.equipped.map(coords))
+fn card_bounds((hovered, equipped): (RectI, Option<RectI>)) -> ([i32; 4], Option<[i32; 4]>) {
+    (coords(hovered), equipped.map(coords))
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn compare() {
             let request = if let CardTask::Equipment(_, focus) = task {
                 choice = scanner.inspect_cards(ocr, &frame, build, *variant, focus, input, source);
                 let [hovered, equipped] = scanner.card_bounds();
-                old_cards = hovered.map(|hovered| LocatedCards { hovered, equipped });
+                old_cards = hovered.map(|r| (r, equipped));
                 old = scanner.opens_right;
                 body_edges = scanner.body_edges;
                 scanner.slot_request(input, h)
@@ -192,7 +192,7 @@ fn compare() {
                     .dispatch(&gpu.dev, &gpu.ctx, &tex, (x, y), size)
                     .unwrap());
                 gpu.detector.read(&gpu.ctx).unwrap();
-                let anchor = body_edges.zip(old_cards.map(|c| c.hovered));
+                let anchor = body_edges.zip(old_cards.map(|(hovered, _)| hovered));
                 let start = Instant::now();
                 let (direction, matched) = r.resolve(gpu.detector.slot, old, &frame, anchor);
                 resolve_us = Some(start.elapsed().as_secs_f64() * 1e6);
@@ -231,10 +231,11 @@ fn compare() {
             let index = reading.views[0].map(|view| view.target_index);
             (index.and(old_cards), index.and(scanner.opens_right))
         } else {
-            old_cards = eligible
+            let located = eligible
                 .then(|| loc.find::<false>(&client, size, origin))
                 .flatten();
-            old = old_cards.and_then(|c| match c.equipped {
+            old_cards = located.map(|c| (c.hovered, c.equipped));
+            old = located.and_then(|c| match c.equipped {
                 Some(peer) => Some(peer.x > c.hovered.x),
                 None => crate::affix::single_card_direction(c.hovered, origin, w),
             });
@@ -242,7 +243,7 @@ fn compare() {
             let cards = slot
                 .filter(|_| eligible)
                 .and_then(|[x, _, w, _]| loc.find::<false>(&client, size, x + w / 2));
-            (cards, slot.zip(cards).and_then(|(s, c)| geometry(s, c)))
+            (cards.map(|c| (c.hovered, c.equipped)), slot.zip(cards).and_then(|(s, c)| geometry(s, c)))
         };
         let requested = gpu.detector.request_slot;
         let slot = gpu.detector.slot.bounds();
@@ -267,10 +268,10 @@ fn compare() {
         let mut text_paint = None;
         let index = reading.views[0].map(|view| view.target_index);
         assert!(!input.masks_mouse() || reading.views.iter().flatten().all(|v| !v.alt_switch));
-        if let (Some((_, build, (dir, revision, variant))), Some(view), Some(c)) =
+        if let (Some((_, build, (dir, revision, variant))), Some(view), Some((hovered, equipped))) =
             (&guide, reading.views[0], new_cards)
         {
-            let bounds = [Some(c.hovered), c.equipped];
+            let bounds = [Some(hovered), equipped];
             rails = body_edges.map(|e| [e.left, e.right, e.left_top, e.right_top]);
             let feedback = crate::feedback::Feedback {
                 cards: reading.status,

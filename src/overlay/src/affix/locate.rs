@@ -67,7 +67,7 @@ impl AffixScanner {
         }
 
         let locate_start = self.frame_timing.as_ref().map(|_| Instant::now());
-        let mut bounds = {
+        let (mut bounds, worn_banner) = {
             let found = if wheel {
                 self.locator.find_talisman(frame, size, cursor_x)
                     .filter(|cards| cards.equipped.is_none())
@@ -92,14 +92,15 @@ impl AffixScanner {
             } else {
                 self.locator.find::<false>(frame, size, cursor_x)
             };
-            match self.focus {
+            let bounds = match self.focus {
                 rune_item::Focus::Equipment => found.map_or([None, None], |cards| [Some(cards.hovered), cards.equipped]),
                 _ => [found.and_then(|cards| self.focus.bounds(cards.hovered, size.1)), None],
-            }
+            };
+            let worn = matches!(bounds, [Some(_), None]) && !wheel
+                && (matches!(self.focus, rune_item::Focus::Worn { .. })
+                    || found.is_some_and(|cards| cards.lone_equipped_banner()));
+            (bounds, worn)
         };
-        let worn_banner = matches!(bounds, [Some(_), None]) && !wheel
-            && (matches!(self.focus, rune_item::Focus::Worn { .. })
-                || self.locator.lone_equipped_banner());
         if let [Some(only), None] = bounds {
             let same_worn = verified[1] && self.cards[1].cached.as_ref().is_some_and(|card| {
                 card.stamp.inside(only, card.offset)
@@ -109,7 +110,7 @@ impl AffixScanner {
             let remote_comparison = equipment_tab && !wheel && self.focus == rune_item::Focus::Equipment
                 && self.bag_hover.cell.is_some_and(|cell| {
                     cursor_x - (only.x + only.w) > size.1 as i32 / 4
-                        && (self.locator.lone_equipped_banner() || rune_item::highlighted(frame, size, cell))
+                        && (worn_banner || rune_item::highlighted(frame, size, cell))
                 });
             if same_worn || (equipment_tab && self.focus == rune_item::Focus::Equipment
                 && self.pending_comparison(frame, size, only))

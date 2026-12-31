@@ -291,7 +291,8 @@ fn external_scene_candidates() {
             "REPLAY {}",
             serde_json::json!({"id":i,"scene":format!("{page:?}"),"card_pair":pair,
             "page_us":page_us,
-            "pad":pad,"wheel":wheel,"focus":focus,"merc":merc,"worn":locator.lone_equipped_banner(),"us":micros})
+            "pad":pad,"wheel":wheel,"focus":focus,"merc":merc,
+            "worn":found.is_some_and(|cards| cards.lone_equipped_banner()),"us":micros})
         );
     }
 }

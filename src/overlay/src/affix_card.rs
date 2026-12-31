@@ -56,10 +56,23 @@ pub(crate) struct CardLocator {
     candidates: Vec<Candidate>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LocatedCards {
     pub hovered: RectI,
     pub equipped: Option<RectI>,
+    // Snapshot this candidate's banner before another pass reuses the
+    // locator's sample grid. Filtering a peer must not transfer its banner.
+    hovered_banner: bool,
+}
+
+impl LocatedCards {
+    pub(crate) fn lone_equipped_banner(self) -> bool {
+        self.equipped.is_none() && self.hovered_banner
+    }
+
+    fn prefer_color_pair(gray: Option<Self>, color: Option<Self>) -> Option<Self> {
+        color.filter(|cards| cards.equipped.is_some()).or(gray)
+    }
 }
 
 // Measure the green-black metal rail above the rarity trim. The pale title
@@ -259,9 +272,7 @@ impl CardLocator {
         if !Self::retry_equipment_in_color(cursor_x, self.candidates.len(), has_comparison) {
             return cards;
         }
-        self.find_global(frame, size, -1)
-            .filter(|c| c.equipped.is_some())
-            .or(cards)
+        LocatedCards::prefer_color_pair(cards, self.find_global(frame, size, -1))
     }
 
     /// Global card searches include menu, map and combat frames. A dark
@@ -440,6 +451,7 @@ impl CardLocator {
             return Some(LocatedCards {
                 hovered: self.crop(strongest, (width, height)),
                 equipped: None,
+                hovered_banner: self.equipped_banner(strongest, strongest.top),
             });
         };
         // A controller can move focus without moving the Windows pointer.
@@ -461,12 +473,12 @@ impl CardLocator {
                 None => true,
             },
         };
-        let (hovered, equipped) = if focus_left {
-            (left, right)
+        let (hovered, equipped, hovered_banner) = if focus_left {
+            (left, right, banners.0)
         } else {
-            (right, left)
+            (right, left, banners.1)
         };
-        Some(LocatedCards { hovered, equipped: Some(equipped) })
+        Some(LocatedCards { hovered, equipped: Some(equipped), hovered_banner })
     }
 
     fn comparison(&self, item: Candidate) -> Option<(Candidate, Candidate)> {
@@ -490,11 +502,6 @@ impl CardLocator {
             && power_label::present(frame, self.size, self.crop(left, self.size))
             && power_label::present(frame, self.size, self.crop(right, self.size)))
             .then_some((left, right))
-    }
-
-    pub(crate) fn lone_equipped_banner(&self) -> bool {
-        self.candidates.iter().max_by_key(|card| card.score)
-            .is_some_and(|card| self.equipped_banner(*card, card.top))
     }
 
     // A short non-set charm and its tall equipped comparison share a
@@ -529,6 +536,7 @@ impl CardLocator {
                 return Some(LocatedCards {
                     hovered: self.crop(right, size),
                     equipped: Some(self.crop(left, size)),
+                    hovered_banner: false,
                 });
             }
         }
@@ -956,6 +964,31 @@ mod tests {
             assert!(!retry(-1, candidates, true));
             assert!(!retry(0, candidates, false));
             assert!(!retry(1, candidates, false));
+        }
+    }
+
+    #[test]
+    fn color_retry_keeps_the_selected_pass_banner() {
+        // Only exercise ownership of a decision. No pixels or screen geometry.
+        let single = |hovered_banner| LocatedCards {
+            hovered: RectI::default(),
+            equipped: None,
+            hovered_banner,
+        };
+        for worn in [false, true] {
+            let gray = single(worn);
+            let other = single(!worn);
+            for retry in [None, Some(other)] {
+                let kept = LocatedCards::prefer_color_pair(Some(gray), retry).unwrap();
+                assert_eq!(kept, gray);
+                assert_eq!(kept.lone_equipped_banner(), worn);
+                assert_eq!(LocatedCards::prefer_color_pair(None, retry), None);
+            }
+            let pair = LocatedCards { equipped: Some(RectI::default()), ..other };
+            assert!(!pair.lone_equipped_banner());
+            for initial in [None, Some(gray)] {
+                assert_eq!(LocatedCards::prefer_color_pair(initial, Some(pair)), Some(pair));
+            }
         }
     }
 

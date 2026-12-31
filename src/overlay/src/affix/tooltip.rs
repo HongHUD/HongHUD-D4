@@ -14,8 +14,10 @@ pub(super) enum WeaponSlot {
     OneHanded,
 }
 
+const RARITIES: [&str; 7] = ["传奇", "暗金", "稀有", "魔法", "普通", "神话", "先祖"];
+
 pub(super) fn weapon_type(kind: &str) -> Option<(&'static str, WeaponSlot)> {
-    let Some((rarity, text)) = ["传奇", "暗金", "稀有", "魔法", "普通", "神话", "先祖"]
+    let Some((rarity, text)) = RARITIES
         .into_iter()
         .find_map(|grade| kind.split_once(grade).map(|(_, text)| (grade, text)))
     else {
@@ -147,6 +149,41 @@ pub(super) fn plain_type(lines: &[Line], kind: &Line, power: &Line, height: usiz
         && (k.y - t.y - t.h).abs() <= unit(12)
 }
 
+fn type_label(text: &str) -> &str {
+    text.split(['(', '（', '[', '［', '【']).next().unwrap_or_default()
+}
+
+// A long weapon heading can wrap inside the parenthesized damage class.
+// Keep the original type row for title lookup, stamping and highlighting.
+// Only the qualifier may wrap, never the weapon name or its hand count.
+fn wrapped_weapon_kind<'a>(lines: &'a [Line], power: &Line, height: usize) -> Option<&'a Line> {
+    read_item_power(&power.text)?;
+    let unit = |n: i32| (n * height as i32 + 576) / 1152;
+    let mut above = lines.iter().rev().filter(|line| {
+        line.rect.y < power.rect.y && (line.rect.x - power.rect.x).abs() <= unit(8)
+    });
+    let tail = above.next()?;
+    let kind = above.next()?;
+    if kind.number_x.is_some() || tail.number_x.is_some() { return None; }
+    for (a, b) in [(kind.rect, tail.rect), (tail.rect, power.rect)] {
+        let gap = b.y - a.y;
+        if !(1..unit(37)).contains(&gap) || (gap - a.h).abs() > unit(10)
+            || (a.h - b.h).abs() > unit(6)
+        {
+            return None;
+        }
+    }
+    let first = kind.text.trim();
+    let label = type_label(first);
+    let name = letters(label);
+    let weapon = RARITIES.into_iter().find_map(|grade| name.split_once(grade))?.1;
+    weapon_name(weapon)?;
+    let suffix = format!("{}{}", &first[label.len()..], tail.text.trim());
+    let damage = suffix.strip_prefix(['(', '（']).and_then(|v| v.strip_suffix([')', '）']))
+        .or_else(|| suffix.strip_prefix(['[', '［', '【'])?.strip_suffix([']', '］', '】']))?;
+    matches!(damage.trim(), "劈砍" | "钝击").then_some(kind)
+}
+
 pub(super) fn match_tooltip(
     lines: &[Line],
     targets: &[GearAffixes],
@@ -176,10 +213,9 @@ pub(super) fn match_tooltip(
                 delta > 0
                     && delta < scaled(37.0)
                     && (power.rect.x - line.rect.x).abs() < scaled(max_inset)
-                    && (["先祖", "传奇", "暗金", "神话", "稀有", "魔法", "普通"]
-                        .iter()
-                        .any(|rarity| text.contains(rarity)) || plain_type(lines, line, power, height))
-            })?;
+                    && (RARITIES.iter().any(|rarity| text.contains(rarity))
+                        || plain_type(lines, line, power, height))
+            }).or_else(|| wrapped_weapon_kind(lines, power, height))?;
             Some((power, kind))
         })
         .ok_or((AffixIssue::ReadFailed, first_power.rect))?;
@@ -201,7 +237,7 @@ pub(super) fn match_tooltip(
                 && line.text.chars().any(char::is_alphabetic)
         })
         .ok_or((AffixIssue::ReadFailed, header))?;
-    let kind_text = letters(kind.text.split(['(', '（', '[', '［', '【']).next().unwrap_or_default());
+    let kind_text = letters(type_label(&kind.text));
     // Stars can wrap below a long name and be decoded as a single letter.
     // Keep a real one-letter tail only when it completes the printed slot.
     // For uniques, also allow a second line of text in the same title font.
