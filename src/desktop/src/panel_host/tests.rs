@@ -40,6 +40,7 @@ fn valid_commands_cover_every_webview_action() {
         r#"{"gameLanguage":"zhCN"}"#,
         r#"{"gameLanguage":"enUS"}"#,
         r#"{"open_scene_reports":true}"#,
+        r#"{"open_log_directory":true}"#,
         r#"{"update":"check"}"#,
         r#"{"update":"install"}"#,
         r#"{"guide":"A","action":"star","on":true,"build_key":8}"#,

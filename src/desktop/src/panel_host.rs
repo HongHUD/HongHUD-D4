@@ -82,6 +82,7 @@ impl PanelHost {
     pub(super) fn shutdown(&mut self, reason: &str) {
         self.engine.stop();
         self.diagnostics.record(Level::Info, "desktop_exit", reason);
+        let _ = self.diagnostics.flush();
     }
 
     pub(super) fn dispatch(&mut self, raw: &str) {
@@ -111,6 +112,15 @@ impl PanelHost {
             Command::OpenReports {
                 open_scene_reports: true,
             } => self.open_reports(),
+            Command::OpenLog { open_log_directory: true } => {
+                let ready = self.diagnostics.flush().is_ok();
+                let opened = self.diagnostics.directory().is_some_and(|path| {
+                    path.is_dir() && open_url(&path.to_string_lossy())
+                });
+                if !ready || !opened {
+                    self.settings(Some("无法更新或打开日志目录，请检查路径和写入权限。".into()));
+                }
+            }
             Command::Preference(change) => {
                 let error = self.diagnostics.update(&json!(change));
                 self.settings(error);
@@ -143,6 +153,7 @@ impl PanelHost {
             // A false flag is never an action.
             Command::Ready { .. }
             | Command::OpenReports { .. }
+            | Command::OpenLog { .. }
             | Command::Restore { .. }
             | Command::Paste { .. }
             | Command::Cancel { .. }
@@ -234,6 +245,10 @@ impl PanelHost {
     /// The event loop may exit only after the updater has its approval file.
     pub(super) fn update_status(&mut self, status: Value) -> bool {
         let state = status["state"].as_str().unwrap_or("error");
+        if matches!(state, "current" | "available" | "error" | "restart") {
+            let level = if state == "error" { Level::Warn } else { Level::Info };
+            self.diagnostics.record(level, "desktop_update", state);
+        }
         self.updating = matches!(state, "progress" | "restart");
         if state != "restart" {
             ui(&self.panel, &format!("updateStatus({status})"));

@@ -27,6 +27,9 @@ pub(super) enum Command {
     OpenReports {
         open_scene_reports: bool,
     },
+    OpenLog {
+        open_log_directory: bool,
+    },
     Preference(Preference),
     Restore {
         restore: bool,

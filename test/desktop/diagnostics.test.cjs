@@ -11,7 +11,8 @@ test('diagnostics settings expose the four limits and send independent changes t
   const select = html.match(/<select id="diagnostics-max-mb" disabled>([\s\S]+?)<\/select>/)[1];
   assert.deepEqual([...select.matchAll(/<option value="(\d+)"[^>]*>(\d+) MB<\/option>/g)]
     .map(([, value, label]) => [value, label]), [['1', '1'], ['2', '2'], ['5', '5'], ['10', '10']]);
-  assert.match(select, /<option value="2" selected>/);
+  assert.match(select, /<option value="5" selected>/);
+  assert.match(html, /id="diagnostics-enabled"[^>]+checked disabled/);
   assert.match(html, /记录诊断日志（含运行日志与性能）/);
 
   const elements = new Map();
@@ -43,6 +44,8 @@ test('diagnostics settings expose the four limits and send independent changes t
   assert.deepEqual(messages.shift(), {boss_gameplay_only:true});
   element('open-scene-reports').onclick();
   assert.deepEqual(messages.shift(), {open_scene_reports:true});
+  element('open-log-directory').onclick();
+  assert.deepEqual(messages.shift(), {open_log_directory:true});
   reply(false, 2);
   assert.equal(check.checked, false);
   assert.equal(limit.value, '2');

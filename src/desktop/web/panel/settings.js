@@ -23,7 +23,8 @@ function createSettings(updateGearHint) {
   $('settings-btn').onclick = () => $('settings').showModal();
   const detailsCheck = $('always-show-details');
   function gearHint() {
-    return detailsCheck.checked ? '按住 Alt 查看另一枚戒指或双持武器，松开恢复。装备词条对照自动展开' : '按住 Alt 查看另一枚戒指或双持武器，松开恢复。F8 展开装备词条对照';
+    const hint = '按住 Alt 或手柄 Y 比较另一枚戒指或双持武器。';
+    return hint + (detailsCheck.checked ? '装备词条对照自动展开' : 'F8 展开装备词条对照');
   }
   const diagnosticsCheck = $('diagnostics-enabled');
   const diagnosticsLimit = $('diagnostics-max-mb');
@@ -33,6 +34,7 @@ function createSettings(updateGearHint) {
   snapshotHotkey.onchange = () => saveSettings({snapshot_hotkey:Number(snapshotHotkey.value)});
   gameplayOnly.onchange = () => saveSettings({boss_gameplay_only:gameplayOnly.checked});
   $('open-scene-reports').onclick = () => send({open_scene_reports:true});
+  $('open-log-directory').onclick = () => send({open_log_directory:true});
   const settingsInputs = [snapshotHotkey, gameplayOnly, detailsCheck, miniMapCheck, worldMapCheck, diagnosticsCheck, diagnosticsLimit];
   /** @param {PanelSettings} settings */
   function diagnosticsSettings({enabled, maxMb, path, error, snapshotKey = 7, bossGameplayOnly = false, alwaysShowDetails = true, hellwyrmAvailable = false, hellwyrmMinimap = true, hellwyrmWorld = true}) {

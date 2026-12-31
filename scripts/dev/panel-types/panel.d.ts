@@ -63,6 +63,7 @@ type PanelCommand =
   | {guideSite: string}
   | {gameLanguage: 'zhCN' | 'enUS'}
   | {open_scene_reports: true}
+  | {open_log_directory: true}
   | {update: 'check' | 'install'}
   | {boss: 'preview' | {lead:number; sound:boolean; pinned:boolean}}
   | SettingChange

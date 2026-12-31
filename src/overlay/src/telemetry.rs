@@ -1,3 +1,4 @@
+//! Local diagnostics only. Neither events nor these detailed samples leave the machine.
 #[cfg(test)]
 mod tests;
 
@@ -15,7 +16,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const PERIOD: Duration = Duration::from_secs(5);
+const PERIOD: Duration = diagnostics_log::WRITE_INTERVAL;
 const SETTINGS_POLL: Duration = Duration::from_millis(120);
 static EXPORT: OnceLock<Option<Exporter>> = OnceLock::new();
 
@@ -72,12 +73,11 @@ struct Exporter {
     tx: SyncSender<Message>,
     sampling: Arc<Sampling>,
     settings: Arc<Mutex<Settings>>,
-    last_event: Mutex<BTreeMap<&'static str, Instant>>,
+    last_event: Mutex<diagnostics_log::Events>,
 }
 
 struct Config {
     settings: Option<PathBuf>,
-    has_override: bool,
     standalone: bool,
 }
 
@@ -101,7 +101,7 @@ impl Config {
     }
 
     fn enabled(&self, settings: Settings) -> bool {
-        self.standalone || settings.enabled(self.has_override)
+        self.standalone || settings.enabled()
     }
 
     fn limit(&self) -> io::Result<Option<usize>> {
@@ -148,24 +148,14 @@ impl Exporter {
         let Some(generation) = self.sampling.enabled_generation() else {
             return false;
         };
-        let interval = Duration::from_secs(match level {
-            Level::Info => 1,
-            Level::Warn | Level::Error => 30,
-        });
-        let mut recent = self.last_event.lock().unwrap();
-        let now = Instant::now();
-        if recent
-            .get(event)
-            .is_some_and(|last| now.duration_since(*last) < interval)
-        {
+        let Some(record) = self.last_event.lock().unwrap().accept(level, event, message) else {
+            return false;
+        };
+        if self.tx.try_send(Message::Event(generation, record)).is_err() {
+            self.sampling.drop_sample(generation);
             return false;
         }
-        let record = diagnostics_log::record(level, event, &message.to_string());
-        if self.tx.try_send(Message::Event(generation, record)).is_ok() {
-            recent.insert(event, now);
-            return true;
-        }
-        false
+        true
     }
 
     fn record(&self, generation: u32, name: &'static str, micros: Option<u64>) {
@@ -197,26 +187,33 @@ fn run(
     current_settings: &Mutex<Settings>,
 ) {
     let mut next_settings = Instant::now();
+    let mut last_file = None;
     let mut window = Instant::now();
     let mut stages = BTreeMap::<_, Samples>::new();
     let mut generation = sampling.generation();
     loop {
         if config.settings.is_some() && Instant::now() >= next_settings {
             next_settings = Instant::now() + SETTINGS_POLL;
-            if let Ok(settings) = config.read() {
+            // Most polls only need a timestamp. Always recheck the effective
+            // switch and limit under the interprocess lock before appending.
+            let stamp = config.settings.as_deref().and_then(|p| std::fs::metadata(p).ok())
+                .and_then(|m| Some((m.modified().ok()?, m.len())));
+            if let Some(settings) = (last_file != Some(stamp)).then(|| config.read().ok()).flatten() {
                 *current_settings.lock().unwrap() = settings;
                 let enabled = config.enabled(settings);
                 if enabled != (generation & 1 != 0) {
                     generation = generation.wrapping_add(1);
                     sampling.switch(generation);
+                    log.discard();
                     stages.clear();
                     window = Instant::now();
                 }
-                if settings.max_mb != applied.max_mb
-                    && log
+                if settings.max_mb == applied.max_mb
+                    || log
                         .maintain(|| Ok(Some(config.read()?.max_bytes())))
                         .is_ok()
                 {
+                    last_file = Some(stamp);
                     applied = settings;
                 }
             }
@@ -243,19 +240,24 @@ fn run(
                 record_readback(&mut stages, *transfer);
             }
             Ok(Message::Event(session, record)) if enabled && *session == generation => {
-                let _ = log.write(record, || config.limit());
+                if log.queue(record).unwrap_or(false) {
+                    let _ = log.flush(|| config.limit());
+                }
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = log.flush(|| config.limit());
+                break;
+            },
             _ => {}
         }
         if enabled && (window.elapsed() >= PERIOD || matches!(message, Ok(Message::Flush(_)))) {
             write_window(
                 &mut log,
-                &config,
                 &mut stages,
                 window,
                 sampling.take_drops(),
             );
+            let _ = log.flush(|| config.limit());
             window = Instant::now();
         }
         if let Ok(Message::Flush(done)) = message {
@@ -266,7 +268,6 @@ fn run(
 
 fn write_window(
     log: &mut RollingLog,
-    config: &Config,
     stages: &mut BTreeMap<&'static str, Samples>,
     window: Instant,
     dropped: u64,
@@ -286,7 +287,7 @@ fn write_window(
             .collect(),
     };
     // A transient disk error should not disable future recording.
-    let _ = log.write(&summary, || config.limit());
+    let _ = log.queue(&summary);
 }
 
 pub fn configure_desktop(home: &Path) {
@@ -296,7 +297,6 @@ pub fn configure_desktop(home: &Path) {
             diagnostics_settings::log_path(home, override_path.as_deref()),
             Config {
                 settings: Some(home.join(diagnostics_settings::SETTINGS_FILE)),
-                has_override: override_path.is_some(),
                 standalone: false,
             },
         )
@@ -321,7 +321,6 @@ fn exporter() -> Option<&'static Exporter> {
                 path,
                 Config {
                     settings,
-                    has_override: true,
                     standalone: true,
                 },
             )

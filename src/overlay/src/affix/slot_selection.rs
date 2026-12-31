@@ -203,6 +203,16 @@ impl AffixScanner {
             changed |= track.selected != next;
             track.selected = next;
         }
+        if changed {
+            let result = match (pair, choice.secondary) {
+                (_, None) => "unconfirmed",
+                (Pair::Rings, Some(false)) => "upper_ring",
+                (Pair::Rings, Some(true)) => "lower_ring",
+                (_, Some(false)) => "main_hand",
+                (_, Some(true)) => "off_hand",
+            };
+            crate::telemetry::event(crate::telemetry::Level::Info, "comparison_slot", result);
+        }
         (changed, Some(choice))
     }
 }

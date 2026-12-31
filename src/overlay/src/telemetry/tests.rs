@@ -7,12 +7,11 @@ const MIB: usize = 1024 * 1024;
 const LINE_BYTES: usize = 32 * 1024;
 const ONE_MIB: fn() -> io::Result<Option<usize>> = || Ok(Some(MIB));
 
-fn desktop_exporter(path: PathBuf, settings: &Path, has_override: bool) -> Exporter {
+fn desktop_exporter(path: PathBuf, settings: &Path) -> Exporter {
     Exporter::spawn(
         path,
         Config {
             settings: Some(settings.to_owned()),
-            has_override,
             standalone: false,
         },
     )
@@ -56,7 +55,7 @@ fn overlay_options_follow_desktop_settings_without_logging() {
         fs::write(&settings, doc.to_string()).unwrap();
     };
     save(true);
-    let exporter = desktop_exporter(path.clone(), &settings, false);
+    let exporter = desktop_exporter(path.clone(), &settings);
     assert!(exporter.settings.lock().unwrap().always_show_details);
     for expected in [false, true] {
         save(expected);
@@ -225,7 +224,7 @@ fn desktop_preference_overrides_the_environment_and_hot_switches_recording() {
     let settings = dir.0.join(diagnostics_settings::SETTINGS_FILE);
     let path = dir.0.join("override.jsonl");
     set_settings(&settings, false, 2);
-    let exporter = desktop_exporter(path.clone(), &settings, true);
+    let exporter = desktop_exporter(path.clone(), &settings);
     exporter.flush();
     assert_eq!(exporter.sampling.enabled_generation(), None);
     assert!(!path.exists());
@@ -242,6 +241,7 @@ fn desktop_preference_overrides_the_environment_and_hot_switches_recording() {
         exporter.record(1, "timed", Some(micros));
     }
     exporter.record(1, "counted", None);
+    assert!(!path.exists());
     exporter.flush();
 
     set_settings(&settings, false, 2);
@@ -284,7 +284,7 @@ fn configured_limit_shrinks_while_disabled_without_waiting_for_samples() {
         log.write(&sized_record(id), || Ok(Some(5 * MIB))).unwrap();
     }
     assert_eq!(fs::metadata(&path).unwrap().len(), 140 * LINE_BYTES as u64);
-    let exporter = desktop_exporter(path.clone(), &settings, false);
+    let exporter = desktop_exporter(path.clone(), &settings);
     exporter.flush();
     set_settings(&settings, false, 2);
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -318,19 +318,23 @@ fn legacy_override_summaries_gain_a_kind_on_open() {
 }
 
 #[test]
-fn unconfigured_desktop_falls_back_to_the_environment() {
+fn default_logging_and_custom_destination_need_no_preference() {
     let dir = TestDir::new();
     let settings = dir.0.join(diagnostics_settings::SETTINGS_FILE);
     let default_path = diagnostics_settings::log_path(&dir.0, None);
     assert_eq!(default_path, dir.0.join("diagnostics.jsonl"));
-    let default = desktop_exporter(default_path.clone(), &settings, false);
+    let default = desktop_exporter(default_path.clone(), &settings);
     default.flush();
-    assert_eq!(default.sampling.enabled_generation(), None);
-    assert!(!default_path.exists());
+    assert_eq!(default.sampling.enabled_generation(), Some(1));
+    assert!(!default_path.exists()); // A quiet window never creates a file.
+    default.record(1, "enabled_by_default", None);
+    default.flush();
+    assert_eq!(records(&default_path)[0]["stages"]["enabled_by_default"]["count"], 1);
+    assert_eq!(Settings::default().max_bytes(), 5 * MIB);
 
     let override_path = dir.0.join("override.jsonl");
     let path = diagnostics_settings::log_path(&dir.0, Some(&override_path));
-    let inherited = desktop_exporter(path, &settings, true);
+    let inherited = desktop_exporter(path, &settings);
     wait_for_generation(&inherited, 1);
     inherited.record(1, "legacy", None);
     inherited.flush();
@@ -346,20 +350,19 @@ fn standalone_override_uses_the_saved_limit_and_has_its_own_enablement() {
     let settings = dir.0.join(diagnostics_settings::SETTINGS_FILE);
     let config = Config {
         settings: Some(settings.clone()),
-        has_override: true,
         standalone: true,
     };
     set_settings(&settings, false, 1);
     assert_eq!(config.limit().unwrap(), Some(MIB));
     fs::write(settings, b"{").unwrap();
-    assert_eq!(config.limit().unwrap(), Some(2 * MIB));
+    assert_eq!(config.limit().unwrap(), Some(5 * MIB));
 }
 
 #[test]
 fn readback_window_pairs_map_and_copy_and_flushes_payloads() {
     let dir = TestDir::new();
     let path = dir.0.join("readback.jsonl");
-    let exporter = desktop_exporter(path.clone(), &dir.0.join("settings.json"), true);
+    let exporter = desktop_exporter(path.clone(), &dir.0.join("settings.json"));
     let send = |data| exporter.enqueue(1, Message::Readback(1, data));
     // Only accounting records. No images, timing replay, or GPU are involved.
     let complete = ReadbackTransfer {

@@ -1,5 +1,7 @@
 {
   "logic": [
+    "diagnostics_log::tests::one_batch_takes_one_lock_and_empty_flushes_do_no_io",
+    "diagnostics_log::tests::repeated_events_are_counted_and_paths_are_removed",
     "build_data::acquisition::tests::item_and_affix_require_the_exact_key_and_sno",
     "affix::comparison::tests::above_base_and_multiplier_need_three_consistent_readings",
     "affix::comparison::tests::ambiguous_rows_never_authorize_a_delta_in_either_order",
@@ -317,7 +319,7 @@
     "telemetry::tests::shared_log_serializes_concurrent_appends_and_rotation",
     "telemetry::tests::standalone_override_uses_the_saved_limit_and_has_its_own_enablement",
     "telemetry::tests::trims_oversized_legacy_logs_and_skips_the_truncated_boundary_and_tail",
-    "telemetry::tests::unconfigured_desktop_falls_back_to_the_environment",
+    "telemetry::tests::default_logging_and_custom_destination_need_no_preference",
     "temper::tests::ordinary_armor_and_ineligible_or_conflicting_catalog_rows_are_not_candidates",
     "tests::draw_position_is_checked_on_a_pause_or_release",
     "tests::failed_submission_stays_unpublished_until_retry_succeeds",

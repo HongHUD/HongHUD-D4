@@ -174,6 +174,7 @@ impl PanelHost {
         let ticket = self.imports.begin();
         if !online && !site.article {
             if let Some((build, index)) = self.cached_plan(&site) {
+                self.diagnostics.record(Level::Info, "desktop_import_cached", site.label);
                 guide_import::preview(&self.panel, ticket, &build, Some(index), true, false);
                 self.imports.offer(build, true);
                 return;
@@ -199,7 +200,10 @@ impl PanelHost {
                     _view: view,
                 })));
             }
-            Err(e) => self.error(e),
+            Err(e) => {
+                self.diagnostics.record(Level::Error, "desktop_import_view_failed", site.label);
+                self.error(e);
+            }
         }
     }
 
@@ -214,6 +218,8 @@ impl PanelHost {
         let Some((site, request)) = self.imports.response(ticket) else {
             return;
         };
+        let label = site.label;
+        let article = site.article;
         self.verification.set_visible(false);
         let result = if site.article {
             self.article_links(&site, raw)
@@ -221,7 +227,10 @@ impl PanelHost {
             self.preview_import(ticket, site, request, raw)
         };
         if let Err(e) = result {
+            self.diagnostics.record(Level::Warn, if article { "desktop_article_failed" } else { "desktop_import_failed" }, label);
             self.error(e);
+        } else if !article {
+            self.diagnostics.record(Level::Info, "desktop_import_read", label);
         }
     }
 

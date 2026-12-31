@@ -22,7 +22,7 @@ pub const MINI_KEY: &str = "hellwyrm_minimap";
 pub const WORLD_KEY: &str = "hellwyrm_world";
 pub const ENABLED_KEY: &str = "perf_telemetry";
 pub const MAX_MB_KEY: &str = "diagnostics_max_mb";
-pub const DEFAULT_MAX_MB: usize = 2;
+pub const DEFAULT_MAX_MB: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HellwyrmSettings {
@@ -82,8 +82,8 @@ impl Settings {
         }
     }
 
-    pub fn enabled(self, has_override: bool) -> bool {
-        self.preference.unwrap_or(has_override)
+    pub fn enabled(self) -> bool {
+        self.preference.unwrap_or(true)
     }
 
     pub fn max_bytes(self) -> usize {

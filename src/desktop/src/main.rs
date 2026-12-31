@@ -263,7 +263,7 @@ fn run() -> Result<()> {
         fs::remove_file(old_status)?;
     }
     let mut diagnostics = Diagnostics::new(&home, &root, diagnostics_settings::environment_path().as_deref());
-    diagnostics.record(Level::Info, "desktop_start", "Desktop started");
+    diagnostics.record(Level::Info, "desktop_start", update::VERSION);
     // Clear the optional reminder before a restored engine can poll it.
     // A locked reminder must not prevent opening the guide library.
     let boss = world_boss::Timer::new(&home);
