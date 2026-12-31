@@ -64,10 +64,21 @@ function Get-OcrBuildArtifact([string]$Name, [switch]$Tests) {
         throw "Unexpected $backend features for $Name (tests=$Tests): $features"
     }
     $file = Get-Item -LiteralPath $found[0].executable
-    $directory = if ($Tests) { "$target/$configuration/deps" } else { "$target/$configuration" }
-    if (!$file.Length -or $file.DirectoryName -ne [IO.Path]::GetFullPath($directory) -or
-        ($Tests -and $file.Name -cnotmatch '^HongHUD_Overlay-[0-9a-f]+[.]exe$') -or
-        (!$Tests -and $file.Name -cne "$Name.exe")) { throw "Unexpected Cargo executable: $file" }
+    $profile = [IO.Path]::GetFullPath("$target/$configuration")
+    $allowed = $file.DirectoryName -eq $profile -and $file.Name -ceq "$Name.exe"
+    if ($Tests) {
+        # Cargo can place the test binary in deps or in its package's
+        # hashed build output. Require the same unit hash in both names.
+        $allowed = $false
+        if ($file.Name -cmatch '^HongHUD_Overlay-([0-9a-f]{16})[.]exe$') {
+            $unit = $Matches[1]
+            $allowed = $file.DirectoryName -in @(
+                [IO.Path]::GetFullPath("$profile/deps")
+                [IO.Path]::GetFullPath("$profile/build/honghud-overlay/$unit/out")
+            )
+        }
+    }
+    if (!$file.Length -or !$allowed) { throw "Unexpected Cargo executable: $file" }
     [pscustomobject]@{ Path = $file.FullName; Features = $features; Hash = (Get-FileHash -LiteralPath $file.FullName).Hash }
 }
 

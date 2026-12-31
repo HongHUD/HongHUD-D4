@@ -38,8 +38,12 @@ test('OCR checks build both exact feature pairs and reject mismatched Cargo arti
         $name = $args[$args.IndexOf('--bin') + 1]
         $flags = $args[$args.IndexOf('--features') + 1]
         $defaults = '--no-default-features' -notin $args
+        $expectedRoot = (Resolve-Path -LiteralPath $env:OCR_TEST_DIR).Path
+        $expectedTarget = [IO.Path]::GetFullPath("$expectedRoot/dist/ocr-check-target")
         if ('--locked' -notin $args -or $tests -ne ('--no-run' -in $args) -or
-            $name -cne 'HongHUD-Overlay' -or $target -ne "$env:OCR_TEST_DIR/dist/ocr-check-target") { throw 'Bad Cargo invocation' }
+            $name -cne 'HongHUD-Overlay' -or [IO.Path]::GetFullPath($target) -ne $expectedTarget) {
+            throw "Bad Cargo invocation: $args (expected target $expectedTarget)"
+        }
         $calls.Add(@($args[0],$flags,$defaults))
         $features = @('ocr-gpu')
         if ($defaults) { $features += 'default' }
@@ -47,7 +51,12 @@ test('OCR checks build both exact feature pairs and reject mismatched Cargo arti
         if ($flags -match 'ocr-directml') { $features += 'ocr-directml' }
         $profileName = if ('--release' -in $args) { 'release' } else { 'debug' }
         $folder = "$target/$profileName"
-        if ($tests) { $folder += '/deps' }
+        if ($tests) {
+            if ($fault -eq 'unit') { $folder += '/build/honghud-overlay/fedcba9876543210/out' }
+            elseif ($fault -eq 'package') { $folder += '/build/other/0123456789abcdef/out' }
+            elseif ($profileName -eq 'release') { $folder += '/build/honghud-overlay/0123456789abcdef/out' }
+            else { $folder += '/deps' }
+        }
         if ($fault -eq 'directory') { $folder = "$root/other" }
         [void][IO.Directory]::CreateDirectory($folder)
         $file = if ($tests) { "$folder/HongHUD_Overlay-0123456789abcdef.exe" } else { "$folder/$name.exe" }
@@ -64,7 +73,7 @@ test('OCR checks build both exact feature pairs and reject mismatched Cargo arti
     $null = & $tool -CompileOnly Compute
     $null = & $tool -CompileOnly DirectML -Release
     $calls | ConvertTo-Json -Compress
-    foreach ($fault in 'features','manifest','duplicate','directory','runner') {
+    foreach ($fault in 'features','manifest','duplicate','directory','runner','unit','package') {
         try { $null = & $tool -CompileOnly Compute } catch {
             if ($_.Exception.Message -notmatch '^(Expected exactly one Cargo artifact|Unexpected Compute features|Unexpected Cargo executable)') { throw }
             continue
