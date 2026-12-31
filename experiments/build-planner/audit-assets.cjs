@@ -1,16 +1,25 @@
 // Run after node build.cjs. Compare the actual bundled images with the local export.
-const fs = require("fs"),
-  assert = require("node:assert/strict");
-const path = "./library/" + require("./client.json").build + "/current/",
-  read = (n) => require(path + n + ".json"),
+const fs = require("node:fs");
+const { resolve, join } = require("node:path");
+const assert = require("node:assert/strict");
+const { values } = require("node:util").parseArgs({
+  options: { preview: { type: "string" }, write: { type: "boolean" } },
+});
+const preview = resolve(values.preview || __dirname);
+const observed = require("./skill-observations.json");
+const build = require(join(preview, "client.json")).build;
+assert.equal(build, observed.build, "Review observations for this client version");
+const library = join(preview, "library", build, "current"),
+  read = (n) => require(join(library, n + ".json")),
   frames = read("frames"),
   trees = read("trees"),
   r = read("rewards"),
   mods = read("planner").mods;
-const src = fs.readFileSync("HongHUD.html", "utf8"),
+const src = fs.readFileSync(join(preview, "HongHUD.html"), "utf8"),
   client = JSON.parse(
     src.split(",client=")[1].split(",skills=client.skills;")[0],
   );
+assert.equal(client.build, build);
 const images = JSON.parse(src.split("const images=")[1].split(",client=")[0]);
 function check(k) {
   assert(images[k]?.startsWith("data:image/"), "No bundled image: " + k);
@@ -21,7 +30,7 @@ function exact(key, id) {
   assert.equal(key, "f" + id);
   assert(
     images[key].split(",")[1] ===
-      fs.readFileSync(path + frames[id][5]).toString("base64"),
+      fs.readFileSync(join(library, frames[id][5])).toString("base64"),
     key,
   );
 }
@@ -166,22 +175,24 @@ for (const k of nec.mechanics) {
   assert.equal(client.formula.mechanics[k], b.label);
   assert.equal(
     images[k].split(",")[1],
-    fs.readFileSync(path + "frames/" + b.frame + ".webp").toString("base64"),
+    fs.readFileSync(join(library, "frames", b.frame + ".webp")).toString("base64"),
   );
   console.log(b.unit, b.label, b.frame, b.power);
 }
-const observed = require("./skill-observations.json");
-if (client.build === observed.build) {
-  const count = (label) => rows.filter(row => row[9].startsWith(label)).length;
-  assert.equal(count("洪哥"), 21);
-  assert.equal(count("洪哥实机同图案（含悬浮卡片）"), 2);
-  assert.equal(count("同类分支"), 158);
-  assert.equal(count("四帧空，默认"), 6);
-}
+const count = (label) => rows.filter(row => row[9].startsWith(label)).length;
+assert.equal(count("洪哥"), 21);
+assert.equal(count("洪哥实机同图案（含悬浮卡片）"), 2);
+assert.equal(count("同类分支"), 158);
+assert.equal(count("四帧空，默认"), 6);
+assert.equal(rows.length - 1, 437);
 assert.equal(forms.length - 1, 43);
+const output = resolve(__dirname, "../../.local/planner-audit");
 function writeCsv(title, rows) {
+  console.log(title, rows.length - 1);
+  if (!values.write) return;
+  fs.mkdirSync(output, { recursive: true });
   fs.writeFileSync(
-    title + "-" + client.build.split("_")[0] + ".csv",
+    join(output, title + "-" + build.split("_")[0] + ".csv"),
     "\ufeff" +
       rows.map(row => row.map(x => '"' + String(x).replaceAll('"', '""') + '"').join(","))
         .join("\r\n") + "\r\n",

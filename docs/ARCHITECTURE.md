@@ -15,7 +15,9 @@
 | 解析攻略、转换字段 | [链接解析](../src/desktop/src/platform.rs) → [来源适配器](../src/desktop/web/import/) → [导入](../src/desktop/web/read_build.js) | Node、Desktop，补[平台回放](import-platforms.md) |
 | 攻略库、恢复、切方案 | [缓存](../src/desktop/src/build_cache.rs)、[收藏](../src/desktop/src/shelf.rs)、[选择](../src/desktop/src/panel_host/selection.rs) | Desktop，核对跨来源、大小写和缺少完整版本 |
 | 面板、目标卡 | [组件](../src/desktop/web/panel/)、[目标卡](../src/desktop/web/target_card.js)、[命令分派](../src/desktop/src/panel_host.rs) | Panel、Node，做[网页预览](panel-preview.md) |
-| 会话、设置、诊断 | [协议](../src/shared/session.rs)、[共享诊断](../src/shared/diagnostics/)、[桌面引擎](../src/desktop/src/engine.rs) | 共享改动省略 `-Scope` 跑完整入口 |
+| 装备出处 | [生成器](../scripts/assets/build-equipment-sources.py)、[卡片目录](../src/desktop/web/panel/catalogs.js)、[文字回退](../src/shared/build_data/acquisition.rs) | [对照当季数据](game-data.md#获取途径)，再核对两种显示 |
+| 会话、设置、本地日志 | [协议](../src/shared/session.rs)、[共享诊断](../src/shared/diagnostics/)、[桌面引擎](../src/desktop/src/engine.rs) | 共享改动省略 `-Scope` 跑完整入口 |
+| 联网质量统计 | [本地计数](../src/overlay/src/quality.rs)、[同意和发送](../src/desktop/src/quality.rs)、[接收端](../src/telemetry/worker.mjs) | Node、Desktop、Overlay，按[统计说明](quality.md)核对拒绝和撤回 |
 | 捕获、页面和高亮开关 | [窗口](../src/overlay/src/runtime/live/surface.rs)、[采样计划](../src/overlay/src/capture/plan.rs)、[页面任务](../src/overlay/src/runtime/schedule.rs) | Overlay |
 | 装备比较、词条高亮 | [当前比较槽位](scene-detection.md#当前比较槽位)、[选槽](../src/overlay/src/affix/slot_selection.rs)、[双槽图标](../src/overlay/src/affix/compare_icon.rs)、[词条](../src/overlay/src/affix/rows.rs) | Overlay，分别核对焦点和已装备物品 |
 | 技能、巅峰、战争计划 | [技能](../src/overlay/src/skill_progress.rs)、[巅峰](../src/overlay/src/paragon/guide.rs)、[战争计划](../src/overlay/src/warplan.rs) | Overlay，检查切页后撤标 |

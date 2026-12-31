@@ -24,7 +24,7 @@
 - 74542 的 363 个威能均为 `Legendary`。客户端保留旧地下城奖励记录，但[当前获取规则](https://www.icy-veins.com/d4/news/players-realize-aspects-cant-be-targeted-in-lord-of-hatred/)已取消普通地下城固定解锁。仅在确认当季奖励生效后才可恢复这类提示。
 - [巢穴首领](https://www.icy-veins.com/d4/guides/how-to-farm-uniques-from-bosses/)有机会掉落神话暗金。[母牛之王冠冕](https://www.duskforge.gg/news/diablo-4-season-16-get-the-cow-king-s-crown-at-level-1)单独核对。按[3.3.1 热修](https://us.forums.blizzard.com/en/d4/t/hotfix-1-december-16-2026-331/274527)区分停用的上季符文之语和正常镶嵌。
 
-面板和悬浮层文字回退读取同一份[离线来源表](../data/equipment-sources.json)。检查时传本机游戏安装目录，只有确认更新才追加 `--write`。
+面板和悬浮层文字回退读取同一份[离线来源表](../data/equipment-sources.json)。把 `$client` 设为游戏安装目录。只有确认更新才追加 `--write`。
 
 ```powershell
 python scripts/assets/build-equipment-sources.py --client $client

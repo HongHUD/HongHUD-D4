@@ -29,10 +29,10 @@
 
 ## 复验
 
-在仓库根目录使用带 Pillow 和 WebP 支持的 Python 3.11+。默认只读，显式加 `--write` 才会更新产物。早于 #31 的工作区需加 `--catalog <主线工作区>/data/import-catalog.json.gz`。
+在仓库根目录使用带 Pillow 和 WebP 支持的 Python 3.11+。把 `$client` 设为游戏安装目录。默认只读，显式加 `--write` 才会更新产物。
 
 ```powershell
-python -B -X utf8 scripts/assets/build-prisms.py --client "E:\Games\Diablo IV"
+python -B -X utf8 scripts/assets/build-prisms.py --client $client
 node --test test/overlay/prisms.test.cjs
 cargo test --locked --manifest-path src/overlay/Cargo.toml prism
 ```
