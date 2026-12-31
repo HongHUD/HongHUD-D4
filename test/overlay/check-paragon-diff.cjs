@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const {checkGuideFields} = require('./replay-fields.cjs');
-const {checkPartial} = require('./paragon-positions.cjs');
+const {checkPartial, checkGlyphLabels} = require('./paragon-positions.cjs');
 const {createHash} = require('node:crypto');
 const args = process.argv.slice(2);
 const mode = args[0]?.startsWith('--') ? args.shift() : null;
@@ -60,6 +60,7 @@ function load(file, historical = false) {
 const totals = {originals:ids.length, runs:0, labels:0, hints:0, centers:0, unknown:{}};
 const added = {frames:0, Node:0, Glyph:0, unknown:0, maxAxisError:0, maxPitchError:0};
 let observedNames;
+let glyphLabels = 0;
 for (let i = 0; i < pairs.length; i += stride) {
   const old = load(pairs[i + stride - 2], true), current = load(pairs[i + stride - 1], archive);
   const key = digest(manual ? old : old.map(row => row.centers));
@@ -82,7 +83,11 @@ for (let i = 0; i < pairs.length; i += stride) {
     totals.labels += display.labels.length;
     totals.hints += display.labels.filter(l => l.hint).length;
     totals.centers += centers.length;
-    if (manual && checkPartial(id, old[j], current[j], guide, added)) continue;
+    if (manual) {
+      glyphLabels += checkGlyphLabels(id, current[j], guide);
+      delete display.glyph_labels; // Already checked above. Historical replay lacks this field.
+      if (checkPartial(id, old[j], current[j], guide, added)) continue;
+    }
     assert.deepEqual(display, old[j].display, id);
     for (const [n, center] of centers.entries()) {
       const before = old[j].centers[n];
@@ -116,6 +121,7 @@ if (manual) {
   // The archived transition counts have no meaning for a main-to-current comparison.
   delete totals.unknown;
   totals.retained = totals.centers - Node - Glyph;
+  totals.glyphLabels = glyphLabels;
   totals.additional = added;
 }
 console.log(JSON.stringify(totals, null, 2));

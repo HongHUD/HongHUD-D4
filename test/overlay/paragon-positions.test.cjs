@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {frames, runs} = require('../baselines/partial-paragon.json');
 const {boards} = require('../../data/scene-paragon.json');
-const {expectedCells} = require('./paragon-positions.cjs');
+const {clearOfRings, expectedCells} = require('./paragon-positions.cjs');
 
 // Only catalogue cells and measured geometry from the registered originals.
 // Rows/columns below are subsets of those guides, before rotation.
@@ -40,4 +40,12 @@ test('live10 follows the measured three clockwise turns of the original cells', 
   const visible = projection('live10', [], [1660, 314, 870, 821]);
   assert.equal(visible.get('17,10').active, true);
   assert.equal(visible.has('10,3'), false);
+});
+
+test('kbm_b10 glyph caption clears the entire outline of its right-hand neighbour', () => {
+  // Direct2D replay measurements on the same original before and after
+  // diagonal placement. This compares rectangles only, without rendering.
+  const node = [2202.1435546875, 675.7593994140625, 79.36128234863281, 'Node'];
+  assert.equal(clearOfRings([2168, 661, 88, 30], [node]), false);
+  assert.equal(clearOfRings([2168, 601, 88, 30], [node]), true);
 });

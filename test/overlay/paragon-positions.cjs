@@ -16,7 +16,45 @@ function touches(rect, x, y, radius) {
 }
 
 function ink(pitch, kind) {
-  return pitch * (kind === 'Glyph' ? 0.395 : 0.30) + Math.min(3.2, Math.max(1.4, pitch * 0.044)) / 2;
+  const stroke = Math.min(3.2, Math.max(1.4, pitch * 0.044));
+  if (kind === 'Gate') return pitch * 0.475 + stroke * Math.SQRT1_2;
+  return pitch * (kind === 'Glyph' ? 0.395 : 0.30) + stroke / 2;
+}
+
+function boardClip(scene, id) {
+  const match = /^Paragon\(Field \{ clip: RectI \{ x: (\d+), y: (\d+), w: (\d+), h: (\d+) \}, full: (?:true|false) \}\)$/.exec(scene);
+  assert.ok(match, id);
+  return match.slice(1).map(Number);
+}
+
+function clearOfRings(rect, centers) {
+  return centers.every(([x, y, pitch, kind]) => !touches(rect, x, y, ink(pitch, kind)));
+}
+
+// Only fresh replays report the icon + text rectangles. The reviewed
+// originals all have room for their glyph names outside the marked rings.
+function checkGlyphLabels(id, {scene, display, centers}, guide) {
+  const labels = display.glyph_labels ?? [];
+  assert.equal(labels.length, centers.filter(c => c[3] === 'Glyph').length, id + ' glyph captions');
+  if (!labels.length) return 0;
+  const clip = boardClip(scene, id);
+  const fit = frames[id];
+  const names = guide.build.variants[guide.variant].paragon
+    .filter(b => !fit || (b.id === fit.board && b.rotation === fit.rotation))
+    .flatMap(b => b.glyphs.map(g => g.name));
+  const occupied = display.labels.map(l => l.rect);
+  if (display.tooltip) occupied.push(display.tooltip);
+  for (const {rect, name, text_ink} of labels) {
+    const [x, y, w, h] = rect;
+    assert.ok(names.includes(name) && Number.isInteger(text_ink) && text_ink > 15, id + ' glyph text');
+    assert.ok(rect.length === 4 && rect.every(Number.isInteger) && w > 0 && h > 0 &&
+      inside(clip, x, y) && inside(clip, x + w - 1, y + h - 1), id + ' glyph bounds');
+    assert.ok(occupied.every(([l, t, a, b]) => x + w <= l || l + a <= x || y + h <= t || t + b <= y),
+      id + ' glyph overlaps a caption or tooltip');
+    assert.ok(clearOfRings(rect, centers), id + ' glyph overlaps a marked ring');
+    occupied.push(rect);
+  }
+  return labels.length;
 }
 
 function expectedCells(fit, selected, cells, clip, tooltip) {
@@ -57,9 +95,7 @@ function expectedCells(fit, selected, cells, clip, tooltip) {
 function checkPartial(id, old, current, guide, totals) {
   const fit = frames[id];
   if (!fit) return false;
-  const match = /^Paragon\(Field \{ clip: RectI \{ x: (\d+), y: (\d+), w: (\d+), h: (\d+) \}, full: false \}\)$/.exec(old.scene);
-  assert.ok(match, id);
-  const clip = match.slice(1).map(Number);
+  const clip = boardClip(old.scene, id);
   const {build, variant} = guide;
   const plan = build.variants[variant].paragon.find(b => b.id === fit.board && b.rotation === fit.rotation);
   const {display, centers} = current;
@@ -111,4 +147,4 @@ function checkPartial(id, old, current, guide, totals) {
   return true;
 }
 
-module.exports = {checkPartial, expectedCells};
+module.exports = {checkPartial, checkGlyphLabels, clearOfRings, expectedCells};

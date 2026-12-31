@@ -114,6 +114,46 @@ pub(crate) fn inspect(
             serde_json::json!([x, y, mark.pitch, format!("{:?}", mark.kind), mark.active])
         })
         .collect();
+    // The icon and caption are drawn after the rings. Checking the ring
+    // centres alone cannot catch a pill covering a neighbouring outline.
+    let mut glyph_labels = Vec::new();
+    for (mark, _) in view.visible_marks(width as i32, height as i32) {
+        if mark.kind == MarkKind::Glyph && mark.label.is_some() {
+            assert!(
+                cues.placed.iter().any(|(owner, _)| std::ptr::eq(*owner, mark))
+                    || cues.summary == mark.label.as_deref(),
+                "{id}: missing glyph caption"
+            );
+        }
+    }
+    for &(owner, r) in &cues.placed {
+        let text = owner.label.as_deref().unwrap();
+        for (mark, (x, y)) in view.visible_marks(width as i32, height as i32) {
+            let edge = mark.ink_extent();
+            assert!(
+                x + edge <= r.x as f32 || x - edge >= (r.x + r.w) as f32
+                    || y + edge <= r.y as f32 || y - edge >= (r.y + r.h) as f32,
+                "{id}: caption {text:?} at {r:?} overlaps {:?} at ({x}, {y})", mark.kind
+            );
+        }
+        // Ignore any glyph art and the border. White, gold and idle captions
+        // all have bright red and green channels over the dark backing.
+        let icon = owner.kind == MarkKind::Glyph && crate::paragon::glyph_art(&build.class_name, text).is_some();
+        let left = r.x + if icon { 32 } else { 0 };
+        let mut ink = 0;
+        for y in r.y + 3..r.y + r.h - 3 {
+            for x in left + 3..r.x + r.w - 3 {
+                let i = (y as usize * width + x as usize) * 4;
+                ink += usize::from(pixels[i + 2] > 150 && pixels[i + 1] > 100);
+            }
+        }
+        assert!(ink > 15, "{id}: missing caption text for {text:?}");
+        if owner.kind == MarkKind::Glyph {
+            glyph_labels.push(serde_json::json!({
+                "name": text, "rect": [r.x, r.y, r.w, r.h], "text_ink": ink
+            }));
+        }
+    }
     let mut labels = Vec::new();
     for (index, &(name, r, hint)) in cues.titles.iter().enumerate() {
         let clip = view.clip;
@@ -201,6 +241,9 @@ pub(crate) fn inspect(
         "solve_us": solve_us, "render_us": render_us,
         "tooltip": view.hover_bounds().map(|r| [r.x, r.y, r.w, r.h])
     });
+    if !glyph_labels.is_empty() {
+        result["glyph_labels"] = serde_json::Value::Array(glyph_labels);
+    }
     if !view.controls.is_empty() {
         assert!(view.located(width as i32, height as i32), "{id}: visible controls reported as waiting");
         result["controls"] = serde_json::json!(view.controls.iter().map(|r| {

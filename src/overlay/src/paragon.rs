@@ -82,7 +82,7 @@ impl Mark {
         }
     }
 
-    fn ink_extent(&self) -> f32 {
+    pub(crate) fn ink_extent(&self) -> f32 {
         // The miter at each corner of the gate extends past the line centre.
         let edge = if self.kind == MarkKind::Gate { std::f32::consts::FRAC_1_SQRT_2 } else { 0.5 };
         self.radius() + edge * self.stroke()

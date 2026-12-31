@@ -354,11 +354,14 @@ impl Direct2DOverlay {
                 for (index, _, _) in &v.stats {
                     let r = v.rows[*index];
                     assert!(r.x >= 0 && r.y >= 0 && (r.x + r.w) <= width as i32 && (r.y + r.h) <= height as i32);
-                    let ink = (r.y..r.y + r.h).any(|y| {
-                        let at = 4 * (y as usize * width + r.x as usize);
-                        pixels[at..at + 4 * r.w as usize].chunks_exact(4).any(|p| p[3] != 0)
-                    });
-                    assert!(ink, "missing highlight on a matching stat");
+                    // Adjacent washes can share a boundary row. Require this
+                    // stat's solid left stripe through the middle of its box.
+                    let inset = (r.h / 4).max(2);
+                    assert!(r.h > 2 * inset && r.w >= 2);
+                    for y in r.y + inset..r.y + r.h - inset {
+                        let at = 4 * (y as usize * width + (r.x + 1) as usize);
+                        assert!(pixels[at + 3] > 200, "missing stat stripe at {r:?}, y={y}");
+                    }
                 }
                 v.stats.len()
             }));
