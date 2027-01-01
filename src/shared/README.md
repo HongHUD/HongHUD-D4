@@ -1,17 +1,17 @@
 # 双端共享源码
 
-src/desktop 与 src/overlay 分别保留 Cargo.toml、锁文件和二进制入口。两个 main.rs 通过 Rust 模块路径包含这里的源码。改动后需要验证两端测试和构建。
+[桌面端](../desktop/src/main.rs)和[悬浮层](../overlay/src/main.rs)各自编译，共用以下模块。共享代码不引用任一端的私有实现。改动后在根目录运行 `./scripts/dev/Test-HongHUD.ps1`，验证双端锁定构建与测试。
 
-| 位置 | 职责 |
+| 要查什么 | 文件 |
 | --- | --- |
-| build_data/ | 游戏配装、职业机制、佣兵、消耗品和装备数据。优先沿用客户端字段、ID 和层级，平台特有转换留在导入端 |
-| catalog.json | 导入、图标打包、配装识别共用目录 |
-| [session.rs](session.rs) | `Selection`、`AffixStyle`、`Status`、`Snapshot`、会话目录锁和文件名。桌面发送借用的 JSON，悬浮层读成 `BuildData`。状态按启动实例、修订和攻略标识筛选 |
-| [session_job.rs](session_job.rs) | 桌面启动的悬浮层在读取选择前加入专属 Windows Job。桌面和独立回放分别独占自己的会话目录，见[会话隔离](../../docs/runtime-reliability.md) |
-| boss_notice.rs、overlay_states.rs | 双端通知和状态协议。桌面 src/overlay_states.rs 将协议转成面板脚本 |
-| diagnostics/、hellwyrm_data.rs | 诊断设置、日志、地图数据 |
-| ../build-support/windows_brand.rs | 两端 build.rs 使用的 Windows 资源编译逻辑 |
+| 游戏记录和图标 | [配装模型](build_data/)、[目录](catalog.json)、[资源索引](panel_assets.rs)。按[游戏定义](../../docs/game-data.md)建模，平台差异在导入端转换 |
+| 桌面与悬浮层通信 | [选择和状态](session.rs)、[进程隔离](session_job.rs)、[目标卡通知](card_event.rs) |
+| 状态和提醒 | [面板状态](overlay_states.rs)、[世界 Boss](boss_notice.rs) |
+| 本地设置、日志和地图 | [诊断](diagnostics/)、[地图数据](hellwyrm_data.rs) |
+| Windows 编译资源 | [双端构建脚本共用代码](../build-support/windows_brand.rs) |
 
-会话中的攻略和方案由用户选择，职业来自攻略。状态只回传当前选择、显隐、命中和问题，不包含玩家职业或选角信息。选角和断线会清空上次命中，攻略选择不变。
+## 核对会话
 
-共享模块不依赖任一端的私有源码。业务决策留在各端，[工程地图](../../docs/ARCHITECTURE.md)列出各端职责。测试样例仅在测试目标中从 `test/` 引入。共享字段变化后用 `./scripts/dev/Test-HongHUD.ps1` 构建并测试两个锁定工程，按[验证入口](../../test/README.md)选择额外回放。
+- [桌面引擎](../desktop/src/engine.rs)原子替换 `selection.json` 后才推进 `revision`。切攻略更新 `build_key`。`variant_revision` 记录显式选择攻略或方案的修订，避免偏好编辑覆盖较新的托盘选择。
+- [悬浮层](../overlay/src/desktop_session.rs)从攻略读取职业。选角或断线清空命中，保留选择。省略 `visible` 时沿用最近的 F9 或托盘意愿。
+- 桌面按实例、修订和区分大小写的攻略标识过滤 `status.json`。`visibility_requested` 是用户意愿，`visible` 是生效状态，实际提交看[绘制结果](../overlay/src/runtime/live/presentation.rs)。回放须用独立会话目录。

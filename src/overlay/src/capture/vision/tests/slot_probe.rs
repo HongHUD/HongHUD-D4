@@ -267,7 +267,7 @@ fn compare() {
         let mut paint = None;
         let mut text_paint = None;
         let index = reading.views[0].map(|view| view.target_index);
-        assert!(!input.masks_mouse() || reading.views.iter().flatten().all(|v| !v.alt_switch));
+        assert!(!input.masks_mouse() || reading.views.iter().flatten().all(|v| v.compare_key != Some("Alt")));
         if let (Some((_, build, (dir, revision, variant))), Some(view), Some((hovered, equipped))) =
             (&guide, reading.views[0], new_cards)
         {
@@ -366,7 +366,8 @@ fn compare() {
         let targets = reading.views.map(|v| v.map(|v| v.target_index));
         if let [Some(a), Some(b)] = targets { assert_eq!(a, b, "{}: mixed guide slots", case.id); }
         writeln!(log,"{}",serde_json::json!({"id":case.id,"requested":requested,"index":index,"slot":slot,"count":words[0],"peaks":candidates(&words),
-            "targets":targets, "choice":choice, "alt_switch":reading.views[0].is_some_and(|v| v.alt_switch),
+            "targets":targets, "choice":choice, "alt_switch":reading.views[0].is_some_and(|v| v.compare_key == Some("Alt")),
+            "compare_key":reading.views[0].and_then(|v| v.compare_key),
             "scene":format!("{scene:?}"),"input":input,"origin":origin,"old":direction(old),"new":direction(new),
             "old_cards":old_cards.map(card_bounds),"new_cards":new_cards.map(card_bounds),"expected":case.expected,
             "card_transition":case.card_transition,"rails":rails,"panel":panel.map(coords),"paint":paint,"text_paint":text_paint,
@@ -595,7 +596,7 @@ fn demand() {
         if revoked {
             scanner.revoke_input();
         }
-        // Old logs without Alt can only exercise the default comparison.
+        // Old logs without button events can only use the visual evidence.
         let pointer = serde_json::from_value(row["pointer"].clone()).unwrap();
         let started = Instant::now();
         let access = FrameAccess::new(&scenes, true);
@@ -626,6 +627,8 @@ fn demand() {
             "{name}: inactive equipment"
         );
         let scans_before = scanner.scans_started();
+        // Observe focus continuity only. Do not create any F8 or input event.
+        scanner.track_comparison_focus();
         let now = Instant::now();
         task.run(
             &mut scanner,
@@ -639,11 +642,14 @@ fn demand() {
         );
         let mut accepted = false;
         let alt = row["alt"].as_bool();
+        let compare_y = row["compare_y"].as_bool();
+        let alternate = if input == PanelInput::Xbox { compare_y } else { alt };
         let decision = if active || global {
-            scanner.select_live_slot(v, &build.class_name, &frame, input, alt.unwrap_or_default()).1
+            scanner.select_live_slot(v, &build.class_name, &frame, input, alternate).1
         } else {
             None
         };
+        let same_focus = scanner.check_comparison_focus(&frame, fresh).same;
         if !fresh {
             assert_eq!(scans_before, scanner.scans_started(), "scan on a cached frame");
         }
@@ -669,7 +675,7 @@ fn demand() {
             .content
             .affixes
             .map(|view| view.map(|v| v.target_index));
-        assert!(!input.masks_mouse() || publication.content.affixes.iter().flatten().all(|v| !v.alt_switch));
+        assert!(!input.masks_mouse() || publication.content.affixes.iter().flatten().all(|v| v.compare_key != Some("Alt")));
         let equipment_state = (mode == WorkMode::Equipment).then(|| {
             publication.status(
                 &page,
@@ -709,8 +715,8 @@ fn demand() {
         });
         let target = if fresh { &mut log } else { polls.as_mut().unwrap() };
         writeln!(target,"{}",serde_json::json!({"file":row["file"],"input":input,"revoked":revoked,
-            "fresh":fresh,"alt":alt,"choice":decision,"recorded":recorded,"submitted":row["submitted"],
-            "recorder":probe,
+            "fresh":fresh,"alt":alt,"compare_y":compare_y,"choice":decision,"recorded":recorded,"submitted":row["submitted"],
+            "recorder":probe,"same_focus":same_focus,
             "cache":scanner.cache_diagnostics(),"generations":scanner.card_generations(),
             "ordinal":ordinal,"segment_start":segment_start,"start_us":at,"policy":format!("{policy:?}"),
             "pending":scenes.needs_confirmation(),"global":global,"skipped":skipped,

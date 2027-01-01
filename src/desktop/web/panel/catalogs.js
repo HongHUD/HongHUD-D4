@@ -2,7 +2,9 @@ const catalogs = (() => {
   // The host loads the local catalogs once, before restoring a saved build.
   let artMeta = {}, trees = {}, skillBook = new Map();
   let prismPools = new Map();
-  function loadCatalogs(meta, catalogs, skills, prisms) {
+  let sources = [];
+  function loadCatalogs(meta, catalogs, skills, prisms, equipmentSources) {
+    sources = equipmentSources?.sources || [];
     const names = new Map(prisms?.items.map(item=>[item.snoItem,item.name]));
     prismPools = new Map(prisms?.entries.map(entry=>[entry.label,
       entry.snoItem.map(id=>({key:'prism-'+id,name:names.get(id)}))]));
@@ -13,6 +15,23 @@ const catalogs = (() => {
   // Localization is a read-only view. Do not translate persisted targets, the
   // original author text, OCR strings, or labels sent back to the native host.
   let englishPack = null, gameText = null;
+  // A slot placeholder is a generic item, never an Item or Affix SNO.
+  function acquisition(source, effect, gear) {
+    if (!source) return '';
+    const {key,type} = source;
+    if (['legendary','rare','magic','common'].includes(type) && /^\d+$/.test(key) && gear?.[key] === source) {
+      return gameText ? 'World drop' : '世界掉落';
+    }
+    if (typeof key !== 'string' || !effect || effect.key !== key || effect.name !== source.name || !Number.isInteger(effect.id)) return '';
+    const unique = type === 'uniqueItem';
+    if (!unique && (type !== 'legendary' || !key.startsWith('Affix_'))) return '';
+    const row = sources.find(s => (unique ? s.Item?.[key] : s.Affix?.[key.slice(6)]) === effect.id);
+    const text=row?.[gameText ? 'enUS' : 'zhCN'] || '';
+    if (text && unique && source.mythic === true && effect.isMythic === false) {
+      return (gameText ? 'Before upgrade · ' : '升级前') + text;
+    }
+    return text;
+  }
   function decodePack(encoded) {
     // Newer WebView2 builds can decode directly into the byte buffer.
     // Keep the bundled runtime and older system runtimes on the same pack.
@@ -108,7 +127,7 @@ const catalogs = (() => {
   }
 
   return {
-    art, artUrl, itemName, loadCatalogs, loadLanguagePack, localized, localizedRoll,
+    acquisition, art, artUrl, itemName, loadCatalogs, loadLanguagePack, localized, localizedRoll,
     seal, skillText, slotName, tint,
     get artMeta() { return artMeta; },
     get gameText() { return gameText; },

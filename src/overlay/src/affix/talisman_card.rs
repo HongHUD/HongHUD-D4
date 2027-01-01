@@ -313,7 +313,7 @@ pub(super) fn finish(job: &ScanJob, lines: &[Line], plan: &Plan, index: usize) -
         card: job.crop,
         target_index: usize::MAX,
         choices: vec![],
-        alt_switch: false,
+        compare_key: None,
         kind_rect: r.role_rect,
         title_rect: r.title_rect,
         legendary: false,

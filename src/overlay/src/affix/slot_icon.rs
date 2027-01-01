@@ -8,7 +8,7 @@ pub(crate) struct Match {
     pub score: f32,
 }
 
-fn light(frame: &Frame<'_>, x: i32, y: i32) -> i32 {
+pub(super) fn light(frame: &Frame<'_>, x: i32, y: i32) -> i32 {
     let i = (y as usize * frame.width + x as usize) * 4;
     let p = &frame.pixels[i..i + 3];
     (p[0] as i32 + 2 * p[1] as i32 + p[2] as i32) / 4

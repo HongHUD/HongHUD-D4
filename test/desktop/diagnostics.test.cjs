@@ -11,7 +11,8 @@ test('diagnostics settings expose the four limits and send independent changes t
   const select = html.match(/<select id="diagnostics-max-mb" disabled>([\s\S]+?)<\/select>/)[1];
   assert.deepEqual([...select.matchAll(/<option value="(\d+)"[^>]*>(\d+) MB<\/option>/g)]
     .map(([, value, label]) => [value, label]), [['1', '1'], ['2', '2'], ['5', '5'], ['10', '10']]);
-  assert.match(select, /<option value="2" selected>/);
+  assert.match(select, /<option value="5" selected>/);
+  assert.match(html, /id="diagnostics-enabled"[^>]+checked disabled/);
   assert.match(html, /记录诊断日志（含运行日志与性能）/);
 
   const elements = new Map();
@@ -43,6 +44,8 @@ test('diagnostics settings expose the four limits and send independent changes t
   assert.deepEqual(messages.shift(), {boss_gameplay_only:true});
   element('open-scene-reports').onclick();
   assert.deepEqual(messages.shift(), {open_scene_reports:true});
+  element('open-log-directory').onclick();
+  assert.deepEqual(messages.shift(), {open_log_directory:true});
   reply(false, 2);
   assert.equal(check.checked, false);
   assert.equal(limit.value, '2');
@@ -107,4 +110,53 @@ test('diagnostics settings expose the four limits and send independent changes t
   reply(true, 5);
   assert.equal(check.checked, true);
   assert.equal(element('settings-feedback').hidden, true);
+});
+
+test('quality sharing requires a separate choice, never infers it from local logging', () => {
+  const controls = new Map(), sent = [];
+  const byId = id => {
+    if (!controls.has(id)) controls.set(id, { open:false, showModal(){this.open=true;}, close(){this.open=false;} });
+    return controls.get(id);
+  };
+  const app = mountPanel({
+    document: {getElementById:byId,querySelectorAll:()=>[],createElement:()=>({})},
+    window: {ipc:{postMessage:raw=>sent.push(JSON.parse(raw))},matchMedia:()=>({addEventListener(){}})},
+  });
+  const dialog=byId('quality-dialog');
+  assert.deepEqual(sent.shift(),{ready:true});
+  const log = {enabled:true,maxMb:5,path:'diagnostics.jsonl'};
+  app.diagnosticsSettings(log);
+  assert.equal(dialog.open,false);
+  assert.equal(byId('quality-review').hidden,true);
+  const configured = {...log,qualityNotice:{recipient:'receiver',host:'example.invalid',region:'region'}};
+  app.diagnosticsSettings(configured);
+  assert.equal(dialog.open,true);
+  assert.match(byId('quality-destination').textContent,/receiver.*example.invalid.*region/);
+  assert.deepEqual(sent,[]);
+  byId('quality-decline').onclick();
+  assert.deepEqual(sent.shift(),{quality_sharing:false});
+  app.diagnosticsSettings({...configured,qualityChoice:false});
+  assert.equal(dialog.open,false);
+  assert.equal(byId('diagnostics-enabled').checked,true);
+  byId('quality-review').onclick();
+  byId('quality-privacy').onclick();
+  assert.deepEqual(sent.shift(),{open_privacy:true});
+  app.diagnosticsSettings({...configured,qualityChoice:false,error:'Privacy notice unavailable'});
+  assert.equal(dialog.open,true);
+  assert.match(byId('quality-destination').textContent,/Privacy notice unavailable/);
+  byId('quality-agree').onclick();
+  assert.deepEqual(sent.shift(),{quality_sharing:true});
+  app.diagnosticsSettings({...configured,enabled:false,qualityChoice:true});
+  assert.equal(byId('quality-stop').hidden,false);
+  assert.equal(byId('diagnostics-enabled').checked,false);
+  byId('quality-stop').onclick();
+  byId('quality-stop').onclick();
+  assert.deepEqual(sent.shift(),{quality_sharing:false});
+  assert.equal(byId('quality-review').disabled,true);
+  app.diagnosticsSettings({...configured,qualityChoice:false,error:'Failed to save'});
+  assert.equal(byId('settings').open,true);
+  assert.equal(byId('settings-feedback').textContent,'Failed to save');
+  assert.equal(byId('quality-review').disabled,false);
+  assert.equal(byId('quality-stop').hidden,true);
+  assert.deepEqual(sent,[]);
 });

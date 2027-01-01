@@ -244,7 +244,10 @@ pub(super) fn target_bounds(
     let native = ((base * height + 720) / 1440).max(1);
     // Keep the game's expansion side, including the gap to the outer rail.
     // Below 75% of the normal UI size use the existing readable text layout.
-    let w = native.min(feedback.outer_space(width)?);
+    // The acquisition row is the final line of the card. Fit both axes
+    // before painting so a tall guide cannot lose its source below the client.
+    let fit_height = (i64::from(height) * i64::from(base)) / i64::from(card_height);
+    let w = native.min(feedback.outer_space(width)?).min(fit_height.min(i32::MAX as i64) as i32);
     if w * 4 < native * 3 { return None; }
     let h = i32::try_from((i64::from(w) * i64::from(card_height) + i64::from(base - 1)) / i64::from(base)).ok()?;
     let (_, _, top, _) = feedback.card_edges()?;
@@ -378,6 +381,8 @@ impl Direct2DOverlay {
         }));
         assert!(finished && !layer.board_target_active);
         assert_eq!(layer.target_card.placement.get(), native_panel, "unexpected guide mode");
+        let kind = if native_panel.is_some() { "card" } else { "text" };
+        layer.check_status_ink(&format!("gear-{index}-{kind}"), feedback);
         let Some(panel) = layer.detail_panel else {
             assert!(native_panel.is_none(), "missing native panel");
             return serde_json::Value::Null;
@@ -695,7 +700,9 @@ mod tests {
         assert!(reversed.x > 1755);
         assert_eq!(reversed.y, placed.y);
         let tall = target_bounds(f, 2560, 1440, 1500).unwrap();
-        assert_eq!((tall.y, tall.h, tall.w), (0, 1500, 536));
+        assert_eq!((tall.y + tall.h, tall.w), (1440, 514));
+        assert_eq!(target_bounds(f, 2560, 1440, 1920).unwrap().h, 1440);
+        assert!(target_bounds(f, 2560, 1440, 1921).is_none());
         let lifted = target_bounds(f, 2560, 1440, 1290).unwrap();
         assert_eq!((lifted.y, lifted.h), (150, 1290));
     }

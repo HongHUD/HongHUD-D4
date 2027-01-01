@@ -338,7 +338,7 @@ pub(super) fn match_tooltip(
         unresolved: target.unresolved,
         target_index,
         choices,
-        alt_switch: false,
+        compare_key: None,
         kind_rect: kind.rect,
         title_rect,
         legendary: kind_text.contains("传奇"),

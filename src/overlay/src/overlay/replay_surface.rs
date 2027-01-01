@@ -5,6 +5,30 @@ use crate::{paragon::Frame, runtime::Display};
 use windows::Win32::Graphics::Gdi::{GetObjectW, BITMAP};
 
 impl Direct2DOverlay {
+    /// Only the offscreen layer is inspected. No game pixels are exported.
+    pub(super) fn check_status_ink(&self, name: &str, feedback: super::Feedback) {
+        let r = self.status_bar.bounds;
+        if r.w == 0 || r.h == 0 { return; }
+        assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= self.width && r.y + r.h <= self.height, "{name}");
+        assert!(!feedback.overlaps(r), "status over a game card: {name}");
+        for other in [self.detail_panel, self.boss_bounds].into_iter().flatten() {
+            assert!(r.x + r.w <= other.x || other.x + other.w <= r.x ||
+                r.y + r.h <= other.y || other.y + other.h <= r.y, "status over a panel: {name}");
+        }
+        let Some(directory) = std::env::var_os("D4_STATUS_INK") else { return };
+        assert!(name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'));
+        let pixels = self.replay_pixels();
+        let mut bytes = Vec::with_capacity((r.w * r.h * 4) as usize);
+        for y in r.y..r.y + r.h {
+            let at = ((y * self.width + r.x) * 4) as usize;
+            for p in pixels[at..at + r.w as usize * 4].chunks_exact(4) {
+                bytes.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+            }
+        }
+        let file = std::path::Path::new(&directory).join(format!("{name}.png"));
+        image::save_buffer(file, &bytes, r.w as u32, r.h as u32, image::ColorType::Rgba8).unwrap();
+    }
+
     pub(crate) fn replay_layer(frame: &Frame<'_>, build: &BuildData, variant: usize) -> Self {
         let mut layer = Self::layer(
             frame.width as i32,

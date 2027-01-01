@@ -31,11 +31,12 @@ function clearOfRings(rect, centers) {
   return centers.every(([x, y, pitch, kind]) => !touches(rect, x, y, ink(pitch, kind)));
 }
 
-// Only fresh replays report the icon + text rectangles. The reviewed
-// originals all have room for their glyph names outside the marked rings.
+// Only fresh replays report glyph text rectangles. Each name belongs below
+// one socket, never on an adjacent node or in the status bar.
 function checkGlyphLabels(id, {scene, display, centers}, guide) {
   const labels = display.glyph_labels ?? [];
-  assert.equal(labels.length, centers.filter(c => c[3] === 'Glyph').length, id + ' glyph captions');
+  const sockets = new Set(centers.filter(c => c[3] === 'Glyph'));
+  assert.equal(labels.length, sockets.size, id + ' glyph captions');
   if (!labels.length) return 0;
   const clip = boardClip(scene, id);
   const fit = frames[id];
@@ -51,7 +52,12 @@ function checkGlyphLabels(id, {scene, display, centers}, guide) {
       inside(clip, x, y) && inside(clip, x + w - 1, y + h - 1), id + ' glyph bounds');
     assert.ok(occupied.every(([l, t, a, b]) => x + w <= l || l + a <= x || y + h <= t || t + b <= y),
       id + ' glyph overlaps a caption or tooltip');
-    assert.ok(clearOfRings(rect, centers), id + ' glyph overlaps a marked ring');
+    const socket = [...sockets].find(([cx, cy, pitch]) =>
+      Math.abs(x + w / 2 - cx) <= 1 && y > cy && y + h / 2 < cy + pitch * 0.5);
+    assert.ok(socket, id + ' detached glyph name');
+    sockets.delete(socket);
+    assert.ok(clearOfRings(rect, centers.filter(c => c !== socket)), id + ' glyph overlaps a neighbouring mark');
+    assert.ok(w <= [...name].length * 16 + 4 && h <= 20, id + ' extra icon or badge area');
     occupied.push(rect);
   }
   return labels.length;

@@ -48,10 +48,16 @@ impl Live {
         }
         let moved_during_drag = (pressed || work.page.drag_settle.pressed)
             && (button_changed || work.page.drag_settle.cursor != Some((x, y)));
+        let keyboard_compare = (controls.visible
+            && !surface.failed
+            && controls.has_affix_targets
+            && work.page.mode == WorkMode::Equipment
+            && !previous_input.masks_mouse())
+            .then(capture::InputWake::alt_held);
         let now = Instant::now();
         if controls.visible
             && !surface.failed
-            && self.input_wake.activity(now, previous_input.masks_mouse())
+            && self.input_wake.activity(now, previous_input.masks_mouse(), keyboard_compare)
         {
             work.pace
                 .input_activity(now, work.page.mode.capture_scene());
@@ -182,6 +188,8 @@ impl Live {
             mouse_down,
             button_changed,
             previous_input,
+            keyboard_compare,
+            gamepad_compare: self.input_wake.compare_held(),
             sampled,
             slot_request,
             status,
@@ -202,6 +210,7 @@ impl Live {
             "capture_grab_active"
         });
         let status = surface.capturer.grab(&mut surface.pixels);
+        crate::quality::capture(status);
         if status.invalidates() && surface.observations.has_frame() {
             // A malformed surface cannot retain even a same-size overlay.
             // Revoke once before polling any work scheduled on the old one.

@@ -21,8 +21,8 @@ impl AffixScanner {
         self.bag_hover.cell = rune_item::bag_cells(size, x, Some(y)).next();
         let plan = &build.variants[variant];
         self.read_original(ocr, frame, &plan.gear_affixes, x);
-        // No Alt trace. Check default selection with actual worn-slot evidence.
-        self.select_live_slot(plan, &build.class_name, frame, input, false).1
+        // No button trace. Only use physical evidence from the original.
+        self.select_live_slot(plan, &build.class_name, frame, input, None).1
     }
 
     pub(crate) fn read_original(

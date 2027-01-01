@@ -96,12 +96,12 @@ type Snapshot = session::Snapshot<OverlayState, &'static str>;
 impl Snapshot {
     fn next(current: DesktopStatus, previous: Option<&Self>) -> Self {
         if current.clear_history {
-            return Self { current, last_match: None, last_problem: None };
+            return Self { current, last_match: None, last_problem: None, quality: None };
         }
         if current.state == OverlayState::ResolutionTooLow {
             // Keep the reason visible when the player tabs back to the panel.
             let reason = current.state.label().to_owned();
-            return Self { current, last_match: None, last_problem: Some(reason) };
+            return Self { current, last_match: None, last_problem: Some(reason), quality: None };
         }
         // Show the last match while away. On return wait for a new observation.
         let previous = previous.filter(|old| current.state == OverlayState::WaitingGame
@@ -140,7 +140,7 @@ impl Snapshot {
                 _ => None,
             }).map(str::to_owned)
         };
-        Self { current, last_match, last_problem }
+        Self { current, last_match, last_problem, quality: None }
     }
 }
 
@@ -800,6 +800,7 @@ pub struct DesktopSession {
     commands: commands::Reader,
     next_poll: Instant,
     last_status: Option<Snapshot>,
+    quality: crate::quality::Publication,
 }
 
 impl DesktopSession {
@@ -864,6 +865,7 @@ impl DesktopSession {
             read_failed: false,
             next_poll: Instant::now(),
             last_status: None,
+            quality: Default::default(),
         }
     }
 
@@ -925,10 +927,12 @@ impl DesktopSession {
 
     pub fn publish(&mut self, mut status: DesktopStatus) {
         status.session_id = self.instance;
-        if self.last_status.as_ref().is_some_and(|old| old.current == status) {
+        let quality = self.instance.and_then(|_| self.quality.current());
+        if self.last_status.as_ref().is_some_and(|old| old.current == status && old.quality == quality) {
             return;
         }
-        let status = Snapshot::next(status, self.last_status.as_ref());
+        let mut status = Snapshot::next(status, self.last_status.as_ref());
+        status.quality = quality;
         let Ok(data) = serde_json::to_vec(&status) else {
             return;
         };

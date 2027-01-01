@@ -1,10 +1,13 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -13,7 +16,14 @@ use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingl
 
 use crate::diagnostics_settings::unix_ms;
 
-#[derive(Clone, Copy)]
+pub const WRITE_INTERVAL: Duration = Duration::from_secs(5);
+const BATCH_BYTES: usize = 64 * 1024;
+// Only diagnostics workers wait on this mutex. A rotation validates an
+// entire suffix and syncs it to disk, which can exceed a fast UI deadline.
+// Exit and settings callers keep their own shorter acknowledgement limits.
+const WRITER_WAIT_MS: u32 = 2_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Info,
     Warn,
@@ -26,13 +36,53 @@ pub fn record(level: Level, event: &str, message: &str) -> Value {
         Level::Warn => "warn",
         Level::Error => "error",
     };
-    let message: String = message.chars().take(512).collect();
+    // A system error can contain a URL, a private share or a local profile path.
+    let message: String = if ["://", ":\\", ":/", "\\\\", "?bd="]
+        .iter()
+        .any(|s| message.contains(s))
+    {
+        "地址或路径已隐藏".into()
+    } else {
+        message.chars().take(512).collect()
+    };
     json!({"kind":"log", "unix_ms":unix_ms(), "level":level, "event":event, "message":message})
+}
+
+/// Limit before formatting. Event names are fixed at the call sites.
+#[derive(Default)]
+pub struct Events {
+    recent: BTreeMap<(Level, &'static str), (Instant, u32)>,
+}
+
+impl Events {
+    pub fn accept(
+        &mut self,
+        level: Level,
+        event: &'static str,
+        message: impl Display,
+    ) -> Option<Value> {
+        let now = Instant::now();
+        let seconds = if level == Level::Info { 1 } else { 30 };
+        if let Some((last, skipped)) = self.recent.get_mut(&(level, event)) {
+            if now.duration_since(*last) < Duration::from_secs(seconds) {
+                *skipped = skipped.saturating_add(1);
+                return None;
+            }
+        }
+        let mut value = record(level, event, &message.to_string());
+        if let Some((_, n)) = self.recent.insert((level, event), (now, 0)) {
+            if n != 0 {
+                value["suppressed"] = n.into();
+            }
+        }
+        Some(value)
+    }
 }
 
 pub struct RollingLog {
     path: PathBuf,
     recovered: bool,
+    pending: Vec<u8>,
 }
 
 impl RollingLog {
@@ -40,17 +90,46 @@ impl RollingLog {
         Self {
             path,
             recovered: false,
+            pending: Vec::new(),
         }
     }
 
+    /// Called only on the diagnostics worker. All rows in a batch share one
+    /// lock, settings check, rotation, open and append.
+    pub fn queue(&mut self, record: &impl Serialize) -> io::Result<bool> {
+        let start = self.pending.len();
+        if let Err(error) = serde_json::to_writer(&mut self.pending, record) {
+            self.pending.truncate(start);
+            return Err(error.into());
+        }
+        self.pending.push(b'\n');
+        Ok(self.pending.len() >= BATCH_BYTES)
+    }
+
+    pub fn discard(&mut self) {
+        self.pending.clear();
+    }
+
+    pub fn flush(&mut self, limit: impl FnOnce() -> io::Result<Option<usize>>) -> io::Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let mut bytes = std::mem::take(&mut self.pending);
+        let result = self.with_limit(&bytes, limit);
+        // Never accumulate a retry backlog on disk failure or an opt-out.
+        bytes.clear();
+        self.pending = bytes;
+        result
+    }
+
+    #[cfg(test)]
     pub fn write(
         &mut self,
         record: &impl Serialize,
         limit: impl FnOnce() -> io::Result<Option<usize>>,
     ) -> io::Result<()> {
-        let mut line = serde_json::to_vec(record)?;
-        line.push(b'\n');
-        self.with_limit(&line, limit)
+        self.queue(record)?;
+        self.flush(limit)
     }
 
     pub fn maintain(
@@ -242,7 +321,7 @@ impl LogLock {
             .collect();
         let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
             .map_err(io::Error::other)?;
-        match unsafe { WaitForSingleObject(handle, 200) } {
+        match unsafe { WaitForSingleObject(handle, WRITER_WAIT_MS) } {
             WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(handle)),
             result => {
                 let error = if result == WAIT_TIMEOUT {
@@ -263,5 +342,110 @@ impl Drop for LogLock {
             let _ = ReleaseMutex(self.0);
             let _ = CloseHandle(self.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_rotation_preserves_queued_rows_and_rechecks_opt_out() {
+        let path = std::env::temp_dir().join(format!(
+            "hud-slow-{}-{}.jsonl",
+            std::process::id(),
+            unix_ms()
+        ));
+        let lock = LogLock::acquire(&path).unwrap();
+        let enabled = std::sync::atomic::AtomicBool::new(true);
+        let barrier = std::sync::Barrier::new(3);
+        std::thread::scope(|threads| {
+            for revocable in [false, true] {
+                let (path, barrier, enabled) = (path.clone(), &barrier, &enabled);
+                threads.spawn(move || {
+                    let mut writer = RollingLog::new(path);
+                    writer.queue(&json!({"revocable":revocable})).unwrap();
+                    barrier.wait();
+                    writer
+                        .flush(|| {
+                            let allowed =
+                                !revocable || enabled.load(std::sync::atomic::Ordering::Acquire);
+                            Ok(allowed.then_some(1024))
+                        })
+                        .unwrap();
+                });
+            }
+            barrier.wait();
+            std::thread::sleep(Duration::from_millis(300));
+            enabled.store(false, std::sync::atomic::Ordering::Release);
+            drop(lock);
+        });
+        let rows = fs::read_to_string(&path).unwrap();
+        assert_eq!(rows.lines().count(), 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&rows).unwrap(),
+            json!({"revocable":false})
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn one_batch_takes_one_lock_and_empty_flushes_do_no_io() {
+        let path = std::env::temp_dir().join(format!(
+            "hud-batch-{}-{}.jsonl",
+            std::process::id(),
+            unix_ms()
+        ));
+        let mut log = RollingLog::new(path.clone());
+        for i in 0..200 {
+            assert!(!log.queue(&json!({"kind":"log","index":i})).unwrap());
+        }
+        assert!(!path.exists());
+        let mut checks = 0;
+        for _ in 0..3 {
+            log.flush(|| {
+                checks += 1;
+                Ok(Some(1024 * 1024))
+            })
+            .unwrap();
+        }
+        assert_eq!(checks, 1);
+        let rows = fs::read_to_string(&path).unwrap();
+        assert_eq!(rows.lines().count(), 200);
+        for (i, row) in rows.lines().enumerate() {
+            assert_eq!(serde_json::from_str::<Value>(row).unwrap()["index"], i);
+        }
+        log.queue(&json!({"discard":1})).unwrap();
+        log.discard();
+        log.flush(|| panic!("discarded data must not touch the file"))
+            .unwrap();
+        log.write(&json!({"discard":2}), || Ok(None)).unwrap();
+        assert_eq!(rows, fs::read_to_string(&path).unwrap());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn repeated_events_are_counted_and_paths_are_removed() {
+        let mut events = Events::default();
+        for text in [
+            "https://example.invalid/share",
+            r"C:\Users\example\data",
+            r"\\server\share",
+        ] {
+            assert_eq!(
+                record(Level::Error, "failure", text)["message"],
+                "地址或路径已隐藏"
+            );
+        }
+        assert!(events.accept(Level::Info, "ready", "ok").is_some());
+        for _ in 0..100 {
+            assert!(events.accept(Level::Info, "ready", "repeated").is_none());
+        }
+        assert!(events.accept(Level::Error, "ready", "error").is_some());
+        events.recent.get_mut(&(Level::Info, "ready")).unwrap().0 -= Duration::from_secs(2);
+        assert_eq!(
+            events.accept(Level::Info, "ready", "next").unwrap()["suppressed"],
+            100
+        );
     }
 }

@@ -16,7 +16,6 @@ mod node_pattern;
 mod tracking;
 
 use boards::{gate_cell, models_for, rotate, Atlas};
-pub(crate) use evidence::glyph_art;
 use fit::{locate_grid, match_board, refine_grid_visible};
 pub use guide::ParagonGuide;
 use marks::{draw_selected, rotation_hint, Placement};

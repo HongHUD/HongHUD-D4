@@ -237,7 +237,12 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 #forget-guide {width:min(400px,94vw);margin:auto}
 #forget-guide p {margin:var(--s3) 0;color:var(--muted)}
 #forget-guide form {display:flex;justify-content:flex-end;gap:var(--s2)}
-#settings {width:min(440px,calc(100% - 32px));max-height:calc(100dvh - 32px);overflow:auto;margin:auto}
+#settings,#quality-dialog {width:min(450px,calc(100% - 32px));max-height:calc(100dvh - 32px);overflow:auto;margin:auto}
+#settings fieldset {min-width:0}
+#settings fieldset+fieldset {margin-top:var(--s3)}
+#quality-dialog p {margin:var(--s3) 0;color:var(--muted);line-height:1.55;overflow-wrap:anywhere}
+#quality-dialog #quality-destination {color:var(--ivory)}
+.quality-actions {display:grid;grid-template-columns:1fr 1fr;gap:var(--s3);margin-top:var(--s4)}
 .map-options {margin:0 0 var(--s2);padding:0 0 var(--s3);border:none;border-bottom:1px solid var(--line);min-width:0}
 .map-options legend {display:flex;align-items:center;gap:var(--s2);padding:0;font-weight:600}
 .map-options legend::before {content:"";width:9px;height:9px;border:2px solid var(--accent);border-radius:50%}
@@ -738,6 +743,7 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 .rune-name{color:#f6bc83}
 .item-lore{margin:.75em 0 .3em;font:.93em/1.37 ItemLore,ItemBody,serif;color:#aaa19a;white-space:pre-line}
 .item-level{margin-top:.5em;text-align:right}
+.item-source{color:#f3cc91;line-height:1.4;overflow-wrap:anywhere}
 @media(max-height:730px){.card-body{padding:13px 16px}}
 
 /* 536 px game card at 1440p. One em is 26 client pixels. Match native_item.rs. */

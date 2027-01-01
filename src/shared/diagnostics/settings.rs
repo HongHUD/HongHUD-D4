@@ -22,7 +22,68 @@ pub const MINI_KEY: &str = "hellwyrm_minimap";
 pub const WORLD_KEY: &str = "hellwyrm_world";
 pub const ENABLED_KEY: &str = "perf_telemetry";
 pub const MAX_MB_KEY: &str = "diagnostics_max_mb";
-pub const DEFAULT_MAX_MB: usize = 2;
+pub const DEFAULT_MAX_MB: usize = 5;
+
+// This is a public release notice, never a user-provided URL or a secret.
+// A changed recipient, jurisdiction or policy invalidates a prior grant.
+pub const QUALITY_NOTICE: Option<&str> = if cfg!(any(test, debug_assertions)) {
+    None
+} else {
+    match option_env!("HONGHUD_QUALITY_NOTICE") {
+        Some(text) if !text.is_empty() => Some(text),
+        _ => None,
+    }
+};
+pub const QUALITY_KEY: &str = "quality_sharing";
+
+// A developer shell can inherit a production notice. Gate sampling in the
+// overlay as well as sending in the desktop, even for optimized dev builds.
+pub fn stable_release(version: &str) -> bool {
+    let Some(version) = version.strip_prefix('v') else { return false };
+    version.split('.').count() == 3
+        && version.split('.').all(|s| s.parse::<u16>().is_ok_and(|n| n.to_string() == s))
+}
+
+fn configured_notice() -> Option<&'static str> {
+    QUALITY_NOTICE.filter(|_| option_env!("HONGHUD_VERSION").is_some_and(stable_release))
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Sharing {
+    #[default]
+    Unanswered,
+    Declined,
+    // Local-only epoch. Never included in the report.
+    Accepted(u64),
+}
+
+impl Sharing {
+    // If replacing settings.json failed during withdrawal, the old grant on
+    // disk is not authoritative. Only a new explicit opt-in removes this file.
+    pub fn stop_file(path: &Path) -> PathBuf {
+        path.with_extension("quality-off")
+    }
+
+    pub fn blocked(path: &Path) -> bool {
+        !matches!(fs::symlink_metadata(Self::stop_file(path)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    }
+
+    pub fn respect_stop(self, path: &Path) -> Self {
+        if Self::blocked(path) { Self::Declined } else { self }
+    }
+
+    pub fn read(document: &Value, notice: Option<&str>) -> Self {
+        let saved = &document[QUALITY_KEY];
+        match saved["enabled"].as_bool() {
+            Some(false) => Self::Declined,
+            Some(true) if notice.is_some() && saved["notice"].as_str() == notice => {
+                saved["epoch"].as_u64().filter(|&n| n > 0)
+                    .map(Self::Accepted).unwrap_or_default()
+            }
+            _ => Self::Unanswered,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HellwyrmSettings {
@@ -43,6 +104,7 @@ pub struct Settings {
     pub always_show_details: bool,
     pub hellwyrm: HellwyrmSettings,
     pub preference: Option<bool>,
+    pub sharing: Sharing,
     pub max_mb: usize,
 }
 
@@ -54,6 +116,7 @@ impl Default for Settings {
             always_show_details: true,
             hellwyrm: HellwyrmSettings::default(),
             preference: None,
+            sharing: Sharing::Unanswered,
             max_mb: DEFAULT_MAX_MB,
         }
     }
@@ -70,20 +133,35 @@ impl Settings {
                 world: document[WORLD_KEY].as_bool().unwrap_or(true),
             },
             preference: document[ENABLED_KEY].as_bool(),
+            sharing: Sharing::read(document, configured_notice()),
             max_mb: valid_max_mb(&document[MAX_MB_KEY]).unwrap_or(DEFAULT_MAX_MB),
         }
     }
 
-    pub fn read(path: &Path) -> io::Result<Self> {
+    /// Only a missing file is a new profile. A malformed file must remain
+    /// available for recovery even when the panel saves one unrelated toggle.
+    pub fn document(path: &Path) -> io::Result<Value> {
         match fs::read(path) {
-            Ok(bytes) => Ok(Self::from_document(&serde_json::from_slice(&bytes)?)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .filter(Value::is_object)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData,
+                    "settings.json 格式异常，已保留原文件。请先备份并修复设置文件。")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Value::Object(Default::default())),
             Err(error) => Err(error),
         }
     }
 
-    pub fn enabled(self, has_override: bool) -> bool {
-        self.preference.unwrap_or(has_override)
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let mut settings = Self::from_document(&Self::document(path)?);
+        if configured_notice().is_some() {
+            settings.sharing = settings.sharing.respect_stop(path);
+        }
+        Ok(settings)
+    }
+
+    pub fn enabled(self) -> bool {
+        self.preference.unwrap_or(true)
     }
 
     pub fn max_bytes(self) -> usize {

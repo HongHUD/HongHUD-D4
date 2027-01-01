@@ -6,7 +6,9 @@ from pathlib import Path
 
 from PIL import Image
 
-d = Path(sys.argv[1] if len(sys.argv) > 1 else "E:/Games/Diablo IV").resolve()
+if len(sys.argv) < 2 or sys.argv[1].startswith("--") or not sys.argv[1].strip():
+    raise SystemExit("请提供游戏安装目录，详见 experiments/build-planner/README.md")
+d = Path(sys.argv[1]).resolve()
 dest = Path(__file__).resolve().parent / "client.json"
 if dest.resolve().is_relative_to(d) or dest.is_symlink():
     raise ValueError("Unsafe output directory")

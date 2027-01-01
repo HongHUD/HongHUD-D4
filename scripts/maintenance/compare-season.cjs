@@ -1,6 +1,6 @@
 'use strict';
 
-// Offline only. See docs/phase8-season.md for the source revisions and input layout.
+// Offline only. See test/integration/season-changes.test.cjs for pinned revisions and input layout.
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');

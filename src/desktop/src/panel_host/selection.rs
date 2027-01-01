@@ -27,6 +27,10 @@ impl PanelHost {
             return Ok(());
         };
         self.last_text.clear();
+        if let Some((owner, sample)) = exit.quality {
+            self.quality.observe(owner, sample);
+        }
+        if !exit.status.success() { self.quality.overlay_error(); }
         self.diagnostics
             .record(Level::Warn, "desktop_overlay_stopped", exit.status);
         let selected = exit
@@ -127,9 +131,15 @@ impl PanelHost {
         if self.poll_exit().is_err() || !self.engine.running() {
             return;
         }
-        let Some(status) = self.engine.read_status(&self.current) else {
+        let Some(mut status) = self.engine.read_status(&self.current) else {
             return;
         };
+        if let (Some(owner), Some(data)) = (self.engine.selection_instance(),
+            status.as_object_mut().and_then(|s| s.remove("quality"))) {
+            if let Ok(sample) = serde_json::from_value(data) {
+                self.quality.observe(owner, sample);
+            }
+        }
         let js = format!("runtime({status})");
         if js != self.last_text {
             ui(&self.panel, &js);

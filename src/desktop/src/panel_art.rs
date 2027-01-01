@@ -37,6 +37,8 @@ pub const CATALOGS: &str = concat!(
     include_str!("../../../data/skills_zhCN.json"),
     ",",
     include_str!("../../../data/prisms.json"),
+    ",",
+    include_str!("../../../data/equipment-sources.json"),
     ")"
 );
 

@@ -6,6 +6,7 @@ use std::path::Path;
 pub(crate) mod mercenary;
 pub(crate) mod class_mechanics;
 pub(crate) mod equipment;
+mod acquisition;
 pub(crate) mod gear_effects;
 pub(crate) mod consumables;
 pub(crate) mod gear_sockets;

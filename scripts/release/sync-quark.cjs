@@ -19,7 +19,10 @@ function verifyManifest(raw) {
   const body = Buffer.from(envelope.payload, "base64");
   check(verify("sha256", body, publicKey, Buffer.from(envelope.signature, "base64")), "Invalid release signature");
   const info = JSON.parse(body);
-  check(info.schema === 1 && stable.test(info.version) && Number.isSafeInteger(info.size) && info.size > 0, "Invalid stable release");
+  check(info.schema === 1 && typeof info.version === 'string' && stable.test(info.version) &&
+    info.version.slice(1).split('.').every(n => Number(n) <= 65535) &&
+    typeof info.sha256 === 'string' && /^[0-9a-f]{64}$/.test(info.sha256) &&
+    Number.isSafeInteger(info.size) && info.size > 0, "Invalid stable release");
   return info;
 }
 
@@ -148,8 +151,7 @@ function downloadPackage(dir, version, get = download) {
   return legacy;
 }
 
-async function main() {
-  const args = process.argv.slice(2);
+async function synchronize(expected, args = []) {
   check(args.length <= 1 && (!args.length || ['--login', '--check'].includes(args[0])),
     '用法：node sync-quark.cjs [--check | --login]');
   check(fs.existsSync(cliFile), '未找到夸克官方 CLI，请参考 docs/quark-release.md');
@@ -166,6 +168,7 @@ async function main() {
     console.log('读取 GitHub 最新正式版签名清单…');
     download(dir, 'latest/download', 'latest.json');
     const {version} = verifyManifest(fs.readFileSync(path.join(dir, 'latest.json')));
+    check(!expected || expected === version, '待同步版本已变化，请重新检查官网和签名清单。');
     console.log('正在下载', version);
     const legacy = downloadPackage(dir, version);
     console.log('正在核验安装包、校验文件和夸克分享目录…');
@@ -175,8 +178,8 @@ async function main() {
   }
 }
 
-module.exports = { downloadPackage, verifyFiles, verifyManifest, missing, uniqueFolder, sync };
-if (require.main === module) main().catch(error => {
+module.exports = { downloadPackage, verifyFiles, verifyManifest, missing, uniqueFolder, sync, packageName, synchronize };
+if (require.main === module) synchronize(null, process.argv.slice(2)).catch(error => {
   console.error(error.message);
   process.exitCode = 1;
 });

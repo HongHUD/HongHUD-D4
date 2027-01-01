@@ -42,7 +42,8 @@ pub(super) fn status_rows(width: i32, height: i32) -> usize {
     let status = Feedback::default().status_bounds(width, None, width);
     let t = badge_transform(width, height, 0.0);
     let gap = (BADGE_GAP * t.M11).ceil();
-    let top = t.M32.max((status.y + status.h) as f32 + gap);
+    let bottom = status.y + hud::status_height(height, true);
+    let top = t.M32.max(bottom as f32 + gap);
     (top + BADGE_HEIGHT * t.M22 + gap).ceil() as usize
 }
 

@@ -82,6 +82,43 @@ test('malformed seal and equipment modifiers do not break the gear page', () => 
   assert.equal(target.dataset.grade,'common');
 });
 
+test('target acquisition follows the selected item and its exact catalog identity', () => {
+  const {context:c} = panel();
+  const data = require('../../data/equipment-sources.json');
+  const catalog = JSON.parse(require('node:zlib').gunzipSync(fs.readFileSync(
+    path.join(__dirname, '../../data/import-catalog.json.gz'))));
+  assert.equal(data.build, catalog.build);
+  c.loadCatalogs({}, {}, [], null, data);
+  for (const source of data.sources) {
+    for (const [key, id] of Object.entries(source.Item || source.Affix)) {
+      const type = source.Item ? 'uniqueItem' : 'legendary';
+      const row = (source.Item ? catalog.uniqueItem : catalog.aspect).find(item => item.id === id);
+      assert.equal(row.key, source.Item ? key : 'Affix_' + key);
+      const raw = {key:row.key, name:row.name, type};
+      assert.equal(c.catalogs.acquisition(raw,row), source.zhCN);
+      assert.equal(c.catalogs.acquisition(raw,{...row,id:0}), '');
+      assert.equal(c.catalogs.acquisition(raw,null), '');
+      if (row.dropBoss?.some(name => name !== 'WorldDrop')) assert.match(source.zhCN, /^定向掉落/);
+      if (row.isRuneword) assert.doesNotMatch(source.zhCN, /世界掉落/);
+    }
+  }
+  const raw = {type:'legendary',key:9};
+  assert.equal(c.catalogs.acquisition(raw,null,{9:raw}), '世界掉落');
+  assert.equal(c.catalogs.acquisition(raw,null,{10:raw}), '');
+  const row = catalog.uniqueItem.find(t => t.equipType==='Ring' && t.dropBoss?.length===2);
+  const v = {source:{gear:{9:{...row,type:'uniqueItem',itemType:'Ring'}}}};
+  const guide = {gearEffects:{uniqueItem:{[row.key]:{...row,affixesDesc:[]}}}};
+  const card = c.document.createElement('div');
+  c.equipment.itemCard({slot:'戒指一',name:row.name},false,guide,v,card);
+  const last = card.firstElementChild.children.at(-1);
+  assert.equal(last.className,'item-source');
+  assert.match(card.firstElementChild.children[0].children.find(el=>el.className==='item-type').textContent,/上槽/);
+  assert.match(last.textContent,/^定向掉落 · /);
+  v.source.gear[9].mythic = true;
+  c.equipment.itemCard({slot:'戒指一',name:row.name},false,guide,v,card);
+  assert.equal(card.firstElementChild.children.at(-1).textContent,'升级前'+last.textContent);
+});
+
 test('item cards match client types and only project verified gem effects', () => {
   const {context:c} = panel();
   function card(itemType,equipType,slot) {
@@ -329,6 +366,11 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
   const errors = [];
   await page.route('http://hudart.localhost/**',route=>{
     const id = new URL(route.request().url()).pathname.slice(1);
+    const prism = /^prism-(\d+)$/.exec(id);
+    if (prism && require('../../data/prisms.json').items.some(p=>p.snoItem === Number(prism[1]))) {
+      return route.fulfill({path:path.join(__dirname,'../../data/prism_icons',prism[1]+'.webp'),
+        headers:{'Access-Control-Allow-Origin':'*'},contentType:'image/webp'});
+    }
     if (!index[id]) { errors.push(id); return route.abort(); }
     const [start,length] = index[id];
     return route.fulfill({body:atlas.subarray(start,start+length),headers:{'Access-Control-Allow-Origin':'*'},
@@ -342,7 +384,7 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
     .replace('__BRAND_ICON__',read('../../../brand/variants-3d-open/app-black.svg','base64'))
     .replace('__WORDMARK__',read('../../../brand/variants-3d-open/wordmark.svg','base64'))
     .replace('__APP_VERSION__','0.0.6').replace('/* PANEL_CSS */',css).replace('/* PANEL_JS */',js));
-  await page.evaluate(args=>loadCatalogs(...args), ['panel-meta','skilltree_zhCN','skills_zhCN']
+  await page.evaluate(args=>loadCatalogs(...args), ['panel-meta','skilltree_zhCN','skills_zhCN','prisms','equipment-sources']
     .map(f=>require('../../data/'+f+'.json')));
   const files = fs.readdirSync(dir).filter(name => /^[a-zA-Z0-9]+-\d+\.json$/.test(name));
   assert.equal(files.length,55);
@@ -407,6 +449,8 @@ if (process.env.D4_IMPORT_EXPORT) test('render all exported sessions offline in 
                   throw Error('socket label '+build.bd+' '+g.name+' '+info.name+' @ '+innerWidth);
               });
               reader.renderDetail(i);
+              const origin=detail.querySelector('.item-source');
+              if(!origin?.textContent || origin.nextElementSibling)throw Error('missing acquisition '+g.name);
               const rect=detail.getBoundingClientRect();
               if(rect.top<0||rect.left<0||rect.right>innerWidth||rect.bottom>innerHeight||
                  !detail.querySelector('h3').textContent.includes(g.name)||

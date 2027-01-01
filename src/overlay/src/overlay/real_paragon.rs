@@ -92,6 +92,7 @@ pub(crate) fn inspect(
     );
     let render_us = render_start.elapsed().as_micros();
     assert!(finished && !presented && !layer.board_target_active);
+    layer.check_status_ink(id, content.feedback);
     let mut bitmap = BITMAP::default();
     let n = std::mem::size_of::<BITMAP>() as i32;
     // SAFETY: the layer owns this top-down 32-bit DIB until all reads finish.
@@ -114,21 +115,17 @@ pub(crate) fn inspect(
             serde_json::json!([x, y, mark.pitch, format!("{:?}", mark.kind), mark.active])
         })
         .collect();
-    // The icon and caption are drawn after the rings. Checking the ring
-    // centres alone cannot catch a pill covering a neighbouring outline.
+    // A socket gets only its name, anchored below the centre.
     let mut glyph_labels = Vec::new();
-    if let Some(summary) = cues.summary {
-        let marks = || view.visible_marks(width as i32, height as i32);
-        for (mark, _) in marks().filter(|(m, _)| m.label.as_deref() == Some(summary)) {
-            assert!(mark.kind == MarkKind::Glyph
-                && marks().filter(|(m, _)| m.kind == MarkKind::Glyph).count() == 1
-                && !cues.placed.iter().any(|(owner, _)| std::ptr::eq(*owner, mark)),
-                "{id}: ambiguous or repeated node caption in HUD");
-        }
-    }
     for &(owner, r) in &cues.placed {
         let text = owner.label.as_deref().unwrap();
+        assert_ne!(cues.summary, Some(text), "{id}: repeated node caption in HUD");
         for (mark, (x, y)) in view.visible_marks(width as i32, height as i32) {
+            if owner.kind == MarkKind::Glyph && std::ptr::eq(owner, mark) {
+                assert_eq!(r.x + r.w / 2, x.round() as i32);
+                assert!(r.y as f32 > y && r.y + r.h / 2 == (y + mark.radius()).round() as i32);
+                continue;
+            }
             let edge = mark.ink_extent();
             assert!(
                 x + edge <= r.x as f32 || x - edge >= (r.x + r.w) as f32
@@ -136,13 +133,10 @@ pub(crate) fn inspect(
                 "{id}: caption {text:?} at {r:?} overlaps {:?} at ({x}, {y})", mark.kind
             );
         }
-        // Ignore any glyph art and the border. White, gold and idle captions
-        // all have bright red and green channels over the dark backing.
-        let icon = owner.kind == MarkKind::Glyph && crate::paragon::glyph_art(&build.class_name, text).is_some();
-        let left = r.x + if icon { 32 } else { 0 };
+        let inset = if owner.kind == MarkKind::Glyph { 1 } else { 3 };
         let mut ink = 0;
-        for y in r.y + 3..r.y + r.h - 3 {
-            for x in left + 3..r.x + r.w - 3 {
+        for y in r.y + inset..r.y + r.h - inset {
+            for x in r.x + inset..r.x + r.w - inset {
                 let i = (y as usize * width + x as usize) * 4;
                 ink += usize::from(pixels[i + 2] > 150 && pixels[i + 1] > 100);
             }

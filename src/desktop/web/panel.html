@@ -176,16 +176,38 @@
       <p class="settings-detail">在游戏中按快捷键，保存原图、定位标记和最近的场景判断。仅保存在本机，分享前请检查聊天和角色信息。</p>
       <button type="button" class="quiet" id="open-scene-reports">打开诊断目录</button>
     </fieldset>
-    <label class="check-option"><input id="diagnostics-enabled" type="checkbox" aria-describedby="diagnostics-log" disabled>记录诊断日志（含运行日志与性能）</label>
+    <fieldset class="map-options">
+    <legend>本地日志</legend>
+    <label class="check-option"><input id="diagnostics-enabled" type="checkbox" aria-describedby="diagnostics-log" checked disabled>记录诊断日志（含运行日志与性能）</label>
     <label class="settings-select" for="diagnostics-max-mb">日志大小上限
       <select id="diagnostics-max-mb" disabled>
-        <option value="1">1 MB</option><option value="2" selected>2 MB</option>
-        <option value="5">5 MB</option><option value="10">10 MB</option>
+        <option value="1">1 MB</option><option value="2">2 MB</option>
+        <option value="5" selected>5 MB</option><option value="10">10 MB</option>
       </select>
     </label>
-    <p id="diagnostics-log" class="settings-detail">日志位置 <code id="diagnostics-log-path"></code></p>
+    <p id="diagnostics-log" class="settings-detail">日志只保存在本机。达到上限时保留最近的记录。<br><code id="diagnostics-log-path"></code></p>
+    <button type="button" class="quiet" id="open-log-directory">打开日志所在目录</button>
+    </fieldset>
+    <fieldset class="map-options">
+      <legend>联网质量统计</legend>
+      <p class="settings-detail" id="quality-state">此版本未接入统计服务，不会发送数据。</p>
+      <button type="button" class="quiet" id="quality-review" hidden>查看说明并选择</button>
+      <button type="button" class="quiet" id="quality-stop" hidden>停止发送</button>
+    </fieldset>
     <p id="settings-feedback" role="status" hidden></p>
   </form>
+</dialog>
+<dialog id="quality-dialog" class="surface" aria-labelledby="quality-title">
+  <h2 id="quality-title">是否参与改进 HongHUD？</h2>
+  <p>同意后，助手会在后台定期发送版本、发行渠道、会话数、各平台导入及更新结果计数、捕获和识别任务计数与耗时区间，用来发现故障和性能变化。</p>
+  <p>不会发送截图、识别文字、攻略、角色名、账号、日志或设备标识。接收服务会接触网络 IP。</p>
+  <p id="quality-destination"></p>
+  <p>统计按天汇总，在线报表保留 30 天，备份可能延后清除。未成年人请勿参与。选择不参与不影响助手功能。随时可在设置中停止发送，未发数据将清空。</p>
+  <button type="button" class="quiet" id="quality-privacy">查看隐私说明和联系方式</button>
+  <div class="quality-actions">
+    <button type="button" class="secondary" id="quality-decline" autofocus>不参与</button>
+    <button type="button" class="secondary" id="quality-agree">同意并开启</button>
+  </div>
 </dialog>
 <script>/* PANEL_JS */</script>
 </body>

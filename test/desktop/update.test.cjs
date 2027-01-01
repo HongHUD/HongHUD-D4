@@ -42,6 +42,23 @@ test('signed feed and interrupted COS downloads', {skip:process.platform !== 'wi
   env.U = 'http://127.0.0.1:'+server.address().port;
   const read = '. $env:W; (Manifest $env:U $env:HONGHUD_UPDATE_PUBLIC_KEY).version';
   assert.equal((await ps(read)).stdout.trim(),'v1.2.3');
+  env.NOTES_FILE = path.join(dir,'公告.md');
+  const withNotes = '& $env:S -Zip $env:Z -Version v1.2.3 -OutputFile $env:F -Announcement $env:NOTES_FILE';
+  const header = '## 测试公告\n\n## English\n## Title\n';
+  const notes = header + '"'.repeat(16384 - Buffer.byteLength(header));
+  await fs.writeFile(env.NOTES_FILE, '\uFEFF' + notes.replaceAll('\n','\r\n') + '\r\n');
+  await ps(withNotes,'pwsh');
+  manifest = await fs.readFile(feed);
+  assert.ok(manifest.length <= 32768);
+  const body = JSON.parse(Buffer.from(JSON.parse(manifest).payload,'base64'));
+  assert.equal(Buffer.from(body.announcementBase64,'base64').toString('utf8'),notes);
+  assert.match(body.announcementDate,/^\d{4}-\d{2}-\d{2}$/);
+  assert.equal((await ps(read)).stdout.trim(),'v1.2.3');
+  for (const invalid of ['  ', notes + 'a']) {
+    await fs.writeFile(env.NOTES_FILE,invalid);
+    await assert.rejects(ps(withNotes,'pwsh'),/Invalid release announcement size/);
+    assert.deepEqual(await fs.readFile(feed),manifest);
+  }
   const envelope = JSON.parse(manifest);
   envelope.payload = Buffer.from('{}').toString('base64');
   manifest = Buffer.from(JSON.stringify(envelope));

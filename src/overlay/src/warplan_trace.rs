@@ -20,7 +20,8 @@ impl Trace {
     }
 
     fn write(&mut self, entry: serde_json::Value) {
-        let _ = self.log.write(&entry, || Ok(Some(2 * 1024 * 1024)));
+        // This explicit trace preserves each submission for offline review.
+        let _ = self.log.queue(&entry).and_then(|_| self.log.flush(|| Ok(Some(2 * 1024 * 1024))));
     }
 
     pub fn hide(&mut self) {

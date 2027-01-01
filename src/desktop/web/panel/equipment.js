@@ -212,8 +212,16 @@ const equipment = (() => {
     }
     const uniqueText=catalogs.localized('uniqueItem',src.key,base);
     const place=uniqueText?.equipTypeName||catalogs.slotName(item.slot).replace(/^戒指[一二]$/,'戒指');
+    const gear=v.source?.gear;
+    const twoWeapons=guide.class==='Barbarian'||guide.class==='Rogue';
+    const main=guide.class==='Barbarian'?'6':'12';
+    let position='';
+    if(item.slot==='戒指一')position=catalogs.gameText?'Upper':'上槽';
+    else if(item.slot==='戒指二')position=catalogs.gameText?'Lower':'下槽';
+    else if(source&&twoWeapons&&gear[main]===source)position=catalogs.gameText?'Main hand':'主手';
+    else if(source&&twoWeapons&&gear[13]===source)position=catalogs.gameText?'Off hand':'副手';
     const ancestral=src.ancestral===true||greater.length>0;
-    hero.append(title,node('div',(ancestral?(catalogs.gameText?'Ancestral ':'先祖 '):'')+(source?gradeName(grade):'')+place,'item-type'));
+    hero.append(title,node('div',(ancestral?(catalogs.gameText?'Ancestral ':'先祖 '):'')+(source?gradeName(grade):'')+place+(position?' · '+position:''),'item-type'));
     if(Number.isFinite(src.itemPower))hero.append(node('div',numberText(src.itemPower)+(catalogs.gameText?' Item Power':' 物品强度'),'item-power'));
     if(state.quality!=null)hero.append(node('div',state.quality+(catalogs.gameText?' Quality':' 品质'),'item-quality'));
     if(src.transfiguredAspect||mods.some(m=>m?.name?.startsWith('X2_Transfiguration_'))){
@@ -324,6 +332,8 @@ const equipment = (() => {
     const story=catalogs.gameText?.uniqueItem?.[src.key]?.flavor || (lore?.name===item.name&&lore.flavor);
     if(story)body.append(node('div',readable(story),'item-lore'));
     if(Number.isInteger(src.requireLv))body.append(node('div','需要等级: '+src.requireLv,'item-level'));
+    const origin=catalogs.acquisition(source, src.type==='uniqueItem' ? base : aspect, v.source?.gear);
+    if(origin)body.append(node('div','','item-rule'),node('div',origin,'item-source'));
     target.dataset.grade=grade;
     target.dataset.pinned=String(pinned);
     target.replaceChildren(body);

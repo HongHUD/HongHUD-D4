@@ -269,7 +269,7 @@ impl Layer {
             if let (Some(panel), [Some(focus), Some(equipped)]) =
                 (self.overlay.detail_panel, affix_views)
             {
-                // Opt-in diagnostic only. Never log the raw tooltip or item name.
+                // Local diagnostic only. Never log the raw tooltip or item name.
                 let mut comparison = Vec::new();
                 focus.append_comparison(equipped, &mut comparison);
                 trace.write(serde_json::json!({

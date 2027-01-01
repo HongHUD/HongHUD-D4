@@ -174,6 +174,128 @@ fn exited_helper(id: session::InstanceId) -> Result<Overlay> {
     Ok(Overlay { child, _job: job })
 }
 
+fn tray_reply(engine: &Engine, guide: &Value, variant: usize) -> Value {
+    serde_json::json!({
+        "session_id":engine.instance, "revision":engine.revision,
+        "bd":guide["bd"], "variant":variant, "state":"waiting_game",
+        "visible":true, "visibility_requested":true,
+        "quality":session::Quality { epoch:7, fresh:13, ..Default::default() }
+    })
+}
+
+#[test]
+fn rejected_selection_reports_the_error_without_counts_or_a_tray_change() -> Result<()> {
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    let guide = sample();
+    engine.publish(&guide, Change::Guide(0))?;
+    engine.remember(&guide, 0);
+    let path = engine.session.join(session::STATUS_FILE);
+    for variant in [1, 2] {
+        let mut reply = tray_reply(&engine, &guide, variant);
+        reply["error"] = "rejected".into();
+        crate::atomic(&path, &reply)?;
+        let status = engine.read_status(&guide).unwrap();
+        assert_eq!(status["error"], "rejected");
+        assert!(status.get("quality").is_none());
+        assert_eq!(engine.saved_variant, Some(0));
+    }
+    crate::atomic(&path, &tray_reply(&engine, &guide, 1))?;
+    assert_eq!(engine.read_status(&guide).unwrap()["quality"]["fresh"], 13);
+    assert_eq!(engine.saved_variant, Some(1));
+    Ok(())
+}
+
+#[test]
+fn shutdown_keeps_the_unpolled_tray_choice_and_returns_its_counters_once() -> Result<()> {
+    for sharing in [false, true] {
+        let home = TestHome::new();
+        let mut engine = home.engine();
+        let guide = sample();
+        engine.publish(&guide, Change::Guide(0))?;
+        engine.remember(&guide, 0);
+        let owner = engine.instance.unwrap();
+        engine.overlay = Some(exited_helper(owner)?);
+        let published = fs::read(engine.session.join(session::SELECTION_FILE))?;
+        let mut reply = tray_reply(&engine, &guide, 1);
+        if !sharing { reply.as_object_mut().unwrap().remove("quality"); }
+        crate::atomic(&engine.session.join(session::STATUS_FILE), &reply)?;
+
+        let final_counts = engine.shutdown(&guide);
+        if sharing {
+            let (id, quality) = final_counts.expect("last valid counters");
+            assert_eq!((id, quality.epoch, quality.fresh), (owner, 7, 13));
+        } else {
+            assert!(final_counts.is_none());
+        }
+        assert_eq!(build_cache::startup(&home.0).unwrap().1, 1);
+        assert_eq!(crate::shelf::open(&home.0, guide["bd"].as_str().unwrap()).unwrap().1, 1);
+        assert_eq!(fs::read(engine.session.join(session::SELECTION_FILE))?, published);
+        assert!(!engine.running() && engine.instance.is_none() && engine.start_error.is_none());
+        assert!(engine.shutdown(&guide).is_none() && engine.read_status(&guide).is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn shutdown_rejects_unbound_sources_revisions_and_invalid_final_replies() -> Result<()> {
+    use serde_json::json;
+    for case in ["session", "revision", "id", "platform", "source revision", "range", "error"] {
+        let home = TestHome::new();
+        let mut engine = home.engine();
+        let mut guide = sample();
+        engine.publish(&guide, Change::Guide(0))?;
+        engine.remember(&guide, 0);
+        engine.overlay = Some(exited_helper(engine.instance.unwrap())?);
+        let mut reply = tray_reply(&engine, &guide, 1);
+        match case {
+            "session" => reply["session_id"] = json!(session::InstanceId(1)),
+            "revision" => reply["revision"] = json!(0),
+            "id" => reply["bd"] = json!(guide["bd"].as_str().unwrap().to_lowercase()),
+            "platform" => guide["source"]["platform"] = json!("other"),
+            "source revision" => guide["source"]["revision"] = json!("2"),
+            "range" => reply["variant"] = json!(2),
+            "error" => reply["error"] = json!("rejected"),
+            _ => unreachable!(),
+        }
+        crate::atomic(&engine.session.join(session::STATUS_FILE), &reply)?;
+        assert!(engine.shutdown(&guide).is_none(), "{case}");
+        assert_eq!(build_cache::startup(&home.0).unwrap().1, 0, "{case}");
+        assert!(!engine.running() && engine.instance.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn shutdown_respects_preference_edits_and_a_later_guide_switch() -> Result<()> {
+    let home = TestHome::new();
+    let mut engine = home.engine();
+    let mut guide = sample();
+    engine.publish(&guide, Change::Guide(0))?;
+    engine.remember(&guide, 0);
+    engine.overlay = Some(exited_helper(engine.instance.unwrap())?);
+    let status = engine.session.join(session::STATUS_FILE);
+    crate::atomic(&status, &tray_reply(&engine, &guide, 1))?;
+    guide["coreAffixes"] = serde_json::json!(["力量"]);
+    let index = engine.publish(&guide, Change::Preferences)?;
+    engine.remember(&guide, index);
+    assert_eq!((index, engine.revision, engine.variant_revision), (1, 2, 1));
+    let stale = tray_reply(&engine, &guide, 0);
+    // Same visible id, but the replacement came from a different source.
+    let mut next = guide.clone();
+    next["source"]["platform"] = serde_json::json!("other");
+    engine.publish(&next, Change::Guide(1))?;
+    engine.remember(&next, 1);
+    assert!(engine.publish(&guide, Change::Preferences).is_err());
+    assert_eq!((engine.revision, engine.variant_revision), (3, 3));
+    crate::atomic(&status, &stale)?;
+    assert!(engine.shutdown(&next).is_none());
+    let saved: Value = serde_json::from_slice(&fs::read(home.0.join("last.json"))?)?;
+    assert_eq!(saved["build"], next);
+    assert_eq!(saved["variant"], 1);
+    Ok(())
+}
+
 #[test]
 fn observed_exit_retires_the_launch_before_restart() -> Result<()> {
     let home = TestHome::new();
@@ -193,16 +315,20 @@ fn observed_exit_retires_the_launch_before_restart() -> Result<()> {
         &serde_json::json!({
             "session_id":first, "revision":1, "bd":guide["bd"], "variant":1,
             "visible":false, "visibility_requested":false, "state":"idle",
+            "quality":session::Quality { epoch:7, fresh:13, ..Default::default() },
             "hero":{"confirmed":true,"visit":1}
         }),
     )?;
     let exit = engine.poll_exit(&guide)?.unwrap();
     assert_eq!(exit.selected, Some(1));
+    let (owner, sample) = exit.quality.expect("unpolled counters before F10");
+    assert_eq!((owner, sample.epoch, sample.fresh), (first, 7, 13));
     assert_eq!(engine.saved_variant, Some(1));
     assert_eq!(build_cache::startup(&home.0).unwrap().1, 1);
     assert!(!home.0.join("character-guides.json").exists());
     assert!(engine.instance.is_none() && !engine.running());
     assert!(engine.poll_exit(&guide)?.is_none());
+    assert!(engine.shutdown(&guide).is_none());
     assert!(engine.read_status(&guide).is_none());
     // Editing a preference after F10 must not restart a process. This test
     // home has no product executable, so any attempted start leaves an error.
@@ -247,13 +373,12 @@ fn exited_overlay_never_persists_stale_or_invalid_replies() -> Result<()> {
         engine.publish(&guide, Change::Guide(0))?;
         engine.remember(&guide, 0);
         engine.overlay = Some(exited_helper(engine.instance.unwrap())?);
-        let mut reply = serde_json::json!({
-            "session_id":engine.instance, "revision":1, "bd":guide["bd"], "variant":1,
-            "visible":false, "visibility_requested":false, "state":"idle"
-        });
+        let mut reply = tray_reply(&engine, &guide, 1);
         reply[field] = invalid;
         crate::atomic(&engine.session.join(session::STATUS_FILE), &reply)?;
-        assert_eq!(engine.poll_exit(&guide)?.unwrap().selected, None, "{field}");
+        let exit = engine.poll_exit(&guide)?.unwrap();
+        assert_eq!(exit.selected, None, "{field}");
+        assert!(exit.quality.is_none(), "{field}");
         assert_eq!(engine.saved_variant, Some(0), "{field}");
         assert_eq!(build_cache::startup(&home.0).unwrap().1, 0, "{field}");
         assert!(!engine.running() && engine.instance.is_none());

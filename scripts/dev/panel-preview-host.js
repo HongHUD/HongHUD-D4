@@ -31,8 +31,8 @@
   watch();
 
   const settings = {
-    enabled: false,
-    maxMb: 2,
+    enabled: true,
+    maxMb: 5,
     path: "浏览器预览 · 不写入文件",
     hellwyrmAvailable: true,
   };

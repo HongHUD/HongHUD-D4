@@ -42,10 +42,16 @@ test('live10 follows the measured three clockwise turns of the original cells', 
   assert.equal(visible.has('10,3'), false);
 });
 
-test('kbm_b10 glyph caption clears the entire outline of its right-hand neighbour', () => {
-  // Direct2D replay measurements on the same original before and after
-  // diagonal placement. This compares rectangles only, without rendering.
-  const node = [2202.1435546875, 675.7593994140625, 79.36128234863281, 'Node'];
-  assert.equal(clearOfRings([2168, 661, 88, 30], [node]), false);
-  assert.equal(clearOfRings([2168, 601, 88, 30], [node]), true);
+test('kbm_b10 text stays below its socket and clear of the next marked row', () => {
+  // Direct2D measurements from the same registered original. The earlier
+  // right-hand caption overlapped the neighbouring outline.
+  const pitch = 79.36128234863281;
+  const socket = [2122.92138671875, 675.7593994140625];
+  const right = [2202.1435546875, socket[1], pitch, 'Node'];
+  const below = [socket[0], 755.2595825195312, pitch, 'Node'];
+  const name = [2105, 697, 36, 20];
+  assert.equal(clearOfRings([2168, 661, 88, 30], [right]), false);
+  assert.equal(clearOfRings(name, [right, below]), true);
+  assert.equal(name[0] + name[2] / 2, Math.round(socket[0]));
+  assert.ok(name[1] > socket[1] && name[1] + name[3] / 2 < socket[1] + pitch / 2);
 });

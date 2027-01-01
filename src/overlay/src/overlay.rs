@@ -210,6 +210,7 @@ pub struct Direct2DOverlay {
     d2d_rt: ID2D1RenderTarget,
     dwrite_factory: IDWriteFactory,
     hud_font: IDWriteTextFormat,
+    status_bar: hud::StatusBar,
     clock_font: IDWriteTextFormat,
     brushes: CachedBrushes,
     other_target: Option<(ID2D1RenderTarget, CachedBrushes)>,
@@ -298,7 +299,7 @@ fn detail_heading(paired: bool, has_stats: bool) -> &'static str {
 // between the name and its value, a cost, or an activation qualifier.
 unsafe fn detail_layout(
     factory: &IDWriteFactory, font: &IDWriteTextFormat, feedback: Feedback,
-    screen: (i32, i32), heading: &str, groups: &[Vec<String>],
+    screen: (i32, i32), heading: &str, groups: &[Vec<String>], source: Option<&str>,
 ) -> Result<DetailPanel, usize> {
     let total: usize = groups.iter().map(Vec::len).sum();
     let (w, h) = feedback.detail_space(screen).ok_or(total)?;
@@ -317,7 +318,8 @@ unsafe fn detail_layout(
         Some(DetailBlock { layout, width: metrics.width.ceil() as i32, height, count })
     };
     let header = measure(heading, 0).ok_or(total)?;
-    let mut height = header.height + 2 * padding;
+    let origin = source.and_then(|text| measure(text, 1));
+    let mut height = header.height + 2 * padding + origin.as_ref().map_or(0, |b| b.height);
     let mut blocks = vec![header];
     let mut hidden = total;
     for group in groups {
@@ -350,6 +352,7 @@ unsafe fn detail_layout(
         hidden += last.count;
         height -= last.height;
     }
+    if let Some(origin) = origin { blocks.push(origin); }
     let width = blocks.iter().map(|b| b.width).max().unwrap_or(0) + 2 * padding;
     let rect = feedback.details(screen, (width, height)).ok_or(total)?;
     Ok(DetailPanel { rect, padding, blocks })
@@ -414,7 +417,7 @@ fn eternal_flail_f8_both_effects_and_changes() {
             let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
             let font = hud_text_format(&factory).unwrap();
             let heading = detail_heading(true, true);
-            let panel = detail_layout(&factory, &font, feedback, (2560, 1440), heading, &groups).unwrap();
+            let panel = detail_layout(&factory, &font, feedback, (2560, 1440), heading, &groups, None).unwrap();
             assert!(!feedback.overlaps(panel.rect));
             let visible = groups.iter().filter(|g| !g.is_empty());
             assert_eq!(panel.blocks.len(), visible.clone().count() + 1);
@@ -457,7 +460,7 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
             ((2560, 1440), [rail(1207, 551, 1057), rail(675, 536, 862)]),
         ] {
             let feedback = Feedback { bounds, ..Default::default() };
-            let panel = detail_layout(&factory, &font, feedback, screen, heading, &groups).unwrap();
+            let panel = detail_layout(&factory, &font, feedback, screen, heading, &groups, None).unwrap();
             let rect = panel.rect;
             assert!(!feedback.overlaps(rect));
             // A game tooltip at the client top has no reserved HUD margin.
@@ -483,7 +486,7 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
                     "条件 施放5个技能后会陷入3秒的疲惫状态（1次）".into(),
                     "实读 暴击几率提高24%，持续5秒，最多可提高10%".into(),
                     "目录基础 2% · 冷却1秒".into(), "溢出 获得多层效果".into()]);
-                let both = detail_layout(&factory, &font, feedback, screen, heading, &inserts).unwrap();
+                let both = detail_layout(&factory, &font, feedback, screen, heading, &inserts, None).unwrap();
                 assert!(!feedback.overlaps(both.rect));
                 assert_eq!(both.blocks.len(), inserts.len() + 1);
                 for (block, group) in both.blocks[1..].iter().zip(&inserts) {
@@ -497,7 +500,7 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
                 vec!["回火词条 · 冷却时间缩减待确认".into()],
                 vec!["攻略固有 · 不可摧毁待核".into()],
             ];
-            let fit = detail_layout(&factory, &font, feedback, screen, heading, &armor).unwrap();
+            let fit = detail_layout(&factory, &font, feedback, screen, heading, &armor, None).unwrap();
             assert!(!feedback.overlaps(fit.rect));
             assert_eq!(fit.blocks.len(), armor.len() + 1);
             for (block, group) in fit.blocks[1..].iter().zip(&armor) {
@@ -509,13 +512,13 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
             }
             let mut overflow = groups.clone();
             overflow.push(vec!["过长".repeat(200), "制作候选 · 老练持久".into()]);
-            let brief = detail_layout(&factory, &font, feedback, screen, heading, &overflow).unwrap();
+            let brief = detail_layout(&factory, &font, feedback, screen, heading, &overflow, None).unwrap();
             assert_eq!(brief.blocks.len(), groups.len() + 2);
             assert_eq!(brief.blocks.last().unwrap().count, 2);
             assert_eq!(brief.blocks.iter().map(|b| b.count).sum::<usize>(), 14);
             assert!(!feedback.overlaps(brief.rect));
             overflow.extend((0..80).map(|i| vec![format!("未读到  目标词条 {i}")]));
-            let brief = detail_layout(&factory, &font, feedback, screen, heading, &overflow).unwrap();
+            let brief = detail_layout(&factory, &font, feedback, screen, heading, &overflow, None).unwrap();
             let (footer, shown) = brief.blocks.split_last().unwrap();
             assert_eq!(footer.count, 94 - shown.iter().map(|b| b.count).sum::<usize>());
             assert!(brief.rect.y + brief.rect.h <= screen.1);
@@ -523,7 +526,7 @@ fn compact_f8_keeps_real_values_and_groups_outside_both_cards() {
         let blocked = Feedback {
             bounds: [rail(5, 510, 576), rail(520, 500, 576)], ..Default::default()
         };
-        assert_eq!(detail_layout(&factory, &font, blocked, (1024, 576), heading, &groups).err(), Some(12));
+        assert_eq!(detail_layout(&factory, &font, blocked, (1024, 576), heading, &groups, None).err(), Some(12));
     }
 }
 
@@ -828,6 +831,7 @@ impl Direct2DOverlay {
             let _fonts = crate::telemetry::span("hud_startup_fonts");
             let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let hud_font = hud_text_format(&dwrite_factory)?;
+            let status_bar = hud::StatusBar::new(&dwrite_factory)?;
             let clock_font = boss_badge::clock_font(&dwrite_factory)?;
 
             Ok(Self {
@@ -842,6 +846,7 @@ impl Direct2DOverlay {
                 d2d_rt: rt,
                 dwrite_factory,
                 hud_font,
+                status_bar,
                 clock_font,
                 brushes,
                 other_target: None,
@@ -986,6 +991,10 @@ impl Direct2DOverlay {
             }
         }
         true
+    }
+
+    pub(crate) fn manual_details_open(&self) -> bool {
+        self.affix_details && !self.always_show_details
     }
 
     pub fn sync_affix_details(&mut self, has_card: bool) -> bool {
@@ -1490,10 +1499,12 @@ impl Direct2DOverlay {
             lines.push(format!("物品强度 {actual}   目标 {target}"));
         }
         if let Some(check) = &view.weapon_type {
+            let hand = variant.dual_wield_offhand(&build.class_name, view.target_index)
+                .map_or("", |off| if off { "副手 · " } else { "主手 · " });
             if check.matched() {
-                lines.push(format!("类型命中  {}", check.expected));
+                lines.push(format!("{hand}类型命中  {}", check.expected));
             } else {
-                lines.push(format!("需要类型  {}", check.expected));
+                lines.push(format!("{hand}需要类型  {}", check.expected));
                 lines.push(format!("当前类型  {}", check.actual));
             }
         }
@@ -1546,9 +1557,11 @@ impl Direct2DOverlay {
         let has_stats = !view.stats.is_empty() || equipped.is_some_and(|other| !other.stats.is_empty());
         let heading = detail_heading(paired, has_stats);
         let equipment = Self::equipment_details(view, equipped, build, variant);
-        let groups = equipment.as_slice();
+        let source = view.talisman_slot.is_none()
+            .then(|| build.acquisition(variant, view.target_index)).flatten();
         let DetailPanel { rect, padding, blocks } = detail_layout(
-            &self.dwrite_factory, &self.hud_font, feedback, (self.width, self.height), heading, groups,
+            &self.dwrite_factory, &self.hud_font, feedback, (self.width, self.height),
+            heading, &equipment, source.as_deref(),
         )?;
         // Direct2D centers the stroke on the path. Keep its outer edge
         // inside the same pixel bounds used for avoidance.
@@ -1637,7 +1650,7 @@ fn compact_comparison_status_fits_above_details() {
             {
                 let f = Feedback { cards: [status; 2], ..Default::default() };
                 let key = if w >= 176 { " F8另12条" } else { "" };
-                let text = f.comparison_status(w, [Some((850, 900)); 2], key, w >= 176);
+                let text = f.comparison_status(w, [Some((850, 900)); 2], key, (w >= 176).then_some("Alt"));
                 assert!(text.contains("焦点") && text.contains("已装"));
                 assert_eq!(text.contains("F8另12条"), w >= 176);
                 let wide: Vec<_> = text.encode_utf16().collect();

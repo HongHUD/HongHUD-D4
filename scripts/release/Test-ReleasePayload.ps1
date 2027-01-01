@@ -53,14 +53,40 @@ function Test-LocalContent([string]$text) {
     }
     return $false
 }
+# Read the packaged executable itself. One character per byte lets the same
+# ordinal check cover WebView sources, binary assets and the local catalogs.
+function Test-EmbeddedInputs([IO.Compression.ZipArchiveEntry]$Program, [IO.FileInfo[]]$Inputs) {
+    $encoding = [Text.Encoding]::GetEncoding(28591)
+    $reader = [IO.StreamReader]::new($Program.Open(), $encoding, $false)
+    try { $binary = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    foreach ($inputFile in $Inputs) {
+        $bytes = [IO.File]::ReadAllBytes($inputFile.FullName)
+        if (!$bytes.Length -or !$binary.Contains($encoding.GetString($bytes))) {
+            throw "Embedded input missing or changed: $($Program.Name) / $($inputFile.Name)"
+        }
+    }
+    Write-Host "$($Inputs.Count) embedded inputs matched in $($Program.Name)"
+}
+
+# The fixed runtime contains JSON, executables and extensionless files. A
+# directory exception would also admit a profile, a guide or a debug capture.
+# Index the independently extracted, SHA-256-pinned 158.0.4370.61 x64 CAB as
+# sorted "SHA256  WebView2/relative/path" lines (UTF-8, LF, no trailing LF).
+$runtime = [Collections.Generic.List[string]]::new()
+$programs = @{}
 $archive = [IO.Compression.ZipFile]::OpenRead($Package)
 try {
     foreach ($entry in $archive.Entries) {
         $name = $entry.FullName.Replace('\','/')
         if ($Msix -and $name -ceq $encodedManual) { $name = '使用说明.md' }
-        if ($Offline -and $name.StartsWith('WebView2/') -and
-            $name -notmatch '(^|/)(\.{1,2}|User Data|\.local)/|\.(pdb|log|guide|jsonl)$') { continue }
+        if ($Offline -and $name.StartsWith('WebView2/', [StringComparison]::Ordinal)) {
+            $stream = $entry.Open()
+            try { $runtime.Add((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash + '  ' + $name) }
+            finally { $stream.Dispose() }
+            continue
+        }
         if (!$required.Remove($name) -or !$entry.Length) { throw "Unexpected or empty release file: $name" }
+        if ($name -in 'HongHUD-D4.exe','bin/HongHUD-Overlay.exe') { $programs[$name] = $entry }
         if ($Msix -and $null -ne $MsixSources -and $name -cnotin $generated) {
             $original = $MsixSources[$name]
             if (!$original) { throw "Unmapped MSIX file: $name" }
@@ -79,7 +105,42 @@ try {
             throw "Local data in release file: $name"
         }
     }
+    if ($Offline) {
+        $runtime.Sort([StringComparer]::Ordinal)
+        $stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes(($runtime -join [char]10)))
+        try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+        finally { $stream.Dispose() }
+        if ($digest -cne '7D5658A826B77CECF620E45C0BB3FDC56CBB27D337DAF8F08324BE951EEAB7BB') {
+            throw 'Unexpected offline runtime: WebView2'
+        }
+    }
     if ($required.Count) { throw "Missing release files: $($required -join ', ')" }
+    $shared = @(
+        Get-Item -LiteralPath "$root/$($layout.Catalog)"
+        foreach ($asset in 'panel.pack','panel-index.json','equipment-sources.json','game-items.json','prisms.json') {
+            Get-Item -LiteralPath "$root/data/$asset"
+        }
+        Get-ChildItem -LiteralPath "$root/data/prism_icons" -Filter '*.webp' -File
+    )
+    $desktop = @(
+        Get-ChildItem -LiteralPath "$root/$($layout.Desktop)/web" -Recurse -File
+        Get-Item -LiteralPath "$root/brand/variants-3d-open/app-black.svg","$root/brand/variants-3d-open/wordmark.svg"
+        foreach ($asset in 'panel-meta.json','skilltree_zhCN.json','skills_zhCN.json',
+            'import-catalog.json.gz','import-enUS.json.gz') {
+            Get-Item -LiteralPath "$root/data/$asset"
+        }
+        if ($env:HONGHUD_UPDATE_PUBLIC_KEY -and !$Msix) {
+            Get-Item -LiteralPath "$root/$($layout.Desktop)/src/update.ps1"
+        }
+    )
+    $overlay = @(
+        Get-Item -LiteralPath "$root/data/assets/skill_tree_anchors.json"
+        # The static paragon catalogue is now used only by offline layout tests.
+        Get-ChildItem -LiteralPath "$root/data" -Filter 'scene-*' -File |
+            Where-Object Name -ne 'scene-paragon.json'
+    )
+    Test-EmbeddedInputs $programs['HongHUD-D4.exe'] ($desktop + $shared)
+    Test-EmbeddedInputs $programs['bin/HongHUD-Overlay.exe'] ($overlay + $shared)
 } finally {
     $archive.Dispose()
 }

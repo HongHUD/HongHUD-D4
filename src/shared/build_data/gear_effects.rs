@@ -815,6 +815,10 @@ mod tests {
             for i in 0..v.gear_affixes.len() {
                 let (slot, item) = v.gear_source(i).unwrap();
                 let imported = v.equipment(i).unwrap();
+                let origin = b.acquisition(v, i).expect("published target has verified acquisition data");
+                if item["key"].is_number() {
+                    assert_eq!(origin, "世界掉落");
+                }
                 assert!(imported.sno_item_type.is_some(), "{slot}");
                 assert!(imported.sno_affixes.iter().all(Option::is_some), "{slot}");
                 if item["key"] == "1HFocus_Unique_Sorc_100" {

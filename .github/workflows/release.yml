@@ -55,6 +55,7 @@ jobs:
         env:
           VERSION: ${{ steps.ver.outputs.version }}
           HONGHUD_UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
+          HONGHUD_QUALITY_NOTICE: ${{ github.event_name == 'push' && steps.ver.outputs.stable == 'true' && vars.QUALITY_NOTICE || '' }}
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:VERSION -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and !$env:HONGHUD_UPDATE_PUBLIC_KEY) { throw 'Missing UPDATE_PUBLIC_KEY' }
           ./scripts/build/Build-HongHUD.ps1 -Version $env:VERSION
@@ -74,7 +75,7 @@ jobs:
       - name: Test desktop settings and updater
         shell: pwsh
         run: |
-          node --test test/desktop/update.test.cjs test/desktop/diagnostics.test.cjs
+          node --test test/desktop/update.test.cjs test/desktop/diagnostics.test.cjs test/integration/quality.test.cjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src/desktop/Cargo.toml
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -138,7 +139,7 @@ jobs:
           VERSION: ${{ github.ref_name }}
           UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
           HONGHUD_UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
-        run: ./source/scripts/release/Sign-UpdateManifest.ps1 -Zip "dist/HongHUD-D4-$env:VERSION-windows-x64.zip" -Version $env:VERSION -OutputFile dist/latest.json
+        run: ./source/scripts/release/Sign-UpdateManifest.ps1 -Zip "dist/HongHUD-D4-$env:VERSION-windows-x64.zip" -Version $env:VERSION -OutputFile dist/latest.json -Announcement release-notes.md
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
@@ -151,7 +152,9 @@ jobs:
 
             本版两个 HongHUD 程序均未签名，可通过随附的 SHA-256 文件校验 ZIP。商店签名版可从 [Microsoft Store](https://apps.microsoft.com/detail/9NJB0SHCMS8P) 安装。
 
+            <!-- honghud:begin -->
             ${{ steps.highlights.outputs.notes }}
+            <!-- honghud:end -->
 
             ### 使用说明
             - 已内置地狱狂潮蠕虫候选点地图数据，小地图和大地图标记默认开启，无需另行下载。
@@ -163,3 +166,17 @@ jobs:
             - Licensed under PolyForm Noncommercial License 1.0.0 (see `LICENSE` and `NOTICE.md`).
           files: |
             dist/*
+
+  verify-public:
+    needs: [build-windows, publish]
+    if: github.event_name == 'push' && needs.build-windows.outputs.stable == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the signed release, website downloads and player announcement
+        run: |
+          node scripts/release/release.cjs verify "$GITHUB_REF_NAME" --wait
+          printf '官网公告与下载已核对。请在已授权的 Windows 机器上运行 `node scripts/release/release.cjs sync-quark %s`。\n' "$GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"

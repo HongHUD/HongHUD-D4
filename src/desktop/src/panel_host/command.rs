@@ -27,6 +27,12 @@ pub(super) enum Command {
     OpenReports {
         open_scene_reports: bool,
     },
+    OpenLog {
+        open_log_directory: bool,
+    },
+    Privacy {
+        open_privacy: bool,
+    },
     Preference(Preference),
     Restore {
         restore: bool,
@@ -115,6 +121,7 @@ pub(super) enum Preference {
     AlwaysShowAffixDetails(bool),
     PerfTelemetry(bool),
     DiagnosticsMaxMb(u64),
+    QualitySharing(bool),
 }
 
 #[derive(Deserialize)]

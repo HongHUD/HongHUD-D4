@@ -52,6 +52,7 @@ impl Row {
             "title" | "item-affect" | "item-type" => quality,
             "item-power" | "interval" => 0xb7a996,
             "item-quality" => 0xa3aaff,
+            "item-source" => 0xf3cc91,
             _ => 0xd6cabc,
         };
 

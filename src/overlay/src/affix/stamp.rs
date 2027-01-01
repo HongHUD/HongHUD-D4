@@ -1,7 +1,7 @@
 //! Validate OCR evidence against the current pixels, allowing measured translation.
 use super::{tooltip_end, translated, Line, RectI, ScanJob};
 
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone)]
 pub(super) struct ContentStamp(pub(super) Vec<[u8; 16]>, Option<Box<[u8]>>);
 
 #[cfg_attr(test, derive(Clone))]
@@ -102,10 +102,22 @@ impl TextStamp {
     }
 
     pub(super) fn covers(&self, row: RectI) -> bool {
+        self.region_for(row).is_some()
+    }
+
+    fn region_for(&self, row: RectI) -> Option<&(RectI, ContentStamp)> {
         let (x, y) = (row.x + row.w / 2, row.y + row.h / 2);
-        self.regions.iter().any(|(r, _)| {
+        self.regions.iter().find(|(r, _)| {
             x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
         })
+    }
+
+    // A comparison changes the body deltas, so the complete OCR stamp must
+    // still expire. These three rows may retain F8 intent, never OCR output.
+    pub(super) fn focus_header(&self, rows: [RectI; 3]) -> Option<Self> {
+        let regions = rows.into_iter().map(|row| self.region_for(row).cloned())
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { source: self.source, regions })
     }
 
     pub(super) fn inside(&self, bounds: RectI, offset: (i32, i32)) -> bool {

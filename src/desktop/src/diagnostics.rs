@@ -1,21 +1,22 @@
-use crate::diagnostics_log::{self, Level, RollingLog};
-use crate::diagnostics_settings::{self, Settings, DETAILS_KEY, ENABLED_KEY, MAX_MB_KEY};
+mod worker;
+
+use crate::diagnostics_log::{self, Events, Level};
+use crate::diagnostics_settings::{
+    self, Settings, Sharing, DETAILS_KEY, ENABLED_KEY, MAX_MB_KEY, QUALITY_KEY,
+};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 pub struct Diagnostics {
     settings_path: PathBuf,
     log_path: PathBuf,
-    has_override: bool,
     hellwyrm_available: bool,
     settings: Settings,
-    log: RollingLog,
-    last_error: BTreeMap<&'static str, Instant>,
+    log: Option<worker::Writer>,
+    events: Events,
 }
 
 impl Diagnostics {
@@ -23,48 +24,55 @@ impl Diagnostics {
         let settings_path = home.join(diagnostics_settings::SETTINGS_FILE);
         // Relative overrides resolve against the same directory as the overlay's working directory.
         let log_path = root.join(diagnostics_settings::log_path(home, override_path));
-        let settings = Settings::read(&settings_path).unwrap_or(Settings {
+        let settings = Settings::read(&settings_path).unwrap_or_else(|_| Settings {
             preference: Some(false),
+            sharing: Sharing::Unanswered.respect_stop(&settings_path),
             ..Settings::default()
         });
+        let log = worker::Writer::start(log_path.clone(), settings_path.clone()).ok();
         Self {
             settings_path,
-            log: RollingLog::new(log_path.clone()),
+            log,
             log_path,
-            has_override: override_path.is_some(),
             hellwyrm_available: crate::hellwyrm_data::load(home, &root.join("data")).is_ok(),
             settings,
-            last_error: BTreeMap::new(),
+            events: Events::default(),
         }
     }
 
     fn enabled(&self) -> bool {
-        self.settings.enabled(self.has_override)
+        self.settings.enabled()
     }
 
     pub fn record(&mut self, level: Level, event: &'static str, message: impl Display) {
         if !self.enabled() {
             return;
         }
-        let now = Instant::now();
-        if !matches!(level, Level::Info) {
-            if self
-                .last_error
-                .get(event)
-                .is_some_and(|last| now.duration_since(*last) < Duration::from_secs(30))
-            {
-                return;
-            }
-            self.last_error.insert(event, now);
+        if let (Some(log), Some(row)) = (&self.log, self.events.accept(level, event, message)) {
+            log.event(row);
         }
-        let record = diagnostics_log::record(level, event, &message.to_string());
-        let _ = self
-            .log
-            .write(&record, || Ok(Some(self.settings.max_bytes())));
+    }
+
+    pub fn flush(&self) -> io::Result<()> {
+        self.log.as_ref().ok_or(io::ErrorKind::BrokenPipe)?.flush()
+    }
+
+    pub fn directory(&self) -> Option<&Path> {
+        self.log_path.parent()
+    }
+
+    pub fn sharing(&self) -> diagnostics_settings::Sharing {
+        self.settings.sharing
     }
 
     pub fn panel_state(&self, error: Option<String>) -> Value {
+        let choice = match self.sharing() {
+            Sharing::Unanswered => None,
+            Sharing::Declined => Some(false),
+            Sharing::Accepted(_) => Some(true),
+        };
         json!({"snapshotKey": self.settings.snapshot_key, "bossGameplayOnly": self.settings.boss_gameplay_only,
+            "qualityNotice":crate::quality::notice(), "qualityChoice":choice,
             "alwaysShowDetails":self.settings.always_show_details, "enabled":self.enabled(), "maxMb":self.settings.max_mb,
             "hellwyrmAvailable":self.hellwyrm_available,
             "hellwyrmMinimap":self.settings.hellwyrm.minimap, "hellwyrmWorld":self.settings.hellwyrm.world,
@@ -72,8 +80,23 @@ impl Diagnostics {
     }
 
     pub fn update(&mut self, command: &Value) -> Option<String> {
+        let withdrawing = command[QUALITY_KEY] == false;
+        if withdrawing {
+            // Never let a later, unrelated settings edit revive a grant that
+            // could not be removed from disk.
+            self.settings.sharing = Sharing::Declined;
+        }
         let next = match self.save(command) {
             Ok(next) => next,
+            Err(_) if withdrawing => {
+                let path = Sharing::stop_file(&self.settings_path);
+                return Some(match fs::File::create_new(path) {
+                    Ok(_) => "已停止发送。设置文件暂时不可写，已单独保存停止选择。",
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists =>
+                        "已停止发送。设置文件暂时不可写，已保留停止选择。",
+                    Err(_) => "本次运行已停止发送，但未能保存选择。重启前请恢复写入权限并重新选择不参与。",
+                }.into());
+            }
             Err(error) => return Some(format!("无法保存设置（{error}）")),
         };
         let old_max = self.settings.max_mb;
@@ -81,8 +104,8 @@ impl Diagnostics {
         self.settings = next;
         let enabled = self.enabled();
         let changed = old_max != next.max_mb || was_enabled != enabled;
-        let max_bytes = next.max_bytes();
-        let result = if changed && (was_enabled || enabled) {
+        let record = if changed && (was_enabled || enabled) {
+            self.events = Events::default();
             let mut record = diagnostics_log::record(
                 Level::Info,
                 "diagnostics_settings_changed",
@@ -90,13 +113,14 @@ impl Diagnostics {
             );
             record["enabled"] = json!(enabled);
             record["max_mb"] = json!(next.max_mb);
-            self.log.write(&record, || Ok(Some(max_bytes)))
-        } else if command.get(MAX_MB_KEY).is_some() && self.log_path.exists() {
-            self.log.maintain(|| Ok(Some(max_bytes)))
+            Some(record)
+        } else if command.get(MAX_MB_KEY).is_some() {
+            None
         } else {
-            Ok(())
+            return None;
         };
-        result
+        self.log.as_ref().ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))
+            .and_then(|writer| writer.change(record))
             .err()
             .map(|error| format!("设置已保存，日志暂时无法更新（{error}）"))
     }
@@ -118,14 +142,28 @@ impl Diagnostics {
                 })
             })
             .transpose()?;
-        let mut document = match fs::read(&self.settings_path) {
-            Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
-                .ok()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({})),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
-            Err(error) => return Err(error),
-        };
+        let mut document = Settings::document(&self.settings_path)?;
+        if let Some(value) = command.get(QUALITY_KEY) {
+            let accepted = value.as_bool().ok_or(io::ErrorKind::InvalidInput)?;
+            document[QUALITY_KEY] = if accepted {
+                if crate::quality::notice().is_none() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "此版本未配置统计接收服务"));
+                }
+                // A clock adjustment or multiple clicks in the same millisecond
+                // cannot turn a previous in-flight request into a fresh grant.
+                let epoch = match self.sharing() {
+                    Sharing::Accepted(n)
+                        if Sharing::read(&document, diagnostics_settings::QUALITY_NOTICE)
+                            .respect_stop(&self.settings_path) == self.sharing() => n,
+                    _ => windows::core::GUID::new().map_err(io::Error::other)?.to_u128() as u64,
+                };
+                json!({"enabled":true, "notice":diagnostics_settings::QUALITY_NOTICE, "epoch":epoch})
+            } else {
+                json!({"enabled":false})
+            };
+        } else if self.sharing() == Sharing::Declined {
+            document[QUALITY_KEY] = json!({"enabled":false});
+        }
         if let Some(value) = command.get(diagnostics_settings::SNAPSHOT_KEY) {
             let key = diagnostics_settings::snapshot_key(value).ok_or_else(||
                 io::Error::new(io::ErrorKind::InvalidInput, "无效的诊断快捷键"))?;
@@ -152,6 +190,13 @@ impl Diagnostics {
             document[MAX_MB_KEY] = json!(max_mb);
         }
         crate::atomic(&self.settings_path, &document)?;
+        if command[QUALITY_KEY] == true {
+            match fs::remove_file(Sharing::stop_file(&self.settings_path)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(Settings::from_document(&document))
     }
 }
@@ -159,6 +204,104 @@ impl Diagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_settings_survive_edits_and_never_prevent_withdrawal() {
+        let dir = crate::selection_tests::TestHome::new();
+        let path = dir.0.join(diagnostics_settings::SETTINGS_FILE);
+        let marker = Sharing::stop_file(&path);
+        for bytes in [br#"{"partial":1"#.as_slice(), b"[{}]", b"null", &[0xff, 0xfe]] {
+            fs::write(&path, bytes).unwrap();
+            let mut state = Diagnostics::new(&dir.0, &dir.0, None);
+            assert!(!state.enabled());
+            assert!(state.update(&json!({(DETAILS_KEY):false})).is_some());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert!(state.update(&json!({(QUALITY_KEY):false})).is_some());
+            assert_eq!(state.sharing(), Sharing::Declined);
+            assert!(marker.is_file());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            fs::remove_file(&marker).unwrap();
+        }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn withdrawal_survives_failed_replace_and_later_unrelated_edits() {
+        let dir = std::env::temp_dir().join(format!("honghud-revoke-{}-{}",
+            std::process::id(), diagnostics_settings::unix_ms()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(diagnostics_settings::SETTINGS_FILE);
+        let pending = path.with_extension("pending");
+        let grant = json!({(QUALITY_KEY):{"enabled":true,"notice":"first","epoch":42}});
+        fs::write(&path, grant.to_string()).unwrap();
+        fs::create_dir(&pending).unwrap(); // Block only the atomic settings replace.
+        let saved = || {
+            let doc = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            Sharing::read(&doc, Some("first"))
+        };
+        let mut state = Diagnostics::new(&dir, &dir, None);
+        state.settings.sharing = saved();
+        assert_eq!(state.sharing(), Sharing::Accepted(42));
+        assert!(state.update(&json!({(QUALITY_KEY):false})).is_some());
+        assert_eq!(state.panel_state(None)["qualityChoice"], false);
+        assert_eq!(saved(), Sharing::Accepted(42)); // Restart still sees the old file.
+        assert_eq!(saved().respect_stop(&path), Sharing::Declined);
+        fs::remove_dir(pending).unwrap();
+        assert!(state.update(&json!({(DETAILS_KEY):false})).is_none());
+        assert_eq!(saved(), Sharing::Declined);
+        assert_eq!(state.sharing(), Sharing::Declined);
+        assert!(state.update(&json!({(QUALITY_KEY):true})).is_some()); // No receiver.
+        assert_eq!(saved().respect_stop(&path), Sharing::Declined);
+        drop(state);
+        assert_eq!(Diagnostics::new(&dir, &dir, None).sharing(), Sharing::Declined);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn withdrawal_without_any_writable_directory_stops_this_run() {
+        let dir = std::env::temp_dir().join(format!("honghud-no-dir-{}-{}",
+            std::process::id(), diagnostics_settings::unix_ms()));
+        assert!(!dir.exists());
+        let mut state = Diagnostics::new(&dir, &dir, None);
+        state.settings.sharing = Sharing::Accepted(42);
+        let error = state.update(&json!({(QUALITY_KEY):false})).unwrap();
+        assert!(error.contains("未能保存"));
+        assert_eq!(state.sharing(), Sharing::Declined);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn default_events_flush_together_and_opt_out_stays_off() {
+        let dir = std::env::temp_dir().join(format!("honghud-logging-{}-{}",
+            std::process::id(), diagnostics_settings::unix_ms()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("diagnostics.jsonl");
+        {
+            let mut state = Diagnostics::new(&dir, &dir, None);
+            assert_eq!(state.panel_state(None)["enabled"], true);
+            assert_eq!(state.panel_state(None)["maxMb"], 5);
+            assert!(state.panel_state(None)["qualityChoice"].is_null());
+            assert!(state.update(&json!({"quality_sharing":true})).is_some());
+            assert!(state.update(&json!({"quality_sharing":false})).is_none());
+            assert_eq!(state.panel_state(None)["qualityChoice"], false);
+            assert!(state.enabled());
+            state.record(Level::Info, "desktop_start", "started");
+            state.record(Level::Error, "failure", "no connection");
+            for _ in 0..100 {
+                state.record(Level::Error, "failure", "no connection");
+            }
+            assert!(!path.exists());
+            state.flush().unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
+            assert!(state.update(&json!({(ENABLED_KEY):false})).is_none());
+        }
+        let saved = fs::read(&path).unwrap();
+        let mut state = Diagnostics::new(&dir, &dir, None);
+        state.record(Level::Error, "failure", "not written");
+        state.flush().unwrap();
+        assert_eq!(saved, fs::read(&path).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn settings_persist_independently_and_reject_invalid_limits() {
@@ -179,11 +322,11 @@ mod tests {
         let override_path = home.join("custom.jsonl");
         let mut state = Diagnostics::new(&home, &home, Some(&override_path));
         assert_eq!(state.panel_state(None)["enabled"], true);
-        assert_eq!(state.panel_state(None)["maxMb"], 2);
-        assert_eq!(state.update(&json!({(MAX_MB_KEY): 5})), None);
+        assert_eq!(state.panel_state(None)["maxMb"], 5);
+        assert_eq!(state.update(&json!({(MAX_MB_KEY): 2})), None);
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(&settings).unwrap()).unwrap(),
-            json!({(MAX_MB_KEY): 5})
+            json!({(MAX_MB_KEY): 2})
         );
         assert_eq!(state.update(&json!({(ENABLED_KEY): false})), None);
         for bad in [
@@ -217,14 +360,14 @@ mod tests {
         assert_eq!(reopened.panel_state(None)["hellwyrmWorld"], true);
         assert_eq!(reopened.panel_state(None)["alwaysShowDetails"], false);
         assert_eq!(reopened.panel_state(None)["enabled"], false);
-        assert_eq!(reopened.panel_state(None)["maxMb"], 5);
+        assert_eq!(reopened.panel_state(None)["maxMb"], 2);
         let output = fs::read_to_string(override_path).unwrap();
         let events: Vec<Value> = output
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(events.len(), 2);
-        assert_eq!(events[0]["max_mb"], 5);
+        assert_eq!(events[0]["max_mb"], 2);
         assert_eq!(events[1]["enabled"], false);
         assert_eq!(events[1]["kind"], "log");
         fs::write(
@@ -233,7 +376,7 @@ mod tests {
         )
         .unwrap();
         let reloaded = Diagnostics::new(&home, &home, None);
-        assert_eq!(reloaded.panel_state(None)["maxMb"], 2);
+        assert_eq!(reloaded.panel_state(None)["maxMb"], 5);
         assert_eq!(reloaded.panel_state(None)["enabled"], true);
     }
 }

@@ -69,6 +69,7 @@ pub struct Tick {
     pub detected: u64,
     pub revoked: bool,
     pub alt: Option<bool>,
+    pub compare_y: Option<bool>,
     pub choice: Option<crate::affix::SlotChoice>,
 }
 

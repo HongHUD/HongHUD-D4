@@ -1,5 +1,5 @@
 'use strict';
-// Read-only comparison of reviewed real-frame replays. See docs/phase8-replay.md.
+// Read-only comparison of reviewed real frames. See test/README.md and test/baselines/phase8-replay.json.
 // node check-phase8-replay.cjs <manifest> <sources> <reference.jsonl> <replay.jsonl> [metadata.jsonl]
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
