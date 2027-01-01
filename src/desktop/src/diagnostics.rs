@@ -104,7 +104,6 @@ impl Diagnostics {
         self.settings = next;
         let enabled = self.enabled();
         let changed = old_max != next.max_mb || was_enabled != enabled;
-        let max_bytes = next.max_bytes();
         let record = if changed && (was_enabled || enabled) {
             self.events = Events::default();
             let mut record = diagnostics_log::record(
@@ -121,7 +120,7 @@ impl Diagnostics {
             return None;
         };
         self.log.as_ref().ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))
-            .and_then(|writer| writer.change(max_bytes, record))
+            .and_then(|writer| writer.change(record))
             .err()
             .map(|error| format!("设置已保存，日志暂时无法更新（{error}）"))
     }
@@ -143,14 +142,7 @@ impl Diagnostics {
                 })
             })
             .transpose()?;
-        let mut document = match fs::read(&self.settings_path) {
-            Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
-                .ok()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({})),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
-            Err(error) => return Err(error),
-        };
+        let mut document = Settings::document(&self.settings_path)?;
         if let Some(value) = command.get(QUALITY_KEY) {
             let accepted = value.as_bool().ok_or(io::ErrorKind::InvalidInput)?;
             document[QUALITY_KEY] = if accepted {
@@ -212,6 +204,26 @@ impl Diagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_settings_survive_edits_and_never_prevent_withdrawal() {
+        let dir = crate::selection_tests::TestHome::new();
+        let path = dir.0.join(diagnostics_settings::SETTINGS_FILE);
+        let marker = Sharing::stop_file(&path);
+        for bytes in [br#"{"partial":1"#.as_slice(), b"[{}]", b"null", &[0xff, 0xfe]] {
+            fs::write(&path, bytes).unwrap();
+            let mut state = Diagnostics::new(&dir.0, &dir.0, None);
+            assert!(!state.enabled());
+            assert!(state.update(&json!({(DETAILS_KEY):false})).is_some());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert!(state.update(&json!({(QUALITY_KEY):false})).is_some());
+            assert_eq!(state.sharing(), Sharing::Declined);
+            assert!(marker.is_file());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            fs::remove_file(&marker).unwrap();
+        }
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn withdrawal_survives_failed_replace_and_later_unrelated_edits() {

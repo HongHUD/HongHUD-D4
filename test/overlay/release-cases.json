@@ -6,6 +6,7 @@
     "affix::compare_icon::indistinguishable_or_conflicting_evidence_cannot_select_a_slot",
     "affix::compare_icon::precomputed_coordinates_preserve_the_native_sampling_grid",
     "diagnostics_log::tests::one_batch_takes_one_lock_and_empty_flushes_do_no_io",
+    "diagnostics_log::tests::slow_rotation_preserves_queued_rows_and_rechecks_opt_out",
     "diagnostics_log::tests::repeated_events_are_counted_and_paths_are_removed",
     "build_data::acquisition::tests::item_and_affix_require_the_exact_key_and_sno",
     "affix::comparison::tests::above_base_and_multiplier_need_three_consistent_readings",

@@ -18,6 +18,10 @@ use crate::diagnostics_settings::unix_ms;
 
 pub const WRITE_INTERVAL: Duration = Duration::from_secs(5);
 const BATCH_BYTES: usize = 64 * 1024;
+// Only diagnostics workers wait on this mutex. A rotation validates an
+// entire suffix and syncs it to disk, which can exceed a fast UI deadline.
+// Exit and settings callers keep their own shorter acknowledgement limits.
+const WRITER_WAIT_MS: u32 = 2_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -317,7 +321,7 @@ impl LogLock {
             .collect();
         let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
             .map_err(io::Error::other)?;
-        match unsafe { WaitForSingleObject(handle, 200) } {
+        match unsafe { WaitForSingleObject(handle, WRITER_WAIT_MS) } {
             WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(handle)),
             result => {
                 let error = if result == WAIT_TIMEOUT {
@@ -344,6 +348,46 @@ impl Drop for LogLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_rotation_preserves_queued_rows_and_rechecks_opt_out() {
+        let path = std::env::temp_dir().join(format!(
+            "hud-slow-{}-{}.jsonl",
+            std::process::id(),
+            unix_ms()
+        ));
+        let lock = LogLock::acquire(&path).unwrap();
+        let enabled = std::sync::atomic::AtomicBool::new(true);
+        let barrier = std::sync::Barrier::new(3);
+        std::thread::scope(|threads| {
+            for revocable in [false, true] {
+                let (path, barrier, enabled) = (path.clone(), &barrier, &enabled);
+                threads.spawn(move || {
+                    let mut writer = RollingLog::new(path);
+                    writer.queue(&json!({"revocable":revocable})).unwrap();
+                    barrier.wait();
+                    writer
+                        .flush(|| {
+                            let allowed =
+                                !revocable || enabled.load(std::sync::atomic::Ordering::Acquire);
+                            Ok(allowed.then_some(1024))
+                        })
+                        .unwrap();
+                });
+            }
+            barrier.wait();
+            std::thread::sleep(Duration::from_millis(300));
+            enabled.store(false, std::sync::atomic::Ordering::Release);
+            drop(lock);
+        });
+        let rows = fs::read_to_string(&path).unwrap();
+        assert_eq!(rows.lines().count(), 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&rows).unwrap(),
+            json!({"revocable":false})
+        );
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn one_batch_takes_one_lock_and_empty_flushes_do_no_io() {

@@ -138,12 +138,22 @@ impl Settings {
         }
     }
 
+    /// Only a missing file is a new profile. A malformed file must remain
+    /// available for recovery even when the panel saves one unrelated toggle.
+    pub fn document(path: &Path) -> io::Result<Value> {
+        match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .filter(Value::is_object)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData,
+                    "settings.json 格式异常，已保留原文件。请先备份并修复设置文件。")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Value::Object(Default::default())),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn read(path: &Path) -> io::Result<Self> {
-        let mut settings = match fs::read(path) {
-            Ok(bytes) => Self::from_document(&serde_json::from_slice(&bytes)?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Self::default(),
-            Err(error) => return Err(error),
-        };
+        let mut settings = Self::from_document(&Self::document(path)?);
         if configured_notice().is_some() {
             settings.sharing = settings.sharing.respect_stop(path);
         }

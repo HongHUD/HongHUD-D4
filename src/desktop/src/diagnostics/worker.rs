@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 enum Message {
     Event(Value),
     Settings {
-        max: usize,
         record: Option<Value>,
         reply: SyncSender<io::Result<()>>,
     },
@@ -48,8 +47,8 @@ impl Writer {
         self.request(Message::Flush)
     }
 
-    pub fn change(&self, max: usize, record: Option<Value>) -> io::Result<()> {
-        self.request(|reply| Message::Settings { max, record, reply })
+    pub fn change(&self, record: Option<Value>) -> io::Result<()> {
+        self.request(|reply| Message::Settings { record, reply })
     }
 }
 
@@ -73,14 +72,19 @@ fn run(mut log: RollingLog, settings: PathBuf, rx: Receiver<Message>) {
                 }
                 let _ = log.flush(limit);
             }
-            Ok(Message::Settings { max, record, reply }) => {
+            Ok(Message::Settings { record, reply }) => {
+                // The user may have changed the limit or disabled logging
+                // while we waited for another process to finish rotation.
+                let latest = || Ok(Some(Settings::read(&settings)?.max_bytes()));
                 let result = if let Some(row) = record {
                     if row["enabled"] == false {
                         log.discard();
+                        log.queue(&row).and_then(|_| log.flush(latest))
+                    } else {
+                        log.queue(&row).and_then(|_| log.flush(limit))
                     }
-                    log.queue(&row).and_then(|_| log.flush(|| Ok(Some(max))))
                 } else {
-                    log.maintain(|| Ok(Some(max)))
+                    log.maintain(latest)
                 };
                 let _ = reply.send(result);
             }
