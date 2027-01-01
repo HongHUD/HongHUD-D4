@@ -50,6 +50,8 @@ try {
     $deep = '{"nested":'+('{"n":'*38)+'[1,{"f":true},null,"a\\b",18446744073709551615]'+('}'*38)+'}'
     $before = '{"\u0071uality_sharing":{"enabled":true,"notice":"old","epoch":42},'+$deep.Substring(1)
     [IO.File]::WriteAllText("$old/settings.json",$before)
+    [IO.File]::WriteAllText("$old/quality-activity.json",'old-activity')
+    [IO.File]::WriteAllText("$old/quality-activity.pending",'pending')
     [IO.File]::WriteAllText("$old/last.json",'old')
     [IO.File]::WriteAllText("$old/core-A.json",'upper')
     [IO.File]::WriteAllText("$old/guides/41.guide",'guide')
@@ -75,6 +77,9 @@ try {
     if ($hash -cne (Get-UpdateDigest -Path $archive)) { throw 'Backup changed' }
     $zip = [IO.Compression.ZipFile]::OpenRead($archive)
     try {
+        if ($zip.GetEntry('quality-activity.json') -or $zip.GetEntry('quality-activity.pending')) {
+            throw 'Local activity history leaked into a profile backup'
+        }
         $reader = [IO.StreamReader]::new($zip.GetEntry('settings.json').Open())
         try { if ($reader.ReadToEnd() -cne $deep) { throw 'Truncated settings or archived grant' } }
         finally { $reader.Dispose() }
@@ -115,6 +120,19 @@ try {
     Restore-Profile $live $archive $hash
     if ([IO.File]::ReadAllText($settings) -cne ($deep.Substring(0,$deep.Length-1)+','+$grant+'}')) {
         throw 'Changed the active consent or its 64-bit epoch'
+    }
+    $defaultOn = $grant.Replace('"enabled":true','"default_on":true')
+    [IO.File]::WriteAllText($settings,'{'+$defaultOn+'}')
+    Restore-Profile $live $archive $hash
+    if ([IO.File]::ReadAllText($settings) -cne ($deep.Substring(0,$deep.Length-1)+','+$defaultOn+'}')) {
+        throw 'Restoring settings changed the current reporting default'
+    }
+    $defaultArchive = "$work/default-on.zip"
+    $defaultHash = Save-Profile $live $defaultArchive
+    [IO.File]::WriteAllText($settings,'{"quality_sharing":{"enabled":false}}')
+    Restore-Profile $live $defaultArchive $defaultHash
+    if ((Read-Settings $settings).sharing -cne '"quality_sharing":{"enabled":false}') {
+        throw 'Restoring a default-on profile lost the current opt-out'
     }
     $legacy = "$work/legacy.zip"
     $legacyHash = New-ProfileFixture $legacy @(,@('settings.json',('{'+$grant+'}')))

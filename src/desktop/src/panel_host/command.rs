@@ -31,6 +31,10 @@ pub(super) enum Command {
     Privacy {
         open_privacy: bool,
     },
+    Tab {
+        usage_tab: Tab,
+        build_key: u64,
+    },
     Preference(Preference),
     Restore {
         restore: bool,
@@ -85,12 +89,27 @@ impl Command {
             Self::Refresh { build_key, .. }
             | Self::Restore { build_key, .. }
             | Self::Core { build_key, .. }
+            | Self::Tab { build_key, .. }
             | Self::Variant { build_key, .. } => Some(*build_key),
             // Offers carry a ticket. Target cards carry revision, variant and
             // index, which target_card checks immediately before saving.
             _ => None,
         };
         expected.is_none_or(|sent| sent == key).then_some(command)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Tab { Gear, Skills, Boards, Merc, Warplan, Compare }
+
+impl Tab {
+    pub(super) fn counter(&self) -> &'static str {
+        match self {
+            Self::Gear => "tab_gear", Self::Skills => "tab_skills",
+            Self::Boards => "tab_boards", Self::Merc => "tab_merc",
+            Self::Warplan => "tab_warplan", Self::Compare => "gear_compare",
+        }
     }
 }
 

@@ -25,7 +25,7 @@ pub const MAX_MB_KEY: &str = "diagnostics_max_mb";
 pub const DEFAULT_MAX_MB: usize = 5;
 
 // This is a public release notice, never a user-provided URL or a secret.
-// A changed recipient, jurisdiction or policy invalidates a prior grant.
+// A changed recipient, jurisdiction or policy stops the previous configuration.
 pub const QUALITY_NOTICE: Option<&str> = if cfg!(any(test, debug_assertions)) {
     None
 } else {
@@ -51,15 +51,15 @@ fn configured_notice() -> Option<&'static str> {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub enum Sharing {
     #[default]
-    Unanswered,
+    Inactive,
     Declined,
     // Local-only epoch. Never included in the report.
-    Accepted(u64),
+    Enabled(u64),
 }
 
 impl Sharing {
-    // If replacing settings.json failed during withdrawal, the old grant on
-    // disk is not authoritative. Only a new explicit opt-in removes this file.
+    // A failed settings write can leave stale values on disk. Only the user
+    // switching statistics back on may remove this marker.
     pub fn stop_file(path: &Path) -> PathBuf {
         path.with_extension("quality-off")
     }
@@ -74,14 +74,20 @@ impl Sharing {
 
     pub fn read(document: &Value, notice: Option<&str>) -> Self {
         let saved = &document[QUALITY_KEY];
-        match saved["enabled"].as_bool() {
-            Some(false) => Self::Declined,
-            Some(true) if notice.is_some() && saved["notice"].as_str() == notice => {
-                saved["epoch"].as_u64().filter(|&n| n > 0)
-                    .map(Self::Accepted).unwrap_or_default()
-            }
-            _ => Self::Unanswered,
+        if saved == false || saved["enabled"] == false {
+            return Self::Declined;
         }
+        // A default must not look like a user's affirmative choice to older
+        // versions. Both modes are tied to the exact embedded notice.
+        let enabled = matches!(
+            (saved.get("enabled"), saved.get("default_on")),
+            (Some(Value::Bool(true)), None) | (None, Some(Value::Bool(true)))
+        );
+        if enabled && notice.is_some() && saved["notice"].as_str() == notice {
+            return saved["epoch"].as_u64().filter(|&n| n > 0)
+                .map(Self::Enabled).unwrap_or_default();
+        }
+        Self::Inactive
     }
 }
 
@@ -116,7 +122,7 @@ impl Default for Settings {
             always_show_details: true,
             hellwyrm: HellwyrmSettings::default(),
             preference: None,
-            sharing: Sharing::Unanswered,
+            sharing: Sharing::Inactive,
             max_mb: DEFAULT_MAX_MB,
         }
     }

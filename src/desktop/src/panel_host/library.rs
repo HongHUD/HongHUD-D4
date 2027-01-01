@@ -23,6 +23,7 @@ impl PanelHost {
             return;
         }
         let id = command.guide.as_str();
+        let starring = matches!(command.action, ShelfAction::Star { on:true });
         let error = match command.action {
             ShelfAction::History {} => match shelf::history(home, id) {
                 Ok(rows) => {
@@ -75,6 +76,7 @@ impl PanelHost {
                 result.err().map(|_| "无法移除该攻略。")
             }
         };
+        if starring && error.is_none() { self.quality.action("library_star"); }
         show_shelf(&self.panel, home, error);
     }
 
@@ -92,6 +94,7 @@ impl PanelHost {
             &self.panel,
             &format!("previewGuide({ticket},{build},{index},false,true,{old},{prev},true)"),
         );
+        self.quality.action("preview_open");
         self.imports.offer(build, false);
     }
 

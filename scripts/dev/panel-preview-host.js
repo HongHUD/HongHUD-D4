@@ -123,7 +123,7 @@
         console.error(e);
         feedback("预览数据加载失败，请查看控制台。", false, true);
       });
-    if (cmd.targetCard != null) return;
+    if (cmd.targetCard != null || cmd.usage_tab != null) return;
     const {build} = session;
     if (cmd.variant != null) {
       library.get(build.bd).variant=cmd.variant;

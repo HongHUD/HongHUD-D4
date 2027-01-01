@@ -112,51 +112,117 @@ test('diagnostics settings expose the four limits and send independent changes t
   assert.equal(element('settings-feedback').hidden, true);
 });
 
-test('quality sharing requires a separate choice, never infers it from local logging', () => {
+function qualityPanel() {
   const controls = new Map(), sent = [];
   const byId = id => {
-    if (!controls.has(id)) controls.set(id, { open:false, showModal(){this.open=true;}, close(){this.open=false;} });
+    if (!controls.has(id)) controls.set(id, {
+      open:false, showModal(){this.open=true;}, focus(){this.focused=true;}, scrollIntoView(){},
+    });
     return controls.get(id);
   };
   const app = mountPanel({
     document: {getElementById:byId,querySelectorAll:()=>[],createElement:()=>({})},
     window: {ipc:{postMessage:raw=>sent.push(JSON.parse(raw))},matchMedia:()=>({addEventListener(){}})},
   });
-  const dialog=byId('quality-dialog');
   assert.deepEqual(sent.shift(),{ready:true});
-  const log = {enabled:true,maxMb:5,path:'diagnostics.jsonl'};
-  app.diagnosticsSettings(log);
-  assert.equal(dialog.open,false);
-  assert.equal(byId('quality-review').hidden,true);
-  const configured = {...log,qualityNotice:{recipient:'receiver',host:'example.invalid',region:'region'}};
-  app.diagnosticsSettings(configured);
-  assert.equal(dialog.open,true);
+  const settings = {enabled:false, maxMb:5, path:'diagnostics.jsonl',
+    qualityNotice:{recipient:'receiver',host:'example.invalid',region:'region'},
+    qualityChoice:true, qualityStarted:true};
+  return {byId, sent, apply:patch=>app.diagnosticsSettings({...settings,...patch})};
+}
+
+test('default quality reporting is announced without a modal or an affirmative IPC message', () => {
+  const {byId, sent, apply} = qualityPanel();
+  const html = source('panel.html');
+  assert.match(html,/id="quality-enabled"[^>]+disabled/);
+  assert.doesNotMatch(html,/quality-dialog|同意并开启/);
+  for(const notice of ['活跃与回访间隔','窗口尺寸和输入方式','显存区间','60 个完整 UTC 日和当天','设备标识']){
+    assert.ok(html.includes(notice),notice);
+  }
+  const banner = byId('quality-banner'), check = byId('quality-enabled');
+  apply();
+  assert.equal(byId('settings').open,false);
+  assert.equal(banner.hidden,false);
+  assert.equal(check.checked,true);
+  assert.equal(byId('diagnostics-enabled').checked,false);
   assert.match(byId('quality-destination').textContent,/receiver.*example.invalid.*region/);
-  assert.deepEqual(sent,[]);
-  byId('quality-decline').onclick();
-  assert.deepEqual(sent.shift(),{quality_sharing:false});
-  app.diagnosticsSettings({...configured,qualityChoice:false});
-  assert.equal(dialog.open,false);
-  assert.equal(byId('diagnostics-enabled').checked,true);
   byId('quality-review').onclick();
+  assert.equal(byId('settings').open,true);
+  assert.equal(check.focused,true);
+  assert.equal(byId('quality-details').open,true);
   byId('quality-privacy').onclick();
   assert.deepEqual(sent.shift(),{open_privacy:true});
-  app.diagnosticsSettings({...configured,qualityChoice:false,error:'Privacy notice unavailable'});
-  assert.equal(dialog.open,true);
-  assert.match(byId('quality-destination').textContent,/Privacy notice unavailable/);
-  byId('quality-agree').onclick();
-  assert.deepEqual(sent.shift(),{quality_sharing:true});
-  app.diagnosticsSettings({...configured,enabled:false,qualityChoice:true});
-  assert.equal(byId('quality-stop').hidden,false);
-  assert.equal(byId('diagnostics-enabled').checked,false);
-  byId('quality-stop').onclick();
-  byId('quality-stop').onclick();
-  assert.deepEqual(sent.shift(),{quality_sharing:false});
-  assert.equal(byId('quality-review').disabled,true);
-  app.diagnosticsSettings({...configured,qualityChoice:false,error:'Failed to save'});
+  apply({error:'Privacy notice unavailable'});
+  assert.equal(byId('settings-feedback').textContent,'Privacy notice unavailable');
+  byId('settings').open=false;
+  byId('quality-dismiss').onclick();
+  apply({enabled:true});
+  assert.equal(banner.hidden,true);
+  assert.equal(check.checked,true);
+  assert.deepEqual(sent,[]);
+});
+
+test('switching off from the banner or settings leaves local logging independent', () => {
+  const {byId, sent, apply} = qualityPanel();
+  const check = byId('quality-enabled'), stop = byId('quality-stop');
+  apply();
+  stop.onclick();
+  stop.onclick();
+  assert.deepEqual(sent,[{quality_sharing:false}]);
+  assert.equal(check.disabled,true);
+  apply({qualityChoice:false, qualityStarted:false, error:'Failed to save'});
   assert.equal(byId('settings').open,true);
   assert.equal(byId('settings-feedback').textContent,'Failed to save');
-  assert.equal(byId('quality-review').disabled,false);
-  assert.equal(byId('quality-stop').hidden,true);
+  assert.equal(check.checked,false);
+  assert.equal(check.disabled,false);
+  assert.equal(byId('quality-banner').hidden,true);
+  assert.equal(byId('diagnostics-enabled').checked,false);
+  check.checked=true;
+  check.onchange();
+  apply({qualityStarted:false});
+  assert.equal(check.checked,true);
+  assert.equal(byId('quality-banner').hidden,true);
+  check.checked=false;
+  check.onchange();
+  apply({qualityChoice:false,qualityStarted:false,enabled:true});
+  assert.equal(check.checked,false);
+  assert.equal(byId('diagnostics-enabled').checked,true);
+  assert.deepEqual(sent,[{quality_sharing:false},{quality_sharing:true},{quality_sharing:false}]);
+});
+
+test('a failed stop can be retried without ever switching reporting back on', () => {
+  const {byId,sent,apply} = qualityPanel();
+  const retry = byId('quality-retry');
+  apply();
+  assert.equal(retry.hidden,true);
+  byId('quality-stop').onclick();
+  apply({qualityChoice:false,qualityStopUnsaved:true,error:'Cannot save'});
+  assert.equal(retry.hidden,false);
+  assert.equal(byId('quality-enabled').checked,false);
+  retry.onclick();
+  retry.onclick();
+  assert.equal(retry.disabled,true);
+  apply({qualityChoice:false,qualityStopUnsaved:false});
+  assert.equal(retry.hidden,true);
+  assert.equal(byId('quality-enabled').checked,false);
+  assert.deepEqual(sent,[{quality_sharing:false},{quality_sharing:false}]);
+});
+
+test('no receiver, changed notice and persisted opt-outs never enable reporting from the UI', () => {
+  const {byId, sent, apply} = qualityPanel();
+  const check = byId('quality-enabled');
+  for (const choice of [null,false]) {
+    apply({qualityChoice:choice});
+    assert.equal(check.checked,false);
+    assert.equal(byId('quality-banner').hidden,true);
+    assert.equal(byId('settings').open,false);
+  }
+  apply({qualityNotice:null});
+  assert.equal(check.disabled,true);
+  assert.equal(check.checked,false);
+  assert.equal(byId('quality-details').hidden,true);
+  assert.equal(byId('quality-option').hidden,true);
+  assert.match(byId('quality-state').textContent,/未接入统计服务/);
+  check.onchange();
   assert.deepEqual(sent,[]);
 });

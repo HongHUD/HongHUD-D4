@@ -103,6 +103,7 @@ struct Layer {
 }
 
 struct Live {
+    usage: crate::quality::Meter,
     work: Work,
     surface: Surface,
     windows: GameWindows,
@@ -199,12 +200,15 @@ pub(crate) fn run_overlay(
     while let Some(controls) = live.guide.poll(&mut live.work, &mut live.layer) {
         // Only a supported foreground client can reach WGC or any reader.
         let Some(active) = live.foreground(&controls) else {
+            live.usage.reset();
             continue;
         };
+        live.usage.begin(controls.reset_context);
         let sample = live.sample(active, &controls);
         let evidence = live.observe(&sample, &controls);
         live.dispatch(&controls, &sample, &evidence);
     }
+    if let Some(desktop) = &mut live.guide.desktop { desktop.finish_quality(); }
     Ok(())
 }
 
@@ -337,6 +341,7 @@ impl Live {
             true,
         );
         Ok(Self {
+            usage: Default::default(),
             guide: Guide {
                 desktop,
                 desktop_dir,

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-@@hash@@'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>HongHUD · 运营看板</title>
+<link rel="icon" href="@@icon@@">
+<style>@@css@@</style>
+</head>
+<body>
+<header>
+  <div class="frame mast">
+    <div class="brand"><img src="@@icon@@" width="33" height="33" alt="">HongHUD <span>运营看板</span></div>
+    <span id="source" class="stamp">等待导入</span>
+    <div class="actions">
+      <button id="demo" hidden>恢复演示</button>
+      <button id="explain">指标说明</button>
+      <input id="file" type="file" accept=".json,application/json" hidden>
+      <button id="load" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M3 15v5h18v-5"/></svg>导入报表</button>
+    </div>
+  </div>
+  <nav class="frame" aria-label="看板页面" id="nav"></nav>
+</header>
+<main class="frame">
+  <div id="error" role="alert" hidden></div>
+  <div id="welcome" class="card">
+    <h1>查看本地运营报表</h1>
+    <p>用有权访问 D1 的账号导出下方查询的完整 JSON 结果，再点「导入报表」。</p>
+    <code>SELECT * FROM operations_report ORDER BY day, version, channel</code>
+    <p>请保留所有版本和渠道，导入后再筛选。文件只在当前页面处理，刷新或关闭即清空。</p>
+  </div>
+  <div id="app" hidden>
+    <div class="heading">
+      <div><h1 id="heading"></h1><div class="meta" id="period"></div></div>
+      <div class="filters">
+        <div class="switch" id="spans" role="group" aria-label="统计天数">
+          <button value="7">7 天</button><button value="14">14 天</button><button value="30">30 天</button>
+        </div>
+        <label>截止日<input id="end" type="date" aria-label="截止日"></label>
+        <select id="version" aria-label="版本"></select>
+        <select id="channel" aria-label="渠道">
+          <option value="">全部渠道</option><option value="portable">便携版</option><option value="store">商店版</option>
+        </select>
+        <button id="reset">重置</button>
+      </div>
+    </div>
+    <div id="notice" role="status" hidden></div>
+    <div id="content"></div>
+    <footer><span id="scope"></span><button id="download">导出每日 CSV ↓</button></footer>
+  </div>
+</main>
+<dialog id="help" aria-labelledby="help-heading">
+  <form method="dialog"><button aria-label="关闭说明">×</button></form>
+  <h2 id="help-heading">指标说明</h2>
+  <h3>统计范围</h3>
+  <p>仅统计已开启并成功送达的样本。按完整 UTC 日汇总，默认截至昨天或最近有报表的完整日。环比使用前一段等长日期。缺日留空，零分母显示「—」。公开接收接口可能漏报或收到伪造报告。</p>
+  <h3>活跃与留存</h3>
+  <p>以助手的本地资料目录为统计单位。连续开启期间，每份资料每天至多贡献一次活跃。启动、有效操作或游戏前台采样均可触发。清空资料或重新开启可能重复计数。首次观测量与真实安装量、独立玩家数有差异。</p>
+  <p>日、周、月活按截止日向前 1、7、30 天的回访间隔去重。留存分母为首次观测量，分子为恰好第 1、7、30 天再次活跃的资料数。仅使用完整导出，跨版本及渠道统一计算。分组后仅筛选会话、功能与性能指标。</p>
+  <h3>使用与质量</h3>
+  <p>会话从启用采集起算。结束阶段按一次会话达到的最高阶段归类。平均时长仅含已结束且成功上报的会话，剔除长时间挂起。导入按联网请求终态统计，缓存单列。预览、导入和指引分别计数，无法逐人关联。平台失败率变化为两期失败比例之差，以百分点计，仅作排查线索。</p>
+  <p>游戏内展示次数按连续出现的片段计数，设备分布按支持范围内的前台秒数采样。CPU、内存和本地显存均属于悬浮层进程。识别耗时只统计成功任务。上次未正常结束也可能来自断电或强制关闭。</p>
+  <h3>文件与隐私</h3>
+  <p>请导入完整的 operations_report 查询结果（JSON，最大 24 MiB）。仅在本页内存处理，导入新文件会替换当前数据。导出的 CSV 包含所选条件下的汇总，请妥善保管。演示数据由本机生成。</p>
+</dialog>
+<script>@@js@@</script>
+</body>
+</html>

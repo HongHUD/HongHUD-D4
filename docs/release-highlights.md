@@ -4,7 +4,7 @@
 
 ## 首次设置
 
-- 先让[官网](https://github.com/HongHUD/honghud-web)上线 `/api/releases/latest` 和 `/api/releases/history`。检查[更新签名与密钥](server-updates.md)、[夸克授权](quark-release.md)。可选[质量统计](quality.md)默认没有接收服务。
+- 先让[官网](https://github.com/HongHUD/honghud-web)上线 `/api/releases/latest` 和 `/api/releases/history`。检查[更新签名与密钥](server-updates.md)、[夸克授权](quark-release.md)。未配置接收服务时不发送[质量统计](quality.md)。配置后，新安装和没有历史选择的资料默认开启，发布前按[接收服务清单](quality.md#接收服务)核对新版用途、处理地区、保留时间、关闭入口与停收演练。
 - 确认准备发布的 PR 已获负责人同意并合入主线。在 Actions 的 **Release HongHUD-D4** 选择 main 和计划版本试构建。手动运行只生成测试包。检查启动、更新、ZIP 结构与[悬浮层发布检查](../test/README.md#悬浮层发布检查)。
 
 ## 每次发布

@@ -15,6 +15,8 @@ pub struct Diagnostics {
     log_path: PathBuf,
     hellwyrm_available: bool,
     settings: Settings,
+    quality_started: bool,
+    quality_stop_unsaved: bool,
     log: Option<worker::Writer>,
     events: Events,
 }
@@ -26,7 +28,7 @@ impl Diagnostics {
         let log_path = root.join(diagnostics_settings::log_path(home, override_path));
         let settings = Settings::read(&settings_path).unwrap_or_else(|_| Settings {
             preference: Some(false),
-            sharing: Sharing::Unanswered.respect_stop(&settings_path),
+            sharing: Sharing::Inactive.respect_stop(&settings_path),
             ..Settings::default()
         });
         let log = worker::Writer::start(log_path.clone(), settings_path.clone()).ok();
@@ -36,6 +38,8 @@ impl Diagnostics {
             log_path,
             hellwyrm_available: crate::hellwyrm_data::load(home, &root.join("data")).is_ok(),
             settings,
+            quality_started: false,
+            quality_stop_unsaved: false,
             events: Events::default(),
         }
     }
@@ -65,14 +69,42 @@ impl Diagnostics {
         self.settings.sharing
     }
 
+    // Only the desktop owning the profile can initialize this preference.
+    // A missing key differs from an invalid setting or a changed notice.
+    pub fn start_quality(&mut self) -> io::Result<()> {
+        let Some(notice) = crate::quality::notice().and(diagnostics_settings::QUALITY_NOTICE) else {
+            return Ok(());
+        };
+        self.start_default(notice)
+    }
+
+    fn start_default(&mut self, notice: &str) -> io::Result<()> {
+        if self.sharing() != Sharing::Inactive || Sharing::blocked(&self.settings_path) {
+            return Ok(());
+        }
+        let mut document = Settings::document(&self.settings_path)?;
+        if !document.as_object().is_some_and(|fields| {
+            fields.keys().all(|key| !key.eq_ignore_ascii_case(QUALITY_KEY))
+        }) {
+            return Ok(());
+        }
+        let epoch = new_epoch()?;
+        document[QUALITY_KEY] = json!({"default_on":true, "notice":notice, "epoch":epoch});
+        crate::atomic(&self.settings_path, &document)?;
+        self.settings.sharing = Sharing::read(&document, Some(notice)).respect_stop(&self.settings_path);
+        self.quality_started = self.sharing() == Sharing::Enabled(epoch);
+        Ok(())
+    }
+
     pub fn panel_state(&self, error: Option<String>) -> Value {
         let choice = match self.sharing() {
-            Sharing::Unanswered => None,
+            Sharing::Inactive => None,
             Sharing::Declined => Some(false),
-            Sharing::Accepted(_) => Some(true),
+            Sharing::Enabled(_) => Some(true),
         };
         json!({"snapshotKey": self.settings.snapshot_key, "bossGameplayOnly": self.settings.boss_gameplay_only,
             "qualityNotice":crate::quality::notice(), "qualityChoice":choice,
+            "qualityStarted":self.quality_started, "qualityStopUnsaved":self.quality_stop_unsaved,
             "alwaysShowDetails":self.settings.always_show_details, "enabled":self.enabled(), "maxMb":self.settings.max_mb,
             "hellwyrmAvailable":self.hellwyrm_available,
             "hellwyrmMinimap":self.settings.hellwyrm.minimap, "hellwyrmWorld":self.settings.hellwyrm.world,
@@ -81,24 +113,31 @@ impl Diagnostics {
 
     pub fn update(&mut self, command: &Value) -> Option<String> {
         let withdrawing = command[QUALITY_KEY] == false;
+        if command.get(QUALITY_KEY).is_some() {
+            self.quality_started = false;
+        }
         if withdrawing {
-            // Never let a later, unrelated settings edit revive a grant that
-            // could not be removed from disk.
+            // An unrelated edit must never revive a setting we could not turn off on disk.
             self.settings.sharing = Sharing::Declined;
         }
         let next = match self.save(command) {
             Ok(next) => next,
             Err(_) if withdrawing => {
                 let path = Sharing::stop_file(&self.settings_path);
+                self.quality_stop_unsaved = false;
                 return Some(match fs::File::create_new(path) {
                     Ok(_) => "已停止发送。设置文件暂时不可写，已单独保存停止选择。",
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists =>
                         "已停止发送。设置文件暂时不可写，已保留停止选择。",
-                    Err(_) => "本次运行已停止发送，但未能保存选择。重启前请恢复写入权限并重新选择不参与。",
+                    Err(_) => {
+                        self.quality_stop_unsaved = true;
+                        "本次运行已停止发送，但未能保存选择。请在重启前恢复写入权限，点「重新保存关闭选择」。"
+                    }
                 }.into());
             }
             Err(error) => return Some(format!("无法保存设置（{error}）")),
         };
+        self.quality_stop_unsaved = false;
         let old_max = self.settings.max_mb;
         let was_enabled = self.enabled();
         self.settings = next;
@@ -144,18 +183,17 @@ impl Diagnostics {
             .transpose()?;
         let mut document = Settings::document(&self.settings_path)?;
         if let Some(value) = command.get(QUALITY_KEY) {
-            let accepted = value.as_bool().ok_or(io::ErrorKind::InvalidInput)?;
-            document[QUALITY_KEY] = if accepted {
+            let active = value.as_bool().ok_or(io::ErrorKind::InvalidInput)?;
+            document[QUALITY_KEY] = if active {
                 if crate::quality::notice().is_none() {
                     return Err(io::Error::new(io::ErrorKind::InvalidInput, "此版本未配置统计接收服务"));
                 }
-                // A clock adjustment or multiple clicks in the same millisecond
-                // cannot turn a previous in-flight request into a fresh grant.
+                // A new epoch separates pending work before and after an off/on cycle.
                 let epoch = match self.sharing() {
-                    Sharing::Accepted(n)
+                    Sharing::Enabled(n)
                         if Sharing::read(&document, diagnostics_settings::QUALITY_NOTICE)
                             .respect_stop(&self.settings_path) == self.sharing() => n,
-                    _ => windows::core::GUID::new().map_err(io::Error::other)?.to_u128() as u64,
+                    _ => new_epoch()?,
                 };
                 json!({"enabled":true, "notice":diagnostics_settings::QUALITY_NOTICE, "epoch":epoch})
             } else {
@@ -197,13 +235,105 @@ impl Diagnostics {
                 Err(error) => return Err(error),
             }
         }
-        Ok(Settings::from_document(&document))
+        let mut settings = Settings::from_document(&document);
+        settings.sharing = settings.sharing.respect_stop(&self.settings_path);
+        Ok(settings)
     }
+}
+
+fn new_epoch() -> io::Result<u64> {
+    // Zero is reserved for disabled counters. This value never leaves the machine.
+    let epoch = windows::core::GUID::new().map_err(io::Error::other)?.to_u128() as u64;
+    if epoch == 0 {
+        return Err(io::Error::other("无法生成统计状态编号"));
+    }
+    Ok(epoch)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_reporting_starts_once_and_preserves_other_preferences() {
+        for existing in [None, Some(json!({(ENABLED_KEY):false, "extra":{"x":17}}))] {
+            let dir = crate::selection_tests::TestHome::new();
+            let path = dir.0.join(diagnostics_settings::SETTINGS_FILE);
+            if let Some(doc) = &existing {
+                crate::atomic(&path, doc).unwrap();
+            }
+            let mut state = Diagnostics::new(&dir.0, &dir.0, None);
+            state.start_quality().unwrap(); // No configured receiver in unit tests.
+            assert_eq!(path.is_file(), existing.is_some());
+            assert_eq!(state.sharing(), Sharing::Inactive);
+            state.start_default("one").unwrap();
+            let Sharing::Enabled(epoch) = state.sharing() else { panic!("default off") };
+            assert_ne!(epoch, 0);
+            assert_eq!(state.panel_state(None)["qualityStarted"], true);
+            assert_eq!(state.enabled(), existing.is_none());
+            let mut saved = Settings::document(&path).unwrap();
+            assert_eq!(Sharing::read(&saved, Some("one")), state.sharing());
+            assert_eq!(Sharing::read(&saved, Some("two")), Sharing::Inactive);
+            assert_eq!(Sharing::read(&saved, None), Sharing::Inactive);
+            let quality = saved.as_object_mut().unwrap().remove(QUALITY_KEY).unwrap();
+            assert_eq!(quality, json!({"default_on":true,"notice":"one","epoch":epoch}));
+            assert_eq!(saved, existing.unwrap_or_else(|| json!({})));
+
+            // A new process must neither repeat the announcement nor manufacture consent.
+            let mut reopened = Diagnostics::new(&dir.0, &dir.0, None);
+            reopened.start_default("one").unwrap();
+            assert!(!reopened.quality_started);
+            assert_eq!(Settings::document(&path).unwrap()[QUALITY_KEY], quality);
+            assert!(state.update(&json!({(QUALITY_KEY):false})).is_none());
+            assert_eq!(state.panel_state(None)["qualityStarted"], false);
+            assert_eq!(state.sharing(), Sharing::Declined);
+            assert!(state.update(&json!({(DETAILS_KEY):false})).is_none());
+            let mut after = Diagnostics::new(&dir.0, &dir.0, None);
+            after.start_default("two").unwrap();
+            assert_eq!(after.sharing(), Sharing::Declined);
+            assert_eq!(Settings::document(&path).unwrap()[QUALITY_KEY], json!({"enabled":false}));
+            fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn defaults_never_overwrite_a_stop_marker_a_previous_choice_or_damaged_settings() {
+        let dir = crate::selection_tests::TestHome::new();
+        let path = dir.0.join(diagnostics_settings::SETTINGS_FILE);
+        let marker = Sharing::stop_file(&path);
+        fs::write(&marker, []).unwrap();
+        let mut state = Diagnostics::new(&dir.0, &dir.0, None);
+        state.start_default("one").unwrap();
+        assert!(!path.exists());
+        assert!(marker.is_file());
+        fs::remove_file(marker).unwrap();
+        for choice in [
+            json!(false), json!(true), json!(null), json!({}), json!({"enabled":false}),
+            json!({"enabled":true,"notice":"old","epoch":42}),
+            json!({"default_on":true,"notice":"old","epoch":13}),
+            json!({"default_on":true,"notice":"one","epoch":0}),
+        ] {
+            let doc = json!({(QUALITY_KEY):choice});
+            crate::atomic(&path, &doc).unwrap();
+            let mut state = Diagnostics::new(&dir.0, &dir.0, None);
+            state.start_default("one").unwrap();
+            assert!(!matches!(state.sharing(), Sharing::Enabled(_)));
+            assert_eq!(Settings::document(&path).unwrap(), doc);
+        }
+        let legacy = json!({"QUALITY_SHARING":{"enabled":false}});
+        crate::atomic(&path, &legacy).unwrap();
+        let mut legacy_state = Diagnostics::new(&dir.0, &dir.0, None);
+        legacy_state.start_default("one").unwrap();
+        assert_eq!(Settings::document(&path).unwrap(), legacy);
+        fs::remove_file(&path).unwrap();
+        let pending = path.with_extension("pending");
+        fs::create_dir(&pending).unwrap();
+        let mut state = Diagnostics::new(&dir.0, &dir.0, None);
+        assert!(state.start_default("one").is_err());
+        assert_eq!(state.sharing(), Sharing::Inactive);
+        assert!(!path.exists());
+        fs::remove_dir(pending).unwrap();
+    }
 
     #[test]
     fn damaged_settings_survive_edits_and_never_prevent_withdrawal() {
@@ -214,6 +344,8 @@ mod tests {
             fs::write(&path, bytes).unwrap();
             let mut state = Diagnostics::new(&dir.0, &dir.0, None);
             assert!(!state.enabled());
+            assert!(state.start_default("one").is_err());
+            assert_eq!(state.sharing(), Sharing::Inactive);
             assert!(state.update(&json!({(DETAILS_KEY):false})).is_some());
             assert_eq!(fs::read(&path).unwrap(), bytes);
             assert!(state.update(&json!({(QUALITY_KEY):false})).is_some());
@@ -241,10 +373,10 @@ mod tests {
         };
         let mut state = Diagnostics::new(&dir, &dir, None);
         state.settings.sharing = saved();
-        assert_eq!(state.sharing(), Sharing::Accepted(42));
+        assert_eq!(state.sharing(), Sharing::Enabled(42));
         assert!(state.update(&json!({(QUALITY_KEY):false})).is_some());
         assert_eq!(state.panel_state(None)["qualityChoice"], false);
-        assert_eq!(saved(), Sharing::Accepted(42)); // Restart still sees the old file.
+        assert_eq!(saved(), Sharing::Enabled(42)); // Restart still sees the old file.
         assert_eq!(saved().respect_stop(&path), Sharing::Declined);
         fs::remove_dir(pending).unwrap();
         assert!(state.update(&json!({(DETAILS_KEY):false})).is_none());
@@ -263,11 +395,19 @@ mod tests {
             std::process::id(), diagnostics_settings::unix_ms()));
         assert!(!dir.exists());
         let mut state = Diagnostics::new(&dir, &dir, None);
-        state.settings.sharing = Sharing::Accepted(42);
+        state.settings.sharing = Sharing::Enabled(42);
         let error = state.update(&json!({(QUALITY_KEY):false})).unwrap();
         assert!(error.contains("未能保存"));
         assert_eq!(state.sharing(), Sharing::Declined);
         assert!(!dir.exists());
+        assert_eq!(state.panel_state(None)["qualityStopUnsaved"], true);
+        fs::create_dir(&dir).unwrap();
+        assert!(state.update(&json!({(QUALITY_KEY):false})).is_none());
+        assert_eq!(state.panel_state(None)["qualityStopUnsaved"], false);
+        assert_eq!(state.sharing(), Sharing::Declined);
+        assert_eq!(Diagnostics::new(&dir, &dir, None).sharing(), Sharing::Declined);
+        fs::remove_file(&state.settings_path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

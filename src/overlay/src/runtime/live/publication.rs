@@ -127,6 +127,7 @@ impl Live {
             &mut work.pace,
         ) else {
             // A draw cancelled by foreground change already scheduled its retry.
+            self.usage.reset();
             return;
         };
         if sample.active.snapshot {
@@ -151,6 +152,18 @@ impl Live {
         {
             state = crate::desktop_session::OverlayState::VisionUnavailable;
         }
+        let presented = publication.show && layer.presented.is_some()
+            && layer.presentation.retry_at.is_none() && guide.error.is_none() && evidence.usable;
+        self.usage.observe(
+            sample.now,
+            target.width,
+            target.height,
+            if client { scenes.input } else { crate::scene::PanelInput::Outside },
+            state,
+            presented,
+            presented && layer.overlay.hellwyrm.marks.visible(),
+            &surface.capturer,
+        );
         guide.publish(
             layer,
             state,

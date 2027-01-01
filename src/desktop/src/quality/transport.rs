@@ -23,7 +23,7 @@ impl Drop for Handle {
 }
 
 pub(super) fn send(notice: &Notice, body: &[u8], authorized: impl Fn() -> bool) -> Option<u32> {
-    if !authorized() || body.len() > 2048 {
+    if !authorized() || body.len() > super::MAX_BODY {
         return None;
     }
     let size = body.len() as u32;
@@ -46,7 +46,7 @@ pub(super) fn send(notice: &Notice, body: &[u8], authorized: impl Fn() -> bool) 
         let request = Handle::new(WinHttpOpenRequest(
             connection.0,
             w!("POST"),
-            w!("/v1/quality"),
+            w!("/v2/quality"),
             PCWSTR::null(),
             PCWSTR::null(),
             ptr::null(),

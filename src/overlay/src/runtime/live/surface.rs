@@ -106,6 +106,7 @@ impl Live {
             game_exited,
             reattach,
         );
+        if window.changed { self.usage.reset(); }
         let capture_target = window.capture_target();
         // Start timing only after verifying a supported foreground client.
         // A repeated focus change revokes the old measurement as well as the

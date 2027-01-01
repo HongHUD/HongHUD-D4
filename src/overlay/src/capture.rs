@@ -719,6 +719,22 @@ pub struct ScreenCapturer {
 }
 
 impl ScreenCapturer {
+    /// Local segment allocation for this process on the capture adapter.
+    /// This is not total installed VRAM or utilization of the GPU.
+    pub(crate) fn local_video_bytes(&self) -> Option<u64> {
+        use windows::core::Interface;
+        use windows::Win32::Graphics::Dxgi::{
+            IDXGIDevice, IDXGIAdapter3, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
+        };
+        let device: IDXGIDevice = self.wgc.as_ref()?.device.cast().ok()?;
+        unsafe {
+            let adapter: IDXGIAdapter3 = device.GetAdapter().ok()?.cast().ok()?;
+            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).ok()?;
+            Some(info.CurrentUsage)
+        }
+    }
+
     fn invalidate(&mut self) {
         (self.width, self.height) = (0, 0);
         self.evidence = Evidence::default();

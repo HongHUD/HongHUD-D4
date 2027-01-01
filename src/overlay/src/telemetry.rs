@@ -209,9 +209,9 @@ fn run(
             let stamp = config.settings.as_deref().and_then(|p| std::fs::metadata(p).ok())
                 .and_then(|m| Some((m.modified().ok()?, m.len())));
             // A failed withdrawal can create a stop marker without modifying
-            // settings.json. Only an active grant needs to check for it.
+            // settings.json. Only active counters need to check for it.
             let revoked = !config.standalone
-                && matches!(applied.sharing, Sharing::Accepted(_))
+                && matches!(applied.sharing, Sharing::Enabled(_))
                 && config.settings.as_deref().is_some_and(Sharing::blocked);
             if last_file != Some(stamp) || revoked {
                 let Ok(settings) = config.read() else {

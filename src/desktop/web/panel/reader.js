@@ -101,7 +101,15 @@ function createReader(gearHint, refreshTargetCards) {
     $('compare').setAttribute('aria-pressed',String(compare));
   }
   $('overview').onclick = ()=>gearMode(false);
-  $('compare').onclick = ()=>gearMode(true);
+  $('compare').onclick = ()=>{
+    if (!comparing && session.build) send({usage_tab:'compare',build_key:session.buildKey});
+    gearMode(true);
+  };
+  function openTab(page) {
+    const changed = page !== session.category;
+    browse(page);
+    if (changed && session.build) send({usage_tab:page,build_key:session.buildKey});
+  }
   function browse(page) {
     detail.remove();
     mapView.popover.remove();
@@ -265,13 +273,13 @@ function createReader(gearHint, refreshTargetCards) {
   });
   window.addEventListener?.('resize',closeItem);
   tabs.forEach((tab,index)=>{
-    tab.onclick = ()=>browse(tab.dataset.page);
+    tab.onclick = ()=>openTab(tab.dataset.page);
     tab.onkeydown = event => {
       let next = {ArrowLeft:(index+tabs.length-1)%tabs.length,ArrowRight:(index+1)%tabs.length,Home:0,End:tabs.length-1}[event.key];
       if (next == null) return;
       event.preventDefault();
       tabs[next].focus();
-      browse(tabs[next].dataset.page);
+      openTab(tabs[next].dataset.page);
     };
   });
   wide.addEventListener('change',()=>{

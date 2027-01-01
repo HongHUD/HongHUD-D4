@@ -27,6 +27,7 @@
 | 需要核对 | 入口 |
 | --- | --- |
 | 攻略库拖拽 | 安装 playwright-core 和匹配的 Chromium 后，设置 `$env:D4_SHELF_DRAG='1'` 并运行 `node --test test/desktop/shelf_drag.test.cjs`。`D4_PANEL_CHROMIUM` 可指定浏览器路径 |
+| 运营看板 | `node --test test/integration/operations.test.cjs` 验证 V2 接收与汇总。使用 Node 24，并安装与本地 Chromium 配套的 playwright-core，设置 `$env:D4_OPERATIONS_BROWSER='1'` 可额外检查离线导入、筛选、窄屏和 CSV。见[统计说明](../docs/quality.md#查看结果) |
 | 导入和赛季差异 | [来源对应](../docs/import-platforms.md)及 [版本检查](integration/season-changes.test.cjs)。有原始目录或攻略导出时设置 `D4_SEASON_SNAPSHOTS` 或 `D4_SEASON_GUIDES`。`node test/integration/check-highlight-coverage.cjs` 仅离线核对[历史字段和证据引用](baselines/highlight-01-coverage.json)，不判断当前功能覆盖率 |
 | 原图和连续记录 | [产品回放](../docs/scene-detection.md#真实原图逐帧回放)用 `real_frames::replay`。旧批次用 `node test/overlay/check-phase8-replay.cjs $manifest $sources $reference $results`，连续片段再传同轮元数据。原始顺序、采集间断和分段按[采集与校验](../docs/scene-live-capture.md)处理 |
 | 双卡和切换 | 依照[当前比较槽位](../docs/scene-detection.md#当前比较槽位)，[单帧与连续测试](../src/overlay/src/capture/vision/tests/slot_probe.rs)分别用 `slot_probe::compare` 和 `slot_probe::demand`。焦点卡、已装备卡、攻略目标及撤标须逐一核对 |

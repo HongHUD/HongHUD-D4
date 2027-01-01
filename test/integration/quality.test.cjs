@@ -79,6 +79,8 @@ test('D1 SQL adds counters by UTC day, version and channel without storing indiv
   assert.equal(db.prepare('SELECT count(*) AS n FROM report').get().n,0);
   assert.equal(await post({...valid,version:'v1.2.4'},env),204);
   assert.equal(db.prepare('SELECT count(*) AS n FROM daily').get().n,1);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table'").get().n,1);
+  assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all()
+    .map(row=>row.name),['daily','operations_daily']);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM operations_daily").get().n,0);
   assert.doesNotMatch(Object.keys(row).join(' '), /email|name|epoch|address|raw|device|identifier/i);
 });

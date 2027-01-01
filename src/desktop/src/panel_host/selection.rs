@@ -30,7 +30,7 @@ impl PanelHost {
         if let Some((owner, sample)) = exit.quality {
             self.quality.observe(owner, sample);
         }
-        if !exit.status.success() { self.quality.overlay_error(); }
+        if !exit.status.success() { self.quality.overlay_error(false); }
         self.diagnostics
             .record(Level::Warn, "desktop_overlay_stopped", exit.status);
         let selected = exit
@@ -50,6 +50,7 @@ impl PanelHost {
 
     pub(super) fn activate(&mut self, build: Value, variant: usize, cached: bool) -> Result<()> {
         self.sync_selection(Some(&build), Change::Guide(variant))?;
+        self.quality.guide(&build, false);
         self.last_text.clear();
         if !cached {
             ui(&self.panel, &format!("updateBadge({},false)", build["bd"]));
@@ -86,6 +87,7 @@ impl PanelHost {
         match self.sync_selection(Some(&updated), Change::Preferences) {
             Ok(()) => {
                 self.current = updated;
+                self.quality.action("core_edit");
                 if let Err(e) = path.and_then(|p| atomic(&p, &self.current["coreAffixes"])) {
                     self.error(e);
                 }
@@ -108,8 +110,10 @@ impl PanelHost {
     }
 
     pub(super) fn choose_variant(&mut self, variant: usize) {
+        let previous = self.engine.saved_variant;
         match self.sync_selection(None, Change::Variant(variant)) {
             Ok(()) => {
+                if previous != Some(variant) { self.quality.action("variant_switch"); }
                 self.last_text.clear();
                 ui(
                     &self.panel,
@@ -131,9 +135,11 @@ impl PanelHost {
         if self.poll_exit().is_err() || !self.engine.running() {
             return;
         }
+        let previous = self.engine.saved_variant;
         let Some(mut status) = self.engine.read_status(&self.current) else {
             return;
         };
+        if previous != self.engine.saved_variant { self.quality.action("variant_tray"); }
         if let (Some(owner), Some(data)) = (self.engine.selection_instance(),
             status.as_object_mut().and_then(|s| s.remove("quality"))) {
             if let Ok(sample) = serde_json::from_value(data) {

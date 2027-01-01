@@ -63,7 +63,7 @@ impl PanelHost {
         boss: world_boss::Timer,
         restored: Startup,
     ) -> Self {
-        let quality = crate::quality::Reporter::new(&engine.home, diagnostics.sharing());
+        let quality = crate::quality::Reporter::new(&engine.home);
         Self {
             panel: views.panel,
             context: views.context,
@@ -93,6 +93,11 @@ impl PanelHost {
 
     pub(super) fn shutdown(&mut self, reason: &str) {
         let started = Instant::now();
+        self.stop_overlay();
+        self.closed(reason, started);
+    }
+
+    fn stop_overlay(&mut self) {
         // The tray can change a variant before the first panel-ready event
         // or between the last status poll and close/update.
         let current = match &self.restoring {
@@ -102,10 +107,12 @@ impl PanelHost {
         if let Some((owner, sample)) = self.engine.shutdown(current) {
             self.quality.observe(owner, sample);
         }
-        self.quality.submit();
         if let Some(error) = &self.engine.cache_error {
             self.diagnostics.record(Level::Error, "desktop_variant_save_failed", error);
         }
+    }
+
+    fn closed(&mut self, reason: &str, started: Instant) {
         self.diagnostics.record(Level::Info, "desktop_exit", reason);
         let _ = self.diagnostics.flush();
         self.quality.finish(started);
@@ -130,6 +137,9 @@ impl PanelHost {
                         "$('feedback').textContent='无法打开浏览器，请右键复制平台链接。'",
                     );
                 }
+            }
+            Command::Tab { usage_tab, .. } => {
+                if !self.current.is_null() { self.quality.action(usage_tab.counter()); }
             }
             Command::Language { locale } => self.language(locale),
             Command::Boss { boss } => self.boss.command(&self.panel, boss),
@@ -156,15 +166,18 @@ impl PanelHost {
             }
             Command::Preference(change) => {
                 let withdrawing = matches!(change, command::Preference::QualitySharing(false));
-                let granting = matches!(change, command::Preference::QualitySharing(true));
+                let enabling = matches!(change, command::Preference::QualitySharing(true));
                 if withdrawing {
                     self.quality.configure(diagnostics_settings::Sharing::Declined);
                 }
                 let error = self.diagnostics.update(&json!(change));
-                if (granting && error.is_none())
-                    || !matches!(self.diagnostics.sharing(), diagnostics_settings::Sharing::Accepted(_))
+                if (enabling && error.is_none())
+                    || !matches!(self.diagnostics.sharing(), diagnostics_settings::Sharing::Enabled(_))
                 {
                     self.quality.configure(self.diagnostics.sharing());
+                }
+                if enabling && error.is_none() && !self.current.is_null() {
+                    self.quality.guide(&self.current, true);
                 }
                 self.settings(error);
             }
@@ -210,6 +223,14 @@ impl PanelHost {
     }
 
     fn ready(&mut self) {
+        // A failed startup must not switch on reporting before the panel loads.
+        let mut settings_error = None;
+        if self.restoring.is_some() {
+            if let Err(error) = self.diagnostics.start_quality() {
+                settings_error = Some(format!("联网质量统计未开启，无法保存设置（{error}）"));
+            }
+            self.quality.configure(self.diagnostics.sharing());
+        }
         self.boss.command(&self.panel, world_boss::Command::Ready);
         if update::configured() {
             self.version_settings(None);
@@ -236,13 +257,17 @@ impl PanelHost {
                 STANDARD.encode(include_bytes!("../../../data/import-enUS.json.gz"))
             ),
         );
-        self.settings(None);
+        self.settings(settings_error);
         // Restore from disk before handling a command-line import. No online
         // revision lookup is implied by a cached guide or a prior selection.
         if let Some(restored) = self.restoring.take() {
             match restored {
-                Ok(Some(build)) => self.current = build,
-                Ok(None) => {}
+                Ok(Some(build)) => {
+                    self.quality.action("initial_existing");
+                    self.quality.guide(&build, true);
+                    self.current = build;
+                }
+                Ok(None) => self.quality.action("initial_empty"),
                 Err(e) => self.error(e),
             }
         }
@@ -361,7 +386,9 @@ impl PanelHost {
             self.switch_requested = matches!(update, Update::Install { .. } | Update::Rollback { .. });
             self.show_update_progress(stage);
             self.updating = true;
-            self.quality.begin_update();
+            if !matches!(update, Update::Rollback { .. }) {
+                self.quality.begin_update(matches!(update, Update::Install { .. }));
+            }
             update::start(
                 self.engine.root.clone(),
                 self.engine.home.clone(),
@@ -379,7 +406,7 @@ impl PanelHost {
     /// The event loop may exit only after the updater has its approval file.
     pub(super) fn update_status(&mut self, status: Value) -> bool {
         let state = status["state"].as_str().unwrap_or("error");
-        self.quality.update(state, status["offline"] == true);
+        if state != "restart" { self.quality.update(&status); }
         if matches!(state, "current" | "available" | "error" | "restart") {
             let level = if state == "error" { Level::Warn } else { Level::Info };
             self.diagnostics.record(level, "desktop_update", state);
@@ -416,6 +443,7 @@ impl PanelHost {
             Err(_) => "confirmation",
         };
         self.updating = false;
+        self.quality.update(&json!({"state":"error","code":error}));
         self.diagnostics.record(Level::Warn, "desktop_update_cancelled", error);
         ui(&self.panel, &format!("updateStatus({})", json!({"state":"error","code":error})));
         false
@@ -427,11 +455,17 @@ impl PanelHost {
         self.poll_selection();
         if !self.engine.saved_for_switch(&self.current) { return Err("unsaved"); }
         let running = self.engine.running();
-        self.shutdown("Desktop closing for update");
+        let started = Instant::now();
+        self.stop_overlay();
         // The final tray reply may itself have failed to persist. Approve
         // only after that last write, or keep the existing panel usable.
         let saved = self.engine.saved_for_switch(&self.current);
-        if saved && ticket.approve().is_ok() { return Ok(()); }
+        if saved && ticket.approve().is_ok() {
+            // A confirmed hand-off still says nothing about the future installation.
+            self.quality.update(&json!({"state":"restart"}));
+            self.closed("Desktop closing for update", started);
+            return Ok(());
+        }
         if let Some(index) = self.engine.saved_variant.filter(|_| running) {
             self.choose_variant(index);
         }
@@ -445,7 +479,7 @@ impl PanelHost {
         self.purge_removed();
         self.boss.tick(&self.panel);
         if let Some(e) = self.engine.start_error.take() {
-            self.quality.overlay_error();
+            self.quality.overlay_error(true);
             self.diagnostics
                 .record(Level::Error, "desktop_overlay_start_failed", &e);
             ui(
