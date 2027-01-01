@@ -381,6 +381,8 @@ impl Direct2DOverlay {
         }));
         assert!(finished && !layer.board_target_active);
         assert_eq!(layer.target_card.placement.get(), native_panel, "unexpected guide mode");
+        let kind = if native_panel.is_some() { "card" } else { "text" };
+        layer.check_status_ink(&format!("gear-{index}-{kind}"), feedback);
         let Some(panel) = layer.detail_panel else {
             assert!(native_panel.is_none(), "missing native panel");
             return serde_json::Value::Null;

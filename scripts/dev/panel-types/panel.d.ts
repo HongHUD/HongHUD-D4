@@ -66,11 +66,11 @@ type PanelCommand =
   | {guideSite: string}
   | {gameLanguage: 'zhCN' | 'enUS'}
   | {open_scene_reports: true}
-  | {open_log_directory: true}
-  | {open_privacy: true}
   | {update: 'check' | 'install'}
   | {boss: 'preview' | {lead:number; sound:boolean; pinned:boolean}}
   | SettingChange
+  | {open_log_directory: true}
+  | {open_privacy: true}
   | ({guide: string; build_key?: number} & ShelfAction)
   | {refresh: true; build_key: number}
   | {restore: true; build_key: number}

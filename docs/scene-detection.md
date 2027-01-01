@@ -38,6 +38,8 @@
 
 ### 手动选择攻略
 
+[状态文字](../src/overlay/src/overlay/hud/message.rs)只用当前方案与已确认的读取结果。复查[排版](../src/overlay/src/overlay/hud.rs)时，可将 `D4_STATUS_INK` 指向空目录，分别运行双槽或巅峰原图回放，检查离屏导出的文字层。它只供查看，不作为新的画面输入。
+
 [桌面选择](../src/desktop/src/panel_host/selection.rs)决定目标和职业。切窗、选角、断线和换角色不切换攻略。桌面启动的悬浮层由 [Windows Job](../src/shared/session_job.rs) 管理。选择、回报、卡片和停止请求核对会话，选择还要核对来源、区分大小写的攻略标识、修订与方案。[切换时](../src/overlay/src/runtime/live/controls.rs)撤销旧目标及在途结果。仅改偏好不覆盖托盘方案与 F9 意愿。
 
 技能树只按当前攻略的职业与已匹配节点定位。技能等级须核实同卡物品贡献再扣除加成。局部巅峰盘核对盘名、朝向、原点与节点外圈，接门未知不推断邻盘。雕文只画名称，固定在插槽下方。文字被浮卡或控件遮挡时隐藏，不能改贴别处或移往左上角。按[独立标注](../test/baselines/partial-paragon.json)检查位置、字迹和相邻标记。

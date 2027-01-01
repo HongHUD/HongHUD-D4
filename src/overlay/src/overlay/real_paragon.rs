@@ -92,6 +92,7 @@ pub(crate) fn inspect(
     );
     let render_us = render_start.elapsed().as_micros();
     assert!(finished && !presented && !layer.board_target_active);
+    layer.check_status_ink(id, content.feedback);
     let mut bitmap = BITMAP::default();
     let n = std::mem::size_of::<BITMAP>() as i32;
     // SAFETY: the layer owns this top-down 32-bit DIB until all reads finish.

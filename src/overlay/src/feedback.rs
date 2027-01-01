@@ -102,6 +102,7 @@ impl Feedback {
         self.summary_with_power([None; 2])
     }
 
+    #[cfg(test)]
     pub fn summary_with_power(self, power: [Option<(u32, u32)>; 2]) -> String {
         use CardStatus::*;
         if self.talisman.is_some() { return String::new(); }
@@ -155,33 +156,37 @@ impl Feedback {
         })
     }
 
-    // Native cards can be aligned above the usual 52px clearance. First
-    // try lifting the one-line status, then use the compact comparison.
+    // Keep the short one-line layout for narrow gaps beside a card.
     pub fn status_bounds(self, pill: i32, detail: Option<RectI>, width: i32) -> RectI {
-        let mut status = RectI { x: 14, y: 12, w: pill, h: 28 };
+        self.status_space(pill, detail, width, 28)
+    }
+
+    pub fn status_space(self, pill: i32, detail: Option<RectI>, width: i32, h: i32) -> RectI {
+        let mut status = RectI { x: 14, y: 12, w: pill, h };
         let cards = [
             self.card_edges().map(|(left, right, top, _)| (left, right, top)),
             detail.map(|r| (r.x, r.x + r.w, r.y)),
         ];
         let top = cards.into_iter().flatten()
             .filter(|&(left, _, _)| left < pill + 20)
-            .map(|(_, _, y)| y).min().unwrap_or(52);
-        if top >= 44 { return status; }
+            .map(|(_, _, y)| y).min().unwrap_or(i32::MAX);
+        if top >= h + 16 { return status; }
         status.y = 4;
-        if top >= 36 { return status; }
+        if top >= h + 8 { return status; }
         let mut left = width;
         let mut right = 0;
-        for (l, r, _) in cards.into_iter().flatten().filter(|c| c.2 < 52) {
+        for (l, r, _) in cards.into_iter().flatten().filter(|c| c.2 < (h + 8).max(52)) {
             left = left.min(l);
             right = right.max(r);
         }
         let mut available = left - 20;
-        if available < 46 && width - right >= 66 {
+        let minimum = if h == 28 { 46 } else { 122 };
+        if available < minimum && width - right - 20 >= minimum {
             status.x = right + 6;
             available = width - right - 20;
         }
-        status.w = pill.min(available.max(46));
-        if status.w < pill && status.w >= 120 { status.h = 44; }
+        status.w = pill.min(available.max(0));
+        if h == 28 && status.w < pill && status.w >= 120 { status.h = 44; }
         status
     }
 

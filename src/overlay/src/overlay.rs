@@ -210,6 +210,7 @@ pub struct Direct2DOverlay {
     d2d_rt: ID2D1RenderTarget,
     dwrite_factory: IDWriteFactory,
     hud_font: IDWriteTextFormat,
+    status_bar: hud::StatusBar,
     clock_font: IDWriteTextFormat,
     brushes: CachedBrushes,
     other_target: Option<(ID2D1RenderTarget, CachedBrushes)>,
@@ -830,6 +831,7 @@ impl Direct2DOverlay {
             let _fonts = crate::telemetry::span("hud_startup_fonts");
             let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let hud_font = hud_text_format(&dwrite_factory)?;
+            let status_bar = hud::StatusBar::new(&dwrite_factory)?;
             let clock_font = boss_badge::clock_font(&dwrite_factory)?;
 
             Ok(Self {
@@ -844,6 +846,7 @@ impl Direct2DOverlay {
                 d2d_rt: rt,
                 dwrite_factory,
                 hud_font,
+                status_bar,
                 clock_font,
                 brushes,
                 other_target: None,

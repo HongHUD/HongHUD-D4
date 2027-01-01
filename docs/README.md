@@ -2,7 +2,7 @@
 
 | 我想做什么 | 先读这里 |
 | --- | --- |
-| 下载、导入攻略、排查高亮 | [玩家说明](player-guide.md) |
+| 下载、导入攻略、排查高亮 | [玩家说明](player-guide.md) · [左上角提示与快捷键](player-guide.md#装备对照与快捷键) |
 | 第一次编译或修改代码 | [开发环境](development.md) · [工程地图](ARCHITECTURE.md#按任务定位) |
 | 修改攻略导入、装备出处 | [五个平台](import-platforms.md) · [游戏数据](game-data.md) |
 | 调整识别和绘制 | [画面证据与回放](scene-detection.md) · [双槽对比](scene-detection.md#当前比较槽位) · [连续采集](scene-live-capture.md) |

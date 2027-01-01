@@ -213,6 +213,7 @@
     "overlay::boss_badge::glow_repeats_every_two_seconds",
     "overlay::compact_comparison_status_fits_above_details",
     "overlay::compact_f8_keeps_real_values_and_groups_outside_both_cards",
+    "overlay::hud::board_status_prefers_a_verified_action_and_never_counts_marks_as_points",
     "overlay::hud::idle_status_describes_the_selected_guide",
     "overlay::native_item::tests::affix_tones_survive_core_highlighting",
     "overlay::native_item::tests::ink_ranges_use_utf16_offsets_and_skip_default_ink",
