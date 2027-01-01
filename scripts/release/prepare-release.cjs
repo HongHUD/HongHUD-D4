@@ -42,8 +42,17 @@ function validateVersion(version) {
 function validateNotes(text) {
   const notes = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
   if (!notes || Buffer.byteLength(notes) > 16 * 1024 ||
-      /[\0-\x08\x0b\x0c\x0e-\x1f]|<!--|file:\/|[A-Za-z]:[\\/](?!\/)|\\\\[^\\]+\\|\.local[\\/]|-----BEGIN [A-Z ]*PRIVATE KEY-----|github_pat_|gh[pousr]_[\w]{20,}/i.test(notes)) {
-    throw Error('Check release notes for private paths, credentials, reserved comments or invalid length');
+      /[\0-\x08\x0b\x0c\x0e-\x1f]|<!--|!\[|<\/?[a-z][^>]*>|file:\/|[A-Za-z]:[\\/](?!\/)|\\\\[^\\]+\\|\.local[\\/]|-----BEGIN [A-Z ]*PRIVATE KEY-----|github_pat_|gh[pousr]_[\w]{20,}/i.test(notes)) {
+    throw Error('公告含本机路径、凭据、图片、HTML 或长度不合法，请检查后重试');
+  }
+  // Match the website's section boundary. An empty announcement cannot be
+  // repaired after the tag is public without changing the reviewed content.
+  const sections = notes.split(/^##[ \t]+English[ \t]*$/im);
+  if (sections.length > 2 || sections.some(section => {
+    const title = section.trim().split('\n', 1)[0].replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+    return !/[\p{L}\p{N}]/u.test(title);
+  })) {
+    throw Error('公告需要可见标题，英文版请放在唯一一行 ## English 之后');
   }
   return notes;
 }

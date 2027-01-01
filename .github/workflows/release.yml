@@ -139,7 +139,7 @@ jobs:
           VERSION: ${{ github.ref_name }}
           UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
           HONGHUD_UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
-        run: ./source/scripts/release/Sign-UpdateManifest.ps1 -Zip "dist/HongHUD-D4-$env:VERSION-windows-x64.zip" -Version $env:VERSION -OutputFile dist/latest.json
+        run: ./source/scripts/release/Sign-UpdateManifest.ps1 -Zip "dist/HongHUD-D4-$env:VERSION-windows-x64.zip" -Version $env:VERSION -OutputFile dist/latest.json -Announcement release-notes.md
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:

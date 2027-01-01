@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $check = "$PSScriptRoot/../../scripts/release/Test-ReleasePayload.ps1"
 $sample = (Get-Content "$PSScriptRoot/../baselines/mercenary-11.json" -Raw -Encoding UTF8 | ConvertFrom-Json).plans[0].bd
-function Assert-RejectedEntry($name, $bytes, $reason, [switch]$Msix, $ExpectedName = $name, $Sources) {
+function Assert-RejectedEntry($name, $bytes, $reason, [switch]$Msix, $ExpectedName = $name, $Sources, [switch]$Offline) {
     $file = Join-Path ([IO.Path]::GetTempPath()) ("payload-" + [guid]::NewGuid() + ".zip")
     try {
         $archive = [IO.Compression.ZipFile]::Open($file, 'Create')
@@ -13,6 +13,7 @@ function Assert-RejectedEntry($name, $bytes, $reason, [switch]$Msix, $ExpectedNa
         } finally { $archive.Dispose() }
         $options = @{}
         if ($Msix) { $options.Msix = $true }
+        if ($Offline) { $options.Offline = $true }
         if ($null -ne $Sources) { $options.MsixSources = $Sources }
         try { & $check -Package $file @options } catch {
             if ($_.Exception.Message -ceq "$($reason): $ExpectedName") { return }
@@ -30,6 +31,9 @@ Assert-RejectedEntry '使用说明.md' ([Text.Encoding]::UTF8.GetBytes("编号 $
 Assert-RejectedEntry 'AppxManifest.xml' ([byte[]](1,2)) 'Unexpected or empty release file'
 Assert-RejectedEntry 'HongHUD-D4.exe' ([Text.Encoding]::UTF8.GetBytes("build_$sample.json")) 'Local data in release file'
 Assert-RejectedEntry 'bin/HongHUD-Overlay.exe' ([Text.Encoding]::Unicode.GetBytes("C:\Users\example\project")) 'Local data in release file'
+foreach ($entry in 'WebView2/session/selection.json','WebView2/msedgewebview2.exe','WebView2/preferences') {
+    Assert-RejectedEntry $entry ([byte[]](1,2)) 'Unexpected offline runtime' -Offline -ExpectedName 'WebView2'
+}
 
 # Unit-test individual container entries only. No SDK, installed app or signed package.
 foreach ($name in 'Start-HongHUD.bat','StoreAssets/extra.png','StoreAssets%2FSquare44.png',

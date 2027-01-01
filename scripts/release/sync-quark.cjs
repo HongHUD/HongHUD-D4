@@ -19,7 +19,10 @@ function verifyManifest(raw) {
   const body = Buffer.from(envelope.payload, "base64");
   check(verify("sha256", body, publicKey, Buffer.from(envelope.signature, "base64")), "Invalid release signature");
   const info = JSON.parse(body);
-  check(info.schema === 1 && stable.test(info.version) && Number.isSafeInteger(info.size) && info.size > 0, "Invalid stable release");
+  check(info.schema === 1 && typeof info.version === 'string' && stable.test(info.version) &&
+    info.version.slice(1).split('.').every(n => Number(n) <= 65535) &&
+    typeof info.sha256 === 'string' && /^[0-9a-f]{64}$/.test(info.sha256) &&
+    Number.isSafeInteger(info.size) && info.size > 0, "Invalid stable release");
   return info;
 }
 

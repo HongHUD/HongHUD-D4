@@ -10,6 +10,7 @@ const {verifyManifest, packageName, synchronize} = require('./sync-quark.cjs');
 const repo = 'HongHUD/HongHUD-D4';
 const github = 'https://github.com/' + repo + '/releases';
 const site = 'https://honghud.app/api/releases/';
+const updates = 'https://brotherhong.com/updates';
 const root = path.resolve(__dirname, '../..');
 const git = (...args) => execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true}).trim();
 
@@ -45,26 +46,41 @@ function prepare(version, notesFile, review, run = git) {
   if (run('status','--porcelain')) throw Error('工作区存在未提交改动，请先核对');
   run('tag','-a',version,head,'--cleanup=verbatim','-m',item.notes);
   // Never push a branch, another tag, or force an existing tag.
-  run('push','origin',ref+':'+ref);
+  run('push','--no-follow-tags','origin',ref+':'+ref);
   return item;
+}
+
+class PendingRelease extends Error {
+  constructor(message, delay=30000) {
+    super(message);
+    this.delay = delay;
+  }
 }
 
 async function response(url, method='GET', timeout=15000) {
   const res = await fetch(url,{method,signal:AbortSignal.timeout(timeout),headers:{'User-Agent':'HongHUD-Release'}});
-  if (!res.ok) throw Error(new URL(url).hostname+' HTTP '+res.status);
+  if (!res.ok) {
+    const message = new URL(url).hostname+' HTTP '+res.status;
+    if ([404,408,429].includes(res.status) || res.status >= 500) {
+      const retry = res.headers.get('retry-after');
+      const delay = /^\d+$/.test(retry) ? Number(retry)*1000 : Date.parse(retry)-Date.now();
+      throw new PendingRelease(message, Math.max(30000, delay || 0));
+    }
+    throw Error(message);
+  }
   return res;
 }
 
 async function verifyRelease(version, {get=response, history=true, download=false}={}) {
   const manifest = verifyManifest(await (await get(github+'/latest/download/latest.json')).text());
-  if (version && manifest.version !== version) throw Error('最新签名版本与指定版本不同');
+  if (version && manifest.version !== version) throw new PendingRelease('最新签名版本与指定版本不同');
   version = manifest.version;
   const current = await (await get(site+'latest')).json();
   const name = [packageName(version),packageName(version,true)]
     .find(n => current.downloadUrl === github+'/download/'+version+'/'+n);
   if (!name || current.fallback || current.version !== version || current.sizeBytes !== manifest.size ||
       current.checksumUrl !== current.downloadUrl+'.sha256' || current.releaseUrl !== github+'/tag/'+version) {
-    throw Error('官网版本、包名、大小或链接未同步');
+    throw new PendingRelease('官网版本、包名、大小或链接未同步');
   }
   const [zip,sum] = await Promise.all([get(current.downloadUrl,'HEAD'),get(current.checksumUrl)]);
   const [digest,file,extra] = (await sum.text()).trim().split(/\s+/);
@@ -74,11 +90,27 @@ async function verifyRelease(version, {get=response, history=true, download=fals
   }
   if (history) {
     const feed = await (await get(site+'history')).json();
-    if (feed.fallback || !feed.entries?.some(e => e.tag===version && e.zh?.[0])) {
-      throw Error('官网公告尚未同步，勿重复打标');
+    const entry = Array.isArray(feed.entries) && feed.entries.find(e => e?.tag === version);
+    // These fields are required by the site's timeline, even for just one line.
+    const visible = lines => Array.isArray(lines) && lines.length > 0 &&
+      lines.every(s => typeof s === 'string' && s.trim()) && /[\p{L}\p{N}]/u.test(lines[0]);
+    if (feed.fallback || !entry || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date) ||
+        !Number.isFinite(Date.parse(entry.date)) || !new Date(entry.date).toISOString().startsWith(entry.date) ||
+        !visible(entry.zh) || (entry.en !== undefined && !visible(entry.en))) {
+      throw new PendingRelease('官网公告尚未同步，勿重复打标');
     }
   }
   if (download) {
+    // A healthy GitHub release does not mean the portable updater has it yet.
+    const published = verifyManifest(await (await get(updates+'/latest.json')).text());
+    if (published.version !== version) throw new PendingRelease('便携版更新源尚未同步');
+    if (published.sha256 !== manifest.sha256 || published.size !== manifest.size) {
+      throw Error('同一版本的更新源与 GitHub 签名清单不一致');
+    }
+    const updateZip = await get(updates+'/packages/'+manifest.sha256+'.zip','HEAD');
+    if (Number(updateZip.headers.get('content-length')) !== manifest.size) {
+      throw Error('更新源 ZIP 大小与签名清单不符');
+    }
     const file = await get(current.downloadUrl, 'GET', 180000);
     const digest = createHash('sha256');
     let bytes = 0;
@@ -92,11 +124,31 @@ async function verifyRelease(version, {get=response, history=true, download=fals
     }
   }
   return {version, package:name, bytes:manifest.size, sha256:manifest.sha256,
-    historyChecked:history, zipChecked:download};
+    historyChecked:history, updateFeedChecked:download, zipChecked:download};
+}
+
+async function verifyWhenReady(version, option, download, verify = verifyRelease,
+    pause = ms => new Promise(resolve => setTimeout(resolve,ms))) {
+  const deadline = Date.now()+240000;
+  for (let attempt=1;;attempt++) {
+    try {
+      return await verify(version,{history:option!=='--downloads-only',download});
+    } catch (error) {
+      // Never retry invalid signatures, broken checksums or mismatched ZIP bytes.
+      const temporary = error instanceof PendingRelease || error.name==='TimeoutError' ||
+        ['ECONNRESET','EAI_AGAIN','ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET'].includes(error.cause?.code);
+      const delay = error instanceof PendingRelease ? error.delay : 30000;
+      if (!temporary || option!=='--wait' || attempt>=8 || Date.now()+delay>deadline) throw error;
+      console.log(error.message+'，稍后重新核对…');
+      await pause(delay);
+    }
+  }
 }
 
 async function main(args) {
-  const [action,version,option,...rest] = args;
+  const [action,...values] = args;
+  if (action==='verify' && values[0]?.startsWith('--')) values.unshift(undefined);
+  const [version,option,...rest] = values;
   if (rest.length) throw Error('参数过多');
   if (action === 'plan' || action === 'publish') {
     if (!version || (action==='publish' ? !option : !!option)) throw Error('先用 plan <版本号> 检查本轮公告');
@@ -112,18 +164,9 @@ async function main(args) {
   if (action === 'verify' || action === 'sync-quark') {
     if (action==='sync-quark' && (!version || option)) throw Error('请指定要同步的正式版标签');
     if (option && !['--wait','--downloads-only'].includes(option)) throw Error('未知检查参数');
-    const attempts = option==='--wait' ? 8 : 1;
-    for (let i=0;i<attempts;i++) {
-      try {
-        const result = await verifyRelease(version,{history:option!=='--downloads-only',download:action==='verify'});
-        console.log(JSON.stringify(result,null,2));
-        break;
-      } catch (error) {
-        if (i===attempts-1 || !/未同步|尚未同步|签名版本与指定版本不同|HTTP 404/.test(error.message)) throw error;
-        console.log(error.message+'，等待缓存刷新…');
-        await new Promise(resolve=>setTimeout(resolve,30000));
-      }
-    }
+    if (version && validateVersion(version).slice(4).some(Boolean)) throw Error('只核对正式版标签');
+    const result = await verifyWhenReady(version,option,action==='verify');
+    console.log(JSON.stringify(result,null,2));
     if (action==='sync-quark') await synchronize(version);
     return;
   }
@@ -131,7 +174,7 @@ async function main(args) {
   console.log('node scripts/release/release.cjs plan <版本> | publish <版本> <核对码> | verify [版本] [--wait | --downloads-only] | sync-quark <版本>');
 }
 
-module.exports = {plan,prepare,verifyRelease};
+module.exports = {plan,prepare,verifyRelease,verifyWhenReady};
 if (require.main === module) main(process.argv.slice(2)).catch(error=>{
   console.error(error.message);
   process.exitCode=1;
