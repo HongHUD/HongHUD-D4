@@ -2,7 +2,14 @@
 
 便携版通过 HTTPS 获取签名清单。点击「更新并重启」后，客户端使用内置 RSA 公钥验证签名，下载对应的 ZIP 并核对文件大小和 SHA-256。验证通过后才解压并切换版本。商店版通过 Microsoft Store 更新。
 
-遇到 HTTP 429 时请暂停重试，按服务端提示稍后继续。下载支持断点续传。如需手动更新，请从 [GitHub Releases](https://github.com/HongHUD/HongHUD-D4/releases) 下载并核对校验文件。请勿跳过签名或哈希检查。
+固定版本后停止启动检查。下载遇到断连或服务暂时不可用时，最多重试三次并续传。官方源可切换至同版本的 [GitHub Release](https://github.com/HongHUD/HongHUD-D4/releases)。限流时遵守等待时间或改用其他源。签名、包大小或摘要不符即停止。自建源不会回退到官方源。
+
+## 版本切换
+
+- [桌面端](../src/desktop/src/update.rs)按安装目录保存固定选择和备份，要求安装版本与用户确认的版本一致。[更新器](../src/desktop/src/update.ps1)核对包后才请求退出，等桌面释放数据锁再备份。新程序准备好后才提交启动指针。
+- [数据备份](../src/desktop/src/update/profile.ps1)只收录本机设置、上次选择、攻略库、收藏、历史、备注和核心词条，排除联网授权、日志、诊断截图、运行会话和浏览器缓存。压缩包在本机应用数据目录的 `HongHUD-D4/updates/<安装目录摘要>/backups` 中，不随程序分发。
+- 回退前验证上次程序文件，选择还原时再核对数据摘要和文件名。回退也会备份当前数据。保留原安装和上一版，[清理](../src/desktop/src/update/recovery.ps1)只处理已核验的更早版本。启动失败时恢复切换前的数据并尝试重启原程序。
+- 查看本机日志中的 `update_transfer` 可区分网络、限流、磁盘或验证问题。运行 `node --test test/desktop/update.test.cjs test/desktop/version-management.test.cjs` 测试续传、拒收、固定与回退，不需要正式密钥。
 
 ## 发布
 

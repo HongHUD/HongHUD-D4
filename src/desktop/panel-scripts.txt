@@ -16,6 +16,7 @@ panel/guide_diff.js
 panel/guide_text.js
 panel/import_dialog.js
 panel/shelf.js
+panel/updates.js
 panel/settings.js
 panel/world_boss.js
 panel/gear_legend.js

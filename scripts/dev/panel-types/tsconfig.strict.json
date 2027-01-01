@@ -9,6 +9,7 @@
     "../../../src/desktop/web/panel/dom.js",
     "../../../src/desktop/web/panel/guide_text.js",
     "../../../src/desktop/web/panel/overlay_status.js",
+    "../../../src/desktop/web/panel/updates.js",
     "../../../src/desktop/web/panel/settings.js",
     "../../../src/desktop/web/panel/world_boss.js",
     "../../../src/desktop/web/target_card.js"

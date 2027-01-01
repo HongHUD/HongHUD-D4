@@ -57,3 +57,68 @@ test('signed feed and interrupted COS downloads', {skip:process.platform !== 'wi
   await assert.rejects(ps(download));
   await assert.rejects(fs.access(part));
 });
+
+test('transport resumes after interruption, limits retries, and never falls back after integrity failures',
+  {skip:process.platform !== 'win32'}, async t => {
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'hud-transfer-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const bytes=crypto.randomBytes(256*1024);
+  const hash=crypto.createHash('sha256').update(bytes).digest('hex');
+  const requests=[];
+  let broken=true;
+  const server=http.createServer((req,res)=>{
+    requests.push([req.url,req.headers.range]);
+    if(req.url==='/interrupted' && broken) {
+      broken=false;
+      res.writeHead(200,{'Content-Length':bytes.length});
+      res.write(bytes.subarray(0,8192));
+      setTimeout(()=>res.destroy(),60);
+      return;
+    }
+    if(req.url==='/limited'){res.writeHead(429,{'Retry-After':'120'});res.end();return;}
+    if(req.url==='/busy'){res.writeHead(503);res.end();return;}
+    if(req.url==='/redirect'){res.writeHead(302,{Location:'/full'});res.end();return;}
+    const offset=req.headers.range?Number(req.headers.range.match(/^bytes=(\d+)-$/)[1]):0;
+    const headers={'Content-Length':bytes.length-offset};
+    if(offset) headers['Content-Range']='bytes '+offset+'-'+(bytes.length-1)+'/'+bytes.length;
+    res.writeHead(offset?206:200,headers);
+    res.end(req.url==='/wrong'?Buffer.alloc(bytes.length,1):bytes.subarray(offset));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const base='http://127.0.0.1:'+server.address().port;
+  const file=path.join(dir,'package.part');
+  async function run(route,mirror='') {
+    requests.length=0;
+    await fs.rm(file,{force:true});
+    const {stdout}=await exec('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
+      '-Command',"$ErrorActionPreference='Stop'; . $env:W; function Wait-Transfer($seconds,$owner) {} "+
+      "try { Download $env:U $env:P 262144 $env:H $null $env:M; Report done 'ok' } catch { Report error 'download' }"],
+      {env:{...process.env,W:worker,U:base+route,M:mirror?base+mirror:'',P:file,H:hash}});
+    return stdout.trim().split(/\r?\n/).map(JSON.parse);
+  }
+  const resumed=await run('/interrupted');
+  assert.equal(resumed.at(-1).state,'done');
+  assert.equal(resumed.filter(row=>row.message==='retry').length,1);
+  assert.deepEqual(requests,[['/interrupted',undefined],['/interrupted','bytes=8192-']]);
+  assert.deepEqual(await fs.readFile(file),bytes);
+  const busy=await run('/busy');
+  assert.equal(requests.length,4);
+  assert.deepEqual(busy.filter(row=>row.message==='retry').map(d=>d.wait),[1,2,4]);
+  assert.equal(busy.at(-1).http,503);
+  const limited=await run('/limited');
+  assert.equal(requests.length,1);
+  assert.equal(limited.at(-1).wait,120);
+  assert.equal(limited.at(-1).code,'limited');
+  const spare=await run('/limited','/full');
+  assert.deepEqual(requests.map(x=>x[0]),['/limited','/full']);
+  assert.equal(spare.at(-1).source,'github');
+  assert.deepEqual(await fs.readFile(file),bytes);
+  for(const [route,code] of [['/wrong','checksum'],['/redirect','response']]) {
+    const failed=await run(route,'/full');
+    assert.equal(failed.at(-1).state,'error');
+    assert.equal(failed.at(-1).code,code);
+    assert.equal(requests.length,1);
+    await assert.rejects(fs.access(file));
+  }
+});

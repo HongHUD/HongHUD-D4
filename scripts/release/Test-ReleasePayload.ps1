@@ -74,6 +74,15 @@ try {
         if ($name -notmatch '(^|/)HongHUD-[^/]+\.exe$|\.(md|bat|json|xml)$') { continue }
         $reader = [IO.StreamReader]::new($entry.Open(), [Text.Encoding]::UTF8)
         try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        if (!$Msix -and $env:HONGHUD_UPDATE_PUBLIC_KEY -and $name -ceq 'HongHUD-D4.exe') {
+            foreach ($module in 'update.ps1','update/transfer.ps1','update/profile.ps1','update/recovery.ps1') {
+                $path = Join-Path "$root/$($layout.Desktop)/src" $module
+                $inputText = [IO.File]::ReadAllText($path)
+                if (!$inputText -or $inputText -match '[^\x00-\x7f]' -or !$text.Contains($inputText)) {
+                    throw "Missing or non-ASCII Windows updater module: $module"
+                }
+            }
+        }
         if ((Test-LocalContent $text) -or
             ($name.EndsWith('.exe') -and (Test-LocalContent $text.Replace([string][char]0, '')))) {
             throw "Local data in release file: $name"

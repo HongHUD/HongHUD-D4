@@ -7,7 +7,10 @@ $package = Join-Path $work 'package'
 $null = [IO.Directory]::CreateDirectory("$package/bin")
 $env:HUD_ROOT = "$work/install"
 $env:HUD_CURRENT = $env:HUD_ROOT
-$env:HUD_CACHE = "$work/cache"
+$env:HUD_HOME = "$work/profile"
+$env:HUD_CACHE = "$work/profile/updates"
+$null = [IO.Directory]::CreateDirectory("$env:HUD_HOME/guides")
+$null = [IO.Directory]::CreateDirectory("$env:HUD_HOME/session")
 $env:HUD_BASE = 'https://test.invalid'
 $env:HUD_VERSION = 'v1.0.0'
 $env:HUD_MODE = 'install'
@@ -25,6 +28,8 @@ class App {
 }
 '@
     Copy-Item "$package/HongHUD-D4.exe" "$env:HUD_ROOT/HongHUD-D4.exe"
+    $null = [IO.Directory]::CreateDirectory("$env:HUD_ROOT/bin")
+    foreach ($rel in 'bin/HongHUD-Overlay.exe','WebView2Loader.dll') { [IO.File]::WriteAllText("$env:HUD_ROOT/$rel",'fixture') }
     foreach ($rel in 'bin/HongHUD-Overlay.exe','WebView2Loader.dll') { [IO.File]::WriteAllText("$package/$rel",'fixture') }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     function Manifest { @{version='v1.0.1';size=1;sha256='fixture'} }
@@ -35,25 +40,30 @@ class App {
             $testParent.Kill()
         }
     }
-    $pointer = "$env:HUD_ROOT/.honghud-updates/active"
-    foreach ($attempt in 1..3) {
+    $store = "$env:HUD_ROOT/.honghud-updates"
+    $pointer = "$store/active"
+    function Invoke-TestSwitch($mode,$version,$failure=$null) {
+        $env:HUD_MODE = $mode
+        $env:HUD_EXPECTED = $version
         $testParent = Start-Process powershell.exe -ArgumentList '-NoProfile -Command Start-Sleep -Seconds 60' -WindowStyle Hidden -PassThru
         $env:HUD_PARENT = $testParent.Id
         try {
-            if ($attempt -eq 3) {
-                [IO.File]::WriteAllText("$package/fail",'')
-                try { Run; throw 'Expected startup failure' } catch { if ($_ -notmatch 'New version failed to start') {throw} }
-                if ([IO.File]::ReadAllText($pointer) -ne $active) { throw 'Failed update changed the pointer' }
-                Start-Sleep -Milliseconds 900
-                if (!(Test-Path "$env:HUD_CURRENT/ready")) {throw 'Previous application did not restart'}
+            $active = if (Test-Path $pointer) { [IO.File]::ReadAllText($pointer) }
+            if ($failure) {
+                try { Run; throw 'Expected switch failure' } catch { if ($_ -notmatch $failure) {throw} }
+                $now = if (Test-Path $pointer) { [IO.File]::ReadAllText($pointer) }
+                if ($now -ne $active) { throw 'Failure changed the active version' }
             } else {
                 Run
                 $next = [IO.File]::ReadAllText($pointer)
                 if ($next -eq $active -or !(Test-Path "$env:HUD_ROOT/.honghud-updates/$next/ready")) {throw 'No new active version'}
-                $active = $next
+                $env:HUD_CURRENT = [IO.Path]::GetFullPath("$store/$next")
+                $env:HUD_VERSION = $version
             }
         } finally { if (!$testParent.HasExited) {$testParent.Kill()} }
+        Start-Sleep -Milliseconds 900
     }
+    . "$PSScriptRoot/update-recovery.ps1"
 } finally {
     Start-Sleep -Milliseconds 800
     $expected = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')

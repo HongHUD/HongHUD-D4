@@ -20,9 +20,7 @@ pub(super) enum Command {
     Boss {
         boss: world_boss::Command,
     },
-    Update {
-        update: Update,
-    },
+    Update(crate::update::Request),
     Library(Library),
     OpenReports {
         open_scene_reports: bool,
@@ -96,13 +94,6 @@ pub(super) enum Locale {
     Chinese,
     #[serde(rename = "enUS")]
     English,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Update {
-    Check,
-    Install,
 }
 
 #[derive(Deserialize, Serialize)]

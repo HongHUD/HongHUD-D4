@@ -7,7 +7,7 @@ mod selection;
 mod tests;
 
 use self::{
-    command::{Command, Locale, Update},
+    command::{Command, Locale},
     imports::Imports,
 };
 use crate::{
@@ -16,6 +16,7 @@ use crate::{
     Engine, Level, GUIDE_SITES, STANDARD,
 };
 use base64::Engine as _;
+use crate::update::Request as Update;
 use serde_json::{json, Value};
 use std::{fs, time::Instant};
 use tao::{
@@ -40,6 +41,8 @@ pub(super) struct PanelHost {
     proxy: EventLoopProxy<Action>,
     engine: Engine,
     current: Value,
+    offered_version: Option<String>,
+    automatic_check: bool,
     last_text: String,
     removed: Vec<(String, Instant)>,
     boss: world_boss::Timer,
@@ -67,6 +70,8 @@ impl PanelHost {
             engine,
             imports: Imports::default(),
             current: Value::Null,
+            offered_version: None,
+            automatic_check: false,
             last_text: String::new(),
             removed: Vec::new(),
             updating: false,
@@ -106,7 +111,7 @@ impl PanelHost {
             }
             Command::Language { locale } => self.language(locale),
             Command::Boss { boss } => self.boss.command(&self.panel, boss),
-            Command::Update { update } => self.check_updates(update),
+            Command::Update(update) => self.check_updates(update),
             Command::Library(action) => self.library(action),
             Command::OpenReports {
                 open_scene_reports: true,
@@ -152,7 +157,17 @@ impl PanelHost {
 
     fn ready(&mut self) {
         self.boss.command(&self.panel, world_boss::Command::Ready);
-        self.check_updates(Update::Check);
+        if update::configured() {
+            self.version_settings();
+            if let Some(code) = update::last_failure(&self.engine.root, &self.engine.home) {
+                self.update_status(json!({"state":"error","stage":"restart","code":code}));
+            } else if !update::pinned(&self.engine.root, &self.engine.home) && !update::activating(&self.engine.root) {
+                self.automatic_check = true;
+                self.check_updates(Update::Check {});
+            }
+        } else {
+            ui(&self.panel, "updateStatus({state:'disabled'})");
+        }
         ui(&self.panel, panel_art::CATALOGS);
         let english = fs::read_to_string(self.engine.home.join("game-language.txt"))
             .is_ok_and(|s| s == "enUS");
@@ -217,15 +232,64 @@ impl PanelHost {
         }
     }
 
+    fn version_settings(&self) {
+        let mut data = update::preferences(&self.engine.root, &self.engine.home);
+        data["checking"] = json!(self.automatic_check);
+        ui(&self.panel, &format!("updateStatus({data})"));
+    }
+
     fn check_updates(&mut self, update: Update) {
         if !update::configured() {
             ui(&self.panel, "updateStatus({state:'disabled'})");
-        } else if !self.updating {
+            return;
+        }
+        if let Update::Pin { fixed } = update {
+            if self.updating && !self.automatic_check { return; }
+            let saved = update::pin(&self.engine.root, &self.engine.home, fixed);
+            self.version_settings();
+            if saved.is_err() {
+                ui(&self.panel, "updateStatus({state:'error',stage:'pin',code:'write'})");
+            }
+            return;
+        }
+        if !self.updating {
+            let root = &self.engine.root;
+            let home = &self.engine.home;
+            match &update {
+                Update::Install { version } if self.offered_version.as_ref() != Some(version)
+                    || update::pinned(root, home) =>
+                {
+                    self.version_settings();
+                    self.update_status(json!({"state":"error","code":"version"}));
+                    return;
+                }
+                Update::Rollback { version, data } => {
+                    let info = update::preferences(root, home);
+                    let previous = &info["previous"];
+                    if previous["version"] != version.as_str() || (*data && !previous["backupBytes"].is_u64()) {
+                        self.version_settings();
+                        self.update_status(json!({"state":"error","code":"previous"}));
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            // Keep the confirmed offer across a failed transfer. Each retry
+            // fetches a fresh signed manifest and must still match that offer.
+            if !matches!(update, Update::Install { .. }) {
+                self.offered_version = None;
+            }
+            let stage = match update {
+                Update::Check {} => "manifest",
+                Update::Rollback { .. } => "rollback",
+                _ => "prepare",
+            };
+            ui(&self.panel, &format!("updateStatus({})", json!({"state":"progress","stage":stage,"checking":self.automatic_check})));
             self.updating = true;
             update::start(
                 self.engine.root.clone(),
                 self.engine.home.clone(),
-                matches!(update, Update::Install),
+                update,
                 self.proxy.clone(),
             );
         }
@@ -235,6 +299,21 @@ impl PanelHost {
     pub(super) fn update_status(&mut self, status: Value) -> bool {
         let state = status["state"].as_str().unwrap_or("error");
         self.updating = matches!(state, "progress" | "restart");
+        if self.automatic_check {
+            if !self.updating { self.automatic_check = false; }
+            if update::pinned(&self.engine.root, &self.engine.home) {
+                self.version_settings();
+                return false;
+            }
+        }
+        if state == "available" {
+            self.offered_version = status["message"].as_str().map(str::to_owned);
+        } else if state == "current" || status["code"] == "version" && state == "error" {
+            self.offered_version = None;
+        }
+        if state == "error" || status["message"] == "retry" {
+            self.diagnostics.record(Level::Warn, "update_transfer", update::diagnostic(&status));
+        }
         if state != "restart" {
             ui(&self.panel, &format!("updateStatus({status})"));
             return false;
@@ -253,7 +332,7 @@ impl PanelHost {
         self.updating = false;
         ui(
             &self.panel,
-            "updateStatus({state:'error',message:'安装目录不可写'})",
+            "updateStatus({state:'error',code:'write'})",
         );
         false
     }
