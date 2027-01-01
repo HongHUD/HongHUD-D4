@@ -110,7 +110,7 @@ pub struct Snapshot<State, Text> {
 }
 
 /// Cumulative, process-local counters. The desktop accepts only the current
-/// instance and consent epoch. The surrounding status never goes to the network.
+/// instance and settings epoch. The surrounding status never goes to the network.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quality {

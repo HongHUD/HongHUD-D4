@@ -143,7 +143,7 @@ impl Reporter {
 
     pub(crate) fn configure(&mut self, sharing: Sharing) {
         let epoch = match sharing {
-            Sharing::Accepted(epoch) if notice().is_some() => epoch,
+            Sharing::Enabled(epoch) if notice().is_some() => epoch,
             _ => 0,
         };
         self.switch(epoch);
@@ -189,8 +189,7 @@ impl Reporter {
     }
 
     pub(crate) fn update(&mut self, state: &str, offline: bool) {
-        // An automatic update check can start before the first consent
-        // dialog. Count a terminal reply only within its original grant.
+        // Only count an update that began and ended while the same setting was active.
         if !self.update_pending || state == "progress" {
             return;
         }
@@ -275,7 +274,7 @@ impl Reporter {
         let path = self.settings.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         // Best effort. A timed-out POST may already have been counted. No
-        // retry, disk spool or automatic send after a later opt-in.
+        // retry, disk spool or automatic send after re-enabling.
         let worker = std::thread::Builder::new()
             .name("quality-report".into())
             .spawn(move || {
@@ -283,7 +282,7 @@ impl Reporter {
                     active != 0
                         && epoch.load(Ordering::Acquire) == active
                         && Settings::read(&path)
-                            .is_ok_and(|s| s.sharing == Sharing::Accepted(active))
+                            .is_ok_and(|s| s.sharing == Sharing::Enabled(active))
                         && epoch.load(Ordering::Acquire) == active
                 });
                 let _ = tx.send(());

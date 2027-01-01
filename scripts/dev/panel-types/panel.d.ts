@@ -9,6 +9,8 @@ interface PanelSettings {
   maxMb: number;
   qualityNotice?: {host:string; recipient:string; region:string} | null;
   qualityChoice?: boolean | null;
+  qualityStarted?: boolean;
+  qualityStopUnsaved?: boolean;
   path: string;
   error?: string | null;
   snapshotKey?: number;

@@ -116,6 +116,19 @@ try {
     if ([IO.File]::ReadAllText($settings) -cne ($deep.Substring(0,$deep.Length-1)+','+$grant+'}')) {
         throw 'Changed the active consent or its 64-bit epoch'
     }
+    $defaultOn = $grant.Replace('"enabled":true','"default_on":true')
+    [IO.File]::WriteAllText($settings,'{'+$defaultOn+'}')
+    Restore-Profile $live $archive $hash
+    if ([IO.File]::ReadAllText($settings) -cne ($deep.Substring(0,$deep.Length-1)+','+$defaultOn+'}')) {
+        throw 'Restoring settings changed the current reporting default'
+    }
+    $defaultArchive = "$work/default-on.zip"
+    $defaultHash = Save-Profile $live $defaultArchive
+    [IO.File]::WriteAllText($settings,'{"quality_sharing":{"enabled":false}}')
+    Restore-Profile $live $defaultArchive $defaultHash
+    if ((Read-Settings $settings).sharing -cne '"quality_sharing":{"enabled":false}') {
+        throw 'Restoring a default-on profile lost the current opt-out'
+    }
     $legacy = "$work/legacy.zip"
     $legacyHash = New-ProfileFixture $legacy @(,@('settings.json',('{'+$grant+'}')))
     [IO.File]::WriteAllText($settings,'{"quality_sharing":{"enabled":false}}')

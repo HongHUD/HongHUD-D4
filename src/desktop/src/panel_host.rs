@@ -156,13 +156,13 @@ impl PanelHost {
             }
             Command::Preference(change) => {
                 let withdrawing = matches!(change, command::Preference::QualitySharing(false));
-                let granting = matches!(change, command::Preference::QualitySharing(true));
+                let enabling = matches!(change, command::Preference::QualitySharing(true));
                 if withdrawing {
                     self.quality.configure(diagnostics_settings::Sharing::Declined);
                 }
                 let error = self.diagnostics.update(&json!(change));
-                if (granting && error.is_none())
-                    || !matches!(self.diagnostics.sharing(), diagnostics_settings::Sharing::Accepted(_))
+                if (enabling && error.is_none())
+                    || !matches!(self.diagnostics.sharing(), diagnostics_settings::Sharing::Enabled(_))
                 {
                     self.quality.configure(self.diagnostics.sharing());
                 }
@@ -210,6 +210,14 @@ impl PanelHost {
     }
 
     fn ready(&mut self) {
+        // A failed startup must not switch on reporting before the panel loads.
+        let mut settings_error = None;
+        if self.restoring.is_some() {
+            if let Err(error) = self.diagnostics.start_quality() {
+                settings_error = Some(format!("联网质量统计未开启，无法保存设置（{error}）"));
+            }
+            self.quality.configure(self.diagnostics.sharing());
+        }
         self.boss.command(&self.panel, world_boss::Command::Ready);
         if update::configured() {
             self.version_settings(None);
@@ -236,7 +244,7 @@ impl PanelHost {
                 STANDARD.encode(include_bytes!("../../../data/import-enUS.json.gz"))
             ),
         );
-        self.settings(None);
+        self.settings(settings_error);
         // Restore from disk before handling a command-line import. No online
         // revision lookup is implied by a cached guide or a prior selection.
         if let Some(restored) = self.restoring.take() {

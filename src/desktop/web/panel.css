@@ -253,12 +253,23 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 #forget-guide {width:min(400px,94vw);margin:auto}
 #forget-guide p {margin:var(--s3) 0;color:var(--muted)}
 #forget-guide form {display:flex;justify-content:flex-end;gap:var(--s2)}
-#settings,#quality-dialog {width:min(450px,calc(100% - 32px));max-height:calc(100dvh - 32px);overflow:auto;margin:auto}
+#settings {width:min(450px,calc(100% - 32px));max-height:calc(100dvh - 32px);overflow:auto;margin:auto}
+#settings form>.section-heading:first-child {position:sticky;top:calc(-1 * var(--s4));z-index:1;margin:calc(-1 * var(--s4)) calc(-1 * var(--s4)) var(--s3);padding:var(--s2) var(--s4);background:var(--panel);border-bottom:1px solid var(--line)}
 #settings fieldset {min-width:0}
+#settings :is(input,select,button,summary) {scroll-margin-top:calc(2 * var(--s6))}
+#quality-option {scroll-margin-top:calc(3 * var(--s6))}
+#settings-feedback {scroll-margin-bottom:var(--s4)}
+#quality-retry {margin-top:var(--s2);font-size:var(--fs-sm)}
 #settings fieldset+fieldset {margin-top:var(--s3)}
-#quality-dialog p {margin:var(--s3) 0;color:var(--muted);line-height:1.55;overflow-wrap:anywhere}
-#quality-dialog #quality-destination {color:var(--ivory)}
-.quality-actions {display:grid;grid-template-columns:1fr 1fr;gap:var(--s3);margin-top:var(--s4)}
+#quality-banner {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s1) var(--s3);padding:var(--s2) var(--s4);border-bottom:1px solid var(--line-hi);background:var(--panel);font-size:var(--fs-sm)}
+#quality-banner p {flex:1 1 360px;color:var(--text)}
+#quality-banner div {display:flex;align-items:center;gap:var(--s2);margin-left:auto}
+#quality-dismiss {font-size:var(--fs-lg);min-width:32px}
+#quality-details {margin-top:var(--s2);font-size:var(--fs-sm)}
+#quality-details summary {color:var(--accent-hi);cursor:pointer;padding-block:var(--s1)}
+#quality-details p {margin:var(--s2) 0;color:var(--muted);line-height:1.6;overflow-wrap:anywhere}
+#quality-details #quality-destination {color:var(--text)}
+#quality-privacy {text-decoration:underline;text-underline-offset:3px}
 .map-options {margin:0 0 var(--s2);padding:0 0 var(--s3);border:none;border-bottom:1px solid var(--line);min-width:0}
 .map-options legend {display:flex;align-items:center;gap:var(--s2);padding:0;font-weight:600}
 .map-options legend::before {content:"";width:9px;height:9px;border:2px solid var(--accent);border-radius:50%}

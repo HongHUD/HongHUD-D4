@@ -3,28 +3,34 @@ use crate::diagnostics_settings::QUALITY_KEY;
 use serde_json::json;
 
 #[test]
-fn logging_is_not_network_consent_and_a_changed_notice_invalidates_a_grant() {
+fn only_matching_settings_activate_counters_and_a_changed_notice_stops_them() {
     for doc in [
         json!({}),
         json!({"perf_telemetry":true}),
         json!({(QUALITY_KEY):true}),
+        json!({(QUALITY_KEY):{"default_on":true,"enabled":true,"notice":"one","epoch":2}}),
+        json!({(QUALITY_KEY):{"default_on":true,"notice":"one","epoch":0}}),
+        json!({(QUALITY_KEY):{"default_on":true,"notice":"one","epoch":"4"}}),
     ] {
-        assert_eq!(Sharing::read(&doc, Some("one")), Sharing::Unanswered);
+        assert_eq!(Sharing::read(&doc, Some("one")), Sharing::Inactive);
     }
     let doc = json!({(QUALITY_KEY):{"notice":"one","enabled":true,"epoch":42}});
-    assert_eq!(Sharing::read(&doc, Some("one")), Sharing::Accepted(42));
-    assert_eq!(Sharing::read(&doc, Some("two")), Sharing::Unanswered);
-    assert_eq!(Sharing::read(&doc, None), Sharing::Unanswered);
+    assert_eq!(Sharing::read(&doc, Some("one")), Sharing::Enabled(42));
+    assert_eq!(Sharing::read(&doc, Some("two")), Sharing::Inactive);
+    assert_eq!(Sharing::read(&doc, None), Sharing::Inactive);
     assert_eq!(
         Sharing::read(&json!({(QUALITY_KEY):{"enabled":false}}), Some("two")),
         Sharing::Declined
     );
+    for saved in [json!(false), json!({"enabled":false,"default_on":true,"notice":"one","epoch":2})] {
+        assert_eq!(Sharing::read(&json!({(QUALITY_KEY):saved}), Some("one")), Sharing::Declined);
+    }
     assert!(notice().is_none());
 }
 
 #[test]
 fn report_contains_only_known_counts_and_resets_on_withdrawal() {
-    let mut reporter = Reporter::new(Path::new("."), Sharing::Unanswered);
+    let mut reporter = Reporter::new(Path::new("."), Sharing::Inactive);
     let before = Instant::now();
     reporter.import("暗黑核", before, true);
     reporter.overlay_error();
@@ -70,8 +76,8 @@ fn report_contains_only_known_counts_and_resets_on_withdrawal() {
 }
 
 #[test]
-fn an_update_result_belongs_only_to_its_original_grant() {
-    let mut reporter = Reporter::new(Path::new("."), Sharing::Unanswered);
+fn an_update_result_belongs_only_to_its_original_epoch() {
+    let mut reporter = Reporter::new(Path::new("."), Sharing::Inactive);
     reporter.begin_update();
     reporter.switch(1);
     reporter.update("available", false);

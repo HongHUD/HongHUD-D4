@@ -126,6 +126,7 @@ fn preference_names_round_trip_to_the_shared_settings_contract() {
         (settings::MINI_KEY, json!(false)),
         (settings::WORLD_KEY, json!(true)),
         (settings::ENABLED_KEY, json!(true)),
+        (settings::QUALITY_KEY, json!(false)),
         (settings::DETAILS_KEY, json!(false)),
         (settings::MAX_MB_KEY, json!(5)),
     ] {

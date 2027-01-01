@@ -16,27 +16,32 @@ function createSettings(updateGearHint) {
   gameplayOnly.onchange = () => saveSettings({boss_gameplay_only:gameplayOnly.checked});
   $('open-scene-reports').onclick = () => send({open_scene_reports:true});
   $('open-log-directory').onclick = () => send({open_log_directory:true});
-  const dialog = $('quality-dialog');
-  let offered = false, choicePending = false;
-  /** @param {boolean} accepted */
-  function chooseQuality(accepted) {
-    if (choicePending) return;
+  const qualityCheck = $('quality-enabled'), qualityDetails = $('quality-details');
+  const banner = $('quality-banner'), stop = $('quality-stop'), retry = $('quality-retry');
+  let dismissed = false, choicePending = false;
+  /** @param {boolean} enabled */
+  function chooseQuality(enabled) {
+    if (qualityCheck.disabled) return;
     choicePending = true;
-    if (dialog.open) dialog.close();
-    saveSettings({quality_sharing:accepted});
+    saveSettings({quality_sharing:enabled});
   }
-  $('quality-review').onclick = () => dialog.showModal();
-  $('quality-privacy').onclick = () => send({open_privacy:true});
-  $('quality-stop').onclick = $('quality-decline').onclick = () => chooseQuality(false);
-  $('quality-agree').onclick = () => chooseQuality(true);
-  dialog.oncancel = event => {
-    event.preventDefault();
-    chooseQuality(false);
+  qualityCheck.onchange = () => chooseQuality(qualityCheck.checked);
+  stop.onclick = retry.onclick = () => chooseQuality(false);
+  $('quality-dismiss').onclick = () => {
+    dismissed = true;
+    banner.hidden = true;
   };
+  $('quality-review').onclick = () => {
+    $('settings').showModal();
+    qualityDetails.open = true;
+    qualityCheck.focus();
+    $('quality-option').scrollIntoView({block:'start'});
+  };
+  $('quality-privacy').onclick = () => send({open_privacy:true});
   const settingsInputs = [snapshotHotkey, gameplayOnly, detailsCheck, miniMapCheck, worldMapCheck,
-    diagnosticsCheck, diagnosticsLimit, $('quality-review'), $('quality-stop')];
+    diagnosticsCheck, diagnosticsLimit, qualityCheck, stop, retry];
   /** @param {PanelSettings} settings */
-  function diagnosticsSettings({enabled, maxMb, path, error, qualityNotice, qualityChoice, snapshotKey = 7, bossGameplayOnly = false, alwaysShowDetails = true, hellwyrmAvailable = false, hellwyrmMinimap = true, hellwyrmWorld = true}) {
+  function diagnosticsSettings({enabled, maxMb, path, error, qualityNotice, qualityChoice, qualityStarted = false, qualityStopUnsaved = false, snapshotKey = 7, bossGameplayOnly = false, alwaysShowDetails = true, hellwyrmAvailable = false, hellwyrmMinimap = true, hellwyrmWorld = true}) {
     $('hellwyrm-options').disabled = !hellwyrmAvailable;
     $('hellwyrm-unavailable').hidden = hellwyrmAvailable;
     $('hellwyrm-help').hidden = !hellwyrmAvailable;
@@ -50,25 +55,24 @@ function createSettings(updateGearHint) {
     diagnosticsCheck.checked = enabled;
     diagnosticsLimit.value = String(maxMb);
     for (const input of settingsInputs) input.disabled = false;
-    $('quality-review').hidden = !qualityNotice;
-    $('quality-stop').hidden = !qualityNotice || qualityChoice !== true;
+    retry.hidden = !qualityStopUnsaved;
+    qualityCheck.disabled = !qualityNotice;
+    qualityCheck.checked = !!qualityNotice && qualityChoice === true;
+    $('quality-option').hidden = qualityDetails.hidden = !qualityNotice;
+    banner.hidden = dismissed || !qualityStarted || !qualityCheck.checked;
     $('quality-state').textContent = !qualityNotice ? '此版本未接入统计服务，不会发送数据。' :
-      qualityChoice === true ? '已参与，可随时停止。' : '未参与。此选择与本地日志相互独立。';
-    if (qualityNotice) {
-      const {recipient, host, region} = qualityNotice;
-      $('quality-destination').textContent =
-        '接收方为' + recipient + '（' + host + '）。数据经 Cloudflare 网络传输，涉及跨境处理。处理地区为' + region + '。' +
-        (dialog.open && error ? error : '');
-      if (qualityChoice == null && !offered) {
-        offered = true;
-        dialog.showModal();
-      }
-    }
+      qualityCheck.checked ? '默认开启，可随时关闭。不会上传截图、攻略或本地日志。' :
+      qualityStopUnsaved ? '本次已关闭，重启前请重新保存。' :
+      qualityChoice === false ? '已关闭。不会发送统计，不影响本地日志或其他功能。' :
+      '统计未开启。请核对接收方和隐私说明后再开启。';
+    $('quality-destination').textContent = qualityNotice
+      ? '由' + qualityNotice.recipient + '（' + qualityNotice.host + '）接收，经 Cloudflare 跨境传输，在' + qualityNotice.region + '处理。'
+      : '';
     $('diagnostics-log-path').textContent = path;
     feedback.textContent = error || '';
     feedback.hidden = !error;
-    if (choicePending && error) {
-      // The first choice is made before the settings dialog has ever opened.
+    if (error && (choicePending || $('settings').open)) {
+      // The banner can switch off reporting without opening Settings.
       if (!$('settings').open) $('settings').showModal();
       feedback.scrollIntoView?.({block:'nearest'});
     }
