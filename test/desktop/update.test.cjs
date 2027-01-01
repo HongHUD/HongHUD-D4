@@ -10,7 +10,7 @@ const exec = require('node:util').promisify(execFile);
 const worker = path.resolve(__dirname, '../../src/desktop/src/update.ps1');
 const sign = path.resolve(__dirname, '../../scripts/release/Sign-UpdateManifest.ps1');
 
-test('signed feed and interrupted COS downloads', {skip:process.platform !== 'win32'}, async t => {
+test('signed update feed and interrupted portable downloads', {skip:process.platform !== 'win32'}, async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hud-update-'));
   t.after(() => fs.rm(dir,{recursive:true,force:true}));
   const data = crypto.randomBytes(100000), hash = crypto.createHash('sha256').update(data).digest('hex');
@@ -26,6 +26,31 @@ test('signed feed and interrupted COS downloads', {skip:process.platform !== 'wi
   const ps = (script,program='powershell.exe') => exec(program,
     ['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Command',"$ErrorActionPreference='Stop'; "+script],{env});
   await ps('& $env:S -Zip $env:Z -Version v1.2.3 -OutputFile $env:F','pwsh');
+  // Capture both requests from an install, stopping before any package is written.
+  const official = (await fs.readFile(path.join(path.dirname(worker),'update/official-base.txt'),'utf8')).trim();
+  const github = 'https://github.com/HongHUD/HongHUD-D4/releases';
+  Object.assign(env, {HUD_MODE:'install', HUD_VERSION:'v1.2.2', HUD_EXPECTED:'v1.2.3',
+    HUD_KEY:env.HONGHUD_UPDATE_PUBLIC_KEY, HUD_STAGE_ID:'a'.repeat(32), HUD_OFFICIAL_BASE:official,
+    HUD_ROOT:dir, HUD_CURRENT:dir, HUD_HOME:dir, HUD_CACHE:dir});
+  for (const base of [official, official+'/custom']) {
+    env.HUD_BASE = base+'/';
+    const {stdout} = await ps(`
+      . $env:W
+      $env:HUD_PARENT = $PID
+      $script:requests = @()
+      function Invoke-Transfer($primary, $alternate, $owner, $operation) {
+        $script:requests += @{url=$primary; mirror=[string]$alternate}
+        if ($owner) { throw 'Package requested' }
+        return ,([IO.File]::ReadAllBytes($env:F))
+      }
+      try { Run } catch { if ($_.Exception.Message -ne 'Package requested') { throw } }
+      $script:requests | ConvertTo-Json -Compress
+    `);
+    assert.deepEqual(JSON.parse(stdout), [
+      {url:base+'/latest.json', mirror:base===official ? github+'/latest/download/latest.json' : ''},
+      {url:base+'/packages/'+hash+'.zip', mirror:base===official ? github+'/download/v1.2.3/HongHUD-D4-v1.2.3-windows-x64.zip' : ''},
+    ]);
+  }
   let manifest = await fs.readFile(feed), honorRange = true, range;
   const server = http.createServer((req,res) => {
     if (req.url === '/latest.json') {

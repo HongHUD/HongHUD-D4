@@ -10,8 +10,8 @@ const {verifyManifest, packageName, synchronize} = require('./sync-quark.cjs');
 const repo = 'HongHUD/HongHUD-D4';
 const github = 'https://github.com/' + repo + '/releases';
 const site = 'https://honghud.app/api/releases/';
-const updates = 'https://brotherhong.com/updates';
 const root = path.resolve(__dirname, '../..');
+const updates = fs.readFileSync(path.join(root,'src/desktop/src/update/official-base.txt'),'utf8').trim();
 const git = (...args) => execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true}).trim();
 
 function plan(version, commit, text) {

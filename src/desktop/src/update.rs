@@ -20,9 +20,11 @@ pub const VERSION: &str = match option_env!("HONGHUD_VERSION") {
     None => concat!("v", env!("CARGO_PKG_VERSION")),
 };
 const STORE: &str = ".honghud-updates";
+// The release verifier reads this same file. Pass it to the worker even for a custom build.
+const OFFICIAL_BASE: &str = include_str!("update/official-base.txt").trim_ascii();
 const BASE: &str = match option_env!("HONGHUD_UPDATE_BASE") {
     Some(s) => s,
-    None => "https://brotherhong.com/updates",
+    None => OFFICIAL_BASE,
 };
 const KEY: &str = match option_env!("HONGHUD_UPDATE_PUBLIC_KEY") {
     Some(s) => s,
@@ -332,6 +334,7 @@ fn script_command(root: &Path, home: &Path, mode: &str, expected: &str) -> super
         .env("HUD_MODE", mode)
         .env("HUD_EXPECTED", expected)
         .env("HUD_BASE", BASE)
+        .env("HUD_OFFICIAL_BASE", OFFICIAL_BASE)
         .env("HUD_KEY", KEY)
         .env("HUD_VERSION", VERSION)
         .env("HUD_ROOT", installation(root))
