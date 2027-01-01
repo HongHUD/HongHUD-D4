@@ -8,6 +8,7 @@ struct Scores {
     art: [f32; 2],
     socket: Option<[f32; 2]>,
     tint: Option<[f32; 2]>,
+    gem_tint: Option<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -37,8 +38,13 @@ impl Scores {
                 let i = usize::from(slot);
                 self.art[i] >= 0.55 || self.socket.is_some_and(|s| s[i] >= 0.56)
             });
+        // Two gems can have almost the same silhouette. Use the colour of
+        // the insert itself only when the socket shape supports that slot.
+        let gem = self.gem_tint.and_then(|v| winner(v, 0.95, 0.50)).filter(|&slot| {
+            self.socket.is_some_and(|s| s[usize::from(slot)] >= 0.56)
+        });
         let mut found = Evidence::Unknown;
-        for side in [art, socket, tint].into_iter().flatten() {
+        for side in [art, socket, tint, gem].into_iter().flatten() {
             if matches!(found, Evidence::Slot(old) if old != side) {
                 return Evidence::Conflict;
             }
@@ -254,6 +260,7 @@ fn scores(
             }
         }
     }
+    let mut gem_tint = None;
     let socket = view.sockets.single_socket().and_then(|r| {
         let gem = (r.x + r.w / 2 + offset.0, r.y + r.h / 2 + offset.1);
         if !remember(gem, r.w / 2, r.h / 2) {
@@ -285,34 +292,48 @@ fn scores(
                 }
             }
         }
+        // The inner part of the measured socket and both paper-doll badges
+        // are already in the input stamp. Ignore their rims and item art.
+        if best.iter().any(|&v| v >= 0.56) {
+            gem_tint = compare_tint(frame, gem, slots, scale, Some(r.w.min(r.h) / 3));
+        }
         Some(best)
     });
     let header = (view.header.x + px(112.), view.title_rect.y + offset.1 + px(40.));
     let tint = remember(header, px(104.), px(40.))
-        .then(|| compare_tint(frame, header, slots, scale))
+        .then(|| compare_tint(frame, header, slots, scale, None))
         .flatten();
-    Some(Scores { art, socket, tint })
+    Some(Scores { art, socket, tint, gem_tint })
 }
 
-// Compare the hue of the equipped header and the two item backgrounds.
+// Compare like regions: item backgrounds or the centres of socketed gems.
 // Chroma direction is invariant to a neutral shade over the character panel.
-// Exclude the central socket, neutral text, the bezel and marginal badges.
 fn compare_tint(
     frame: &Frame<'_>,
-    header: Point,
+    reference: Point,
     slots: [Point; 2],
     scale: f32,
+    gem_radius: Option<i32>,
 ) -> Option<[f32; 2]> {
     let px = |n: i32| (scale * n as f32).round() as i32;
-    let hue = |(cx, cy): Point, half: i32, socket: bool| {
+    let hue = |(cx, cy): Point, slot: bool| {
         let (mut x, mut y, mut n) = (0f32, 0f32, 0f32);
         let mut area = 0;
-        for dy in (-40i32..=40).step_by(4) {
-            for dx in (-half..=half).step_by(4) {
-                if socket && dx * dx + dy * dy < 18 * 18 {
-                    continue;
-                }
-                let (u, v) = (cx + px(dx), cy + px(dy));
+        let (half, height, step) = if gem_radius.is_some() {
+            (6, 6, 1)
+        } else {
+            (if slot { 26 } else { 104 }, 40, 4)
+        };
+        for dy in (-height..=height).step_by(step) {
+            for dx in (-half..=half).step_by(step) {
+                let (u, v) = if let Some(radius) = gem_radius {
+                    if radius < 1 || dx * dx + dy * dy > half * half { continue; }
+                    let radius = if slot { px(18) * 2 / 3 } else { radius };
+                    (cx + dx * radius / half, cy + dy * radius / height)
+                } else {
+                    if slot && dx * dx + dy * dy < 18 * 18 { continue; }
+                    (cx + px(dx), cy + px(dy))
+                };
                 if !(0..frame.width as i32).contains(&u) || !(0..frame.height as i32).contains(&v) {
                     return None;
                 }
@@ -336,10 +357,10 @@ fn compare_tint(
             }
         }
         let norm = (x * x + y * y).sqrt();
-        (n * 3. >= area as f32 && norm >= 0.65 * n).then_some((x / norm, y / norm))
+        (n > 0. && n * 3. >= area as f32 && norm >= 0.65 * n).then(|| (x / norm, y / norm))
     };
-    let (a, b) = hue(header, 104, false)?;
-    let score = |point| hue(point, 26, true).map(|(x, y)| a * x + b * y);
+    let (a, b) = hue(reference, false)?;
+    let score = |point| hue(point, true).map(|(x, y)| a * x + b * y);
     Some([score(slots[0])?, score(slots[1])?])
 }
 
@@ -380,10 +401,13 @@ fn indistinguishable_or_conflicting_evidence_cannot_select_a_slot() {
         art: [0.; 2],
         socket: None,
         tint: Some([1., 0.]),
+        gem_tint: Some([0., 1.]),
     };
     assert_eq!(scores.evidence(), Evidence::Unknown);
     scores.tint = None;
     scores.socket = Some([1.; 2]);
+    assert_eq!(scores.evidence(), Evidence::Slot(true));
+    scores.gem_tint = Some([1.; 2]);
     assert_eq!(scores.evidence(), Evidence::Unknown);
     scores.art = [0., 1.];
     assert_eq!(scores.evidence(), Evidence::Slot(true));

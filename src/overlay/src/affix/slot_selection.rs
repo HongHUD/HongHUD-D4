@@ -54,18 +54,40 @@ impl Pair {
         self.slots().map(|(inset, cy, _)| (frame.width as i32 - px(inset), px(cy)))
     }
 
-    fn rails(self, frame: &Frame<'_>) -> [bool; 2] {
+    // Overlapping weapon controls do not always expose a complete rectangle
+    // to the generic slot detector. The entire confirmed control must lie
+    // outside the measured card, even allowing the rail search tolerance.
+    fn worn_direction(self, frame: &Frame<'_>, off: bool, edges: super::BodyEdges) -> Option<bool> {
+        if self == Self::Rings { return None; }
+        let x = self.centers(frame)[usize::from(off)].0;
+        let reach = ((75. / 2. + 3.) * frame.height as f32 / 1200.).ceil() as i32;
+        if x + reach <= edges.left { Some(true) }
+        else if x - reach >= edges.right { Some(false) }
+        else { None }
+    }
+
+    fn rails(self, frame: &Frame<'_>, direct: bool) -> [bool; 2] {
         // Same white side rails and base as the socketable-tab paper doll.
         // Anchor to the right of the client, never to the desktop pointer.
         let scale = frame.height as f32 / 1440.;
         let px = |f: f32| (f * scale).round() as i32;
         let rail = white_rail(frame.pixels, (frame.width, frame.height));
-        self.slots().map(|(inset, cy, half)| {
+        let slots = self.slots();
+        std::array::from_fn(|index| {
+            let (inset, cy, half) = slots[index];
             let (x, y) = (frame.width as i32 - px(inset), px(cy));
             let focused = |cx| {
                 rail(cx, y, true, -half) && rail(cx, y, true, half) && rail(cx, y, false, 61.)
             };
             if focused(x) { return true; }
+            // The dual-wield controls overlap in Template_CharacterPanel.
+            // A neighbour or tooltip can cover the inner rail. Only direct
+            // inspection may use the other three sides of the same outline.
+            if direct && self != Self::Rings {
+                let outer = if index == 0 { -half } else { half };
+                return rail(x, y, true, outer)
+                    && rail(x, y, false, -61.) && rail(x, y, false, 61.);
+            }
             // The paper doll can shift horizontally in a crafting panel. Search
             // a narrow band around the right anchor for the entire ring outline,
             // never widen a single edge test or borrow the adjacent slot's rim.
@@ -78,7 +100,7 @@ impl Pair {
 
     #[cfg(test)]
     fn worn(self, frame: &Frame<'_>) -> Option<bool> {
-        SlotChoice::resolve(self.rails(frame), true, PanelInput::KeyboardMouse, None, None).secondary
+        SlotChoice::resolve(self.rails(frame, true), true, PanelInput::KeyboardMouse, None, None).secondary
     }
 
     fn target(
@@ -277,7 +299,7 @@ impl AffixScanner {
             // miss. Its temporary lack of bounds cannot turn a key into proof.
             (!self.lone_worn && self.cards[1].opening.is_some()).then_some(Evidence::Unknown)
         });
-        let choice = SlotChoice::resolve(pair.rails(frame), self.lone_worn, input, alternate, comparison);
+        let choice = SlotChoice::resolve(pair.rails(frame, self.lone_worn), self.lone_worn, input, alternate, comparison);
         let mut changed = false;
         for (track, owner) in self.cards.iter_mut().zip(owners) {
             let Some(owner) = owner else { continue };
@@ -298,6 +320,16 @@ impl AffixScanner {
             }
             changed |= track.selected != next;
             track.selected = next;
+        }
+        if self.lone_worn && self.opens_right.is_none() && self.cards[0].active().is_some() {
+            if let (Some(off), Some(edges), [Some(card), None]) =
+                (choice.secondary, self.body_edges, self.card_bounds())
+            {
+                if super::slot_icon::single_body(frame.height, edges, card) {
+                    self.opens_right = pair.worn_direction(frame, off, edges);
+                    changed |= self.opens_right.is_some();
+                }
+            }
         }
         if changed {
             let result = match (pair, choice.secondary) {

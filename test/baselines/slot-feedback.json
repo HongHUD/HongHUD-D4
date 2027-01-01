@@ -1,0 +1,14 @@
+[
+  {
+    "id": "smith-equipped-offhand",
+    "sha256": "92e9b7ff4ca42aa0881d60d1c8429242852a2b66abdf3cff5955a026891c106e",
+    "client": [0, 0, 2560, 1440],
+    "targets": [11, null]
+  },
+  {
+    "id": "inventory-lower-ring",
+    "sha256": "03ff07fad6d5278ceebcf670343266c486e1fa06889f845bc3ac29d3f6937979",
+    "client": [0, 0, 2560, 1440],
+    "targets": [9, 9]
+  }
+]

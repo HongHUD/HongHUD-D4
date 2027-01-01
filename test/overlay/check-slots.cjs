@@ -1,5 +1,6 @@
 'use strict';
 // node check-slots.cjs --prepare logs cases.json
+// node check-slots.cjs --feedback original1.png original2.png selection.json cases.json [results.jsonl]
 // node check-slots.cjs logs cases.json selection.json results.jsonl [rapid-fresh.jsonl rapid-polls.jsonl]
 // --historical checks the old default-slot implementation. Current expectations
 // come from inspecting the equipped item and sockets, without an input trace.
@@ -14,12 +15,45 @@ if (historical) args.shift();
 const compared = require('../baselines/phase4-compared.json');
 const prepare = args[0] === '--prepare';
 if (prepare) args.shift();
-assert(prepare ? args.length === 2 : args.length === 4 || (!historical && args.length === 6),
-  'See check-slots.cjs for usage');
 const [logs, cases, selection, output] = args;
 const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const lines = file => fs.readFileSync(file, 'utf8').trimEnd().split(/\r?\n/).map(line => JSON.parse(line));
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+// Player-confirmed full clients, no pointer or key trace. Target indices
+// refer only to the pinned offline guide used by the original slot checks.
+if (args[0] === '--feedback') {
+  assert(!historical && !prepare && [5,6].includes(args.length));
+  const [,first,second,guide,manifest,result] = args;
+  const pins = require('../baselines/slot-feedback.json');
+  assert.equal(hash(guide), base.selectionSha256, 'Different slot guide');
+  const originals = pins.map(({id,client,sha256},i) => {
+    const file = path.resolve([first,second][i]);
+    assert.equal(hash(file),sha256,id);
+    return {id, path:file, client, expected:'left', expect_panel:true};
+  });
+  if (!result) fs.writeFileSync(manifest, JSON.stringify(originals), {flag:'wx'});
+  else {
+    assert.deepEqual(json(manifest), originals);
+    const rows = lines(result);
+    assert.deepEqual(rows.map(r=>r.id), pins.map(p=>p.id));
+    for (const [i, row] of rows.entries()) {
+      assert.deepEqual(row.targets, pins[i].targets, row.id);
+      assert.equal(row.choice.secondary, true, row.id);
+      assert.equal(row.new, 'left', row.id);
+      for (const draw of [row.paint, row.text_paint]) {
+        assert.ok(draw?.ink > 0, row.id);
+        assert.deepEqual(draw.bounds, draw.layout, row.id);
+        const [x,y,w,h] = draw.bounds;
+        assert(x >= 0 && y >= 0 && y+h <= originals[i].client[3] &&
+          row.new_cards.filter(Boolean).every(([left])=>x+w <= left), row.id);
+      }
+    }
+    console.log('Verified both original slots, target cards and text layouts');
+  }
+  process.exit(0);
+}
+assert(prepare ? args.length === 2 : args.length === 4 || (!historical && args.length === 6),
+  'See check-slots.cjs for usage');
 const runs = new Map();
 for (const [name, pins] of Object.entries(base.runs)) {
   const events = path.join(logs, name, 'events.jsonl');
