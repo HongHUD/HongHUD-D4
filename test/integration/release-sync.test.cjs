@@ -7,6 +7,7 @@ const {createHash} = require('node:crypto');
 const {plan,prepare,verifyRelease,verifyDownloads,verifyWhenReady} = require('../../scripts/release/release.cjs');
 const {validateNotes} = require('../../scripts/release/prepare-release.cjs');
 const {verifyManifest,packageName} = require('../../scripts/release/sync-quark.cjs');
+const updates = 'https://updates.honghud.app/updates';
 
 test('an annotated tag is bound to the reviewed main commit and exact notes',t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'release-test-'));
@@ -68,8 +69,8 @@ test('post-publication verification requires matching signature, ZIP, checksum, 
   const signed=JSON.stringify(require('../fixtures/release/v008-manifest.json'));
   const {version,size,sha256}=verifyManifest(signed);
   const root='https://github.com/HongHUD/HongHUD-D4/releases';
-  const updates='https://brotherhong.com/updates';
-  assert.ok(fs.readFileSync(path.resolve(__dirname,'../../src/desktop/src/update.rs'),'utf8').includes(updates));
+  const config=path.resolve(__dirname,'../../src/desktop/src/update/official-base.txt');
+  assert.equal(fs.readFileSync(config,'utf8').trim(),updates);
   let name=packageName(version,true), visible=true, fallback=false, wrongHash=false, wrongSize=false;
   const entry={tag:version,date:'2026-12-01',zh:['说明']};
   let announcement=entry;
@@ -131,7 +132,7 @@ test('official ZIP verification compares the resumed tail with a complete stream
   const sha256=createHash('sha256').update(bytes).digest('hex');
   const item={size:bytes.length,sha256};
   const start=bytes.length-4096;
-  const url='https://brotherhong.com/updates/packages/'+sha256+'.zip';
+  const url=updates+'/packages/'+sha256+'.zip';
   const github='https://github.com/HongHUD/HongHUD-D4/releases/download/v1.2.3/'+packageName('v1.2.3');
   let mode='normal';
   const fetched=t.mock.method(globalThis,'fetch',async (target,opts)=>{

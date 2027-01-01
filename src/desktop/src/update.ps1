@@ -93,7 +93,7 @@ function Run {
             $version = $m.version
             $file = Join-Path $cache "$($m.sha256).part"
             if ([IO.File]::Exists($file)) { Assert-LocalItem $file }
-            $mirror = if ($base -ceq $Official) { "$Releases/download/$version/HongHUD-D4-$version-windows-x64.zip" }
+            $mirror = Get-UpdateMirror $base $version
             Download "$base/packages/$($m.sha256).zip" $file $m.size $m.sha256 $parent $mirror
         }
         try {

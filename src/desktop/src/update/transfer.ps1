@@ -1,6 +1,11 @@
 # Windows PowerShell 5.1. Only the official service may fall back to GitHub.
-$Official = 'https://brotherhong.com/updates'
 $Releases = 'https://github.com/HongHUD/HongHUD-D4/releases'
+
+function Get-UpdateMirror([string]$base, [string]$version) {
+    if (!$base -or ![StringComparer]::Ordinal.Equals($base, $env:HUD_OFFICIAL_BASE)) { return }
+    if (!$version) { return "$Releases/latest/download/latest.json" }
+    return "$Releases/download/$version/HongHUD-D4-$version-windows-x64.zip"
+}
 
 function Get-UpdateDigest([string]$Path, [IO.Stream]$Stream) {
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -139,7 +144,7 @@ function Invoke-Transfer($primary, $alternate, $owner, [scriptblock]$operation) 
 
 function Manifest($base, $key) {
     $script:status.stage = 'manifest'
-    $mirror = if ($base -ceq $Official) { "$Releases/latest/download/latest.json" }
+    $mirror = Get-UpdateMirror $base
     $bytes = Invoke-Transfer "$base/latest.json" $mirror $null {
         param($url)
         $res = Get-ReleaseResponse $url

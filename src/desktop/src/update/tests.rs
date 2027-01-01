@@ -3,6 +3,25 @@ use crate::selection_tests::TestHome;
 use serde_json::json;
 
 #[test]
+fn worker_receives_the_selected_source_and_the_official_fallback_boundary() {
+    let home = TestHome::new();
+    let root = home.0.join("portable");
+    let cmd = script_command(&root, &home.0, "check", "").unwrap();
+    let value = |name: &str| {
+        cmd.get_envs()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value?.to_str())
+    };
+    let official = include_str!("official-base.txt").trim();
+    assert_eq!(value("HUD_OFFICIAL_BASE"), Some(official));
+    assert_eq!(
+        value("HUD_BASE"),
+        Some(option_env!("HONGHUD_UPDATE_BASE").unwrap_or(official))
+    );
+    fs::remove_dir_all(home.0.join("updates")).unwrap();
+}
+
+#[test]
 fn pin_is_offline_and_scoped_to_the_installation() {
     let home = TestHome::new();
     let root = home.0.join("portable");

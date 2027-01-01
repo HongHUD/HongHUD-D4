@@ -1,6 +1,8 @@
 # Windows 便携版更新
 
-便携版通过 HTTPS 获取签名清单。点击「更新并重启」后，客户端使用内置 RSA 公钥验证签名，下载对应的 ZIP 并核对文件大小和 SHA-256。验证通过后才解压并切换版本。商店版通过 Microsoft Store 更新。
+便携版默认通过 HTTPS 从 Oracle 获取[签名清单](https://updates.honghud.app/updates/latest.json)，使用内置 RSA 公钥验签。点击「更新并重启」后，客户端下载对应的 ZIP，核对文件大小和 SHA-256，通过后才解压并切换版本。商店版通过 Microsoft Store 更新。
+
+客户端与发布核验共用[主源地址](../src/desktop/src/update/official-base.txt)。已发布的 v0.0.11 仍访问旧地址，且不跟随重定向。迁移期间需保留旧服务。
 
 固定版本后停止启动检查。下载遇到断连或服务暂时不可用时，最多重试三次并续传。官方源可切换至同版本的 [GitHub Release](https://github.com/HongHUD/HongHUD-D4/releases)。限流时遵守等待时间或改用其他源。签名、包大小或摘要不符即停止。自建源不会回退到官方源。
 
