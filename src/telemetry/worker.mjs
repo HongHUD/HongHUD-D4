@@ -1,4 +1,6 @@
 // Cloudflare Worker, independent of the website and updater. No public reads.
+import {validOperations,recordOperations} from './operations.mjs';
+
 const limits = Object.freeze({
   sessions: 1, overlay_error: 100, update_ok: 100, update_failed: 100,
   d2core_ok: 500, d2core_failed: 500, maxroll_ok: 500, maxroll_failed: 500,
@@ -28,10 +30,10 @@ function valid(report, allowed) {
       Object.hasOwn(limits,k) && Number.isSafeInteger(n) && n > 0 && n <= limits[k]);
 }
 
-async function readBody(request) {
+async function readBody(request, limit) {
   const reader = request.body?.getReader();
   if (!reader) return null;
-  const bytes = new Uint8Array(2048);
+  const bytes = new Uint8Array(limit);
   let n = 0;
   try {
     for (;;) {
@@ -48,21 +50,33 @@ async function readBody(request) {
 const reply = status => new Response(null,{status,headers:{'Cache-Control':'no-store'}});
 
 export default {
+  async scheduled(_event, env) {
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM daily WHERE day < date('now','-29 days')"),
+      env.DB.prepare("DELETE FROM operations_daily WHERE day < date('now','-60 days')"),
+    ]);
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.protocol !== 'https:' || url.pathname !== '/v1/quality' || url.search) return reply(404);
+    const operations = url.pathname === '/v2/quality';
+    if (url.protocol !== 'https:' || (!operations && url.pathname !== '/v1/quality') || url.search) return reply(404);
     if (request.method !== 'POST') return reply(405);
     if (request.headers.get('Content-Type') !== 'application/json' ||
         request.headers.has('Content-Encoding') || request.headers.has('Cookie') ||
         request.headers.has('Authorization')) return reply(415);
-    const allowed = typeof env.ALLOWED_RELEASES === 'string'
-      ? env.ALLOWED_RELEASES.split(',').map(v => v.trim()).filter(Boolean) : [];
+    const list = operations ? env.OPERATIONS_RELEASES : env.ALLOWED_RELEASES;
+    const allowed = typeof list === 'string' ? list.split(',').map(v=>v.trim()).filter(Boolean) : [];
     if (!env.DB || !env.RATE_LIMIT || !allowed.length || allowed.length > 16 ||
         !allowed.every(stable)) return reply(503);
     try {
       // A per-location brake, not an identity, authentication or global billing cap.
-      if (!(await env.RATE_LIMIT.limit({key:'quality'})).success) return reply(429);
-      const report = await readBody(request);
+      if (!(await env.RATE_LIMIT.limit({key:operations ? 'operations' : 'quality'})).success) return reply(429);
+      const report = await readBody(request,operations ? 4096 : 2048);
+      if (operations) {
+        if (!validOperations(report,allowed)) return reply(400);
+        const result = await recordOperations(env.DB,report);
+        return reply(result.success ? 204 : 503);
+      }
       if (!valid(report,allowed)) return reply(400);
       const {version,channel,counts} = report;
       const result = await env.DB.prepare(upsert).bind(version,channel,...keys.map(k => counts[k] ?? 0)).run();

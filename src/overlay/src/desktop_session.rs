@@ -933,6 +933,23 @@ impl DesktopSession {
         }
         let mut status = Snapshot::next(status, self.last_status.as_ref());
         status.quality = quality;
+        self.write_snapshot(status);
+    }
+
+    // Publish the last partial minute before the desktop consumes the final reply.
+    pub fn finish_quality(&mut self) {
+        if self.instance.is_none() { return; }
+        let Some(quality) = self.quality.finish() else { return };
+        let Some(mut status) = self.last_status.take() else { return };
+        if status.quality == Some(quality) {
+            self.last_status = Some(status);
+            return;
+        }
+        status.quality = Some(quality);
+        self.write_snapshot(status);
+    }
+
+    fn write_snapshot(&mut self, status: Snapshot) {
         let Ok(data) = serde_json::to_vec(&status) else {
             return;
         };

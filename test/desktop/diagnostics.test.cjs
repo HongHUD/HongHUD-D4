@@ -136,6 +136,9 @@ test('default quality reporting is announced without a modal or an affirmative I
   const html = source('panel.html');
   assert.match(html,/id="quality-enabled"[^>]+disabled/);
   assert.doesNotMatch(html,/quality-dialog|同意并开启/);
+  for(const notice of ['活跃与回访间隔','窗口尺寸和输入方式','显存区间','60 个完整 UTC 日和当天','设备标识']){
+    assert.ok(html.includes(notice),notice);
+  }
   const banner = byId('quality-banner'), check = byId('quality-enabled');
   apply();
   assert.equal(byId('settings').open,false);

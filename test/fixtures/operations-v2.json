@@ -1,0 +1,14 @@
+{
+  "schema": 2, "version": "v1.2.3", "channel": "portable", "day": 21003,
+  "counts": {
+    "sessions": 1, "active": 1, "first_seen": 1, "initial_empty": 1,
+    "maxroll_ok": 1, "import_lt2": 1, "preview_open": 1, "preview_apply": 1,
+    "guide_activate": 1, "class_rogue": 1, "tab_boards": 1,
+    "foreground_seconds": 60, "shown_seconds": 15, "input_controller": 50, "input_unknown": 10,
+    "height_1440": 60, "aspect_standard": 60, "show_paragon": 3,
+    "fresh": 5, "grab_lt4": 4, "grab_16_33": 1, "ocr_fast": 2, "ocr_error": 1,
+    "update_failed": 1, "update_check_error": 1, "fail_timeout": 1,
+    "overlay_error": 1, "overlay_exit_error": 1,
+    "end_shown": 1, "closed_seconds": 315, "duration_5_30": 1
+  }
+}

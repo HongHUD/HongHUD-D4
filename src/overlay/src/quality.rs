@@ -1,4 +1,6 @@
 //! Quality counters passed to the owning desktop. No networking or file I/O.
+mod usage;
+pub(crate) use usage::Meter;
 use crate::{capture::CaptureStatus, diagnostics_settings::Sharing, session::Quality};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -55,14 +57,21 @@ impl Counters {
         self.generation.store(old.wrapping_add(if active { 2 } else { 1 }), Ordering::Release);
     }
 
-    fn count(&self, ticket: u64, field: impl FnOnce(&mut Quality) -> &mut u32) {
-        // A publisher copying counters must never block capture.
+    fn add(&self, ticket: u64, update: impl FnOnce(&mut Quality)) {
+        // No disk access and no blocking in the capture or OCR threads.
         let Ok(mut data) = self.totals.try_lock() else { return };
         if let Some(totals) = data.as_mut().filter(|_| self.ticket() == Some(ticket)) {
-            let n = field(totals);
-            *n = n.saturating_add(1);
+            update(totals);
         }
     }
+
+    fn count(&self, ticket: u64, field: impl FnOnce(&mut Quality) -> &mut u32) {
+        self.add(ticket, |totals| increment(field(totals)));
+    }
+}
+
+fn increment(n: &mut u32) {
+    *n = n.saturating_add(1);
 }
 
 pub(super) fn set_sharing(choice: Sharing) {
@@ -73,14 +82,31 @@ pub(super) fn pause() {
     COUNTERS.configure(None);
 }
 
-pub(super) fn capture(status: CaptureStatus) {
-    let Some(ticket) = COUNTERS.ticket() else { return };
-    COUNTERS.count(ticket, |s| match status {
-        CaptureStatus::NewFrame => &mut s.fresh,
-        CaptureStatus::Unchanged => &mut s.unchanged,
-        CaptureStatus::InvalidFrame => &mut s.invalid,
-        CaptureStatus::Error => &mut s.capture_error,
-    });
+pub(super) fn begin_grab() -> Option<Measurement> {
+    Some(Measurement(COUNTERS.ticket()?, Instant::now()))
+}
+
+impl Measurement {
+    pub(super) fn captured(self, status: CaptureStatus) {
+        let ms = self.1.elapsed().as_millis();
+        COUNTERS.add(self.0, |s| {
+            increment(match status {
+                CaptureStatus::NewFrame => &mut s.fresh,
+                CaptureStatus::Unchanged => &mut s.unchanged,
+                CaptureStatus::InvalidFrame => &mut s.invalid,
+                CaptureStatus::Error => &mut s.capture_error,
+            });
+            // Only time polls delivering a new frame. Empty polls would hide slow captures.
+            if status == CaptureStatus::NewFrame {
+                increment(match ms {
+                    0..4 => &mut s.grab_lt4,
+                    4..16 => &mut s.grab_4_16,
+                    16..33 => &mut s.grab_16_33,
+                    _ => &mut s.grab_33_plus,
+                });
+            }
+        });
+    }
 }
 
 pub(super) struct Measurement(u64, Instant);
@@ -109,6 +135,11 @@ pub(super) struct Publication {
 
 impl Publication {
     pub(super) fn current(&mut self) -> Option<Quality> {
+        self.read(&COUNTERS)
+    }
+
+    pub(super) fn finish(&mut self) -> Option<Quality> {
+        self.updated = None;
         self.read(&COUNTERS)
     }
 

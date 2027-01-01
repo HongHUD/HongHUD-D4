@@ -6,6 +6,7 @@ use crate::{
     guide_import, message, shelf, show_shelf, source_view, ui, Level, Result, Source,
 };
 use serde_json::{json, Value};
+use crate::quality::ImportOutcome;
 use std::time::{Duration, Instant};
 use wry::WebView;
 
@@ -92,6 +93,14 @@ impl<V> Imports<V> {
 
 impl PanelHost {
     pub(super) fn cancel_import(&mut self) {
+        if self.imports.loading(self.imports.ticket)
+            .is_some_and(|p| !p.site.article && self.quality.includes(p.started)) {
+            self.quality.action("import_cancel");
+        }
+        self.cancel_pending();
+    }
+
+    fn cancel_pending(&mut self) {
         self.verification.set_visible(false);
         self.imports.begin();
     }
@@ -136,9 +145,9 @@ impl PanelHost {
         };
         if pending.started.elapsed() > Duration::from_secs(limit) {
             if !pending.site.article {
-                self.quality.import(pending.site.label, pending.started, false);
+                self.quality.import(pending.site.label, pending.started, ImportOutcome::Timeout);
             }
-            self.cancel_import();
+            self.cancel_pending();
             self.diagnostics.record(
                 Level::Warn,
                 "desktop_import_timeout",
@@ -163,6 +172,7 @@ impl PanelHost {
         let mut site = match Source::parse(input) {
             Ok(site) => site,
             Err(e) => {
+                self.quality.action("import_invalid");
                 message(&self.panel, &e.to_string(), false);
                 return;
             }
@@ -179,6 +189,8 @@ impl PanelHost {
             if let Some((build, index)) = self.cached_plan(&site) {
                 self.diagnostics.record(Level::Info, "desktop_import_cached", site.label);
                 guide_import::preview(&self.panel, ticket, &build, Some(index), true, false);
+                self.quality.action("import_cached");
+                self.quality.action("preview_open");
                 self.imports.offer(build, true);
                 return;
             }
@@ -205,7 +217,7 @@ impl PanelHost {
                 })));
             }
             Err(e) => {
-                if !site.article { self.quality.import(site.label, started, false); }
+                if !site.article { self.quality.import(site.label, started, ImportOutcome::View); }
                 self.diagnostics.record(Level::Error, "desktop_import_view_failed", site.label);
                 message(&self.panel, &e.to_string(), false);
             }
@@ -232,7 +244,12 @@ impl PanelHost {
         } else {
             self.preview_import(ticket, site, request, raw)
         };
-        if !article { self.quality.import(label, started, result.is_ok()); }
+        if !article {
+            self.quality.import(label, started, if result.is_ok() { ImportOutcome::Read } else { ImportOutcome::Data });
+            if result.is_ok() && self.imports.busy() && self.quality.includes(started) {
+                self.quality.action("preview_open");
+            }
+        }
         if let Err(e) = result {
             self.diagnostics.record(Level::Warn, if article { "desktop_article_failed" } else { "desktop_import_failed" }, label);
             // Provider errors can contain arbitrary account or guide text.
@@ -331,15 +348,22 @@ impl PanelHost {
             return;
         };
         let Some(index) = choice.choose_index else {
+            self.quality.action("preview_cancel");
             return ui(&self.panel, "dismissOffer()");
         };
+        let outcome = if choice.save_update && !offer.cached && offer.build["bd"] != self.current["bd"] {
+            "preview_save"
+        } else if choice.favorite_only { "preview_star" } else { "preview_apply" };
         if let Err(error) = self.accept(&offer, index, &choice) {
+            self.quality.action("preview_error");
             // Keep the original ticket so the user can retry or cancel.
             self.imports.step = Some(Step::Offered(offer));
             ui(
                 &self.panel,
                 &format!("offerError({})", json!(error.to_string())),
             );
+        } else {
+            self.quality.action(outcome);
         }
     }
 

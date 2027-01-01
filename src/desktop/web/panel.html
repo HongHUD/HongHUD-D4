@@ -18,7 +18,7 @@
 </header>
 <div id="update-message" role="status" hidden></div>
 <section id="quality-banner" aria-label="联网质量统计提示" hidden>
-  <p role="status">联网质量统计已默认开启。发送版本、渠道和运行统计，不上传截图或日志。</p>
+  <p role="status">联网质量统计已默认开启。发送活跃、功能使用和性能统计，不上传截图或日志。</p>
   <div>
     <button type="button" class="quiet" id="quality-review" aria-controls="settings" aria-haspopup="dialog">查看说明</button>
     <button type="button" class="secondary" id="quality-stop">关闭统计</button>
@@ -239,15 +239,16 @@
     </fieldset>
     <fieldset class="map-options">
       <legend>联网质量统计</legend>
-      <label id="quality-option" class="check-option" hidden><input type="checkbox" id="quality-enabled" aria-describedby="quality-state" disabled>发送运行质量统计</label>
+      <label id="quality-option" class="check-option" hidden><input type="checkbox" id="quality-enabled" aria-describedby="quality-state" disabled>发送使用与运行质量统计</label>
       <p class="settings-detail" id="quality-state">此版本未接入统计服务，不会发送数据。</p>
       <button type="button" class="secondary" id="quality-retry" hidden>重新保存关闭选择</button>
       <details id="quality-details" hidden>
         <summary>发送内容与隐私说明</summary>
-        <p>助手约每小时及退出时发送版本、渠道、会话数、导入与更新结果、悬浮层异常次数、捕获和识别次数及识别耗时区间，用于排查故障。</p>
-        <p>不发送截图、识别文字、攻略、角色名、账号、日志或设备标识。接收服务可见网络 IP。</p>
+        <p>用于了解功能使用、回访和运行质量。开启约一分钟后、之后约每小时、跨日及退出时，按需发送日期、版本、渠道与以下统计。</p>
+        <p>包括活跃与回访间隔、会话时长、攻略职业与操作、指引展示、窗口尺寸和输入方式分布、导入与更新结果、异常次数、捕获与识别耗时，以及悬浮层 CPU、内存与显存区间。</p>
+        <p>首次与上次活跃日期只记录在本机。关闭后清除本机回访记录和待发计数。不发送截图、识别文字、攻略内容、角色名、账号、日志或设备标识。接收服务可见网络 IP。</p>
         <p id="quality-destination"></p>
-        <p>按天汇总，报表保留 30 天，备份可能延后清除。未成年人请关闭统计。关闭后清空待发数据，已发请求无法撤回。</p>
+        <p>按天汇总，保留最近 60 个完整 UTC 日和当天，备份可能延后清除。已发请求无法撤回。未成年人请关闭统计。</p>
         <button type="button" class="quiet" id="quality-privacy">查看隐私说明和联系方式</button>
       </details>
     </fieldset>

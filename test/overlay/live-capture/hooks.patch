@@ -23,8 +23,8 @@ diff --git a/src/overlay/src/runtime/live.rs b/src/overlay/src/runtime/live.rs
 diff --git a/src/overlay/src/runtime/live/surface.rs b/src/overlay/src/runtime/live/surface.rs
 --- a/src/overlay/src/runtime/live/surface.rs
 +++ b/src/overlay/src/runtime/live/surface.rs
-@@ -123,2 +123,3 @@
-         );
+@@ -109,2 +109,3 @@
+         if window.changed { self.usage.reset(); }
 +        layer.tick = layer.probe.begin(foreground, window.changed, layer.overlay.visibility.requested(), controls.visible);
          let capture_target = window.capture_target();
 @@ -165,2 +166,3 @@
@@ -109,8 +109,8 @@ diff --git a/src/overlay/src/runtime/live/presentation.rs b/src/overlay/src/runt
 diff --git a/src/overlay/src/runtime/live/publication.rs b/src/overlay/src/runtime/live/publication.rs
 --- a/src/overlay/src/runtime/live/publication.rs
 +++ b/src/overlay/src/runtime/live/publication.rs
-@@ -158,2 +158,4 @@
-         }
+@@ -165,2 +165,4 @@
+         );
 +        let (show,guidance) = (publication.show,publication.guidance);
 +        let runtime::Display { pose:display, affixes:affix_views, feedback, .. } = publication.content;
          guide.publish(

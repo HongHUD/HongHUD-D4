@@ -89,6 +89,7 @@ type PanelCommand =
   | SettingChange
   | {open_log_directory: true}
   | {open_privacy: true}
+  | {usage_tab: 'gear'|'skills'|'boards'|'merc'|'warplan'|'compare'; build_key:number}
   | ({guide: string; build_key?: number} & ShelfAction)
   | {refresh: true; build_key: number}
   | {restore: true; build_key: number}

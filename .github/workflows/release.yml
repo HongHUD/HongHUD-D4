@@ -58,6 +58,13 @@ jobs:
           HONGHUD_QUALITY_NOTICE: ${{ github.event_name == 'push' && steps.ver.outputs.stable == 'true' && vars.QUALITY_NOTICE || '' }}
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:VERSION -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and !$env:HONGHUD_UPDATE_PUBLIC_KEY) { throw 'Missing UPDATE_PUBLIC_KEY' }
+          if ($env:HONGHUD_QUALITY_NOTICE) {
+            $env:HONGHUD_PREFLIGHT_VERSION = $env:VERSION
+            $case = 'quality::tests::portable_release_notice_matches_runtime'
+            $result = cargo test --locked --manifest-path src/desktop/Cargo.toml $case -- --exact --color never --format pretty
+            $result | Out-Host
+            if ($LASTEXITCODE -or $result -cnotcontains "test $case ... ok") { throw 'Portable telemetry notice check failed' }
+          }
           ./scripts/build/Build-HongHUD.ps1 -Version $env:VERSION
           $file = "HongHUD-D4-$env:VERSION-windows-x64.zip"
           $hash = (Get-FileHash -LiteralPath "dist/$file" -Algorithm SHA256).Hash
@@ -75,7 +82,7 @@ jobs:
       - name: Test desktop settings and updater
         shell: pwsh
         run: |
-          node --test test/desktop/update.test.cjs test/desktop/diagnostics.test.cjs test/integration/quality.test.cjs
+          node --test test/desktop/update.test.cjs test/desktop/diagnostics.test.cjs test/integration/quality.test.cjs test/integration/operations.test.cjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src/desktop/Cargo.toml
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
