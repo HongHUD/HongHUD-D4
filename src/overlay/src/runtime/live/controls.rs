@@ -113,6 +113,7 @@ impl Guide {
         let map_options_changed = overlay.hellwyrm.set_options(settings.hellwyrm);
         layer.need_redraw |= map_options_changed;
         if overlay.set_always_show_details(self.desktop.is_some() && settings.always_show_details) {
+            work.jobs.cards.cancel_manual_comparison();
             layer.need_redraw = true;
             work.page.affix_help_until = None;
         }
@@ -123,6 +124,7 @@ impl Guide {
         let event = match overlay
             .poll_events(has_details, primary.is_some_and(|v| v.choices.len() > 1))
         {
+            OverlayEvent::AffixHelp if work.jobs.cards.cancel_manual_comparison() => OverlayEvent::Changed,
             OverlayEvent::AffixHelp if work.page.mode != WorkMode::Equipment => OverlayEvent::None,
             event => event,
         };

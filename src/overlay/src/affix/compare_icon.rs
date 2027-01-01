@@ -48,8 +48,8 @@ impl Scores {
     }
 }
 
-// The OCR stamp also covers measured socket regions. Reuse only while
-// tracking that same equipped item, on the same surface, at the same offset.
+// The OCR generation protects text, not the tooltip artwork or the two
+// equipped icons behind it. Either can change without moving the lettering.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
     generation: u64,
@@ -60,9 +60,57 @@ struct Key {
 }
 
 #[derive(Default)]
-pub(super) struct Comparison(Option<(Key, Evidence)>);
+pub(super) struct Comparison {
+    cached: Option<(Key, Evidence)>,
+    inputs: InputStamp,
+}
+
+// One comparison only. Keep the original bytes in one allocation and check
+// them by row on a fresh capture. A poll of that capture needs no pixel work.
+#[derive(Default)]
+struct InputStamp {
+    rows: Vec<std::ops::Range<usize>>,
+    bytes: Vec<u8>,
+}
+
+impl InputStamp {
+    fn remember(&mut self, source: &[u8], row: std::ops::Range<usize>) {
+        self.bytes.extend_from_slice(&source[row.clone()]);
+        self.rows.push(row);
+    }
+
+    fn matches(&self, source: &[u8]) -> bool {
+        let mut bytes = self.bytes.as_slice();
+        !self.rows.is_empty() && self.rows.iter().all(|row| {
+            let (expected, rest) = bytes.split_at(row.len());
+            bytes = rest;
+            source.get(row.clone()) == Some(expected)
+        })
+    }
+}
+
+#[test]
+fn comparison_cache_requires_all_recorded_byte_ranges() {
+    // Pure slice equality, without a capture, clock or inferred image labels.
+    let mut stamp = InputStamp::default();
+    let input = b"one:ignored:two";
+    assert!(!stamp.matches(input));
+    stamp.remember(input, 0..3);
+    stamp.remember(input, 12..15);
+    assert!(stamp.matches(input));
+    assert!(stamp.matches(b"one:changed:two"));
+    assert!(!stamp.matches(b"ONE:ignored:two"));
+    assert!(!stamp.matches(b"one:ignored:TWO"));
+    assert!(!stamp.matches(b"one:ignored:tw"));
+}
 
 impl Comparison {
+    pub(super) fn observe(&mut self, pixels: &[u8], size: (usize, usize)) {
+        if self.cached.is_some_and(|(key, _)| key.size != size || !self.inputs.matches(pixels)) {
+            self.cached = None;
+        }
+    }
+
     pub(super) fn inspect(
         &mut self,
         frame: &Frame<'_>,
@@ -71,7 +119,7 @@ impl Comparison {
         alternate: Option<bool>,
     ) -> Evidence {
         let (Some(cache), Some(view)) = (&track.cached, track.views.first()) else {
-            self.0 = None;
+            self.cached = None;
             return Evidence::Unknown;
         };
         let key = Key {
@@ -81,18 +129,20 @@ impl Comparison {
             slots,
             alternate,
         };
-        if let Some((_, evidence)) = self.0.filter(|(k, _)| *k == key) {
+        if let Some((_, evidence)) = self.cached.filter(|(k, _)| *k == key) {
             return evidence;
         }
         #[cfg(test)]
         let start = std::time::Instant::now();
-        let result = scores(frame, view, cache.offset, slots);
+        self.inputs.bytes.clear();
+        self.inputs.rows.clear();
+        let result = scores(frame, view, cache.offset, slots, &mut self.inputs);
         #[cfg(test)]
         if std::env::var_os("D4_CARD_PROBE").is_some() {
             eprintln!("art {result:?} {} us", start.elapsed().as_micros());
         }
         let evidence = result.map_or(Evidence::Unknown, Scores::evidence);
-        self.0 = Some((key, evidence));
+        self.cached = result.map(|_| (key, evidence));
         evidence
     }
 }
@@ -129,11 +179,35 @@ impl Correlation {
 
 type Point = (i32, i32);
 
-fn scores(frame: &Frame<'_>, view: &AffixView, offset: Point, slots: [Point; 2]) -> Option<Scores> {
+// A scale and shift determine each axis independently. Round once per
+// coordinate, preserving the native sample grid and correlation order.
+fn offsets<const POINTS: usize, const SHIFTS: usize>(
+    scale: f32, step: i32, sample: impl Fn(i32) -> f32,
+) -> [[i32; POINTS]; SHIFTS] {
+    let grid: [f32; POINTS] = std::array::from_fn(|i| sample(i as i32 - (POINTS / 2) as i32));
+    std::array::from_fn(|i| {
+        let shift = ((i as i32 - (SHIFTS / 2) as i32) * step) as f32;
+        grid.map(|point| ((shift + point) * scale).round() as i32)
+    })
+}
+
+fn scores(
+    frame: &Frame<'_>, view: &AffixView, offset: Point, slots: [Point; 2], stamp: &mut InputStamp,
+) -> Option<Scores> {
+    if frame.pixels.len() < frame.width * frame.height * 4 {
+        return None;
+    }
     let scale = frame.height as f32 / 1200.;
     let px = |v: f32| (v * scale).round() as i32;
-    let inside = |(x, y): Point, w, h| {
-        x >= w && y >= h && x + w < frame.width as i32 && y + h < frame.height as i32
+    let mut remember = |(x, y): Point, w: i32, h: i32| {
+        if x < w || y < h || x + w >= frame.width as i32 || y + h >= frame.height as i32 {
+            return false;
+        }
+        for row in y - h..=y + h {
+            let start = (row as usize * frame.width + (x - w) as usize) * 4;
+            stamp.remember(frame.pixels, start..start + (2 * w + 1) as usize * 4);
+        }
+        true
     };
     // ItemTooltipTemplate MainStack (450), inset and title column, right
     // aligned ItemIcon (115 x 157). Anchor on the first printed title row.
@@ -142,9 +216,8 @@ fn scores(frame: &Frame<'_>, view: &AffixView, offset: Point, slots: [Point; 2])
         view.header.x + px(450. - 36. - 11. - 8. - 115. / 2.),
         view.title_rect.y + offset.1 + px(157. / 2. - 30.),
     );
-    if !inside(icon, px(60.), px(86.))
-        || !slots.into_iter().all(|p| inside(p, px(30.), px(44.)))
-        || frame.pixels.len() < frame.width * frame.height * 4
+    if !remember(icon, px(60.), px(86.))
+        || !slots.into_iter().all(|p| remember(p, px(30.), px(44.)))
     {
         return None;
     }
@@ -153,25 +226,25 @@ fn scores(frame: &Frame<'_>, view: &AffixView, offset: Point, slots: [Point; 2])
     // The inventory pixels do not depend on template scale or alignment.
     // Read them once instead of revisiting both slots on every search step.
     let mut samples = Vec::with_capacity(17 * 19);
-    for y in (-40i32..=40).step_by(5) {
-        for x in (-27i32..=27).step_by(3) {
+    for (j, y) in (-40i32..=40).step_by(5).enumerate() {
+        for (i, x) in (-27i32..=27).step_by(3).enumerate() {
             if x * x + y * y < 18 * 18 {
                 continue;
             }
             let actual =
                 slots.map(|(sx, sy)| light(frame, sx + px(x as f32), sy + px(y as f32)) as f32);
-            samples.push((x as f32, y as f32, actual));
+            samples.push((i, j, actual));
         }
     }
     let mut art = [0f32; 2];
     for zoom in [1.4, 1.5, 1.6] {
-        for dy in (-16..=16).step_by(2) {
-            for dx in (-8..=8).step_by(2) {
+        let xs = offsets::<19, 9>(scale, 2, |i| (i * 3) as f32 * zoom);
+        let ys = offsets::<17, 17>(scale, 2, |i| (i * 5) as f32 * zoom);
+        for dy in &ys {
+            for dx in &xs {
                 let mut pair = [Correlation::default(), Correlation::default()];
                 for &(x, y, actual) in &samples {
-                    let u = icon.0 + px(dx as f32 + x * zoom);
-                    let v = icon.1 + px(dy as f32 + y * zoom);
-                    let a = light(frame, u, v) as f32;
+                    let a = light(frame, icon.0 + dx[x], icon.1 + dy[y]) as f32;
                     pair[0].sample(a, actual[0]);
                     pair[1].sample(a, actual[1]);
                 }
@@ -183,30 +256,27 @@ fn scores(frame: &Frame<'_>, view: &AffixView, offset: Point, slots: [Point; 2])
     }
     let socket = view.sockets.single_socket().and_then(|r| {
         let gem = (r.x + r.w / 2 + offset.0, r.y + r.h / 2 + offset.1);
-        if !inside(gem, r.w / 2, r.h / 2) {
+        if !remember(gem, r.w / 2, r.h / 2) {
             return None;
+        }
+        let mut reference = Vec::with_capacity(19 * 19);
+        for (j, y) in (-9i32..=9).enumerate() {
+            for (i, x) in (-9i32..=9).enumerate() {
+                if x * x + y * y <= 81 {
+                    let a = light(frame, gem.0 + x * r.w / 20, gem.1 + y * r.h / 20) as f32;
+                    reference.push((i, j, a));
+                }
+            }
         }
         let mut best = [0f32; 2];
         for zoom in [1.125, 1.25, 1.375] {
-            for dy in -2..=2 {
-                for dx in -2..=2 {
+            let positions = offsets::<19, 5>(scale, 1, |i| i as f32 * zoom * 4. / 3.);
+            for dy in &positions {
+                for dx in &positions {
                     let mut pair = [Correlation::default(), Correlation::default()];
-                    for y in -9i32..=9 {
-                        for x in -9i32..=9 {
-                            if x * x + y * y > 81 {
-                                continue;
-                            }
-                            let a = light(frame, gem.0 + x * r.w / 20, gem.1 + y * r.h / 20) as f32;
-                            for (s, (sx, sy)) in pair.iter_mut().zip(slots) {
-                                s.sample(
-                                    a,
-                                    light(
-                                        frame,
-                                        sx + px(dx as f32 + x as f32 * zoom * 4. / 3.),
-                                        sy + px(dy as f32 + y as f32 * zoom * 4. / 3.),
-                                    ) as f32,
-                                );
-                            }
+                    for &(x, y, a) in &reference {
+                        for (s, (sx, sy)) in pair.iter_mut().zip(slots) {
+                            s.sample(a, light(frame, sx + dx[x], sy + dy[y]) as f32);
                         }
                     }
                     for i in 0..2 {
@@ -217,7 +287,10 @@ fn scores(frame: &Frame<'_>, view: &AffixView, offset: Point, slots: [Point; 2])
         }
         Some(best)
     });
-    let tint = compare_tint(frame, view, offset, slots, scale);
+    let header = (view.header.x + px(112.), view.title_rect.y + offset.1 + px(40.));
+    let tint = remember(header, px(104.), px(40.))
+        .then(|| compare_tint(frame, header, slots, scale))
+        .flatten();
     Some(Scores { art, socket, tint })
 }
 
@@ -226,8 +299,7 @@ fn scores(frame: &Frame<'_>, view: &AffixView, offset: Point, slots: [Point; 2])
 // Exclude the central socket, neutral text, the bezel and marginal badges.
 fn compare_tint(
     frame: &Frame<'_>,
-    view: &AffixView,
-    offset: Point,
+    header: Point,
     slots: [Point; 2],
     scale: f32,
 ) -> Option<[f32; 2]> {
@@ -266,13 +338,40 @@ fn compare_tint(
         let norm = (x * x + y * y).sqrt();
         (n * 3. >= area as f32 && norm >= 0.65 * n).then_some((x / norm, y / norm))
     };
-    let header = (
-        view.header.x + px(112),
-        view.title_rect.y + offset.1 + px(40),
-    );
     let (a, b) = hue(header, 104, false)?;
     let score = |point| hue(point, 26, true).map(|(x, y)| a * x + b * y);
     Some([score(slots[0])?, score(slots[1])?])
+}
+
+#[test]
+fn precomputed_coordinates_preserve_the_native_sampling_grid() {
+    // Arithmetic only. No test images are resized or generated.
+    for height in [1080, 1152, 1351, 1440, 1600, 2160] {
+        let scale = height as f32 / 1200.;
+        let px = |n: f32| (scale * n).round() as i32;
+        for zoom in [1.4, 1.5, 1.6] {
+            let xs = offsets::<19, 9>(scale, 2, |i| (i * 3) as f32 * zoom);
+            let ys = offsets::<17, 17>(scale, 2, |i| (i * 5) as f32 * zoom);
+            for (row, dx) in xs.iter().zip((-8..=8).step_by(2)) {
+                for (&actual, x) in row.iter().zip((-27..=27).step_by(3)) {
+                    assert_eq!(actual, px(dx as f32 + x as f32 * zoom));
+                }
+            }
+            for (row, dy) in ys.iter().zip((-16..=16).step_by(2)) {
+                for (&actual, y) in row.iter().zip((-40..=40).step_by(5)) {
+                    assert_eq!(actual, px(dy as f32 + y as f32 * zoom));
+                }
+            }
+        }
+        for zoom in [1.125, 1.25, 1.375] {
+            let positions = offsets::<19, 5>(scale, 1, |i| i as f32 * zoom * 4. / 3.);
+            for (row, delta) in positions.iter().zip(-2..=2) {
+                for (&actual, n) in row.iter().zip(-9..=9) {
+                    assert_eq!(actual, px(delta as f32 + n as f32 * zoom * 4. / 3.));
+                }
+            }
+        }
+    }
 }
 
 #[test]

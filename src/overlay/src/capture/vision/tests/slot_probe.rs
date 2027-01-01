@@ -596,7 +596,7 @@ fn demand() {
         if revoked {
             scanner.revoke_input();
         }
-        // Old logs without Alt can only exercise the default comparison.
+        // Old logs without button events can only use the visual evidence.
         let pointer = serde_json::from_value(row["pointer"].clone()).unwrap();
         let started = Instant::now();
         let access = FrameAccess::new(&scenes, true);
@@ -627,6 +627,8 @@ fn demand() {
             "{name}: inactive equipment"
         );
         let scans_before = scanner.scans_started();
+        // Observe focus continuity only. Do not create any F8 or input event.
+        scanner.track_comparison_focus();
         let now = Instant::now();
         task.run(
             &mut scanner,
@@ -647,6 +649,7 @@ fn demand() {
         } else {
             None
         };
+        let same_focus = scanner.check_comparison_focus(&frame, fresh).same;
         if !fresh {
             assert_eq!(scans_before, scanner.scans_started(), "scan on a cached frame");
         }
@@ -713,7 +716,7 @@ fn demand() {
         let target = if fresh { &mut log } else { polls.as_mut().unwrap() };
         writeln!(target,"{}",serde_json::json!({"file":row["file"],"input":input,"revoked":revoked,
             "fresh":fresh,"alt":alt,"compare_y":compare_y,"choice":decision,"recorded":recorded,"submitted":row["submitted"],
-            "recorder":probe,
+            "recorder":probe,"same_focus":same_focus,
             "cache":scanner.cache_diagnostics(),"generations":scanner.card_generations(),
             "ordinal":ordinal,"segment_start":segment_start,"start_us":at,"policy":format!("{policy:?}"),
             "pending":scenes.needs_confirmation(),"global":global,"skipped":skipped,

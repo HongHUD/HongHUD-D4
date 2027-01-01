@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::UI::Input::{
-    KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+    KeyboardAndMouse::{GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_MENU},
     XboxController::*,
 };
 
@@ -56,6 +56,7 @@ pub(crate) struct InputWake {
     poll: SyncSender<()>,
     changed: Arc<AtomicBool>,
     comparison: Arc<AtomicU8>,
+    last_alt: Option<bool>,
     next: Instant,
     desktop: Option<u32>,
 }
@@ -107,21 +108,40 @@ impl InputWake {
             poll,
             changed,
             comparison,
+            last_alt: None,
             next: Instant::now(),
             desktop: None,
         }
     }
 
     pub(crate) fn compare_held(&self) -> Option<bool> {
-        match self.comparison.load(Ordering::Acquire) {
+        Self::gamepad_y(self.comparison.load(Ordering::Acquire))
+    }
+
+    fn gamepad_y(buttons: u8) -> Option<bool> {
+        match buttons {
             1 => Some(false),
             2 => Some(true),
             _ => None, // no controller or conflicting devices
         }
     }
 
-    pub(crate) fn activity(&mut self, now: Instant, watch_desktop: bool) -> bool {
+    pub(crate) fn alt_held() -> bool {
+        unsafe { GetAsyncKeyState(VK_MENU.0.into()) < 0 }
+    }
+
+    fn alt_edge(previous: Option<bool>, held: Option<bool>) -> bool {
+        previous.zip(held).is_some_and(|(old, current)| old != current)
+    }
+
+    pub(crate) fn activity(
+        &mut self, now: Instant, watch_desktop: bool, alt: Option<bool>,
+    ) -> bool {
         let mut wake = self.changed.swap(false, Ordering::AcqRel);
+        // A stationary cursor produces no movement event when the game
+        // switches comparison slots. Wake on both edges, never on a hold.
+        wake |= Self::alt_edge(self.last_alt, alt);
+        self.last_alt = alt;
         if now >= self.next {
             self.next = now + Duration::from_millis(16);
             let _ = self.poll.try_send(());
@@ -144,6 +164,20 @@ impl InputWake {
         }
         wake
     }
+}
+
+#[test]
+fn comparison_wakes_on_alt_edges_and_requires_one_gamepad_state() {
+    for held in [false, true] {
+        assert!(InputWake::alt_edge(Some(!held), Some(held)));
+        assert!(!InputWake::alt_edge(Some(held), Some(held)));
+        assert!(!InputWake::alt_edge(Some(held), None));
+        assert!(!InputWake::alt_edge(None, Some(held)));
+    }
+    assert_eq!(InputWake::gamepad_y(0), None);
+    assert_eq!(InputWake::gamepad_y(1), Some(false));
+    assert_eq!(InputWake::gamepad_y(2), Some(true));
+    assert_eq!(InputWake::gamepad_y(1 | 2), None);
 }
 
 #[test]

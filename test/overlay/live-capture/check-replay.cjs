@@ -34,14 +34,14 @@ function diagnostics(row, previous, at) {
         expected = focus !== null && focus !== proof.slot ? null : proof.slot;
       }
       assert.equal(choice.secondary,expected,'Comparison disagrees with visible item' + at);
-      if (expected === null && row.published) {
-        assert(row.published.every(v=>v===null),'Stale marks for unknown slot' + at);
-      }
     } else if (row.input === 'Xbox') {
       assert.equal(choice.secondary, off, 'Controller slot disagrees with historical logic' + at);
     } else if (flag(row.alt)) {
       const initial = choice.lone_worn && off;
       assert.equal(choice.secondary, initial !== row.alt, 'Slot disagrees with recorded Alt' + at);
+    }
+    if (choice.secondary === null && row.published) {
+      assert(row.published.every(v=>v===null),'Stale marks for unknown slot' + at);
     }
   }
   assert(pair(generations, count) && generations.every((n, i) => n >= (previous?.generations[i] ?? 0)),
@@ -152,6 +152,7 @@ function checkReplay(retained, framesFile, pollsFile) {
     segment[group]++;
     stats.count++;
     if (r.skipped || r.revoked) {
+      assert(!r.same_focus, 'Stale comparison focus after skip or revocation' + at);
       segment.skipOrRevoke++;
       stats.skipOrRevoke++;
       // A cold scanner on a retained fragment has no old view to withdraw.

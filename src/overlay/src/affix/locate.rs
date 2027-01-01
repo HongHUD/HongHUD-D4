@@ -43,6 +43,8 @@ impl AffixScanner {
         probe: super::CardEvidence,
     ) -> bool {
         let locate_due = now >= self.next_locate;
+        // Text can stay put while a slot or the compared item's art changes.
+        self.comparison.observe(frame, size);
         let tracking = self.cards.iter().any(|track| track.cached.is_some());
         // The capture loop already skips duplicate frames. A replacement can
         // arrive right after delivery, before the next scheduled rail search.

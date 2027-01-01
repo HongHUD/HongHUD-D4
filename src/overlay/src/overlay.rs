@@ -990,6 +990,10 @@ impl Direct2DOverlay {
         true
     }
 
+    pub(crate) fn manual_details_open(&self) -> bool {
+        self.affix_details && !self.always_show_details
+    }
+
     pub fn sync_affix_details(&mut self, has_card: bool) -> bool {
         let open = has_card && (self.always_show_details || self.affix_details);
         let changed = self.affix_details != open;

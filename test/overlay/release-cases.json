@@ -1,6 +1,8 @@
 {
   "logic": [
+    "affix::compare_icon::comparison_cache_requires_all_recorded_byte_ranges",
     "affix::compare_icon::indistinguishable_or_conflicting_evidence_cannot_select_a_slot",
+    "affix::compare_icon::precomputed_coordinates_preserve_the_native_sampling_grid",
     "diagnostics_log::tests::one_batch_takes_one_lock_and_empty_flushes_do_no_io",
     "diagnostics_log::tests::repeated_events_are_counted_and_paths_are_removed",
     "build_data::acquisition::tests::item_and_affix_require_the_exact_key_and_sno",
@@ -19,6 +21,8 @@
     "affix::repeat::tests::entering_the_bag_revokes_a_non_bag_read_only_if_tracked",
     "affix::repeat::tests::matching_rails_keep_the_bottom_and_both_sides_fixed",
     "affix::slot_selection::tests::dual_weapons_only_in_the_two_supported_layouts",
+    "affix::slot_selection::tests::dual_wield_uses_imported_hands_even_for_identical_weapon_names",
+    "affix::slot_selection::tests::manual_details_need_the_same_confirmed_focus_and_are_revocable",
     "affix::slot_selection::tests::panel_evidence_controls_alt_and_conflicting_or_missing_rails",
     "affix::slot_selection::tests::ring_choice_requires_one_target_on_each_side",
     "affix::sockets::tests::details_do_not_cross_sides_or_modify_the_cache",
@@ -118,6 +122,7 @@
     "capture::game_window::tests::replacement_is_reported_once_even_if_the_previous_client_was_alive",
     "capture::hud::native_mask_luma_matches_the_reference_sampler",
     "capture::hud::rounding_candidates_cover_both_endpoints",
+    "capture::input::comparison_wakes_on_alt_edges_and_requires_one_gamepad_state",
     "capture::input::xinput_activity_excludes_drift_and_packet_noise",
     "capture::invalid_capture_has_one_deadline_until_a_valid_frame",
     "capture::plan::tests::exit_requires_current_evidence_and_yields_to_pixel_consumers",

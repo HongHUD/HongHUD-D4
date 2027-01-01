@@ -161,7 +161,96 @@ impl SlotChoice {
     }
 }
 
+// A slot change can replace both OCR generations even with a stationary
+// focus. Keep only the request to open details, never a target or marks.
+pub(super) struct ComparisonFocus {
+    generation: u64,
+    header: super::TextStamp,
+    offset: (i32, i32),
+    title: String,
+    weapon: Option<&'static str>,
+    power: u32,
+    waiting: bool,
+}
+
+impl ComparisonFocus {
+    fn from_focus(track: &super::CardTrack, view: &AffixView) -> Option<Self> {
+        let cache = track.cached.as_ref()?;
+        let (power, line) = view.power_line?;
+        // The title and type rectangles stay in the original OCR coordinates.
+        let original = super::translated(line, (-cache.offset.0, -cache.offset.1));
+        Some(Self {
+            generation: track.generation,
+            header: cache.stamp.focus_header([view.title_rect, view.kind_rect, original])?,
+            offset: cache.offset,
+            title: view.title.clone(),
+            weapon: view.weapon_type.as_ref().map(|w| w.actual),
+            power,
+            waiting: false,
+        })
+    }
+
+    fn same_item(&self, view: &AffixView) -> bool {
+        view.title == self.title && view.power_line.is_some_and(|p| p.0 == self.power)
+            && view.weapon_type.as_ref().map(|w| w.actual) == self.weapon
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FocusCheck {
+    pub(crate) same: bool,
+    pub(crate) resume: bool,
+}
+
+impl FocusCheck {
+    fn resolve(same: bool, waiting: bool, ready: bool) -> Self {
+        Self { same, resume: same && waiting && ready }
+    }
+}
+
 impl AffixScanner {
+    pub(crate) fn track_comparison_focus(&mut self) {
+        if self.comparison_focus.is_some() || self.card_bounds()[1].is_none() { return; }
+        let focus = &self.cards[0];
+        self.comparison_focus = focus.active()
+            .filter(|v| v.compare_key.is_some())
+            .and_then(|v| ComparisonFocus::from_focus(focus, v));
+    }
+
+    pub(crate) fn cancel_manual_comparison(&mut self) -> bool {
+        self.comparison_focus.take().is_some_and(|m| m.waiting)
+    }
+
+    pub(crate) fn check_comparison_focus(&mut self, frame: &Frame<'_>, fresh: bool) -> FocusCheck {
+        let Some(mut request) = self.comparison_focus.take() else { return FocusCheck::default() };
+        let [Some(bounds), Some(_)] = self.card_bounds() else { return FocusCheck::default() };
+        let focus = &self.cards[0];
+        let reread = request.generation != focus.generation;
+        // The scanner already validated an unchanged generation. A new one
+        // must still show the old title, type and power on every fresh frame.
+        if reread && fresh && (!request.header.inside(bounds, request.offset)
+            || !request.header.matches(frame.pixels, (frame.width, frame.height), request.offset))
+        {
+            return FocusCheck::default();
+        }
+        let current = focus.active();
+        let same = match current {
+            Some(view) => view.compare_key.is_some() && (!reread || request.same_item(view)),
+            None => focus.opening.is_some() || focus.selected == Selection::Uncertain,
+        };
+        let check = FocusCheck::resolve(same, request.waiting, current.is_some());
+        if check.same && !(reread && current.is_some()) {
+            // The complete text stamp may already have followed a scroll.
+            // Retain its last verified translation, not the initial position.
+            if !reread {
+                if let Some(cache) = &focus.cached { request.offset = cache.offset; }
+            }
+            request.waiting = current.is_none();
+            self.comparison_focus = Some(request);
+        }
+        check
+    }
+
     pub(crate) fn select_live_slot(
         &mut self,
         variant: &BuildVariant,
@@ -183,6 +272,10 @@ impl AffixScanner {
             } else {
                 Evidence::Unknown
             }
+        }).or_else(|| {
+            // The tracker may retain an in-flight comparison for one rail
+            // miss. Its temporary lack of bounds cannot turn a key into proof.
+            (!self.lone_worn && self.cards[1].opening.is_some()).then_some(Evidence::Unknown)
         });
         let choice = SlotChoice::resolve(pair.rails(frame), self.lone_worn, input, alternate, comparison);
         let mut changed = false;
@@ -223,6 +316,41 @@ impl AffixScanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_details_need_the_same_confirmed_focus_and_are_revocable() {
+        // Pure request state. No pixels, UI controls or timing are simulated.
+        assert_eq!(FocusCheck::resolve(true, true, true), FocusCheck { same: true, resume: true });
+        let pending = FocusCheck::resolve(true, true, false);
+        assert!(pending.same && !pending.resume);
+        assert!(!FocusCheck::resolve(true, false, true).resume);
+        for ready in [true, false] {
+            assert_eq!(FocusCheck::resolve(false, true, ready), FocusCheck::default());
+        }
+
+        // A blank stamp cannot authorize a reading. These paths must discard
+        // even a pending intent before another card can become eligible.
+        let pending = || ComparisonFocus {
+            generation: 0,
+            header: super::super::TextStamp { source: Default::default(), regions: vec![] },
+            offset: (0, 0),
+            title: String::new(),
+            weapon: None,
+            power: 0,
+            waiting: true,
+        };
+        let mut scanner = AffixScanner::new(std::path::Path::new("../../data"), false);
+        scanner.comparison_focus = Some(pending());
+        assert!(scanner.cancel_manual_comparison());
+        assert!(!scanner.cancel_manual_comparison());
+        scanner.comparison_focus = Some(pending());
+        scanner.clear_cards();
+        assert!(!scanner.cancel_manual_comparison());
+        scanner.comparison_focus = Some(pending());
+        scanner.revoke_input();
+        assert!(!scanner.cancel_manual_comparison());
+    }
+
     #[test]
     fn panel_evidence_controls_alt_and_conflicting_or_missing_rails() {
         use PanelInput::*;
@@ -274,6 +402,33 @@ mod tests {
         variant.gear_affixes = vec![target("剑", "", &[])];
         for hand in [false, true] {
             assert_eq!(Pair::Barbarian.target(&variant, &[view(0)], Some(hand)), Selection::Uncertain);
+        }
+    }
+
+    #[test]
+    fn dual_wield_uses_imported_hands_even_for_identical_weapon_names() {
+        use crate::build_data::BuildData;
+        use serde_json::json;
+        for (class, main, pair) in [
+            ("Barbarian", "6", Pair::Barbarian),
+            ("Rogue", "12", Pair::Rogue),
+        ] {
+            let sword = json!({"name":"同名","itemType":"Sword","mods":[]});
+            let target = json!({"slot":"剑","name":"同名","labels":[],"unresolved":0});
+            let build = serde_json::from_value::<BuildData>(json!({
+                "class":class, "bd":"test", "title":"test",
+                "source":{"version":1, "revision":"1", "catalogs":{}, "issues":[]},
+                "variants":[{
+                    "name":"test", "totalPoints":0, "nodes":[], "gearAffixes":[target,target],
+                    "source":{"number":1, "gear":{(main):sword, "13":sword}}
+                }]
+            })).unwrap().with_item_power();
+            let variant = &build.variants[0];
+            let views = [1, 0].map(|target_index| AffixView { target_index, ..Default::default() });
+            assert_eq!(pair.target(variant, &views, Some(false)), Selection::View(1));
+            assert_eq!(pair.target(variant, &views, Some(true)), Selection::View(0));
+            assert_eq!(pair.target(variant, &views[..1], Some(false)), Selection::Missing);
+            assert_eq!(pair.target(variant, &views, None), Selection::Uncertain);
         }
     }
 

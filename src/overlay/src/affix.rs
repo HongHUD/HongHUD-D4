@@ -158,6 +158,7 @@ pub struct AffixScanner {
     wheel_slot: Option<usize>,
     lone_worn: bool,
     comparison: compare_icon::Comparison,
+    comparison_focus: Option<slot_selection::ComparisonFocus>,
     pub(crate) opens_right: Option<bool>,
     checked_slot: Option<SlotCheck>,
     pub(crate) body_edges: Option<BodyEdges>,
@@ -245,6 +246,7 @@ impl AffixScanner {
             wheel_slot: None,
             lone_worn: false,
             comparison: Default::default(),
+            comparison_focus: None,
             opens_right: None,
             checked_slot: None,
             body_edges: None,
@@ -410,6 +412,7 @@ impl AffixScanner {
         self.body_edges = None;
         self.lone_worn = false;
         self.comparison = Default::default();
+        self.comparison_focus = None;
         let [hovered, equipped] = &mut self.cards;
         let (changed, cached) = hovered.clear_with_cache();
         let changed = changed | equipped.clear();

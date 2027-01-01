@@ -247,6 +247,13 @@ impl Frame<'_> {
                 now,
             )
         });
+        if layer.overlay.manual_details_open() {
+            work.jobs.cards.track_comparison_focus();
+        } else if work.jobs.cards.views()[0].is_some() {
+            // An explicit F8 close cancels the old focus. A pending slot
+            // has no public view and can only retain the proven identity.
+            work.jobs.cards.cancel_manual_comparison();
+        }
         let card_update = card_task.run(
             &mut work.jobs.cards,
             self.scenes.gpu,
@@ -258,11 +265,13 @@ impl Frame<'_> {
             now,
         );
         if scanning_affixes || global {
-            use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
             let alternate = if input == crate::scene::PanelInput::Xbox {
                 self.sample.gamepad_compare
             } else {
-                (!input.masks_mouse()).then(|| unsafe { GetAsyncKeyState(VK_MENU.0.into()) < 0 })
+                // Reuse this tick's sample. A new keyboard layout can also
+                // appear on the capture that ended controller navigation.
+                (!input.masks_mouse()).then(|| self.sample.keyboard_compare
+                    .unwrap_or_else(crate::capture::InputWake::alt_held))
             };
             let (changed, _) = work.jobs.cards.select_live_slot(
                 variant,
@@ -272,6 +281,10 @@ impl Frame<'_> {
                 alternate,
             );
             layer.need_redraw |= changed;
+            if work.jobs.cards.check_comparison_focus(&frame, new_frame).resume {
+                layer.overlay.affix_details = true;
+                layer.need_redraw = true;
+            }
         }
         if scanning_affixes && new_frame {
             if let Some(request) = self.sample.slot_request {

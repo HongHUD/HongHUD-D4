@@ -111,13 +111,22 @@ if (args.length === 6) {
   assert.equal(first.ordinal,624);
   assert.deepEqual(first.published,[6,6], 'main hand should already be visible');
   const changed = events.filter(e=>e.ordinal>=625);
+  const tracksFocus = events.some(e=>Object.hasOwn(e,'same_focus'));
+  let resolved = false;
   for (const event of changed) {
     assert.equal(event.segment_start,first.segment_start);
     assert.deepEqual(event.pointer,first.pointer);
     assert(event.published.every(index=>index===null||index===11),
       'old target after comparison changed at '+event.ordinal);
+    // The original has no F8 trace. Check only that the previously read
+    // primary is still identifiable while the comparison is unavailable.
+    if (tracksFocus && !resolved) {
+      assert.equal(event.same_focus,true,'lost hovered item at '+event.ordinal);
+    }
+    resolved ||= event.published.every(index=>index===11);
   }
-  assert(changed.some(e=>e.published.every(index=>index===11)), 'missing off-hand comparison');
+  assert(resolved, 'missing off-hand comparison');
+  report.sameFocus = tracksFocus ? true : null;
   report.switch = 'main to off hand';
 }
 console.log(JSON.stringify(report));
