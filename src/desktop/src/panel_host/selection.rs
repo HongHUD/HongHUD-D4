@@ -27,6 +27,9 @@ impl PanelHost {
             return Ok(());
         };
         self.last_text.clear();
+        if let Some((owner, sample)) = exit.quality {
+            self.quality.observe(owner, sample);
+        }
         if !exit.status.success() { self.quality.overlay_error(); }
         self.diagnostics
             .record(Level::Warn, "desktop_overlay_stopped", exit.status);

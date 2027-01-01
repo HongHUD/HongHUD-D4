@@ -67,6 +67,7 @@ struct Key {
 
 #[derive(Default)]
 pub(super) struct Comparison {
+    paired_focus: Option<u64>,
     cached: Option<(Key, Evidence)>,
     inputs: InputStamp,
 }
@@ -111,6 +112,16 @@ fn comparison_cache_requires_all_recorded_byte_ranges() {
 }
 
 impl Comparison {
+    // The equipped track can be cleared while its partner is still live.
+    // Remember that this focus needs evidence, never which side won.
+    pub(super) fn mark_pair(&mut self, focus: u64) {
+        self.paired_focus = Some(focus);
+    }
+
+    pub(super) fn missing(&self, focus: u64, opening: bool) -> Option<Evidence> {
+        (opening || self.paired_focus == Some(focus)).then_some(Evidence::Unknown)
+    }
+
     pub(super) fn observe(&mut self, pixels: &[u8], size: (usize, usize)) {
         if self.cached.is_some_and(|(key, _)| key.size != size || !self.inputs.matches(pixels)) {
             self.cached = None;

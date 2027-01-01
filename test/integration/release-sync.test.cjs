@@ -3,7 +3,8 @@ const {test} = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {plan,prepare,verifyRelease,verifyWhenReady} = require('../../scripts/release/release.cjs');
+const {createHash} = require('node:crypto');
+const {plan,prepare,verifyRelease,verifyDownloads,verifyWhenReady} = require('../../scripts/release/release.cjs');
 const {validateNotes} = require('../../scripts/release/prepare-release.cjs');
 const {verifyManifest,packageName} = require('../../scripts/release/sync-quark.cjs');
 
@@ -75,7 +76,7 @@ test('post-publication verification requires matching signature, ZIP, checksum, 
   const get=async(url,method)=>{
     const downloadUrl=root+'/download/'+version+'/'+name;
     if(url===root+'/latest/download/latest.json')return new Response(signed);
-    if(url===updates+'/latest.json')return new Response(signed);
+    if(url===updates+'/latest.json')return new Response(signed,{headers:{'content-length':String(Buffer.byteLength(signed))}});
     if(url===updates+'/packages/'+sha256+'.zip'){
       assert.equal(method,'HEAD');
       return new Response(null,{headers:{'content-length':String(size)}});
@@ -94,8 +95,17 @@ test('post-publication verification requires matching signature, ZIP, checksum, 
   assert.equal((await verifyRelease(version,{get})).package,name);
   name=packageName(version);
   assert.equal((await verifyRelease(version,{get})).package,name);
-  const altered = (url, method) => method==='GET' ? new Response('wrong bytes') : get(url,method);
-  await assert.rejects(verifyRelease(version,{get:altered,download:true}),/ZIP 内容/);
+  for (const endpoint of ['latest','history']) {
+    const homepage = (url,method) => url==='https://honghud.app/api/releases/'+endpoint
+      ? new Response('<!doctype html><title>Homepage</title>') : get(url,method);
+    await assert.rejects(verifyRelease(version,{get:homepage}),new RegExp('releases/'+endpoint+'.*部署'));
+  }
+  for (const [status,length] of [[200,null],[200,0],[200,32769],[200,signed.length+1],
+      [200,signed.length-1],[206,signed.length],[302,signed.length]]) {
+    const malformed = (url,method) => url===updates+'/latest.json'
+      ? new Response(signed,{status,headers:length===null?{}:{'content-length':String(length)}}) : get(url,method);
+    await assert.rejects(verifyRelease(version,{get:malformed,download:true}),/更新源清单/);
+  }
   const partial = (url,method) => url.startsWith(updates+'/packages/')
     ? new Response(null,{headers:{'content-length':'1'}}) : get(url,method);
   await assert.rejects(verifyRelease(version,{get:partial,download:true}),/更新源 ZIP 大小/);
@@ -116,16 +126,74 @@ test('post-publication verification requires matching signature, ZIP, checksum, 
   await assert.rejects(verifyRelease(version,{get}),/未同步/);
 });
 
+test('official ZIP verification compares the resumed tail with a complete streamed download',async t=>{
+  const bytes=Buffer.from('verified stream\n'.repeat(700));
+  const sha256=createHash('sha256').update(bytes).digest('hex');
+  const item={size:bytes.length,sha256};
+  const start=bytes.length-4096;
+  const url='https://brotherhong.com/updates/packages/'+sha256+'.zip';
+  const github='https://github.com/HongHUD/HongHUD-D4/releases/download/v1.2.3/'+packageName('v1.2.3');
+  let mode='normal';
+  const fetched=t.mock.method(globalThis,'fetch',async (target,opts)=>{
+    if(target===github){
+      assert.equal(opts.method,'GET');
+      assert.equal(opts.redirect,undefined);
+      assert.equal(opts.headers.Range,undefined);
+      return new Response(mode==='badGitHub'?'wrong bytes':bytes);
+    }
+    assert.equal(target,url);
+    assert.equal(opts.redirect,'manual');
+    assert.equal(opts.headers['Accept-Encoding'],'identity');
+    const headers={'content-length':String(bytes.length)};
+    if(opts.method==='HEAD')return new Response(null,{headers,status:mode==='partialHead'?206:200});
+    assert.equal(opts.method,'GET');
+    if(opts.headers.Range) {
+      assert.equal(opts.headers.Range,'bytes='+start+'-');
+      headers['content-length']='4096';
+      headers['content-range']='bytes '+(mode==='offset'?start-1:start)+'-'+(bytes.length-1)+'/'+bytes.length;
+      const tail=Buffer.from(bytes.subarray(start));
+      if (mode==='rangeBytes')tail[1]^=1;
+      return new Response(mode==='shortRange'?tail.subarray(1):tail,
+        {headers,status:mode==='ignoredRange'?200:206});
+    }
+    if (mode==='redirect')return new Response(null,{status:302,headers:{location:url}});
+    if (mode==='missingLength')delete headers['content-length'];
+    if (mode==='encoded')headers['content-encoding']='gzip';
+    const data=Buffer.from(bytes);
+    if (mode==='wrong')data[0]^=1;
+    const body=new ReadableStream({start(controller) {
+      controller.enqueue(data.subarray(0,start+1));
+      controller.enqueue(data.subarray(start+1,mode==='short'?-1:undefined));
+      controller.close();
+    }});
+    return new Response(body,{headers,status:mode==='partial'?206:200});
+  });
+  await verifyDownloads(item,github);
+  assert.equal(fetched.mock.callCount(),4);
+  for (mode of ['partialHead','offset','rangeBytes','shortRange','ignoredRange',
+      'redirect','missingLength','encoded','wrong','short','partial']) {
+    await assert.rejects(verifyDownloads(item,github),/更新源|HTTP 302/,mode);
+  }
+  mode='badGitHub';
+  await assert.rejects(verifyDownloads(item,github),/公开 ZIP 内容/);
+  await assert.rejects(verifyDownloads({...item,size:2*1024**3+1},github),/更新源 ZIP 大小/);
+});
+
 test('only --wait retries temporary publication errors, respecting Retry-After',async t=>{
   let tries=0;
   const pauses=[];
   const wait=async ms=>{pauses.push(ms)};
   const retry=async()=>++tries===1 ? verifyRelease('v1.2.3') : 'ready';
-  t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:429,headers:{'Retry-After':'45'}}));
+  let retryAfter = '45';
+  t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:429,headers:{'Retry-After':retryAfter}}));
   assert.equal(await verifyWhenReady('v1.2.3','--wait',true,retry,wait),'ready');
   assert.deepEqual(pauses,[45000]);
   tries=0;
   await assert.rejects(verifyWhenReady('v1.2.3',undefined,true,retry,wait),/HTTP 429/);
+  assert.equal(tries,1);
+  tries=0;
+  retryAfter='3600';
+  await assert.rejects(verifyWhenReady('v1.2.3','--wait',true,retry,wait),/HTTP 429.*3600 秒/);
   assert.equal(tries,1);
   const failed=async()=>{throw Error('ZIP 内容与签名清单不符')};
   await assert.rejects(verifyWhenReady('v1.2.3','--wait',true,failed,wait),/ZIP/);

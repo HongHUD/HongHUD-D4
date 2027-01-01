@@ -26,6 +26,7 @@ use windows::{
 };
 
 type Snapshot = session::Snapshot<String, String>;
+type OwnedQuality = (session::InstanceId, session::Quality);
 pub(super) type Startup = std::result::Result<Option<Value>, String>;
 
 pub(super) enum Change {
@@ -43,6 +44,7 @@ struct Overlay {
 pub(super) struct OverlayExit {
     pub status: std::process::ExitStatus,
     pub selected: Option<usize>,
+    pub quality: Option<OwnedQuality>,
 }
 
 fn create_job(id: session::InstanceId) -> io::Result<OwnedHandle> {
@@ -78,6 +80,9 @@ pub(super) struct Engine {
     pub(super) session: PathBuf,
     overlay: Option<Overlay>,
     instance: Option<session::InstanceId>,
+    // Bind each successful publication to the original case-sensitive id
+    // and source, including the platform and the source's own revision.
+    published_guide: Option<(String, Value)>,
     variant_revision: u64,
     pub(super) revision: u64,
     pub(super) key: u64,
@@ -126,6 +131,7 @@ impl Engine {
             session,
             overlay: None,
             instance: None,
+            published_guide: None,
             variant_revision: 0,
             revision: 0,
             key: 0,
@@ -135,7 +141,18 @@ impl Engine {
         }
     }
 
+    fn same_guide(&self, build: &Value) -> bool {
+        self.published_guide.as_ref().is_some_and(|(id, source)| {
+            build["bd"].as_str() == Some(id.as_str()) && &build["source"] == source
+        })
+    }
+
     pub(super) fn publish(&mut self, b: &Value, change: Change) -> Result<usize> {
+        let id = b["bd"].as_str().ok_or("缺少攻略标识")?;
+        let new_guide = matches!(change, Change::Guide(_));
+        if !new_guide && !self.same_guide(b) {
+            return Err("当前攻略已变更，请重新选择".into());
+        }
         let revision = self.revision.checked_add(1).ok_or("会话修订已用尽")?;
         let (i, key, variant_revision) = match change {
             Change::Guide(i) => (i, revision, revision),
@@ -173,6 +190,9 @@ impl Engine {
             &self.session.join(session::SELECTION_FILE),
             &serde_json::to_vec(&selection)?,
         )?;
+        if new_guide {
+            self.published_guide = Some((id.to_owned(), b["source"].clone()));
+        }
         self.instance = Some(instance);
         self.revision = revision;
         self.variant_revision = variant_revision;
@@ -196,8 +216,9 @@ impl Engine {
     }
     fn reply(&self, current: &Value) -> Option<Snapshot> {
         let instance = self.instance?;
+        if !self.same_guide(current) { return None; }
         let bytes = fs::read(self.session.join(session::STATUS_FILE)).ok()?;
-        let snapshot: Snapshot = serde_json::from_slice(&bytes).ok()?;
+        let mut snapshot: Snapshot = serde_json::from_slice(&bytes).ok()?;
         let reply = &snapshot.current;
         if reply.session_id != Some(instance)
             || reply.revision != self.revision
@@ -205,6 +226,11 @@ impl Engine {
             || (reply.error.is_none() && current["variants"].get(reply.variant).is_none())
         {
             return None;
+        }
+        // A rejected selection can report the new revision with the old
+        // variant. Keep its error for the panel, never accept its counters.
+        if reply.error.is_some() {
+            snapshot.quality = None;
         }
         Some(snapshot)
     }
@@ -232,14 +258,18 @@ impl Engine {
         else {
             return Ok(None);
         };
-        // A tray selection can be the very last status before F10. Validate it
-        // while still bound, without forwarding the exited overlay's page.
-        let selected = self
-            .reply(current)
-            .and_then(|reply| self.adopt_variant(current, &reply));
+        let (selected, quality) = self.take_final_status(current);
         self.overlay = None;
-        self.instance = None;
-        Ok(Some(OverlayExit { status, selected }))
+        Ok(Some(OverlayExit { status, selected, quality }))
+    }
+
+    // F10 and desktop shutdown can both beat the next poll. Read once
+    // while still bound, without forwarding the exited overlay's page.
+    fn take_final_status(&mut self, current: &Value) -> (Option<usize>, Option<OwnedQuality>) {
+        let reply = self.reply(current);
+        let owner = self.instance.take();
+        let Some(reply) = reply else { return (None, None) };
+        (self.adopt_variant(current, &reply), owner.zip(reply.quality))
     }
 
     pub(super) fn running(&self) -> bool {
@@ -274,12 +304,25 @@ impl Engine {
         self.saved_variant = Some(variant);
         self.cache_error = build_cache::remember(&self.home, build, variant).err();
     }
-    pub(super) fn stop(&mut self) {
+    /// Keep the launch bound until its writer has stopped. An unpolled tray
+    /// choice belongs to this exact revision; never publish a new selection
+    /// or start another child just to persist it.
+    pub(super) fn shutdown(&mut self, current: &Value) -> Option<OwnedQuality> {
+        if self.overlay.is_none() {
+            self.instance = None;
+            return None;
+        }
+        self.stop_child();
+        self.take_final_status(current).1
+    }
+
+    fn stop_child(&mut self) {
         if let Some(mut overlay) = self.overlay.take() {
-            if let Some(id) = self.instance.take() {
+            let child = &mut overlay.child;
+            if matches!(child.try_wait(), Ok(Some(_))) { return; }
+            if let Some(id) = self.instance {
                 let _ = fs::write(self.session.join(session::STOP_FILE), String::from(id));
             }
-            let child = &mut overlay.child;
             let deadline = Instant::now() + Duration::from_millis(800);
             while Instant::now() < deadline {
                 if matches!(child.try_wait(), Ok(Some(_))) {
@@ -294,6 +337,6 @@ impl Engine {
 }
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.stop();
+        self.stop_child();
     }
 }

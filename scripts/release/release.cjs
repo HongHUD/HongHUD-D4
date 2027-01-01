@@ -57,25 +57,113 @@ class PendingRelease extends Error {
   }
 }
 
-async function response(url, method='GET', timeout=15000) {
-  const res = await fetch(url,{method,signal:AbortSignal.timeout(timeout),headers:{'User-Agent':'HongHUD-Release'}});
+async function response(url, method='GET', timeout=15000, range) {
+  const options={method,signal:AbortSignal.timeout(timeout),headers:{'User-Agent':'HongHUD-Release'}};
+  // GitHub release assets redirect. The portable update service must respond directly.
+  if (url.startsWith(updates+'/')) {
+    options.redirect='manual';
+    options.headers['Accept-Encoding']='identity';
+    if (range) options.headers.Range=range;
+  }
+  const res = await fetch(url,options);
   if (!res.ok) {
+    await res.body?.cancel().catch(()=>{});
     const message = new URL(url).hostname+' HTTP '+res.status;
     if ([404,408,429].includes(res.status) || res.status >= 500) {
       const retry = res.headers.get('retry-after');
       const delay = /^\d+$/.test(retry) ? Number(retry)*1000 : Date.parse(retry)-Date.now();
-      throw new PendingRelease(message, Math.max(30000, delay || 0));
+      const hint = delay > 0 ? '，请在 '+Math.ceil(delay/1000)+' 秒后重试' : '';
+      throw new PendingRelease(message+hint, Math.max(30000, delay || 0));
     }
     throw Error(message);
   }
   return res;
 }
 
+// Older portable clients require a declared length even for the manifest.
+async function updateResponse(get, path, method, size, offset) {
+  const range=offset!==undefined;
+  const manifest=size===undefined;
+  const timeout=!manifest && !range && method==='GET' ? 180000 : 15000;
+  const res=await get(updates+path,method,timeout,range ? 'bytes='+offset+'-' : undefined);
+  const raw=res.headers.get('content-length');
+  const length=Number(raw);
+  const encoding=res.headers.get('content-encoding');
+  const label=manifest ? '更新源清单' : '更新源 ZIP';
+  if (res.redirected || res.status!==(range?206:200) || (encoding && encoding.toLowerCase()!=='identity') ||
+      !/^\d+$/.test(raw) || !Number.isSafeInteger(length) || length<=0 ||
+      (manifest ? length>32768 : length!==size-(offset??0)) ||
+      (range && res.headers.get('content-range')!=='bytes '+offset+'-'+(size-1)+'/'+size)) {
+    await res.body?.cancel().catch(()=>{});
+    throw Error(label+' 大小、状态或范围与客户端要求不符');
+  }
+  return res;
+}
+
+// Only the bounded manifest and the small resume sample are buffered.
+async function readExact(res,label) {
+  const data=Buffer.alloc(Number(res.headers.get('content-length')));
+  let received=0;
+  if (!res.body) throw Error(label+'为空');
+  for await (const chunk of res.body) {
+    if (received+chunk.byteLength>data.length) throw Error(label+'超出声明长度');
+    data.set(chunk,received);
+    received+=chunk.byteLength;
+  }
+  if (received!==data.length) throw Error(label+'长度不足');
+  return data;
+}
+
+async function verifyZip(file,{size,sha256},label,tail) {
+  const digest=createHash('sha256');
+  const offset=size-(tail?.length??0);
+  let bytes=0;
+  if (!file.body) throw Error(label+' ZIP 为空');
+  for await (const chunk of file.body) {
+    bytes+=chunk.byteLength;
+    if (bytes>size) throw Error(label+' ZIP 超出签名清单大小');
+    // The resume sample can straddle any number of HTTP stream chunks.
+    if (tail && bytes>offset) {
+      const end=bytes-offset;
+      const count=Math.min(chunk.byteLength,end);
+      if (!tail.subarray(end-count,end).equals(chunk.subarray(-count))) {
+        throw Error(label+' ZIP 续传内容与完整下载不符');
+      }
+    }
+    digest.update(chunk);
+  }
+  if (bytes!==size || digest.digest('hex')!==sha256) throw Error(label+' ZIP 内容与签名清单不符');
+}
+
+async function verifyDownloads(manifest,downloadUrl,get=response) {
+  const {size,sha256}=manifest;
+  if (!Number.isSafeInteger(size) || size<=0 || size>2*1024**3) throw Error('更新源 ZIP 大小超出客户端允许范围');
+  const path='/packages/'+sha256+'.zip';
+  await updateResponse(get,path,'HEAD',size);
+  const offset=Math.max(0,size-4096);
+  const tail=await readExact(await updateResponse(get,path,'GET',size,offset),'更新源续传片段');
+  const file=await updateResponse(get,path,'GET',size);
+  await verifyZip(file,manifest,'更新源',tail);
+  await verifyZip(await get(downloadUrl,'GET',180000),manifest,'公开');
+}
+
+async function siteDocument(get,endpoint) {
+  // A Pages deployment missing a function can return the homepage with HTTP 200.
+  const res=await get(site+endpoint);
+  try {
+    const value=await res.json();
+    if (value && typeof value==='object' && !Array.isArray(value)) return value;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  throw new PendingRelease('官网接口 /api/releases/'+endpoint+' 尚未返回发布数据，请检查官网部署');
+}
+
 async function verifyRelease(version, {get=response, history=true, download=false}={}) {
   const manifest = verifyManifest(await (await get(github+'/latest/download/latest.json')).text());
   if (version && manifest.version !== version) throw new PendingRelease('最新签名版本与指定版本不同');
   version = manifest.version;
-  const current = await (await get(site+'latest')).json();
+  const current = await siteDocument(get,'latest');
   const name = [packageName(version),packageName(version,true)]
     .find(n => current.downloadUrl === github+'/download/'+version+'/'+n);
   if (!name || current.fallback || current.version !== version || current.sizeBytes !== manifest.size ||
@@ -89,7 +177,7 @@ async function verifyRelease(version, {get=response, history=true, download=fals
     throw Error('GitHub 产物与签名清单不一致');
   }
   if (history) {
-    const feed = await (await get(site+'history')).json();
+    const feed = await siteDocument(get,'history');
     const entry = Array.isArray(feed.entries) && feed.entries.find(e => e?.tag === version);
     // These fields are required by the site's timeline, even for just one line.
     const visible = lines => Array.isArray(lines) && lines.length > 0 &&
@@ -102,29 +190,16 @@ async function verifyRelease(version, {get=response, history=true, download=fals
   }
   if (download) {
     // A healthy GitHub release does not mean the portable updater has it yet.
-    const published = verifyManifest(await (await get(updates+'/latest.json')).text());
+    const raw=await readExact(await updateResponse(get,'/latest.json','GET'),'更新源清单');
+    const published=verifyManifest(new TextDecoder('utf-8',{fatal:true}).decode(raw));
     if (published.version !== version) throw new PendingRelease('便携版更新源尚未同步');
     if (published.sha256 !== manifest.sha256 || published.size !== manifest.size) {
       throw Error('同一版本的更新源与 GitHub 签名清单不一致');
     }
-    const updateZip = await get(updates+'/packages/'+manifest.sha256+'.zip','HEAD');
-    if (Number(updateZip.headers.get('content-length')) !== manifest.size) {
-      throw Error('更新源 ZIP 大小与签名清单不符');
-    }
-    const file = await get(current.downloadUrl, 'GET', 180000);
-    const digest = createHash('sha256');
-    let bytes = 0;
-    for await (const chunk of file.body) {
-      bytes += chunk.byteLength;
-      if (bytes > manifest.size) throw Error('公开 ZIP 超出签名清单大小');
-      digest.update(chunk);
-    }
-    if (bytes !== manifest.size || digest.digest('hex') !== manifest.sha256) {
-      throw Error('公开 ZIP 内容与签名清单不符');
-    }
+    await verifyDownloads(manifest,current.downloadUrl,get);
   }
   return {version, package:name, bytes:manifest.size, sha256:manifest.sha256,
-    historyChecked:history, updateFeedChecked:download, zipChecked:download};
+    historyChecked:history, updateFeedChecked:download, updateRangeChecked:download, zipChecked:download};
 }
 
 async function verifyWhenReady(version, option, download, verify = verifyRelease,
@@ -174,7 +249,7 @@ async function main(args) {
   console.log('node scripts/release/release.cjs plan <版本> | publish <版本> <核对码> | verify [版本] [--wait | --downloads-only] | sync-quark <版本>');
 }
 
-module.exports = {plan,prepare,verifyRelease,verifyWhenReady};
+module.exports = {plan,prepare,verifyRelease,verifyDownloads,verifyWhenReady};
 if (require.main === module) main(process.argv.slice(2)).catch(error=>{
   console.error(error.message);
   process.exitCode=1;

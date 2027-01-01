@@ -188,13 +188,15 @@ impl Reporter {
         self.update_pending = !self.inactive();
     }
 
-    pub(crate) fn update(&mut self, state: &str) {
+    pub(crate) fn update(&mut self, state: &str, offline: bool) {
         // An automatic update check can start before the first consent
         // dialog. Count a terminal reply only within its original grant.
         if !self.update_pending || state == "progress" {
             return;
         }
         self.update_pending = false;
+        // A local rollback is not a network update check or download.
+        if offline { return; }
         match state {
             "current" | "available" => self.counts.add("update_ok", 1),
             "error" => self.counts.add("update_failed", 1),
@@ -244,10 +246,14 @@ impl Reporter {
         self.last_batch = Instant::now();
     }
 
-    pub(crate) fn finish(&mut self) {
+    pub(crate) fn finish(&mut self, shutdown_started: Instant) {
         if let Some(done) = self.sending.take() {
-            let _ = done.recv_timeout(Duration::from_millis(600));
+            // Stopping the overlay and flushing logs share the original
+            // deadline. Never wait another full window or retry on exit.
+            let remaining = Duration::from_millis(600).saturating_sub(shutdown_started.elapsed());
+            let _ = done.recv_timeout(remaining);
         }
+        self.switch(0);
     }
 
     pub(crate) fn submit(&mut self) {

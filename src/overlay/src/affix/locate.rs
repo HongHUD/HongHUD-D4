@@ -147,6 +147,7 @@ impl AffixScanner {
         // moving the pointer over a pinned chat link must not flip its guide.
         self.opens_right = match tracked {
             [Some(item), Some(other)] => {
+                self.comparison.mark_pair(self.cards[0].generation);
                 self.checked_slot = None;
                 Some(other.x > item.x)
             }

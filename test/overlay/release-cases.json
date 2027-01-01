@@ -1,5 +1,7 @@
 {
   "logic": [
+    "quality::transient_read_failure_pauses_counts_and_invalidates_in_flight_ocr",
+    "quality::withdrawal_or_a_different_epoch_never_resumes_old_counts",
     "affix::compare_icon::comparison_cache_requires_all_recorded_byte_ranges",
     "affix::compare_icon::indistinguishable_or_conflicting_evidence_cannot_select_a_slot",
     "affix::compare_icon::precomputed_coordinates_preserve_the_native_sampling_grid",
@@ -22,6 +24,7 @@
     "affix::repeat::tests::matching_rails_keep_the_bottom_and_both_sides_fixed",
     "affix::slot_selection::tests::dual_weapons_only_in_the_two_supported_layouts",
     "affix::slot_selection::tests::dual_wield_uses_imported_hands_even_for_identical_weapon_names",
+    "affix::slot_selection::tests::lost_comparison_cannot_fall_back_to_a_key_on_the_same_focus",
     "affix::slot_selection::tests::manual_details_need_the_same_confirmed_focus_and_are_revocable",
     "affix::slot_selection::tests::panel_evidence_controls_alt_and_conflicting_or_missing_rails",
     "affix::slot_selection::tests::ring_choice_requires_one_target_on_each_side",

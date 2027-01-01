@@ -216,7 +216,15 @@ fn run(
             if last_file != Some(stamp) || revoked {
                 let Ok(settings) = config.read() else {
                     if !config.standalone {
-                        crate::quality::set_sharing(Sharing::Unanswered);
+                        // A stop marker is authoritative even while the
+                        // settings file is unreadable. Otherwise pause only.
+                        if config.settings.as_deref().is_some_and(|p| {
+                            std::fs::symlink_metadata(Sharing::stop_file(p)).is_ok()
+                        }) {
+                            crate::quality::set_sharing(Sharing::Declined);
+                        } else {
+                            crate::quality::pause();
+                        }
                     }
                     last_file = None;
                     continue;

@@ -295,9 +295,8 @@ impl AffixScanner {
                 Evidence::Unknown
             }
         }).or_else(|| {
-            // The tracker may retain an in-flight comparison for one rail
-            // miss. Its temporary lack of bounds cannot turn a key into proof.
-            (!self.lone_worn && self.cards[1].opening.is_some()).then_some(Evidence::Unknown)
+            if self.lone_worn { return None; }
+            self.comparison.missing(self.cards[0].generation, self.cards[1].opening.is_some())
         });
         let choice = SlotChoice::resolve(pair.rails(frame, self.lone_worn), self.lone_worn, input, alternate, comparison);
         let mut changed = false;
@@ -381,6 +380,30 @@ mod tests {
         scanner.comparison_focus = Some(pending());
         scanner.revoke_input();
         assert!(!scanner.cancel_manual_comparison());
+    }
+
+    #[test]
+    fn lost_comparison_cannot_fall_back_to_a_key_on_the_same_focus() {
+        use super::super::compare_icon::Comparison;
+        let mut comparison = Comparison::default();
+        comparison.mark_pair(7);
+        for input in [PanelInput::KeyboardMouse, PanelInput::Xbox] {
+            for held in [false, true] {
+                let resolve = |rails, evidence| {
+                    SlotChoice::resolve(rails, false, input, Some(held), evidence).secondary
+                };
+                // Parameter-only decisions: a cleared track, an in-flight
+                // read and a never-paired focus. No frame or timing input.
+                let lost = comparison.missing(7, false);
+                assert_eq!(lost, Some(Evidence::Unknown));
+                assert_eq!(resolve([false; 2], lost), None);
+                assert_eq!(resolve([true, false], lost), Some(false));
+                assert_eq!(resolve([false, true], lost), Some(true));
+                assert_eq!(resolve([false; 2], comparison.missing(8, true)), None);
+                assert_eq!(resolve([false; 2], comparison.missing(8, false)), Some(held));
+                assert_eq!(resolve([false; 2], Some(Evidence::Slot(!held))), Some(!held));
+            }
+        }
     }
 
     #[test]

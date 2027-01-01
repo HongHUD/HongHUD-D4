@@ -83,11 +83,23 @@ impl PanelHost {
     }
 
     pub(super) fn shutdown(&mut self, reason: &str) {
+        let started = Instant::now();
+        // The tray can change a variant before the first panel-ready event
+        // or between the last status poll and close/update.
+        let current = match &self.restoring {
+            Some(Ok(Some(guide))) => guide,
+            _ => &self.current,
+        };
+        if let Some((owner, sample)) = self.engine.shutdown(current) {
+            self.quality.observe(owner, sample);
+        }
         self.quality.submit();
-        self.engine.stop();
+        if let Some(error) = &self.engine.cache_error {
+            self.diagnostics.record(Level::Error, "desktop_variant_save_failed", error);
+        }
         self.diagnostics.record(Level::Info, "desktop_exit", reason);
         let _ = self.diagnostics.flush();
-        self.quality.finish();
+        self.quality.finish(started);
     }
 
     pub(super) fn dispatch(&mut self, raw: &str) {
@@ -269,7 +281,7 @@ impl PanelHost {
     /// The event loop may exit only after the updater has its approval file.
     pub(super) fn update_status(&mut self, status: Value) -> bool {
         let state = status["state"].as_str().unwrap_or("error");
-        self.quality.update(state);
+        self.quality.update(state, status["offline"] == true);
         if matches!(state, "current" | "available" | "error" | "restart") {
             let level = if state == "error" { Level::Warn } else { Level::Info };
             self.diagnostics.record(level, "desktop_update", state);

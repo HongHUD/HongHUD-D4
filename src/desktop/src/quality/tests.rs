@@ -74,20 +74,24 @@ fn an_update_result_belongs_only_to_its_original_grant() {
     let mut reporter = Reporter::new(Path::new("."), Sharing::Unanswered);
     reporter.begin_update();
     reporter.switch(1);
-    reporter.update("available");
+    reporter.update("available", false);
     reporter.begin_update();
     reporter.switch(0);
     reporter.switch(2);
-    reporter.update("error");
+    reporter.update("error", false);
     assert_eq!(reporter.counts.0.len(), 1);
     reporter.begin_update();
-    reporter.update("progress");
-    reporter.update("current");
-    reporter.update("error");
+    reporter.update("progress", false);
+    reporter.update("current", false);
+    reporter.update("error", false);
     assert_eq!(reporter.counts.0.get("update_ok"), Some(&1));
     assert!(!reporter.counts.0.contains_key("update_failed"));
     reporter.begin_update();
-    reporter.update("restart");
+    reporter.update("progress", true);
+    reporter.update("error", true);
+    assert!(!reporter.counts.0.contains_key("update_failed"));
+    reporter.begin_update();
+    reporter.update("restart", false);
     assert_eq!(reporter.counts.0.get("update_ok"), Some(&1));
 }
 
