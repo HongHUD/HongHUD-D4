@@ -141,9 +141,50 @@
     <p class="settings-detail">开启高亮后，小地图时钟下方会显示提醒，最后一分钟持续发光。常驻倒计时在本场开始时切到下一场。提示音每场只响一次。每 3 小时 30 分推算一次，以游戏地图为准。</p>
   </form>
 </dialog>
+<dialog id="portable-versions" class="surface" aria-labelledby="versions-title">
+  <form method="dialog">
+    <div class="section-heading">
+      <h2 id="versions-title">版本与回退</h2>
+      <button class="quiet">关闭</button>
+    </div>
+    <div id="version-details">
+    <div class="version-current">
+      <div><small>当前版本</small><strong id="version-current"></strong></div>
+      <button type="button" id="version-check" class="secondary">检查更新</button>
+    </div>
+    <p id="version-notice" role="status" hidden></p>
+    <label class="check-option"><input type="checkbox" id="version-pin" aria-describedby="pin-help">固定当前版本</label>
+    <p class="settings-detail" id="pin-help">固定后不再自动检查。可以手动查看新版，解除固定后才能安装。</p>
+    <section id="version-offer" hidden>
+      <h3 id="version-new"></h3>
+      <p>确认后才会下载。重启前会自动备份攻略库与设置，备份失败会停止更新。</p>
+      <button class="primary" type="button" id="version-install">更新并重启</button>
+    </section>
+    <section>
+      <h3 id="version-previous">回退版本</h3>
+      <p id="version-description"></p>
+      <div id="version-options" hidden>
+        <label class="check-option"><input type="checkbox" id="version-data">同时恢复当时的攻略和设置</label>
+        <p id="version-impact"></p>
+        <button type="button" class="secondary" id="version-rollback">查看回退选项</button>
+      </div>
+    </section>
+    </div>
+    <div id="version-confirmation" hidden>
+      <h3 id="version-confirm-title"></h3>
+      <p id="version-confirm-impact"></p>
+      <p>助手会先备份当前数据，再切换程序并重启。切换后将固定版本，可在设置中解除。</p>
+      <div class="version-actions">
+        <button type="button" class="secondary" id="version-cancel">取消</button>
+        <button type="button" class="primary" id="version-confirm">确认并重启</button>
+      </div>
+    </div>
+  </form>
+</dialog>
 <dialog id="settings" class="surface" aria-labelledby="settings-title">
   <form method="dialog">
     <div class="section-heading"><h2 id="settings-title">设置</h2><button class="quiet">关闭</button></div>
+    <button type="button" class="secondary" id="version-open" aria-haspopup="dialog" aria-controls="portable-versions" hidden>版本与回退</button>
     <label class="settings-select" for="game-language">攻略中的游戏数据
       <select id="game-language" aria-describedby="game-language-help" disabled>
         <option value="zhCN">简体中文</option>

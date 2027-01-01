@@ -28,8 +28,21 @@ type SettingChange =
   | {quality_sharing: boolean}
   | {diagnostics_max_mb: number};
 interface UpdateStatus {
-  state: 'available' | 'current' | 'progress' | 'restart' | 'error' | 'disabled';
+  state: 'preferences' | 'available' | 'current' | 'progress' | 'restart' | 'error' | 'disabled';
   message?: string;
+  version?: string;
+  previous?: {version:string; backupBytes:number|null; undo:boolean} | null;
+  fixed?: boolean;
+  checking?: boolean;
+  stage?: string;
+  code?: string;
+  source?: string;
+  http?: number;
+  received?: number;
+  total?: number;
+  wait?: number;
+  switching?: boolean;
+  attempt?: number;
 }
 interface OverlayStatus {
   variant: number;
@@ -66,7 +79,10 @@ type PanelCommand =
   | {guideSite: string}
   | {gameLanguage: 'zhCN' | 'enUS'}
   | {open_scene_reports: true}
-  | {update: 'check' | 'install'}
+  | {update: 'check'}
+  | {update: 'pin'; fixed:boolean}
+  | {update: 'install'; version:string}
+  | {update: 'rollback'; version:string; data:boolean}
   | {boss: 'preview' | {lead:number; sound:boolean; pinned:boolean}}
   | SettingChange
   | {open_log_directory: true}

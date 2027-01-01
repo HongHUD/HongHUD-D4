@@ -9,7 +9,7 @@ $tempZip = "$Zip.$([guid]::NewGuid()).tmp"
 try {
     [IO.Compression.ZipFile]::CreateFromDirectory($Stage, $tempZip, [IO.Compression.CompressionLevel]::Optimal, $false)
     & "$PSScriptRoot/../build/Test-HellwyrmPayload.ps1" -Stage $Stage -Package $tempZip
-    & "$PSScriptRoot/Test-ReleasePayload.ps1" -Package $tempZip -Offline:$Offline
+    & "$PSScriptRoot/Test-ReleasePayload.ps1" -Package $tempZip -Offline:$Offline -PortableStage $Stage
     Move-Item -LiteralPath $tempZip -Destination $Zip -Force
 } finally {
     if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force }

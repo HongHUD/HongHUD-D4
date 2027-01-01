@@ -234,6 +234,22 @@ footer {display:flex;align-items:center;flex-wrap:wrap;gap:var(--s1) var(--s3);m
 /* 对话框 */
 dialog {color:var(--text)}
 dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
+#portable-versions {width:min(448px,calc(100% - 32px));max-height:calc(100dvh - 32px);margin:auto;overflow:auto}
+#portable-versions .section-heading {margin-bottom:var(--s4)}
+#portable-versions h2 {font-size:var(--fs-lg)}
+#portable-versions h3 {font-size:var(--fs-md);font-weight:600}
+.version-current {display:flex;align-items:center;justify-content:space-between;gap:var(--s2);padding:var(--s3) var(--s4);background:var(--raised);border-radius:var(--r-lg)}
+.version-current small,#portable-versions p {font-size:var(--fs-base);color:var(--muted)}
+#version-current {display:block;font-size:var(--fs-lg);font-variant-numeric:tabular-nums}
+#portable-versions section {margin-top:var(--s4);border-top:1px solid var(--line-hi);padding-top:var(--s4)}
+#portable-versions section p,#portable-versions #version-notice {margin-top:var(--s2);line-height:1.7;overflow-wrap:anywhere}
+#portable-versions section button {width:100%;margin-top:var(--s3)}
+#portable-versions #version-notice,#portable-versions #version-new {color:var(--accent-hi)}
+#portable-versions #version-notice[data-error=true],#portable-versions #version-impact[data-replace=true] {color:var(--danger)}
+#version-open {margin-bottom:var(--s3);width:100%}
+#version-confirmation p {margin-top:var(--s3);line-height:1.7}
+#version-confirmation #version-confirm-impact {color:var(--text)}
+.version-actions {display:flex;justify-content:flex-end;gap:var(--s2);margin-top:var(--s5)}
 #forget-guide {width:min(400px,94vw);margin:auto}
 #forget-guide p {margin:var(--s3) 0;color:var(--muted)}
 #forget-guide form {display:flex;justify-content:flex-end;gap:var(--s2)}
