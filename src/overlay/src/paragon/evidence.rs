@@ -1,18 +1,22 @@
 //! The red rim, not the node artwork or the surrounding red fog, indicates
 //! allocation. Glyph artwork is shared by several names in the same class.
 use super::{Field, Frame, GlyphSocket, Mark, MarkKind, RIM_REACH};
+#[cfg(test)]
 use std::{collections::HashMap, sync::LazyLock};
 
+#[cfg(test)]
 #[derive(serde::Deserialize)]
 struct Catalog {
     glyphs: HashMap<String, HashMap<String, u32>>,
 }
+#[cfg(test)]
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../../data/scene-paragon.json"))
         .expect("board and glyph catalog")
 });
 
-pub(crate) fn glyph_art(class: &str, name: &str) -> Option<u32> {
+#[cfg(test)]
+fn glyph_art(class: &str, name: &str) -> Option<u32> {
     CATALOG.glyphs.get(class)?.get(name).copied()
 }
 

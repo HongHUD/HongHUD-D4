@@ -5,7 +5,7 @@
 | 下载、导入攻略、排查高亮 | [玩家说明](player-guide.md) |
 | 第一次编译或修改代码 | [开发环境](development.md) · [工程地图](ARCHITECTURE.md#按任务定位) |
 | 修改攻略导入、装备出处 | [五个平台](import-platforms.md) · [游戏数据](game-data.md) |
-| 调整识别和绘制 | [画面证据与回放](scene-detection.md) · [连续采集](scene-live-capture.md) |
+| 调整识别和绘制 | [画面证据与回放](scene-detection.md) · [双槽对比](scene-detection.md#当前比较槽位) · [连续采集](scene-live-capture.md) |
 | 改面板或地图资源 | [面板预览](panel-preview.md) · [资源导出](../experiments/build-planner/README.md) · [棱柱](prisms.md) · [蠕虫候选点](hellwyrm.md) |
 | 选测试、处理本机文件 | [测试入口](../test/README.md) · [工程维护](maintenance.md) · [诊断与联网统计](quality.md) |
 | 构建、发布与同步 | [发布](release-highlights.md) · [更新验证](server-updates.md) · [夸克](quark-release.md) |

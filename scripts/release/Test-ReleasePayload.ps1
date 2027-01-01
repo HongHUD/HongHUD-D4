@@ -135,7 +135,9 @@ try {
     )
     $overlay = @(
         Get-Item -LiteralPath "$root/data/assets/skill_tree_anchors.json"
-        Get-ChildItem -LiteralPath "$root/data" -Filter 'scene-*' -File
+        # The static paragon catalogue is now used only by offline layout tests.
+        Get-ChildItem -LiteralPath "$root/data" -Filter 'scene-*' -File |
+            Where-Object Name -ne 'scene-paragon.json'
     )
     Test-EmbeddedInputs $programs['HongHUD-D4.exe'] ($desktop + $shared)
     Test-EmbeddedInputs $programs['bin/HongHUD-Overlay.exe'] ($overlay + $shared)

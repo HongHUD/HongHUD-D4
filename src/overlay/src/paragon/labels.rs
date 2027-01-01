@@ -224,20 +224,32 @@ pub(crate) struct Captions<'a> {
     pub titles: Vec<(&'a str, RectI, Option<&'a str>)>,
 }
 
-// A gate cue must stay on its exit. A detached glyph name is useful only
-// for a single visible socket and never takes priority over a board title.
-fn summary_label<'a>(board: Option<&'a str>, glyph: Option<&'a str>, visible_glyphs: usize) -> Option<&'a str> {
-    if visible_glyphs == 1 { board.or(glyph) } else { board }
+// A glyph has one anchor: the lower rim of its own socket. Cap the text
+// height by cell pitch so that it still fits above the next node at low zoom.
+fn glyph_caption(x: f32, y: f32, pitch: f32, radius: f32, text: &str) -> RectI {
+    let h = ((pitch * 0.45).floor() as i32).clamp(11, 20);
+    let w = ((text.chars().count() * 16 + 4) as f32 * h as f32 / 20.).ceil() as i32;
+    RectI { x: x.round() as i32 - w / 2, y: (y + radius).round() as i32 - h / 2, w, h }
 }
 
 impl ParagonView {
     pub(crate) fn captions(&self, width: i32, height: i32) -> Captions<'_> {
         let mut result = Captions::default();
-        let mut visible_glyphs = 0;
-        let mut unplaced_glyph = None;
+        // Reserve fixed names before positioning movable gate captions.
+        for (mark, (x, y)) in self.visible_marks(width, height).filter(|(m, _)| m.kind == MarkKind::Glyph) {
+            let Some(text) = mark.label.as_deref() else { continue };
+            let r = glyph_caption(x, y, mark.pitch, mark.radius(), text);
+            if !self.clear_for_caption(r, width, height, &result) { continue; }
+            let clear = self.visible_marks(width, height).all(|(other, (u, v))| {
+                if std::ptr::eq(mark, other) { return true; }
+                let edge = other.ink_extent();
+                u + edge <= r.x as f32 || u - edge >= (r.x + r.w) as f32
+                    || v + edge <= r.y as f32 || v - edge >= (r.y + r.h) as f32
+            });
+            if clear { result.placed.push((mark, r)); }
+        }
         for (mark, (x, y)) in self.visible_marks(width, height) {
-            let glyph = mark.kind == MarkKind::Glyph;
-            visible_glyphs += usize::from(glyph);
+            if mark.kind == MarkKind::Glyph { continue; }
             let Some(text) = mark.label.as_deref() else {
                 continue;
             };
@@ -249,13 +261,13 @@ impl ParagonView {
                 + 14.)
                 .ceil()
                 .max(56.) as i32;
-            let (w, h) = if glyph { (w + 32, 30) } else { (w, 21) };
+            let h = 21;
             let (cx, cy) = (x.round() as i32, y.round() as i32);
             // Search the four sides before the diagonals. Only unselected
             // cells may be used when there is no completely empty space.
             let gap = (mark.pitch * 0.5).ceil() as i32 + 5;
             let rect = |x, y| RectI { x, y, w, h };
-            let mut positions = [
+            let positions = [
                 rect(cx - w / 2, cy - gap - h),
                 rect(cx - w / 2, cy + gap),
                 rect(cx + gap, cy - h / 2),
@@ -265,9 +277,6 @@ impl ParagonView {
                 rect(cx - gap - w, cy - gap - h),
                 rect(cx - gap - w, cy + gap),
             ];
-            if glyph {
-                positions[..4].rotate_left(2);
-            }
             let free = |r: &RectI, allow_unselected: bool| {
                 let (left, top, right, bottom) = (r.x - 3, r.y - 3, r.x + w + 3, r.y + h + 3);
                 if !self.clear_for_caption(*r, width, height, &result)
@@ -303,12 +312,9 @@ impl ParagonView {
                 .or_else(nearby);
             if let Some(rect) = position {
                 result.placed.push((mark, rect));
-            } else if glyph {
-                unplaced_glyph = Some(text);
             }
         }
         self.place_board_titles(&mut result, width, height);
-        result.summary = summary_label(result.summary, unplaced_glyph, visible_glyphs);
         result
     }
 }
@@ -318,15 +324,15 @@ mod title_tests {
     use super::*;
 
     #[test]
-    fn only_one_unplaced_glyph_can_use_an_empty_summary() {
-        let (board, glyph) = (Some("血怒"), Some("旋风"));
-        assert_eq!(summary_label(None, glyph, 1), glyph);
-        assert_eq!(summary_label(None, None, 1), None);
-        for count in [0, 2, 3] {
-            assert_eq!(summary_label(None, glyph, count), None);
-        }
-        for count in 0..=3 {
-            assert_eq!(summary_label(board, glyph, count), board);
+    fn glyph_name_is_centered_below_its_socket_at_each_board_scale() {
+        // Dimensions only. The source pitches are measured in the paragon replay.
+        for pitch in [26.39f32, 32.63, 42.37, 66.85, 79.36] {
+            let radius = pitch * 0.395;
+            let r = glyph_caption(0., 0., pitch, radius, "挑战者");
+            assert_eq!(r.x + r.w / 2, 0);
+            assert!(r.y > 0);
+            assert_eq!(r.y + r.h / 2, radius.round() as i32);
+            assert!(((r.y + r.h) as f32) < pitch * 0.70);
         }
     }
 
@@ -391,7 +397,7 @@ mod title_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paragon::{Frame, Mark, ParagonGuide};
+    use crate::paragon::{Frame, ParagonGuide};
     use std::path::Path;
 
     fn solve(file: &Path) -> ParagonView {
@@ -546,52 +552,5 @@ mod tests {
         let view = solve(&Path::new(&path).join("eternal-paragon.png"));
         let labels = view.captions(2560, 1440);
         assert!(view.marks.is_empty() && labels.placed.is_empty() && labels.summary.is_none());
-    }
-
-    #[test]
-    fn glyph_caption_clears_socket_and_follows_drag() {
-        let mut view = ParagonView {
-            clip: RectI {
-                x: 150,
-                y: 160,
-                w: 400,
-                h: 320,
-            },
-            marks: vec![Mark {
-                x: 308.,
-                y: 318.,
-                pitch: 32.,
-                kind: MarkKind::Glyph,
-                label: Some("利用".into()), active: Some(false), socket: None, glyph_matched: false,
-            }],
-            ..Default::default()
-        };
-        let label = |v: &ParagonView| v.captions(900, 600).placed.first().map(|(_, r)| *r);
-        let first = label(&view).unwrap();
-        assert!(first.x > 308 + 16);
-        assert!(first.w >= 80 && first.h >= 28);
-        assert_eq!(first.y + first.h / 2, 318);
-
-        view.display_offset = (18., -7.);
-        let shifted = label(&view).unwrap();
-        assert_eq!((shifted.x - first.x, shifted.y - first.y), (18, -7));
-        assert!(shifted.x > 326 + 16);
-        assert_eq!(shifted.y + shifted.h / 2, 311);
-
-        // Move away from a newly opened control.
-        view.label_boards.push(LabelBoard {
-            origin: (308., 286.),
-            step: (32., 32.),
-            rows: [1; SIDE],
-            title: None,
-        });
-        view.controls.push(shifted);
-        assert_ne!(label(&view).unwrap(), shifted);
-        assert_eq!(view.captions(900, 600).summary, None);
-
-        // Only an offscreen socket hides the name.
-        view.display_offset = (500., 0.);
-        assert!(label(&view).is_none());
-        assert_eq!(view.captions(900, 600).summary, None);
     }
 }

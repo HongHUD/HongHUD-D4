@@ -40,7 +40,7 @@
 
 [桌面选择](../src/desktop/src/panel_host/selection.rs)决定目标和职业。切窗、选角、断线和换角色不切换攻略。桌面启动的悬浮层由 [Windows Job](../src/shared/session_job.rs) 管理。选择、回报、卡片和停止请求核对会话，选择还要核对来源、区分大小写的攻略标识、修订与方案。[切换时](../src/overlay/src/runtime/live/controls.rs)撤销旧目标及在途结果。仅改偏好不覆盖托盘方案与 F9 意愿。
 
-技能树只按当前攻略的职业与已匹配节点定位。技能等级须核实同卡物品贡献再扣除加成。局部巅峰盘核对盘名、朝向、原点与节点外圈，接门未知不推断邻盘。检查雕文字迹和提示卡是否压住目标圈，见[独立标注](../test/baselines/partial-paragon.json)。
+技能树只按当前攻略的职业与已匹配节点定位。技能等级须核实同卡物品贡献再扣除加成。局部巅峰盘核对盘名、朝向、原点与节点外圈，接门未知不推断邻盘。雕文只画名称，固定在插槽下方。文字被浮卡或控件遮挡时隐藏，不能改贴别处或移往左上角。按[独立标注](../test/baselines/partial-paragon.json)检查位置、字迹和相邻标记。
 
 ### 游戏主界面
 
@@ -59,6 +59,8 @@
 `rapid02` 第 624 到 625 帧，指针和焦点斧未变，已装备剑从主手变为副手。第 625 帧起须撤掉主手目标，待证据完整再同时发布副手目标。按[连续记录](scene-live-capture.md#仅回放已核实的留存片段)复跑后，将该轮 `fresh.jsonl`、`polls.jsonl` 的路径依次追加到下方选槽检查命令。旧记录缺按键，无法验证按键到上屏的延迟。外观相同的装备和游侠双持仍待实录。
 
 Alt 按下、松开或手柄状态变化会唤醒采样。每个新帧复核两件已穿装备及比较卡的图案、插槽和底色区域，内容未变才复用对照结果。单帧可选 `D4_CARD_PROBE=1` 查看分数及 CPU 微秒数。
+
+[玩家反馈的两份原图摘要](../test/baselines/slot-feedback.json)对应玩家确认的 2560 × 1440 完整客户区，无指针记录。铁匠双持格内边被遮住时，外边及上下边需共同确认副手。双戒宝石轮廓相似时用实测插槽内的色向辅助区分，颜色不能独立选槽。带红框的雕文示意图不参与回放。
 
 切槽待复核时先撤下高亮与攻略卡。仅当两张卡都在且焦点物品仍能确认时，保留 F8 的手动展开意愿。换物、离开、失焦或再按 F8 均取消。连续回放的 `same_focus` 只记录主卡身份是否延续，不代表按过 F8 或已上屏。
 
@@ -102,6 +104,13 @@ if ($LASTEXITCODE) { throw '原件核对失败' }
 cargo test --locked --release --manifest-path src/overlay/Cargo.toml --bin HongHUD-Overlay -- --ignored --exact capture::vision::tests::slot_probe::compare --nocapture
 if ($LASTEXITCODE) { throw '双槽回放失败' }
 node test/overlay/check-slots.cjs $logs $env:D4_SLOT_CASES "$env:D4_SLOT_GUIDE/selection.json" $env:D4_SLOT_RESULTS
+```
+
+单独复核玩家原图时用同一份基线攻略，另建空输出目录。将上述两行 Node 命令分别换成下面两行，中间仍须跑一次原图回放。
+
+```powershell
+node test/overlay/check-slots.cjs --feedback $smith $rings "$env:D4_SLOT_GUIDE/selection.json" $env:D4_SLOT_CASES
+node test/overlay/check-slots.cjs --feedback $smith $rings "$env:D4_SLOT_GUIDE/selection.json" $env:D4_SLOT_CASES $env:D4_SLOT_RESULTS
 ```
 
 ## 本地诊断

@@ -75,7 +75,7 @@ impl Direct2DOverlay {
                 }
             });
         } else if let Some(view) = paragon {
-            self.draw_board(view, &build.class_name, &captions.titles, &captions.placed);
+            self.draw_board(view, &captions.titles, &captions.placed);
         } else if let Some((line, matched)) = expertise
             .map(|v| (v.line(), v.matched()))
             .or_else(|| feedback.shards.map(|v| (v.line(), v.matched())))
@@ -175,7 +175,6 @@ impl Direct2DOverlay {
     unsafe fn draw_board(
         &self,
         view: &crate::paragon::ParagonView,
-        class_name: &str,
         titles: &[(&str, RectI, Option<&str>)],
         placed: &[(&Mark, RectI)],
     ) {
@@ -191,23 +190,13 @@ impl Direct2DOverlay {
                 self.draw_label(hint, action_row, &self.brushes.gold_ring);
             }
         }
-        for &(mark, mut rect) in placed {
+        for &(mark, rect) in placed {
             let Some(text) = mark.label.as_deref() else { continue };
-            let glyph = mark.kind == MarkKind::Glyph;
-            if glyph {
-                if let Some(id) = crate::paragon::glyph_art(class_name, text) {
-                    self.draw_art(
-                        &format!("glyph-{id}"),
-                        (rect.x + 15) as f32,
-                        (rect.y + rect.h / 2) as f32,
-                        29.,
-                    );
-                    rect.x += 32;
-                    rect.w -= 32;
-                }
+            if mark.kind == MarkKind::Glyph {
+                self.draw_glyph_name(text, rect, mark.glyph_matched);
+            } else {
+                self.draw_label(text, rect, mark.active.map_or(&self.brushes.hud_idle, |v| self.goal_brush(v)));
             }
-            let met = if glyph { Some(mark.glyph_matched) } else { mark.active };
-            self.draw_label(text, rect, met.map_or(&self.brushes.hud_idle, |v| self.goal_brush(v)));
         }
         self.d2d_rt.PopAxisAlignedClip();
         if let Some(rect) = view.orientation_ok {
@@ -335,13 +324,39 @@ impl Direct2DOverlay {
         );
     }
 
+    // Leave the native socket visible. Outline just the text, without an
+    // extra icon or badge. Scale the existing board font at low zoom.
+    unsafe fn draw_glyph_name(&self, name: &str, r: RectI, matched: bool) {
+        let Some(font) = &self.cached_skill_font else { return };
+        let text: Vec<u16> = name.encode_utf16().collect();
+        let scale = r.h as f32 / 20.;
+        let mut previous = Matrix3x2::default();
+        self.d2d_rt.GetTransform(&mut previous);
+        self.push_clip(r);
+        self.d2d_rt.SetTransform(&Matrix3x2 {
+            M11: scale, M22: scale, M31: r.x as f32, M32: r.y as f32, ..Default::default()
+        });
+        let draw = |x, y, brush: &ID2D1SolidColorBrush| {
+            let area = D2D_RECT_F { left: x, top: y, right: x + r.w as f32 / scale, bottom: y + 20. };
+            self.d2d_rt.DrawText(&text, font, &area, brush, D2D1_DRAW_TEXT_OPTIONS_NONE,
+                DWRITE_MEASURING_MODE_NATURAL);
+        };
+        for (x, y) in [(0., -1.), (-1., 0.), (1., 0.), (0., 1.)] {
+            draw(x, y, &self.brushes.badge_bg);
+        }
+        draw(0., 0., self.goal_brush(matched));
+        self.d2d_rt.SetTransform(&previous);
+        self.d2d_rt.PopAxisAlignedClip();
+    }
+
     unsafe fn draw_paragon_mark(&self, mark: &Mark, (x, y): (f32, f32)) {
         let center = D2D_POINT_2F { x, y };
         let stroke = mark.stroke();
         let radius = mark.radius();
         let brush = mark.active.map_or(&self.brushes.hud_idle, |v| self.goal_brush(v));
         match mark.kind {
-            MarkKind::Node | MarkKind::Glyph => {
+            MarkKind::Glyph => {}
+            MarkKind::Node => {
                 // Keep the ring well inside the cell so the game's red
                 // pre-connection markers at the cell edges stay visible.
                 self.d2d_rt.DrawEllipse(
