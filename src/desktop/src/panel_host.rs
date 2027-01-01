@@ -135,11 +135,14 @@ impl PanelHost {
             }
             Command::Preference(change) => {
                 let withdrawing = matches!(change, command::Preference::QualitySharing(false));
+                let granting = matches!(change, command::Preference::QualitySharing(true));
                 if withdrawing {
                     self.quality.configure(diagnostics_settings::Sharing::Declined);
                 }
                 let error = self.diagnostics.update(&json!(change));
-                if error.is_none() {
+                if (granting && error.is_none())
+                    || !matches!(self.diagnostics.sharing(), diagnostics_settings::Sharing::Accepted(_))
+                {
                     self.quality.configure(self.diagnostics.sharing());
                 }
                 self.settings(error);
@@ -253,6 +256,7 @@ impl PanelHost {
             ui(&self.panel, "updateStatus({state:'disabled'})");
         } else if !self.updating {
             self.updating = true;
+            self.quality.begin_update();
             update::start(
                 self.engine.root.clone(),
                 self.engine.home.clone(),

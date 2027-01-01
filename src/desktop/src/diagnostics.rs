@@ -1,7 +1,9 @@
 mod worker;
 
 use crate::diagnostics_log::{self, Events, Level};
-use crate::diagnostics_settings::{self, Settings, DETAILS_KEY, ENABLED_KEY, MAX_MB_KEY};
+use crate::diagnostics_settings::{
+    self, Settings, Sharing, DETAILS_KEY, ENABLED_KEY, MAX_MB_KEY, QUALITY_KEY,
+};
 use serde_json::{json, Value};
 use std::fmt::Display;
 use std::fs;
@@ -22,8 +24,9 @@ impl Diagnostics {
         let settings_path = home.join(diagnostics_settings::SETTINGS_FILE);
         // Relative overrides resolve against the same directory as the overlay's working directory.
         let log_path = root.join(diagnostics_settings::log_path(home, override_path));
-        let settings = Settings::read(&settings_path).unwrap_or(Settings {
+        let settings = Settings::read(&settings_path).unwrap_or_else(|_| Settings {
             preference: Some(false),
+            sharing: Sharing::Unanswered.respect_stop(&settings_path),
             ..Settings::default()
         });
         let log = worker::Writer::start(log_path.clone(), settings_path.clone()).ok();
@@ -63,7 +66,6 @@ impl Diagnostics {
     }
 
     pub fn panel_state(&self, error: Option<String>) -> Value {
-        use diagnostics_settings::Sharing;
         let choice = match self.sharing() {
             Sharing::Unanswered => None,
             Sharing::Declined => Some(false),
@@ -78,8 +80,23 @@ impl Diagnostics {
     }
 
     pub fn update(&mut self, command: &Value) -> Option<String> {
+        let withdrawing = command[QUALITY_KEY] == false;
+        if withdrawing {
+            // Never let a later, unrelated settings edit revive a grant that
+            // could not be removed from disk.
+            self.settings.sharing = Sharing::Declined;
+        }
         let next = match self.save(command) {
             Ok(next) => next,
+            Err(_) if withdrawing => {
+                let path = Sharing::stop_file(&self.settings_path);
+                return Some(match fs::File::create_new(path) {
+                    Ok(_) => "已停止发送。设置文件暂时不可写，已单独保存停止选择。",
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists =>
+                        "已停止发送。设置文件暂时不可写，已保留停止选择。",
+                    Err(_) => "本次运行已停止发送，但未能保存选择。重启前请恢复写入权限并重新选择不参与。",
+                }.into());
+            }
             Err(error) => return Some(format!("无法保存设置（{error}）")),
         };
         let old_max = self.settings.max_mb;
@@ -134,17 +151,26 @@ impl Diagnostics {
             Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
             Err(error) => return Err(error),
         };
-        if let Some(value) = command.get(diagnostics_settings::QUALITY_KEY) {
+        if let Some(value) = command.get(QUALITY_KEY) {
             let accepted = value.as_bool().ok_or(io::ErrorKind::InvalidInput)?;
-            document[diagnostics_settings::QUALITY_KEY] = if accepted {
+            document[QUALITY_KEY] = if accepted {
                 if crate::quality::notice().is_none() {
                     return Err(io::Error::new(io::ErrorKind::InvalidInput, "此版本未配置统计接收服务"));
                 }
-                json!({"enabled":true, "notice":diagnostics_settings::QUALITY_NOTICE,
-                    "epoch":diagnostics_settings::unix_ms()})
+                // A clock adjustment or multiple clicks in the same millisecond
+                // cannot turn a previous in-flight request into a fresh grant.
+                let epoch = match self.sharing() {
+                    Sharing::Accepted(n)
+                        if Sharing::read(&document, diagnostics_settings::QUALITY_NOTICE)
+                            .respect_stop(&self.settings_path) == self.sharing() => n,
+                    _ => windows::core::GUID::new().map_err(io::Error::other)?.to_u128() as u64,
+                };
+                json!({"enabled":true, "notice":diagnostics_settings::QUALITY_NOTICE, "epoch":epoch})
             } else {
                 json!({"enabled":false})
             };
+        } else if self.sharing() == Sharing::Declined {
+            document[QUALITY_KEY] = json!({"enabled":false});
         }
         if let Some(value) = command.get(diagnostics_settings::SNAPSHOT_KEY) {
             let key = diagnostics_settings::snapshot_key(value).ok_or_else(||
@@ -172,6 +198,13 @@ impl Diagnostics {
             document[MAX_MB_KEY] = json!(max_mb);
         }
         crate::atomic(&self.settings_path, &document)?;
+        if command[QUALITY_KEY] == true {
+            match fs::remove_file(Sharing::stop_file(&self.settings_path)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(Settings::from_document(&document))
     }
 }
@@ -179,6 +212,51 @@ impl Diagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn withdrawal_survives_failed_replace_and_later_unrelated_edits() {
+        let dir = std::env::temp_dir().join(format!("honghud-revoke-{}-{}",
+            std::process::id(), diagnostics_settings::unix_ms()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(diagnostics_settings::SETTINGS_FILE);
+        let pending = path.with_extension("pending");
+        let grant = json!({(QUALITY_KEY):{"enabled":true,"notice":"first","epoch":42}});
+        fs::write(&path, grant.to_string()).unwrap();
+        fs::create_dir(&pending).unwrap(); // Block only the atomic settings replace.
+        let saved = || {
+            let doc = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            Sharing::read(&doc, Some("first"))
+        };
+        let mut state = Diagnostics::new(&dir, &dir, None);
+        state.settings.sharing = saved();
+        assert_eq!(state.sharing(), Sharing::Accepted(42));
+        assert!(state.update(&json!({(QUALITY_KEY):false})).is_some());
+        assert_eq!(state.panel_state(None)["qualityChoice"], false);
+        assert_eq!(saved(), Sharing::Accepted(42)); // Restart still sees the old file.
+        assert_eq!(saved().respect_stop(&path), Sharing::Declined);
+        fs::remove_dir(pending).unwrap();
+        assert!(state.update(&json!({(DETAILS_KEY):false})).is_none());
+        assert_eq!(saved(), Sharing::Declined);
+        assert_eq!(state.sharing(), Sharing::Declined);
+        assert!(state.update(&json!({(QUALITY_KEY):true})).is_some()); // No receiver.
+        assert_eq!(saved().respect_stop(&path), Sharing::Declined);
+        drop(state);
+        assert_eq!(Diagnostics::new(&dir, &dir, None).sharing(), Sharing::Declined);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn withdrawal_without_any_writable_directory_stops_this_run() {
+        let dir = std::env::temp_dir().join(format!("honghud-no-dir-{}-{}",
+            std::process::id(), diagnostics_settings::unix_ms()));
+        assert!(!dir.exists());
+        let mut state = Diagnostics::new(&dir, &dir, None);
+        state.settings.sharing = Sharing::Accepted(42);
+        let error = state.update(&json!({(QUALITY_KEY):false})).unwrap();
+        assert!(error.contains("未能保存"));
+        assert_eq!(state.sharing(), Sharing::Declined);
+        assert!(!dir.exists());
+    }
 
     #[test]
     fn default_events_flush_together_and_opt_out_stays_off() {

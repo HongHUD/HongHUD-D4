@@ -459,4 +459,13 @@ fn readback_queue_keeps_a_transfer_atomic_across_drops_and_sessions() {
     assert!(rx.try_recv().is_err());
     send(3);
     assert!(matches!(rx.try_recv(), Ok(Message::Readback(3, _))));
+    assert!(exporter.event(Level::Error, "failure", "before disable"));
+    assert!(!exporter.event(Level::Error, "failure", "suppressed"));
+    assert!(matches!(rx.try_recv(), Ok(Message::Event(3, _))));
+    exporter.sampling.switch(4);
+    assert!(!exporter.event(Level::Error, "failure", "disabled"));
+    exporter.sampling.switch(5);
+    assert!(exporter.event(Level::Error, "failure", "after re-enable"));
+    let Message::Event(5, record) = rx.try_recv().unwrap() else { panic!() };
+    assert!(record.get("suppressed").is_none());
 }

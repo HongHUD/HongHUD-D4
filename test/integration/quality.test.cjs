@@ -33,6 +33,9 @@ test('quality endpoint rejects unexpected data, unsupported versions and oversiz
   assert.equal(await post(valid,{...env,RATE_LIMIT:null}),503);
   assert.equal(await post(valid,{...env,RATE_LIMIT:{limit:async()=>({success:false})}}),429);
   assert.equal(await post(valid,{...env,ALLOWED_RELEASES:''}),503);
+  for (const bad of ['v01.2.3','v1.2.65536','v1.2.3-rc.1',42]) {
+    assert.equal(await post({...valid,version:bad},{...env,ALLOWED_RELEASES:bad}),503);
+  }
   assert.equal(touched,false);
   const {default: worker} = await import('../../src/telemetry/worker.mjs');
   assert.equal((await worker.fetch(new Request(endpoint),env)).status,405);

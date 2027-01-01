@@ -36,9 +36,11 @@ function createSettings(updateGearHint) {
   $('open-scene-reports').onclick = () => send({open_scene_reports:true});
   $('open-log-directory').onclick = () => send({open_log_directory:true});
   const dialog = $('quality-dialog');
-  let offered = false;
+  let offered = false, choicePending = false;
   /** @param {boolean} accepted */
   function chooseQuality(accepted) {
+    if (choicePending) return;
+    choicePending = true;
     if (dialog.open) dialog.close();
     saveSettings({quality_sharing:accepted});
   }
@@ -50,7 +52,8 @@ function createSettings(updateGearHint) {
     event.preventDefault();
     chooseQuality(false);
   };
-  const settingsInputs = [snapshotHotkey, gameplayOnly, detailsCheck, miniMapCheck, worldMapCheck, diagnosticsCheck, diagnosticsLimit];
+  const settingsInputs = [snapshotHotkey, gameplayOnly, detailsCheck, miniMapCheck, worldMapCheck,
+    diagnosticsCheck, diagnosticsLimit, $('quality-review'), $('quality-stop')];
   /** @param {PanelSettings} settings */
   function diagnosticsSettings({enabled, maxMb, path, error, qualityNotice, qualityChoice, snapshotKey = 7, bossGameplayOnly = false, alwaysShowDetails = true, hellwyrmAvailable = false, hellwyrmMinimap = true, hellwyrmWorld = true}) {
     $('hellwyrm-options').disabled = !hellwyrmAvailable;
@@ -73,7 +76,8 @@ function createSettings(updateGearHint) {
     if (qualityNotice) {
       const {recipient, host, region} = qualityNotice;
       $('quality-destination').textContent =
-        '接收方为' + recipient + '（' + host + '）。数据经 Cloudflare 网络传输，涉及跨境处理。处理地区为' + region + '。';
+        '接收方为' + recipient + '（' + host + '）。数据经 Cloudflare 网络传输，涉及跨境处理。处理地区为' + region + '。' +
+        (dialog.open && error ? error : '');
       if (qualityChoice == null && !offered) {
         offered = true;
         dialog.showModal();
@@ -82,6 +86,12 @@ function createSettings(updateGearHint) {
     $('diagnostics-log-path').textContent = path;
     feedback.textContent = error || '';
     feedback.hidden = !error;
+    if (choicePending && error) {
+      // The first choice is made before the settings dialog has ever opened.
+      if (!$('settings').open) $('settings').showModal();
+      feedback.scrollIntoView?.({block:'nearest'});
+    }
+    choicePending = false;
   }
   /** @param {SettingChange} change */
   function saveSettings(change) {

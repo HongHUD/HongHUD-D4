@@ -70,12 +70,60 @@ fn report_contains_only_known_counts_and_resets_on_withdrawal() {
 }
 
 #[test]
+fn an_update_result_belongs_only_to_its_original_grant() {
+    let mut reporter = Reporter::new(Path::new("."), Sharing::Unanswered);
+    reporter.begin_update();
+    reporter.switch(1);
+    reporter.update("available");
+    reporter.begin_update();
+    reporter.switch(0);
+    reporter.switch(2);
+    reporter.update("error");
+    assert_eq!(reporter.counts.0.len(), 1);
+    reporter.begin_update();
+    reporter.update("progress");
+    reporter.update("current");
+    reporter.update("error");
+    assert_eq!(reporter.counts.0.get("update_ok"), Some(&1));
+    assert!(!reporter.counts.0.contains_key("update_failed"));
+    reporter.begin_update();
+    reporter.update("restart");
+    assert_eq!(reporter.counts.0.get("update_ok"), Some(&1));
+}
+
+#[test]
+fn each_counter_saturates_at_the_receivers_limit() {
+    let mut counts = Counts::default();
+    counts.add("private", 1);
+    assert!(counts.0.is_empty());
+    for (key, limit) in [
+        ("sessions", 1),
+        ("update_failed", 100),
+        ("overlay_error", 100),
+        ("maxroll_ok", 500),
+        ("ocr_error", 100_000),
+        ("fresh", 1_000_000),
+    ] {
+        counts.add(key, 1);
+        counts.add(key, u32::MAX);
+        assert_eq!(counts.0.get(key), Some(&limit));
+    }
+}
+
+#[test]
 fn fixed_https_destination_requires_a_complete_notice_and_stable_version() {
     let mut data = json!({"host":"metrics.example.invalid","recipient":"example",
         "region":"test", "privacy":"https://example.invalid/privacy","revision":"1","channel":"portable"});
     let service = parse_notice(&data.to_string(), "v1.2.3").unwrap();
     assert_eq!(transport::send(&service, b"{}", || false), None);
-    for v in ["", "dev", "v01.2.3", "v1.2.3-rc.1", "v1.2.3.4"] {
+    for v in [
+        "",
+        "dev",
+        "v01.2.3",
+        "v1.2.65536",
+        "v1.2.3-rc.1",
+        "v1.2.3.4",
+    ] {
         assert!(parse_notice(&data.to_string(), v).is_none());
     }
     for host in [
@@ -90,6 +138,14 @@ fn fixed_https_destination_requires_a_complete_notice_and_stable_version() {
         assert!(parse_notice(&data.to_string(), "v1.2.3").is_none());
     }
     data["host"] = json!("metrics.example.invalid");
-    data["privacy"] = json!("file:///invalid");
-    assert!(parse_notice(&data.to_string(), "v1.2.3").is_none());
+    for privacy in [
+        "file:///invalid",
+        "https://example.invalid/\0extra",
+        " https://example.invalid/privacy",
+        "https://example.invalid\\privacy",
+        "https://a@example.invalid/privacy",
+    ] {
+        data["privacy"] = json!(privacy);
+        assert!(parse_notice(&data.to_string(), "v1.2.3").is_none());
+    }
 }

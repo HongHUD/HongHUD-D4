@@ -207,7 +207,7 @@ impl PanelHost {
             Err(e) => {
                 if !site.article { self.quality.import(site.label, started, false); }
                 self.diagnostics.record(Level::Error, "desktop_import_view_failed", site.label);
-                self.error(e);
+                message(&self.panel, &e.to_string(), false);
             }
         }
     }
@@ -235,7 +235,9 @@ impl PanelHost {
         if !article { self.quality.import(label, started, result.is_ok()); }
         if let Err(e) = result {
             self.diagnostics.record(Level::Warn, if article { "desktop_article_failed" } else { "desktop_import_failed" }, label);
-            self.error(e);
+            // Provider errors can contain arbitrary account or guide text.
+            // Show the explanation locally without copying it into the log.
+            message(&self.panel, &e.to_string(), false);
         } else if !article {
             self.diagnostics.record(Level::Info, "desktop_import_read", label);
         }

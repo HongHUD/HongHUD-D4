@@ -8,6 +8,11 @@ const limits = Object.freeze({
   ocr_fast: 100_000, ocr_medium: 100_000, ocr_slow: 100_000, ocr_error: 100_000,
 });
 const keys = Object.keys(limits);
+// Match the desktop and release tooling, including Windows' version range.
+function stable(version) {
+  return /^v\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version) &&
+    version.slice(1).split('.').every(s => String(Number(s)) === s && Number(s) <= 65535);
+}
 // Column names come solely from the fixed schema above.
 const upsert = `INSERT INTO daily(day, version, channel, batches, ${keys.join(',')})
  VALUES(date('now'), ?, ?, 1, ${keys.map(() => '?').join(',')})
@@ -17,8 +22,7 @@ const upsert = `INSERT INTO daily(day, version, channel, batches, ${keys.join(',
 function valid(report, allowed) {
   if (!report || Object.keys(report).sort().join() !== 'channel,counts,schema,version') return false;
   const {schema, version, channel, counts} = report;
-  if (schema !== 1 || !['portable','store'].includes(channel) || typeof version !== 'string' ||
-      !/^v\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version) || !allowed.includes(version)) return false;
+  if (schema !== 1 || !['portable','store'].includes(channel) || !allowed.includes(version)) return false;
   return counts && typeof counts === 'object' && !Array.isArray(counts) &&
     Object.keys(counts).length > 0 && Object.entries(counts).every(([k,n]) =>
       Object.hasOwn(limits,k) && Number.isSafeInteger(n) && n > 0 && n <= limits[k]);
@@ -51,8 +55,10 @@ export default {
     if (request.headers.get('Content-Type') !== 'application/json' ||
         request.headers.has('Content-Encoding') || request.headers.has('Cookie') ||
         request.headers.has('Authorization')) return reply(415);
-    const allowed = env.ALLOWED_RELEASES?.split(',').map(v => v.trim()).filter(Boolean);
-    if (!env.DB || !env.RATE_LIMIT || !allowed?.length || allowed.length > 16) return reply(503);
+    const allowed = typeof env.ALLOWED_RELEASES === 'string'
+      ? env.ALLOWED_RELEASES.split(',').map(v => v.trim()).filter(Boolean) : [];
+    if (!env.DB || !env.RATE_LIMIT || !allowed.length || allowed.length > 16 ||
+        !allowed.every(stable)) return reply(503);
     try {
       // A per-location brake, not an identity, authentication or global billing cap.
       if (!(await env.RATE_LIMIT.limit({key:'quality'})).success) return reply(429);

@@ -4,7 +4,7 @@ mod tests;
 
 use crate::capture::{ReadbackGroup, ReadbackTransfer};
 use crate::diagnostics_log::{self, RollingLog};
-use crate::diagnostics_settings::{self, Settings};
+use crate::diagnostics_settings::{self, Settings, Sharing};
 pub use diagnostics_log::Level;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -73,7 +73,7 @@ struct Exporter {
     tx: SyncSender<Message>,
     sampling: Arc<Sampling>,
     settings: Arc<Mutex<Settings>>,
-    last_event: Mutex<diagnostics_log::Events>,
+    last_event: Mutex<(u32, diagnostics_log::Events)>,
 }
 
 struct Config {
@@ -148,8 +148,18 @@ impl Exporter {
         let Some(generation) = self.sampling.enabled_generation() else {
             return false;
         };
-        let Some(record) = self.last_event.lock().unwrap().accept(level, event, message) else {
-            return false;
+        let record = {
+            let mut recent = self.last_event.lock().unwrap();
+            if self.sampling.generation() != generation {
+                return false;
+            }
+            if recent.0 != generation {
+                *recent = (generation, diagnostics_log::Events::default());
+            }
+            let Some(row) = recent.1.accept(level, event, message) else {
+                return false;
+            };
+            row
         };
         if self.tx.try_send(Message::Event(generation, record)).is_err() {
             self.sampling.drop_sample(generation);
@@ -198,7 +208,19 @@ fn run(
             // switch and limit under the interprocess lock before appending.
             let stamp = config.settings.as_deref().and_then(|p| std::fs::metadata(p).ok())
                 .and_then(|m| Some((m.modified().ok()?, m.len())));
-            if let Some(settings) = (last_file != Some(stamp)).then(|| config.read().ok()).flatten() {
+            // A failed withdrawal can create a stop marker without modifying
+            // settings.json. Only an active grant needs to check for it.
+            let revoked = !config.standalone
+                && matches!(applied.sharing, Sharing::Accepted(_))
+                && config.settings.as_deref().is_some_and(Sharing::blocked);
+            if last_file != Some(stamp) || revoked {
+                let Ok(settings) = config.read() else {
+                    if !config.standalone {
+                        crate::quality::set_sharing(Sharing::Unanswered);
+                    }
+                    last_file = None;
+                    continue;
+                };
                 *current_settings.lock().unwrap() = settings;
                 if !config.standalone {
                     crate::quality::set_sharing(settings.sharing);

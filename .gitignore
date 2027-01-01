@@ -9,6 +9,9 @@ data/debug_*.jpg
 
 # Per-checkout development settings and local previews
 /.local/
+.wrangler/
+.dev.vars
+.dev.vars.*
 /design-preview/
 /scripts/dev/panel-types/node_modules/
 /.ruff_cache/

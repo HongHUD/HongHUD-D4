@@ -5,7 +5,7 @@ mod tests;
 mod transport;
 
 use crate::{
-    diagnostics_settings::{Settings, Sharing, QUALITY_NOTICE, SETTINGS_FILE},
+    diagnostics_settings::{stable_release, Settings, Sharing, QUALITY_NOTICE, SETTINGS_FILE},
     session::{InstanceId, Quality},
     update::VERSION,
 };
@@ -35,16 +35,16 @@ pub(crate) struct Notice {
 
 fn parse_notice(raw: &str, version: &str) -> Option<Notice> {
     let data: Notice = serde_json::from_str(raw).ok()?;
-    let version = version.strip_prefix('v')?;
-    if version.split('.').count() != 3
-        || !version
-            .split('.')
-            .all(|s| s.parse::<u16>().is_ok_and(|n| n.to_string() == s))
-    {
+    if !stable_release(version) {
         return None;
     }
     let privacy = url::Url::parse(&data.privacy).ok()?;
-    if privacy.scheme() != "https"
+    if !data.privacy.starts_with("https://")
+        || data
+            .privacy
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+        || privacy.scheme() != "https"
         || !privacy.username().is_empty()
         || privacy.password().is_some()
         || privacy.host_str().is_none()
@@ -87,8 +87,20 @@ impl Counts {
         if n == 0 {
             return;
         }
+        // The receiver rejects the whole batch if any one count is over
+        // its per-report limit. Cap each field and reject unknown names here.
+        let limit = match key {
+            "sessions" => 1,
+            "overlay_error" | "update_ok" | "update_failed" => 100,
+            "d2core_ok" | "d2core_failed" | "maxroll_ok" | "maxroll_failed" | "d4builds_ok"
+            | "d4builds_failed" | "mobalytics_ok" | "mobalytics_failed" | "infinity_ok"
+            | "infinity_failed" => 500,
+            "fresh" | "unchanged" | "invalid" | "capture_error" => 1_000_000,
+            "ocr_fast" | "ocr_medium" | "ocr_slow" | "ocr_error" => 100_000,
+            _ => return,
+        };
         let value = self.0.entry(key).or_default();
-        *value = value.saturating_add(n).min(1_000_000);
+        *value = value.saturating_add(n).min(limit);
     }
 
     fn encode(&self, version: &str, channel: &str) -> Option<Vec<u8>> {
@@ -109,6 +121,7 @@ pub(crate) struct Reporter {
     last_batch: Instant,
     last: Option<(InstanceId, Quality)>,
     counts: Counts,
+    update_pending: bool,
     sending: Option<mpsc::Receiver<()>>,
 }
 
@@ -121,6 +134,7 @@ impl Reporter {
             last_batch: Instant::now(),
             last: None,
             counts: Counts::default(),
+            update_pending: false,
             sending: None,
         };
         this.configure(sharing);
@@ -140,6 +154,7 @@ impl Reporter {
             return;
         }
         self.last = None;
+        self.update_pending = false;
         self.since = Instant::now();
         self.last_batch = self.since;
         self.counts.0.clear();
@@ -169,10 +184,17 @@ impl Reporter {
         }
     }
 
+    pub(crate) fn begin_update(&mut self) {
+        self.update_pending = !self.inactive();
+    }
+
     pub(crate) fn update(&mut self, state: &str) {
-        if self.inactive() {
+        // An automatic update check can start before the first consent
+        // dialog. Count a terminal reply only within its original grant.
+        if !self.update_pending || state == "progress" {
             return;
         }
+        self.update_pending = false;
         match state {
             "current" | "available" => self.counts.add("update_ok", 1),
             "error" => self.counts.add("update_failed", 1),
@@ -256,6 +278,7 @@ impl Reporter {
                         && epoch.load(Ordering::Acquire) == active
                         && Settings::read(&path)
                             .is_ok_and(|s| s.sharing == Sharing::Accepted(active))
+                        && epoch.load(Ordering::Acquire) == active
                 });
                 let _ = tx.send(());
             });
