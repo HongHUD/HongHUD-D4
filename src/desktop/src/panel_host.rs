@@ -43,6 +43,8 @@ pub(super) struct PanelHost {
     current: Value,
     offered_version: Option<String>,
     automatic_check: bool,
+    switch_requested: bool,
+    save_warning_shown: bool,
     last_text: String,
     removed: Vec<(String, Instant)>,
     boss: world_boss::Timer,
@@ -72,6 +74,8 @@ impl PanelHost {
             current: Value::Null,
             offered_version: None,
             automatic_check: false,
+            switch_requested: false,
+            save_warning_shown: false,
             last_text: String::new(),
             removed: Vec::new(),
             updating: false,
@@ -155,12 +159,20 @@ impl PanelHost {
         }
     }
 
+    pub(super) fn panel_loaded(&self) -> bool {
+        self.restoring.is_none()
+    }
+
     fn ready(&mut self) {
         self.boss.command(&self.panel, world_boss::Command::Ready);
         if update::configured() {
-            self.version_settings();
-            if let Some(code) = update::last_failure(&self.engine.root, &self.engine.home) {
-                self.update_status(json!({"state":"error","stage":"restart","code":code}));
+            self.version_settings(None);
+            if self.updating {
+                // A reloaded panel must not reclassify an install or rollback
+                // as an automatic check and suppress its restart message.
+                self.show_update_progress(if self.automatic_check { "manifest" } else { "prepare" });
+            } else if let Some(code) = update::last_failure(&self.engine.root, &self.engine.home) {
+                self.update_status(json!({"state":"error","stage":"restart","offline":true,"code":code}));
             } else if !update::pinned(&self.engine.root, &self.engine.home) && !update::activating(&self.engine.root) {
                 self.automatic_check = true;
                 self.check_updates(Update::Check {});
@@ -179,10 +191,6 @@ impl PanelHost {
             ),
         );
         self.settings(None);
-        let root = &self.engine.root;
-        if root.join("approved").is_file() && update::installation(root) != *root {
-            let _ = fs::write(root.join("ready"), []);
-        }
         // Restore from disk before handling a command-line import. No online
         // revision lookup is implied by a cached guide or a prior selection.
         if let Some(restored) = self.restoring.take() {
@@ -232,9 +240,22 @@ impl PanelHost {
         }
     }
 
-    fn version_settings(&self) {
+    fn version_settings(&self, pin: Option<Result<(), &'static str>>) {
         let mut data = update::preferences(&self.engine.root, &self.engine.home);
         data["checking"] = json!(self.automatic_check);
+        // A pin acknowledgement is not a terminal update event. Send the
+        // effective preference, any error and the ongoing check together.
+        if let Some(result) = pin {
+            data["stage"] = json!("pin");
+            if let Err(code) = result {
+                data["code"] = json!(code);
+            }
+        }
+        ui(&self.panel, &format!("updateStatus({data})"));
+    }
+
+    fn show_update_progress(&self, stage: &str) {
+        let data = json!({"state":"progress", "stage":stage, "checking":self.automatic_check});
         ui(&self.panel, &format!("updateStatus({data})"));
     }
 
@@ -244,30 +265,36 @@ impl PanelHost {
             return;
         }
         if let Update::Pin { fixed } = update {
-            if self.updating && !self.automatic_check { return; }
-            let saved = update::pin(&self.engine.root, &self.engine.home, fixed);
-            self.version_settings();
-            if saved.is_err() {
-                ui(&self.panel, "updateStatus({state:'error',stage:'pin',code:'write'})");
-            }
+            let saved = if self.updating && !self.automatic_check {
+                Err("busy")
+            } else {
+                update::pin(&self.engine.root, &self.engine.home, fixed).map_err(|_| "write")
+            };
+            self.version_settings(Some(saved));
             return;
         }
         if !self.updating {
             let root = &self.engine.root;
             let home = &self.engine.home;
+            if self.imports.busy() && !matches!(update, Update::Check {}) {
+                self.update_status(json!({"state":"error","code":"importing","offline":true}));
+                return;
+            }
             match &update {
                 Update::Install { version } if self.offered_version.as_ref() != Some(version)
                     || update::pinned(root, home) =>
                 {
-                    self.version_settings();
+                    self.version_settings(None);
                     self.update_status(json!({"state":"error","code":"version"}));
                     return;
                 }
                 Update::Rollback { version, data } => {
                     let info = update::preferences(root, home);
                     let previous = &info["previous"];
-                    if previous["version"] != version.as_str() || (*data && !previous["backupBytes"].is_u64()) {
-                        self.version_settings();
+                    if previous["version"] != version.as_str()
+                        || (*data && previous["backupBytes"].as_u64().unwrap_or(0) == 0)
+                    {
+                        self.version_settings(None);
                         self.update_status(json!({"state":"error","code":"previous"}));
                         return;
                     }
@@ -284,7 +311,9 @@ impl PanelHost {
                 Update::Rollback { .. } => "rollback",
                 _ => "prepare",
             };
-            ui(&self.panel, &format!("updateStatus({})", json!({"state":"progress","stage":stage,"checking":self.automatic_check})));
+            // Arm only after matching the offered version or local checkpoint.
+            self.switch_requested = matches!(update, Update::Install { .. } | Update::Rollback { .. });
+            self.show_update_progress(stage);
             self.updating = true;
             update::start(
                 self.engine.root.clone(),
@@ -295,6 +324,11 @@ impl PanelHost {
         }
     }
 
+    pub(super) fn updater_reply(&mut self, status: Value) -> bool {
+        let status = guard_restart(status, self.updating, &mut self.switch_requested);
+        self.update_status(status)
+    }
+
     /// The event loop may exit only after the updater has its approval file.
     pub(super) fn update_status(&mut self, status: Value) -> bool {
         let state = status["state"].as_str().unwrap_or("error");
@@ -302,7 +336,7 @@ impl PanelHost {
         if self.automatic_check {
             if !self.updating { self.automatic_check = false; }
             if update::pinned(&self.engine.root, &self.engine.home) {
-                self.version_settings();
+                self.version_settings(None);
                 return false;
             }
         }
@@ -319,22 +353,37 @@ impl PanelHost {
             return false;
         }
         let id = status["message"].as_str().unwrap_or("");
-        if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            let approved = update::installation(&self.engine.root)
-                .join(".honghud-updates")
-                .join(id)
-                .join("approved");
-            if fs::write(approved, []).is_ok() {
-                self.shutdown("Desktop closed for update");
-                return true;
-            }
-        }
+        let error = match update::RestartTicket::open(&self.engine.root, id) {
+            Ok(ticket) => match self.finish_switch(&ticket) {
+                Ok(()) => return true,
+                Err(code) => {
+                    ticket.cancel();
+                    code
+                }
+            },
+            Err(_) => "confirmation",
+        };
         self.updating = false;
-        ui(
-            &self.panel,
-            "updateStatus({state:'error',code:'write'})",
-        );
+        self.diagnostics.record(Level::Warn, "desktop_update_cancelled", error);
+        ui(&self.panel, &format!("updateStatus({})", json!({"state":"error","code":error})));
         false
+    }
+
+    fn finish_switch(&mut self, ticket: &update::RestartTicket) -> Result<(), &'static str> {
+        // An import or a tray selection may have arrived during the download.
+        if self.imports.busy() { return Err("importing"); }
+        self.poll_selection();
+        if !self.engine.saved_for_switch(&self.current) { return Err("unsaved"); }
+        let running = self.engine.running();
+        self.shutdown("Desktop closing for update");
+        // The final tray reply may itself have failed to persist. Approve
+        // only after that last write, or keep the existing panel usable.
+        let saved = self.engine.saved_for_switch(&self.current);
+        if saved && ticket.approve().is_ok() { return Ok(()); }
+        if let Some(index) = self.engine.saved_variant.filter(|_| running) {
+            self.choose_variant(index);
+        }
+        Err(if saved { "write" } else { "unsaved" })
     }
 
     pub(super) fn poll(&mut self) {
@@ -351,20 +400,54 @@ impl PanelHost {
                 &format!("stopped({})", json!(format!("识别引擎启动失败（{e}）"))),
             );
         }
-        if let Some(e) = self.engine.cache_error.take() {
+        let failed = self.engine.cache_error.is_some();
+        if let Some(e) = self.engine.cache_error.as_ref().filter(|_| !self.save_warning_shown) {
             self.diagnostics
-                .record(Level::Error, "desktop_variant_save_failed", &e);
+                .record(Level::Error, "desktop_variant_save_failed", e);
             message(
                 &self.panel,
                 "配装已生效，但未能保存到本机。请检查存储空间和写入权限。",
                 false,
             );
         }
+        self.save_warning_shown = failed;
         self.check_import_timeout();
         self.poll_selection();
     }
 
     fn error(&mut self, error: impl std::fmt::Display) {
         build_error(&mut self.diagnostics, &self.panel, error);
+    }
+}
+
+// Every terminal result consumes the one-shot approval, including an invalid
+// id or a write failure. A check alone must never authorize process exit.
+fn guard_restart(status: Value, running: bool, requested: &mut bool) -> Value {
+    if status["state"] == "progress" {
+        return status;
+    }
+    let allowed = std::mem::take(requested) && running;
+    if status["state"] == "restart" && !allowed {
+        return json!({"state":"error", "stage":"restart", "code":"confirmation"});
+    }
+    status
+}
+
+#[test]
+fn only_a_running_confirmed_switch_can_request_one_restart() {
+    let restart = json!({"state":"restart","message":"0123456789abcdef0123456789abcdef"});
+    let mut requested = false;
+    assert_eq!(guard_restart(restart.clone(), true, &mut requested)["code"], "confirmation");
+    requested = true;
+    assert_eq!(guard_restart(restart.clone(), false, &mut requested)["state"], "error");
+    assert!(!requested);
+    for terminal in ["available", "current", "error", "restart"] {
+        requested = true;
+        let _ = guard_restart(json!({"state":"progress"}), true, &mut requested);
+        assert!(requested);
+        let result = guard_restart(json!({"state":terminal}), true, &mut requested);
+        assert_eq!(result["state"], terminal);
+        assert!(!requested);
+        assert_eq!(guard_restart(restart.clone(), true, &mut requested)["state"], "error");
     }
 }

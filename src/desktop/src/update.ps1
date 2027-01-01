@@ -12,10 +12,7 @@ function Report($state,$message) {
 . "$PSScriptRoot/update/transfer.ps1"
 . "$PSScriptRoot/update/profile.ps1"
 . "$PSScriptRoot/update/recovery.ps1"
-
-function Get-DesktopLock {
-    return [IO.File]::Open((Join-Path $env:HUD_HOME 'desktop.lock'),'OpenOrCreate','Write','None')
-}
+. "$PSScriptRoot/update/transition.ps1"
 
 function Run {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -24,6 +21,7 @@ function Run {
     $restore = $env:HUD_MODE -eq 'restore'
     $cache = $env:HUD_CACHE
     $pin = Join-Path $cache 'pinned'
+    $journal = Join-Path $env:HUD_HOME 'version-switch.pending'
     if ($env:HUD_MODE -notin 'install','check','rollback','restore') { throw 'Invalid operation' }
     if (!$rollback) {
         if ($env:HUD_MODE -eq 'install' -and [IO.File]::Exists($pin)) { throw 'Version pinned' }
@@ -42,6 +40,8 @@ function Run {
     $script:status = @{stage='prepare';code='busy'}
     $parent = [Diagnostics.Process]::GetProcessById([int]$env:HUD_PARENT)
     $null = $parent.Handle
+    $gate = $null
+    $restartPrevious = $false
     $lock = [IO.File]::Open((Join-Path $cache 'install.lock'),'OpenOrCreate','Write','None')
     try {
         $script:status.code = 'write'
@@ -53,18 +53,30 @@ function Run {
         $null = [IO.Directory]::CreateDirectory($backups)
         foreach ($dir in $store,$backups,$env:HUD_CURRENT) { Assert-LocalItem $dir }
         $previous = Get-CurrentId $store
-        $id = [guid]::NewGuid().ToString('N')
+        $id = $env:HUD_STAGE_ID
+        if ($id -cnotmatch '\A[a-f0-9]{32}\z') { throw 'Invalid switch ticket' }
         $next = Join-Path $store $id
-        $pointer = Join-Path $store 'active'
         $pending = Join-Path $store "$id.pending"
         $backup = Join-Path $backups "$id.zip"
         $approved = Join-Path $next 'approved'
         $child = $null
         $switched = $false
+        $handoffApproved = $false
         $created = $false
+        $journaled = $false
+        $backupHash = $null
         $restoreOnFailure = $false
         $wasPinned = [IO.File]::Exists($pin)
         $file = $null
+        $currentProgram = Get-ProgramDigest $env:HUD_CURRENT
+        # Legacy managed versions have no recovery record. Never bless a
+        # changed program when the installer recorded its original digest.
+        if ($previous -ne 'base' -and (Test-Path -LiteralPath (Join-Path $env:HUD_CURRENT 'recovery.json'))) {
+            $script:status.code = 'changed'
+            if ((Get-Recovery $store $previous).installed -cne $currentProgram) {
+                throw 'Current program changed'
+            }
+        }
         if ($rollback) {
             $script:status = @{stage='rollback';code='previous'}
             $checkpoint = Get-Recovery $store $previous
@@ -96,27 +108,53 @@ function Run {
                 $script:status.code = 'previous'
                 if ((Get-ProgramDigest $prior $next) -cne $checkpoint.program) { throw 'Previous program changed' }
             } else {
-                $script:status.code = 'package'
-                [IO.Compression.ZipFile]::ExtractToDirectory($file,$next)
+                # Verify the bytes on the same read handle used for extraction.
+                # Even a valid cached download might have changed since it closed.
+                $script:status.code = 'checksum'
+                Assert-LocalItem $file
+                $source = [IO.File]::OpenRead($file)
+                try {
+                    if ($source.Length -ne $m.size -or (Get-UpdateDigest -Stream $source) -ne $m.sha256) {
+                        throw 'Package checksum mismatch'
+                    }
+                    $source.Position = 0
+                    $script:status.code = 'package'
+                    $zip = [IO.Compression.ZipArchive]::new($source,'Read',$true)
+                    try { [IO.Compression.ZipFileExtensions]::ExtractToDirectory($zip,$next) }
+                    finally { $zip.Dispose() }
+                } finally { $source.Dispose() }
             }
             foreach ($rel in 'HongHUD-D4.exe','bin/HongHUD-Overlay.exe','WebView2Loader.dll') {
                 Assert-LocalItem (Join-Path $next $rel)
                 if (![IO.File]::Exists((Join-Path $next $rel))) { throw 'Incomplete package' }
             }
-            foreach ($rel in 'approved','ready','recovery.json') {
+            foreach ($rel in 'approved','cancelled','ready','recovery.json') {
                 if (Test-Path -LiteralPath (Join-Path $next $rel)) { throw 'Unexpected state in package' }
             }
             $script:status.code = 'write'
             $record = [ordered]@{
                 schema=1;id=$id;current=$version;previous=$previous;version=$env:HUD_VERSION
-                program=(Get-ProgramDigest $env:HUD_CURRENT);installed=(Get-ProgramDigest $next)
+                program=$currentProgram;installed=(Get-ProgramDigest $next)
+                revertPin=($rollback -and !$wasPinned)
                 undo=[bool]$rollback
             }
-            [IO.File]::WriteAllText($pending,$id)
+            Write-NewState $pending $id
+            $script:status.code = 'busy'
+            $gate = Open-SwitchGate
+            if (Test-Path -LiteralPath $journal) { throw 'A switch needs recovery' }
             if (!$rollback -and [IO.File]::Exists($pin)) { throw 'Version pinned' }
             $script:status.code = 'restart'
             Report restart $id
-            if (!$parent.WaitForExit(20000) -or ![IO.File]::Exists($approved)) { throw 'Restart cancelled' }
+            $cancelled = Join-Path $next 'cancelled'
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while (!$parent.WaitForExit(100)) {
+                if ([IO.File]::Exists($cancelled) -or $timer.Elapsed.TotalSeconds -ge 20) { throw 'Restart cancelled' }
+            }
+            if ([IO.File]::Exists($cancelled) -or ![IO.File]::Exists($approved)) { throw 'Restart cancelled' }
+            Assert-LocalItem $approved
+            # Only the original desktop can authorize this hand-off. Later
+            # failures must be recoverable even if the candidate disappears.
+            $handoffApproved = $true
 
             # The last guide edit may have happened while the ZIP was in flight.
             # Wait for the desktop to release its profile before taking a snapshot.
@@ -124,23 +162,28 @@ function Run {
             $desktop = Get-DesktopLock
             try {
                 if ((Get-CurrentId $store) -cne $previous) { throw 'Active version changed' }
-                $record.data = Save-Profile $env:HUD_HOME $backup
-                [IO.File]::WriteAllText((Join-Path $next 'recovery.json'), ($record | ConvertTo-Json -Compress))
+                $backupHash = Save-Profile $env:HUD_HOME $backup
+                $record.data = $backupHash
+                Save-SwitchState $journal $next $record
+                $journaled = $true
                 if ($restore) {
                     $script:status = @{stage='restore';code='backup'}
                     Restore-Profile $env:HUD_HOME $oldBackup $checkpoint.data
                 }
                 $restoreOnFailure = $true
-                if ($rollback -and !$wasPinned) { [IO.File]::WriteAllText($pin,'1') }
+                if ($record.revertPin) { Write-NewState $pin '1' }
             } finally { $desktop.Dispose() }
             $script:status = @{stage='restart';code='startup'}
-            $child = Start-Process -FilePath (Join-Path $next 'HongHUD-D4.exe') -WorkingDirectory $next -PassThru
+            $env:HONGHUD_TRIAL_ID = $id
+            try {
+                $child = Start-Process -FilePath (Join-Path $next 'HongHUD-D4.exe') -WorkingDirectory $next -PassThru
+            } finally { $env:HONGHUD_TRIAL_ID = $null }
             $deadline = [DateTime]::UtcNow.AddSeconds(45)
             while (!$child.HasExited -and [DateTime]::UtcNow -lt $deadline) {
                 if ([IO.File]::Exists((Join-Path $next 'ready'))) {
-                    if ([IO.File]::Exists($pointer)) { [IO.File]::Replace($pending,$pointer,(Join-Path $store "$id.previous")) }
-                    else { [IO.File]::Move($pending,$pointer) }
+                    Set-ActiveVersion $store $id $previous
                     $switched = $true
+                    [IO.File]::Delete($journal)
                     if ($file) { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
                     try { Remove-RetiredVersion $store $backups $id $previous } catch { }
                     return
@@ -150,27 +193,51 @@ function Run {
             throw 'New version failed to start'
         } catch {
             if (!$switched -and $child -and !$child.HasExited) { $child.Kill(); $child.WaitForExit() }
-            if (!$switched -and $parent.HasExited -and [IO.File]::Exists($approved)) {
+            if (!$switched -and $handoffApproved) {
                 if ($restoreOnFailure) {
-                    $desktop = Get-DesktopLock
+                    $desktop = $null
                     try {
-                        if ($rollback -and !$wasPinned) { [IO.File]::Delete($pin) }
+                        $desktop = Get-DesktopLock
+                        # A failed candidate can already have migrated the
+                        # shelf. Retain any changes before restoring our copy.
+                        Save-InterruptedProfile $env:HUD_HOME $backups $id
+                        if ($record.revertPin) { [IO.File]::Delete($pin) }
                         Restore-Profile $env:HUD_HOME $backup $record.data
                     } catch { $script:status.code = 'recovery' }
-                    finally { $desktop.Dispose() }
+                    finally { if ($desktop) { $desktop.Dispose() } }
+                }
+                # Do not expose a half-restored profile after an undo failed.
+                if ($journaled -and $script:status.code -ne 'recovery') {
+                    try {
+                        [IO.File]::Delete($journal)
+                        $journaled = $false
+                    } catch { $script:status.code = 'recovery' }
                 }
                 try { [IO.File]::WriteAllText((Join-Path $cache 'failure'), $script:status.code) } catch { }
-                if ($script:status.code -ne 'recovery') {
-                    $null = Start-Process -FilePath (Join-Path $env:HUD_CURRENT 'HongHUD-D4.exe') -WorkingDirectory $env:HUD_CURRENT
-                }
+                $restartPrevious = $script:status.code -ne 'recovery'
             }
-            if (!$switched -and $created -and $script:status.code -ne 'recovery') {
+            if (!$switched -and !$journaled -and $created -and $script:status.code -ne 'recovery') {
+                try { Remove-OwnBackup $backup $backupHash } catch {}
                 try { Clear-UpdateStage $store $id } catch {}
             }
             throw
         }
-    } finally { $lock.Dispose() }
+    } finally {
+        if ($gate) { $gate.Dispose() }
+        $lock.Dispose()
+        if ($restartPrevious) {
+            $null = Start-Process -FilePath (Join-Path $env:HUD_CURRENT 'HongHUD-D4.exe') -WorkingDirectory $env:HUD_CURRENT
+        }
+    }
 }
 if ($MyInvocation.InvocationName -ne '.') {
+    if ($env:HUD_MODE -eq 'repair') {
+        try {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            Add-Type -AssemblyName System.IO.Compression
+            Repair-InterruptedSwitch
+            exit 0
+        } catch { exit 1 }
+    }
     try { Run } catch { Report error 'update' }
 }

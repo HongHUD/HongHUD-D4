@@ -8,6 +8,10 @@ use std::{
 };
 use tao::event_loop::EventLoopProxy;
 
+mod transaction;
+use transaction::local;
+pub use transaction::StartupGate;
+
 #[cfg(test)]
 mod tests;
 
@@ -33,23 +37,24 @@ pub fn installation(root: &Path) -> &Path {
         .and_then(Path::parent)
         .unwrap_or(root)
 }
-pub fn forward(root: &Path) -> bool {
+pub fn forward(root: &Path) -> super::Result<bool> {
     if installation(root) != root {
-        return false;
+        return Ok(false);
     }
     let store = root.join(STORE);
-    let Ok(name) = fs::read_to_string(store.join("active")) else {
-        return false;
+    let Some(name) = transaction::active(&store)? else {
+        return Ok(false);
     };
-    if !valid_id(&name) {
-        return false;
-    }
     let next = store.join(name);
-    Command::new(next.join("HongHUD-D4.exe"))
+    let exe = next.join("HongHUD-D4.exe");
+    if !local(&next)? || !local(&exe)? {
+        return Err("当前程序文件缺失，请保留原目录和备份，重新解压到空目录。".into());
+    }
+    Command::new(exe)
         .current_dir(next)
         .args(std::env::args_os().skip(1))
-        .spawn()
-        .is_ok()
+        .spawn()?;
+    Ok(true)
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -82,9 +87,10 @@ pub fn pinned(root: &Path, home: &Path) -> bool {
 }
 
 pub fn pin(root: &Path, home: &Path, fixed: bool) -> std::io::Result<()> {
-    let path = cache(root, home);
-    fs::create_dir_all(&path)?;
+    let path = verified_cache(root, home)?;
     let flag = path.join("pinned");
+    local(&flag)?;
+    local(&flag.with_extension("pending"))?;
     if fixed {
         crate::atomic_bytes(&flag, b"1")
     } else {
@@ -121,13 +127,24 @@ fn previous(root: &Path, home: &Path) -> Option<serde_json::Value> {
     if fs::metadata(&file).ok()?.len() > 4096 {
         return None;
     }
+    local(&file).ok()?;
     let row: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    let digest = |field: &str| {
+        row[field].as_str().is_some_and(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_lowercase())
+        })
+    };
     let previous = row["previous"].as_str()?;
     let version = row["version"].as_str()?;
     if row["schema"] != 1
         || row["id"] != id
         || row["current"] != VERSION
         || !stable(version)
+        || !digest("installed")
+        || !digest("program")
+        || !digest("data")
         || previous == id
         || (previous != "base" && !valid_id(previous))
     {
@@ -138,7 +155,16 @@ fn previous(root: &Path, home: &Path) -> Option<serde_json::Value> {
     } else {
         store.join(previous)
     };
-    if !path.join("HongHUD-D4.exe").is_file() || !path.join("bin/HongHUD-Overlay.exe").is_file() {
+    if !local(&path).ok()?
+        || !local(&path.join("bin")).ok()?
+        || [
+            "HongHUD-D4.exe",
+            "bin/HongHUD-Overlay.exe",
+            "WebView2Loader.dll",
+        ]
+        .iter()
+        .any(|name| !path.join(name).is_file() || !local(&path.join(name)).unwrap_or(false))
+    {
         return None;
     }
     let backup = cache(root, home).join("backups").join(format!("{id}.zip"));
@@ -151,7 +177,45 @@ fn previous(root: &Path, home: &Path) -> Option<serde_json::Value> {
 }
 
 fn valid_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// The worker has staged a candidate and still holds the switch gate.
+/// A dismissal must not turn into approval if the player closes manually.
+pub struct RestartTicket(PathBuf);
+
+impl RestartTicket {
+    pub fn open(root: &Path, id: &str) -> super::Result<Self> {
+        if !valid_id(id) {
+            return Err("invalid switch id".into());
+        }
+        let store = installation(root).join(STORE);
+        let next = store.join(id);
+        let pending = store.join(format!("{id}.pending"));
+        if !local(&store)?
+            || !local(&next)?
+            || !local(&pending)?
+            || fs::read_to_string(pending)? != id
+            || transaction::active(&store)?.as_deref() == Some(id)
+            || ["approved", "ready", "cancelled"]
+                .iter()
+                .any(|f| local(&next.join(f)).unwrap_or(true))
+        {
+            return Err("incorrect switch ticket".into());
+        }
+        Ok(Self(next))
+    }
+
+    pub fn approve(&self) -> std::io::Result<()> {
+        fs::File::create_new(self.0.join("approved")).map(drop)
+    }
+
+    pub fn cancel(self) {
+        let _ = fs::File::create_new(self.0.join("cancelled"));
+    }
 }
 
 pub fn activating(root: &Path) -> bool {
@@ -182,7 +246,7 @@ pub fn last_failure(root: &Path, home: &Path) -> Option<String> {
     let code = fs::read_to_string(&path).ok()?;
     let _ = fs::remove_file(path);
     Some(match code.as_str() {
-        "startup" | "backup" | "recovery" | "write" => code,
+        "startup" | "backup" | "recovery" | "write" | "interrupted" | "busy" => code,
         _ => "restart".into(),
     })
 }
@@ -207,6 +271,81 @@ pub fn diagnostic(status: &serde_json::Value) -> String {
     )
 }
 
+fn verified_cache(root: &Path, home: &Path) -> std::io::Result<PathBuf> {
+    let path = cache(root, home);
+    for dir in [home.join("updates"), path.clone()] {
+        if !local(&dir)? {
+            fs::create_dir(&dir)?;
+        }
+    }
+    Ok(path)
+}
+
+fn script_command(root: &Path, home: &Path, mode: &str, expected: &str) -> super::Result<Command> {
+    let cache = verified_cache(root, home)?;
+    let modules = cache.join("update");
+    if !local(&modules)? {
+        fs::create_dir(&modules)?;
+    }
+    for (name, bytes) in [
+        ("update.ps1", include_bytes!("update.ps1").as_slice()),
+        (
+            "update/profile.ps1",
+            include_bytes!("update/profile.ps1").as_slice(),
+        ),
+        (
+            "update/recovery.ps1",
+            include_bytes!("update/recovery.ps1").as_slice(),
+        ),
+        (
+            "update/transition.ps1",
+            include_bytes!("update/transition.ps1").as_slice(),
+        ),
+        (
+            "update/transfer.ps1",
+            include_bytes!("update/transfer.ps1").as_slice(),
+        ),
+    ] {
+        let path = cache.join(name);
+        local(&path)?;
+        // Replace rather than truncate an existing file or hard link.
+        let temp = cache.join(format!("{}.tmp", windows::core::GUID::new()?.to_u128()));
+        {
+            use std::io::Write;
+            let mut out = fs::File::create_new(&temp)?;
+            out.write_all(bytes)?;
+        }
+        fs::rename(temp, path)?;
+    }
+    let ps = PathBuf::from(std::env::var_os("SystemRoot").ok_or("缺少 Windows 目录")?)
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let mut cmd = Command::new(ps);
+    cmd.creation_flags(0x08000000)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(cache.join("update.ps1"))
+        .env("HUD_MODE", mode)
+        .env("HUD_EXPECTED", expected)
+        .env("HUD_BASE", BASE)
+        .env("HUD_KEY", KEY)
+        .env("HUD_VERSION", VERSION)
+        .env("HUD_ROOT", installation(root))
+        .env("HUD_CURRENT", root)
+        .env("HUD_HOME", home)
+        .env("HUD_CACHE", cache)
+        .env("HUD_PARENT", std::process::id().to_string())
+        .env_remove("HONGHUD_TRIAL_ID")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(cmd)
+}
+
 pub fn start(root: PathBuf, home: PathBuf, request: Request, proxy: EventLoopProxy<Action>) {
     let (mode, expected) = match request {
         Request::Check {} => ("check", String::new()),
@@ -215,56 +354,30 @@ pub fn start(root: PathBuf, home: PathBuf, request: Request, proxy: EventLoopPro
         Request::Pin { .. } => return,
     };
     std::thread::spawn(move || {
+        let offline = matches!(mode, "rollback" | "restore");
         let result = (|| -> super::Result<()> {
-            let cache = cache(&root, &home);
-            let modules = cache.join("update");
-            fs::create_dir_all(&modules)?;
-            let script = cache.join("update.ps1");
-            fs::write(&script, include_bytes!("update.ps1"))?;
-            fs::write(
-                modules.join("profile.ps1"),
-                include_bytes!("update/profile.ps1"),
-            )?;
-            fs::write(
-                modules.join("recovery.ps1"),
-                include_bytes!("update/recovery.ps1"),
-            )?;
-            fs::write(
-                modules.join("transfer.ps1"),
-                include_bytes!("update/transfer.ps1"),
-            )?;
-            let ps = PathBuf::from(std::env::var_os("SystemRoot").ok_or("缺少 Windows 目录")?)
-                .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-            let mut child = Command::new(ps)
-                .creation_flags(0x08000000)
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                ])
-                .arg(script)
-                .env("HUD_MODE", mode)
-                .env("HUD_EXPECTED", expected)
-                .env("HUD_BASE", BASE)
-                .env("HUD_KEY", KEY)
-                .env("HUD_VERSION", VERSION)
-                .env("HUD_ROOT", installation(&root))
-                .env("HUD_CURRENT", &root)
-                .env("HUD_HOME", &home)
-                .env("HUD_CACHE", cache)
-                .env("HUD_PARENT", std::process::id().to_string())
+            let ticket = if mode == "check" {
+                String::new()
+            } else {
+                format!("{:032x}", windows::core::GUID::new()?.to_u128())
+            };
+            let mut child = script_command(&root, &home, mode, &expected)?
+                .env("HUD_STAGE_ID", &ticket)
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
                 .spawn()?;
             let mut terminal = false;
             for line in BufReader::new(child.stdout.take().unwrap()).lines() {
-                let status: serde_json::Value = serde_json::from_str(&line?)?;
+                let mut status: serde_json::Value = serde_json::from_str(&line?)?;
                 let state = status["state"].as_str().ok_or("bad status")?;
+                if state == "restart" && (ticket.is_empty() || status["message"] != ticket) {
+                    return Err("unexpected switch ticket".into());
+                }
                 terminal = matches!(state, "current" | "available" | "restart" | "error");
                 if !terminal && state != "progress" {
                     return Err("bad status".into());
+                }
+                if offline {
+                    status["offline"] = serde_json::Value::Bool(true);
                 }
                 let _ = proxy.send_event(Action::Update(status));
                 if terminal {
@@ -279,7 +392,7 @@ pub fn start(root: PathBuf, home: PathBuf, request: Request, proxy: EventLoopPro
         })();
         if result.is_err() {
             let _ = proxy.send_event(Action::Update(
-                serde_json::json!({"state":"error","stage":"launcher","code":"launcher"}),
+                serde_json::json!({"state":"error","stage":"launcher","code":"launcher","offline":offline}),
             ));
         }
     });

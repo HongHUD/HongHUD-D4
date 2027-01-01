@@ -12,7 +12,14 @@ function Get-ProgramFiles($dir) {
         Assert-LocalItem $path
         foreach ($file in [IO.Directory]::EnumerateFiles($path)) {
             $name = "$part/" + [IO.Path]::GetFileName($file)
-            if ($name -cmatch '\A(bin/(HongHUD-Overlay\.exe|[\w.-]+\.dll)|licenses/onnxruntime-[\w.-]+|data/assets/(\w+\.webp|ocr/(tiny_\w+\.(onnx|txt)|LICENSE-APACHE))|data/hellwyrm/(zones\.json|terrain[-\d]*\.(idx|bin))|brand/honghud-preview\.png)\z') {
+            if ($name -cmatch '[^\x20-\x7E]') { continue }
+            if ($name -cin 'bin/HongHUD-Overlay.exe','bin/onnxruntime.dll','bin/onnxruntime_providers_shared.dll',
+                'bin/msvcp140.dll','bin/msvcp140_1.dll','bin/vcruntime140.dll','bin/vcruntime140_1.dll',
+                'licenses/onnxruntime-LICENSE','licenses/onnxruntime-ThirdPartyNotices.txt',
+                'data/assets/ocr/tiny_dict.txt','data/assets/ocr/tiny_det.onnx','data/assets/ocr/tiny_rec.onnx',
+                'data/assets/ocr/LICENSE-APACHE','data/hellwyrm/zones.json','data/hellwyrm/terrain.bin',
+                'data/hellwyrm/terrain-2.idx','data/hellwyrm/terrain-3.idx','brand/honghud-preview.png' -or
+                $name -cmatch '\Adata/assets/(?:[1-9][0-9]{0,9}|hub_(?:basic|core|defensive|brawling|weapon_mastery|ultimate))\.webp\z') {
                 $name
             }
         }
@@ -63,6 +70,7 @@ function Get-Recovery($store, $currentId) {
         $record.program -cnotmatch '\A[A-F0-9]{64}\z' -or $record.data -cnotmatch '\A[A-F0-9]{64}\z') {
         throw 'Invalid recovery checkpoint'
     }
+    if ($record.installed -cnotmatch '\A[A-F0-9]{64}\z') { throw 'Invalid installed program record' }
     $null = StableVersion $record.version
     $record
 }
@@ -76,12 +84,7 @@ function Remove-RetiredVersion($store, $backups, $activeId, $previousId) {
     # A fresh archive now covers the whole pre-switch profile. Retire just
     # the previous verified ZIP even when its program is the base install.
     $archive = Join-Path $backups "$previousId.zip"
-    if ([IO.File]::Exists($archive)) {
-        Assert-LocalItem $archive
-        if ((Get-UpdateDigest -Path $archive) -ceq $checkpoint.data) {
-            [IO.File]::Delete($archive)
-        }
-    }
+    Remove-OwnBackup $archive $checkpoint.data
     $old = $checkpoint.previous
     if ($old -eq 'base' -or $old -eq $activeId -or $old -eq $previousId) { return }
     $retired = Join-Path $store $old
@@ -109,7 +112,7 @@ function Clear-UpdateStage($store, $id) {
     if ([IO.Path]::GetDirectoryName($folder) -ne (Resolve-Path -LiteralPath $store).ProviderPath -or
         [IO.Path]::GetFileName($folder) -cne $id) { return }
     Assert-LocalItem $folder
-    $files = @(Get-ProgramFiles $folder) + @('ready','approved','recovery.json')
+    $files = @(Get-ProgramFiles $folder) + @('ready','approved','cancelled','recovery.json')
     foreach ($name in $files) {
         $file = Join-Path $folder $name
         if ([IO.File]::Exists($file)) { Assert-LocalItem $file }

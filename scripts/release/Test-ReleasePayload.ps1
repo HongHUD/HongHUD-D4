@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(ParameterSetName='Zip')][switch]$Offline,
+    [Parameter(ParameterSetName='Zip')][string]$PortableStage,
     [Parameter(Mandatory,ParameterSetName='Msix')][switch]$Msix,
     [Parameter(ParameterSetName='Msix')][Collections.IDictionary]$MsixSources
 )
@@ -25,6 +26,17 @@ foreach ($hub in 'basic','core','defensive','brawling','weapon_mastery','ultimat
 }
 foreach ($id in $catalog.icons.PSObject.Properties.Value) {
     [void]$required.Add("data/assets/$id.webp")
+}
+if ($PortableStage) {
+    # The original WebView2 runtime stays at the installation root. Every
+    # other portable file must round-trip through the production rollback.
+    . "$root/$($layout.Desktop)/src/update/profile.ps1"
+    . "$root/$($layout.Desktop)/src/update/recovery.ps1"
+    $retained = [string[]]@(Get-ProgramFiles $PortableStage)
+    if (!$required.SetEquals($retained)) {
+        $difference = Compare-Object @($required) $retained -CaseSensitive
+        throw "Rollback file list differs from release: $($difference.InputObject -join ', ')"
+    }
 }
 if ($Msix) {
     # The Store build checks the unsigned output of MakeAppx. Only these
@@ -75,7 +87,7 @@ try {
         $reader = [IO.StreamReader]::new($entry.Open(), [Text.Encoding]::UTF8)
         try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
         if (!$Msix -and $env:HONGHUD_UPDATE_PUBLIC_KEY -and $name -ceq 'HongHUD-D4.exe') {
-            foreach ($module in 'update.ps1','update/transfer.ps1','update/profile.ps1','update/recovery.ps1') {
+            foreach ($module in 'update.ps1','update/transfer.ps1','update/profile.ps1','update/recovery.ps1','update/transition.ps1') {
                 $path = Join-Path "$root/$($layout.Desktop)/src" $module
                 $inputText = [IO.File]::ReadAllText($path)
                 if (!$inputText -or $inputText -match '[^\x00-\x7f]' -or !$text.Contains($inputText)) {

@@ -14,7 +14,7 @@ function Get-UpdateDigest([string]$Path, [IO.Stream]$Stream) {
 }
 
 function StableVersion([string]$s) {
-    if ($s -cnotmatch '^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$') { throw 'Invalid stable version' }
+    if ($s -cnotmatch '\Av(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\z') { throw 'Invalid stable version' }
     $v = [version]$s.Substring(1)
     if ($v.Major -gt 65535 -or $v.Minor -gt 65535 -or $v.Build -gt 65535) { throw 'Invalid stable version' }
     $v
@@ -84,6 +84,8 @@ function Get-TransferError($exception) {
             return 'network'
         }
         if ($e -is [Net.Sockets.SocketException]) { return 'network' }
+        if ($e -is [IO.IOException] -and $script:status.code -eq 'write' -and
+            ($e.HResult -band 0xffff) -in 32,33) { return 'locked' }
     }
     if ($script:status.code -eq 'reading') { return 'network' }
     return $script:status.code
@@ -114,7 +116,10 @@ function Invoke-Transfer($primary, $alternate, $owner, [scriptblock]$operation) 
             $code = Get-TransferError $_.Exception
             $script:status.code = $code
             if ($attempt -eq 4 -or $code -notin 'network','timeout','limited','missing') { throw }
-            $switch = !$mirror -and $alternate -and ($attempt -ge 2 -or $code -in 'missing','limited')
+            # A long maintenance window rules out an immediate retry on this
+            # server. The approved alternate can still serve the same release.
+            $switch = !$mirror -and $alternate -and
+                ($attempt -ge 2 -or $code -in 'missing','limited' -or $script:status.wait -gt 60)
             if ($code -eq 'missing' -and !$switch) { throw }
             if ($switch) { $mirror = $true }
             $delay = [int][Math]::Pow(2, $attempt-1)
@@ -150,7 +155,9 @@ function Manifest($base, $key) {
         } finally { $res.Dispose() }
     }
     $script:status.code = 'signature'
-    $envelope = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $envelope = $utf8.GetString($bytes) | ConvertFrom-Json
+    if ($envelope.payload -isnot [string] -or $envelope.signature -isnot [string]) { throw 'Invalid update envelope' }
     $body = [Convert]::FromBase64String($envelope.payload)
     $sig = [Convert]::FromBase64String($envelope.signature)
     $rsa = [Security.Cryptography.RSA]::Create()
@@ -158,10 +165,50 @@ function Manifest($base, $key) {
         $rsa.FromXmlString($key)
         if (!$rsa.VerifyData($body,$sig,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)) { throw 'Invalid update signature' }
     } finally { $rsa.Dispose() }
-    $m = [Text.Encoding]::UTF8.GetString($body) | ConvertFrom-Json
-    if ($m.schema -ne 1 -or $m.sha256 -cnotmatch '^[a-f0-9]{64}$' -or [long]$m.size -le 0 -or [long]$m.size -gt 2GB) { throw 'Invalid update metadata' }
+    $m = $utf8.GetString($body) | ConvertFrom-Json
+    # Do not let PowerShell coerce strings or round fractional byte counts.
+    if (($m.schema -isnot [int] -and $m.schema -isnot [long]) -or $m.schema -ne 1 -or
+        $m.version -isnot [string] -or $m.sha256 -isnot [string] -or $m.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+        ($m.size -isnot [int] -and $m.size -isnot [long]) -or $m.size -le 0 -or $m.size -gt 2GB) {
+        throw 'Invalid update metadata'
+    }
     $null = StableVersion $m.version
     $m
+}
+
+# A filter driver may briefly hold a newly written file without delete sharing.
+# Do not retry permission or data errors, or replace an existing undo copy.
+function Invoke-FileChange([scriptblock]$action, [string]$receipt, [int]$retries=3) {
+    for ($attempt=0; ; $attempt++) {
+        try { & $action; return }
+        catch [IO.IOException] {
+            $code = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($code -notin 32,33 -or $attempt -ge $retries -or
+                ($receipt -and [IO.File]::Exists($receipt))) { throw }
+            Start-Sleep -Milliseconds (25 -shl $attempt)
+        }
+    }
+}
+
+# A pre-existing cache path could be a hard link. Never truncate or append
+# to its underlying file. Detach the partial bytes before resuming a download.
+function Open-DownloadFile($file, [long]$offset) {
+    if ($offset) {
+        Assert-LocalItem $file
+        $fresh = $file + '.' + [guid]::NewGuid().ToString('N')
+        try {
+            Invoke-FileChange { [IO.File]::Copy($file,$fresh) } $fresh 6
+            Invoke-FileChange { [IO.File]::Replace($fresh,$file,[NullString]::Value) } $null 6
+        } finally {
+            if ([IO.File]::Exists($fresh)) { [IO.File]::Delete($fresh) }
+        }
+        return Invoke-FileChange { [IO.File]::Open($file,'Append','Write','Read') } $null 6
+    }
+    if ([IO.File]::Exists($file)) {
+        Assert-LocalItem $file
+        Invoke-FileChange { [IO.File]::Delete($file) } $null 6
+    }
+    return [IO.File]::Open($file,'CreateNew','Write','Read')
 }
 
 function Download($url, $file, [long]$size, $hash, $owner=$null, $alternate=$null) {
@@ -177,15 +224,13 @@ function Download($url, $file, [long]$size, $hash, $owner=$null, $alternate=$nul
         $script:status.code = 'response'
         $res = Get-ReleaseResponse $address $offset
         try {
-            $mode = [IO.FileMode]::Create
             if ([int]$res.StatusCode -eq 206) {
                 if ($res.Headers['Content-Range'] -ne "bytes $offset-$($size-1)/$size") { throw 'Invalid resume offset' }
-                $mode = [IO.FileMode]::Append
             } elseif ([int]$res.StatusCode -eq 200) { $offset=0L }
             else { throw 'Unexpected download response' }
             if ($res.ContentLength -ge 0 -and $res.ContentLength -ne ($size-$offset)) { throw 'Unexpected package length' }
             $script:status.code = 'write'
-            $out = [IO.File]::Open($file,$mode,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+            $out = Open-DownloadFile $file $offset
             try {
                 $stream = $res.GetResponseStream()
                 $buf = New-Object byte[] 131072

@@ -240,12 +240,13 @@ fn run() -> Result<()> {
         .parent()
         .ok_or("缺少程序目录")?
         .to_owned();
-    if update::forward(&root) { return Ok(()); }
+    if update::forward(&root)? { return Ok(()); }
     let home = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .ok_or("缺少本地应用数据目录")?
         .join("HongHUD-D4");
     fs::create_dir_all(&home)?;
+    let startup_gate = update::StartupGate::acquire(&root, &home)?;
     let lock = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -253,6 +254,7 @@ fn run() -> Result<()> {
         .share_mode(0)
         .open(home.join("desktop.lock"))
         .map_err(|_| "请关闭其他 HongHUD 窗口后重试")?;
+    let mut activation = startup_gate.prepare(&root, &home)?;
     let session = home.join("session");
     fs::create_dir_all(&session)?;
     let session_lock = session::lock_directory(&session)
@@ -289,6 +291,12 @@ fn run() -> Result<()> {
         let views = panel_host::Views { panel, context, verification, proxy: events.create_proxy() };
         Ok((events, window, views))
     })?;
+    // A visible WebView alone is insufficient evidence that a trial started.
+    // Leave ready absent so the parent restores the pre-switch checkpoint.
+    if activation.is_some() && !engine.startup_saved(&restored) {
+        diagnostics.record(Level::Error, "desktop_trial_restore_failed", "Guide recovery failed");
+        return Ok(());
+    }
     let mut host = panel_host::PanelHost::new(views, engine, diagnostics, boss, restored);
     let mut next_status = Instant::now();
     events.run(move |event, _, flow| {
@@ -303,9 +311,15 @@ fn run() -> Result<()> {
                     *flow = ControlFlow::Exit;
                 }
             Event::UserEvent(Action::Update(status)) => {
-                if host.update_status(status) { *flow = ControlFlow::Exit; }
+                if host.updater_reply(status) { *flow = ControlFlow::Exit; }
             }
-            Event::UserEvent(Action::Panel(raw)) => host.dispatch(&raw),
+            Event::UserEvent(Action::Panel(raw)) => {
+                host.dispatch(&raw);
+                if host.panel_loaded() && activation.take().is_some_and(|step| !step.acknowledge()) {
+                    host.shutdown("Update activation was not committed");
+                    *flow = ControlFlow::Exit;
+                }
+            }
             Event::UserEvent(Action::Verification(ticket)) => host.verify(ticket),
             Event::UserEvent(Action::ImportProgress(ticket, text)) => host.progress(ticket, text),
             Event::UserEvent(Action::Import(ticket, raw)) => host.imported(ticket, &raw),

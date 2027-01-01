@@ -250,6 +250,22 @@ impl Engine {
         self.instance
     }
 
+    pub(super) fn startup_saved(&self, restored: &Startup) -> bool {
+        restored.is_ok() && self.cache_error.is_none()
+    }
+
+    /// Keep an unsaved in-memory selection alive until the disk is writable.
+    /// Acknowledging a warning in the panel is not a successful write.
+    pub(super) fn saved_for_switch(&mut self, current: &Value) -> bool {
+        if self.cache_error.is_some() {
+            let Some(i) = self.saved_variant.filter(|&i| current["variants"].get(i).is_some()) else {
+                return false;
+            };
+            self.remember(current, i);
+        }
+        self.cache_error.is_none()
+    }
+
     fn ensure_running(&mut self) -> io::Result<()> {
         if self.overlay.is_none() {
             let id = self.instance.ok_or(io::ErrorKind::InvalidData)?;

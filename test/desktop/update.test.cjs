@@ -43,16 +43,38 @@ test('signed feed and interrupted COS downloads', {skip:process.platform !== 'wi
   const read = '. $env:W; (Manifest $env:U $env:HONGHUD_UPDATE_PUBLIC_KEY).version';
   assert.equal((await ps(read)).stdout.trim(),'v1.2.3');
   const envelope = JSON.parse(manifest);
+  // Even correctly signed metadata must match the wire types and exact version.
+  const metadata = JSON.parse(Buffer.from(envelope.payload, 'base64'));
+  for (const fields of [{version:'v1.2.3\n'}, {sha256:hash+'\n'}, {schema:'1'}, {size:data.length+0.1}]) {
+    const payload = Buffer.from(JSON.stringify({...metadata, ...fields}));
+    manifest = Buffer.from(JSON.stringify({
+      payload:payload.toString('base64'),
+      signature:crypto.sign('sha256',payload,privateKey).toString('base64'),
+    }));
+    await assert.rejects(ps(read), /Invalid (stable version|update metadata)/);
+  }
   envelope.payload = Buffer.from('{}').toString('base64');
   manifest = Buffer.from(JSON.stringify(envelope));
   await assert.rejects(ps(read));
   const download = '. $env:W; Download $env:U $env:P 100000 $env:H';
   for (honorRange of [true,false]) {
-    await fs.writeFile(part,data.subarray(0,24000));
+    // A cache alias must never truncate or append to a profile file.
+    const original = path.join(dir, 'source-'+honorRange);
+    await fs.writeFile(original,data.subarray(0,24000));
+    await fs.rm(part,{force:true});
+    await fs.link(original,part);
     await ps(download);
+    assert.deepEqual(await fs.readFile(original),data.subarray(0,24000));
     assert.equal(range,'bytes=24000-');
     assert.deepEqual(await fs.readFile(part),data);
   }
+  // A persistent sharing violation is a local write problem. It must not
+  // consume more requests or destroy the resumable prefix.
+  await fs.writeFile(part, data.subarray(0,24000));
+  const held = await ps(". $env:W; $handle=[IO.File]::Open($env:P,'Open','Read','Read'); "+
+    "try { Download $env:U $env:P 100000 $env:H } catch { $script:status.code } finally { $handle.Dispose() }");
+  assert.equal(held.stdout.trim(),'locked');
+  assert.deepEqual(await fs.readFile(part),data.subarray(0,24000));
   await fs.writeFile(part,Buffer.alloc(data.length));
   await assert.rejects(ps(download));
   await assert.rejects(fs.access(part));
@@ -76,6 +98,7 @@ test('transport resumes after interruption, limits retries, and never falls back
       return;
     }
     if(req.url==='/limited'){res.writeHead(429,{'Retry-After':'120'});res.end();return;}
+    if(req.url==='/maintenance'){res.writeHead(503,{'Retry-After':'120'});res.end();return;}
     if(req.url==='/busy'){res.writeHead(503);res.end();return;}
     if(req.url==='/redirect'){res.writeHead(302,{Location:'/full'});res.end();return;}
     const offset=req.headers.range?Number(req.headers.range.match(/^bytes=(\d+)-$/)[1]):0;
@@ -114,6 +137,14 @@ test('transport resumes after interruption, limits retries, and never falls back
   assert.deepEqual(requests.map(x=>x[0]),['/limited','/full']);
   assert.equal(spare.at(-1).source,'github');
   assert.deepEqual(await fs.readFile(file),bytes);
+  const maintenance=await run('/maintenance');
+  assert.equal(maintenance.at(-1).state,'error');
+  assert.equal(maintenance.at(-1).wait,120);
+  assert.equal(requests.length,1);
+  const recovered=await run('/maintenance','/full');
+  assert.deepEqual(requests.map(x=>x[0]),['/maintenance','/full']);
+  assert.equal(recovered.at(-1).source,'github');
+  assert.equal(recovered.at(-1).state,'done');
   for(const [route,code] of [['/wrong','checksum'],['/redirect','response']]) {
     const failed=await run(route,'/full');
     assert.equal(failed.at(-1).state,'error');
